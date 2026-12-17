@@ -401,6 +401,65 @@ public class TransportStdioTests {
     }
 
     @Fact
+    public async func BlockedStdout_BoundsSleepProducersAndStillProcessesCancellation() Task {
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        using let input = pipe.Reader.AsStream()
+        using let bytes = MemoryStream()
+        using let output = GatedWriteStream(bytes)
+        output.ArmPauseOnNextWrite()
+        let server = TransportServer(input, output, ManualTimeProvider())
+        let run = server.RunAsync(CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        let limit = TransportServer.OutboundChannelCapacity + TransportServer.MaxInFlightAsyncRequests
+        try {
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(0, 0))
+            Assert.True(output.WaitUntilWritePaused(timeout))
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(1, 60000))
+            for id in 2 ... 2 * limit + 1 {
+                await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(id, 0))
+            }
+            await WritePipeFrameAsync(pipe.Writer, BuildCancelNotificationBody(1))
+            // Rejection of this last frame proves the reader passed the cancellation
+            // while stdout was still paused, including after an entire excess burst.
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(2 * limit + 1, 0))
+            Assert.True(SpinWait.SpinUntil(() -> server.Stats.DroppedOverloadReplies == int64(limit + 1), timeout))
+            Assert.Equal(0L, server.Stats.OutboundFrames)
+        } finally {
+            output.Resume()
+            await pipe.Writer.CompleteAsync()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+        }
+
+        Assert.Equal(int64(limit + 1), server.Stats.OutboundFrames)
+        var remaining = ReadOnlySequence[uint8](bytes.ToArray())
+        for _ in 0 ... limit {
+            remaining = ContentLengthFramer.TryReadFrame(remaining).Remaining
+        }
+        let reply = ContentLengthFramer.TryReadFrame(remaining)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply.Payload!!))
+        Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    @Fact
+    public async func SleepAtCapacity_ReportsOverloadWhenChannelHasRoom() Task {
+        using let input = MemoryStream()
+        for id in 0 ... TransportServer.MaxInFlightAsyncRequests + 1 {
+            let frame = ContentLengthFramer.EncodeFrame(BuildSleepRequestBody(id, 60000))
+            input.Write(frame, 0, frame.Length)
+        }
+        input.Position = 0L
+        using let output = MemoryStream()
+        let server = TransportServer(input, output, ManualTimeProvider())
+        Assert.Equal(0, await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(1L, server.Stats.OutboundFrames)
+        let reply = ContentLengthFramer.TryReadFrame(ReadOnlySequence[uint8](output.ToArray()))
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply.Payload!!))
+        Assert.Equal(TransportServer.MaxInFlightAsyncRequests, doc.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(JsonRpcProtocol.ServerBusyCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    @Fact
     public async func SleepRequestIdReuse_ReleasesIdBeforePublishingAndLateCleanupPreservesNewerRequest() Task {
         let pipeOptions = PipeOptions(nil, nil, nil, 0L, 0L)
         let inputPipe = Pipe(pipeOptions)

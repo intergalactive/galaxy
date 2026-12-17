@@ -34,6 +34,7 @@ All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests
    - Advancing `ManualTimeProvider` by `60 s` completed an active `60 s` `sleep` in milliseconds; closing `stdin` with an uncancelled `sleep` cancelled the connection token and exited `0` promptly.
 4. **Outbound Writer Batching:**
    - One dedicated `TaskCreationOptions.LongRunning` writer drains a bounded `Channel<OutboundItem>` (capacity `256`) and coalesces up to `64` frames per batch into a reused buffer. It counts bytes and frames after a successful write, and flushes after a successful flush. A queued `stats` request takes its snapshot after the writer flushes all earlier replies.
+   - The reader admits at most `256` concurrent `sleep` requests, including producers waiting to enqueue a reply. Excess requests get `-32000` if there is room; if the channel is also full, the spike rejects the request without retaining a reply and reports `DROPPED_OVERLOAD_REPLIES` on stderr at exit. Neither path waits ahead of `$/cancelRequest`.
 5. **Trim & NativeAOT Discipline:**
    - `Spike.S1.Transport.gsproj` sets `GalaxyEnforceProductAnalyzers=true` before `Sdk.props` (`IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`). Both Release and Debug (`GalaxyTestHooks=true`) NativeAOT publishes produced zero `IL2xxx`/`IL3xxx` warnings across all 8 targets using `JsonDocument` + `Utf8JsonWriter`.
 

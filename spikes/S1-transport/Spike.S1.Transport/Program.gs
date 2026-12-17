@@ -19,6 +19,7 @@ func Main() int32 {
             "OUTBOUND_BYTES=${stats.OutboundBytes.ToString(CultureInfo.InvariantCulture)}\n" +
             "OUTBOUND_FRAMES=${stats.OutboundFrames.ToString(CultureInfo.InvariantCulture)}\n" +
             "OUTBOUND_FLUSHES=${stats.OutboundFlushes.ToString(CultureInfo.InvariantCulture)}\n" +
+            "DROPPED_OVERLOAD_REPLIES=${stats.DroppedOverloadReplies.ToString(CultureInfo.InvariantCulture)}\n" +
             "MAX_BATCH_SIZE=${stats.MaxBatchSize.ToString(CultureInfo.InvariantCulture)}\n"
         )
         Console.Error.Flush()

@@ -14,11 +14,13 @@ public class TransportStats {
     private var outboundBytes int64 = 0L
     private var outboundFrames int64 = 0L
     private var outboundFlushes int64 = 0L
+    private var droppedOverloadReplies int64 = 0L
     private var maxBatchSize int32 = 0
 
     public prop OutboundBytes int64 -> Interlocked.Read(in outboundBytes)
     public prop OutboundFrames int64 -> Interlocked.Read(in outboundFrames)
     public prop OutboundFlushes int64 -> Interlocked.Read(in outboundFlushes)
+    public prop DroppedOverloadReplies int64 -> Interlocked.Read(in droppedOverloadReplies)
     public prop MaxBatchSize int32 -> Volatile.Read(in maxBatchSize)
 
     public func RecordWrite(bytes int64, frames int32) {
@@ -39,12 +41,17 @@ public class TransportStats {
     public func RecordFlush() {
         let _ = Interlocked.Increment(ref outboundFlushes)
     }
+
+    public func RecordDroppedOverloadReply() {
+        let _ = Interlocked.Increment(ref droppedOverloadReplies)
+    }
 }
 
 internal data struct OutboundItem(Frame ([]uint8)?, StatsId string?)
 
 public class TransportServer {
     public const OutboundChannelCapacity int32 = 256
+    public const MaxInFlightAsyncRequests int32 = 256
     public const MaxFramesPerWriterBatch int32 = 64
 
     private let input Stream
@@ -196,6 +203,18 @@ public class TransportServer {
             case RpcMessageKind.Sleep {
                 let idKey = msg.IdKey!!
                 let idRaw = msg.IdRawJson!!
+                // Only the reader adds tasks. Unlike request IDs, tasks stay registered
+                // until their response has cleared any channel-capacity wait.
+                if inFlightTasks.Count >= MaxInFlightAsyncRequests {
+                    let error = JsonRpcProtocol.BuildErrorPayload(
+                        idRaw, JsonRpcProtocol.ServerBusyCode, "Too many in-flight requests."
+                    )
+                    // Never park the reader (or another producer) ahead of $/cancelRequest.
+                    if !outboundWriter.TryWrite(OutboundItem(ContentLengthFramer.EncodeFrame(error), nil)) {
+                        stats.RecordDroppedOverloadReply()
+                    }
+                    return
+                }
                 let requestCts = CancellationTokenSource()
                 if !inFlightCts.TryAdd(idKey, requestCts) {
                     requestCts.Dispose()

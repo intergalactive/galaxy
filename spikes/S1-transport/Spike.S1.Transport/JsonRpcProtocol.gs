@@ -31,6 +31,7 @@ public shared class JsonRpcProtocol {
     public const ParseErrorCode int32 = -32700
     public const InvalidRequestCode int32 = -32600
     public const MethodNotFoundCode int32 = -32601
+    public const ServerBusyCode int32 = -32000
     public const RequestCancelledCode int32 = -32800
     // Maximum non-infinite timeout accepted by .NET Task.Delay / TimeProvider.CreateTimer (uint.MaxValue - 1 ms).
     public const MaxSleepMs float64 = 4294967294.0

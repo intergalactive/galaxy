@@ -14,7 +14,8 @@ Galaxy Agent Runtime.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
+- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map and test-only runner.
+- `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
@@ -41,4 +42,25 @@ dotnet run --project tools/Galaxy.SchemaGen -- bundle --schema-dir schema --runt
 Building `Galaxy.Contracts` generates the bundle automatically using the build
 version. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md) for
 the wire naming rules, diagnostic IDs and digest inputs.
+
+## SDK conformance
+
+From the repository root, validate the suite and check the committed coverage
+map, or explicitly regenerate it after changing scenarios:
+
+```bash
+dotnet run --project conformance/runner -- validate --root conformance
+dotnet run --project conformance/runner -- validate --write-coverage
+```
+
+`--strict-coverage` makes missing required sections fatal. Without it, missing
+sections are reported; schema errors and byte drift always fail validation.
+Run a protocol-1 driver with:
+
+```bash
+dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --junit results.xml
+```
+
+See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
+for the file format, manifest rules, and how steps and observations interact.
 

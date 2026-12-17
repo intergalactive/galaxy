@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "title": "SDK conformance scenario",
+  "type": "object",
+  "required": ["id", "title", "tier", "covers", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z]+-[0-9]{3}$" },
+    "title": { "$ref": "#/$defs/name", "not": { "pattern": "[\\r\\n]" } },
+    "tier": { "enum": ["wire", "runtime"] },
+    "covers": { "$ref": "#/$defs/strings", "minItems": 1, "uniqueItems": true },
+    "tags": { "$ref": "#/$defs/strings", "default": [] },
+    "client": { "$ref": "#/$defs/options", "default": {} },
+    "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+    "peer": {
+      "oneOf": [
+        { "$ref": "#/$defs/peerScript" },
+        {
+          "type": "object", "required": ["incarnations"], "additionalProperties": false,
+          "properties": {
+            "incarnations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/peerScript" } }
+          }
+        }
+      ]
+    },
+    "recording": { "$ref": "#/$defs/name", "not": { "pattern": "[/\\\\:]" } },
+    "golden": { "$ref": "#/$defs/strings" }
+  },
+  "if": { "properties": { "tier": { "const": "wire" } } },
+  "then": { "properties": { "recording": false, "golden": false } },
+  "else": { "properties": { "peer": false } },
+  "$defs": {
+    "name": { "type": "string", "pattern": "\\S" },
+    "strings": { "type": "array", "items": { "$ref": "#/$defs/name" } },
+    "ms": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "pattern": {
+      "description": "Any JSON value. Objects match subsets unless $exact is true. Special strings: $any, $capture:name, $ref:name."
+    },
+    "step": {
+      "type": "object", "required": ["op"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/name" },
+        "op": {
+          "enum": [
+            "client.new", "client.start", "client.stop", "client.forceStop", "client.ping",
+            "client.createSession", "client.resumeSession", "client.deleteSession", "client.listSessions",
+            "client.onRuntimeRecovery", "client.onLifecycle",
+            "session.send", "session.sendAndWait", "session.abort", "session.disconnect",
+            "session.setTools", "session.setModel", "session.getEvents", "session.previewRequest", "session.on",
+            "rpc", "cancel", "await", "observe"
+          ]
+        },
+        "args": { "type": "object", "default": {} },
+        "async": { "type": "boolean", "default": false },
+        "expect": { "$ref": "#/$defs/expect" },
+        "expectFor": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "dotnet": { "$ref": "#/$defs/override" },
+            "python": { "$ref": "#/$defs/override" },
+            "typescript": { "$ref": "#/$defs/override" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "enum": ["await", "cancel"] } } },
+          "then": {
+            "required": ["args"],
+            "properties": {
+              "args": { "required": ["step"], "additionalProperties": false, "properties": { "step": { "$ref": "#/$defs/name" } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "observe" } } },
+          "then": {
+            "required": ["args"],
+            "properties": {
+              "args": {
+                "required": ["expect"], "additionalProperties": false,
+                "properties": {
+                  "expect": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/pattern" } },
+                  "withinMs": { "$ref": "#/$defs/ms", "default": 5000 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "rpc" } } },
+          "then": {
+            "required": ["args"],
+            "properties": {
+              "args": {
+                "required": ["method", "params"], "additionalProperties": false,
+                "properties": {
+                  "method": { "$ref": "#/$defs/name" }, "params": { "type": "object" }, "session": { "$ref": "#/$defs/name" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["client.createSession", "client.resumeSession"] } } },
+          "then": { "required": ["args"], "properties": { "args": { "required": ["as"], "properties": { "as": { "$ref": "#/$defs/name" } } } } }
+        },
+        {
+          "if": { "properties": { "op": { "pattern": "^session\\." } } },
+          "then": { "required": ["args"], "properties": { "args": { "required": ["session"], "properties": { "session": { "$ref": "#/$defs/name" } } } } }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["client.new", "client.createSession", "client.resumeSession", "session.setTools"] } } },
+          "then": { "properties": { "args": { "$ref": "#/$defs/options" } } }
+        }
+      ]
+    },
+    "expect": {
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "result": { "$ref": "#/$defs/pattern" },
+        "error": {
+          "type": "object", "required": ["kind"], "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "optionsError", "startupFailed", "protocolMismatch", "rpcError", "cancelled", "timeout",
+                "aborted", "runtimeRestarted", "recoveryFailed", "disconnected", "featureUnavailable", "structuredOutput"
+              ]
+            },
+            "code": { "type": "integer" },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "override": {
+      "type": "object", "required": ["divergence", "expect"], "additionalProperties": false,
+      "properties": { "divergence": { "$ref": "#/$defs/name" }, "expect": { "$ref": "#/$defs/expect" } }
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "config": { "$ref": "#/$defs/options" },
+        "handler": { "$ref": "#/$defs/behavior" },
+        "onPermissionRequest": { "$ref": "#/$defs/permissionBehavior" },
+        "onUserInputRequest": { "$ref": "#/$defs/behavior" },
+        "onElicitationRequest": { "$ref": "#/$defs/behavior" },
+        "onExitPlanModeRequest": { "$ref": "#/$defs/behavior" },
+        "onShellAuthenticationRequest": { "$ref": "#/$defs/behavior" },
+        "onModelResolve": { "$ref": "#/$defs/behavior" },
+        "onMcpAuthRequest": { "$ref": "#/$defs/behavior" },
+        "onListModels": { "$ref": "#/$defs/behavior" },
+        "documentation": { "$ref": "#/$defs/behavior" },
+        "requestHandler": { "$ref": "#/$defs/behavior" },
+        "bearerTokenProvider": { "$ref": "#/$defs/behavior" },
+        "createSessionFsProvider": { "$ref": "#/$defs/filesystemBehavior" },
+        "transform": { "$ref": "#/$defs/behavior" },
+        "hooks": { "type": "object", "additionalProperties": { "$ref": "#/$defs/behavior" } },
+        "systemMessage": {
+          "properties": {
+            "sections": { "type": "object", "additionalProperties": { "properties": { "transform": { "$ref": "#/$defs/behavior" } } } }
+          }
+        },
+        "tools": { "type": "array", "items": { "$ref": "#/$defs/options" } },
+        "commands": { "type": "array", "items": { "$ref": "#/$defs/options" } },
+        "provider": { "$ref": "#/$defs/options" },
+        "providers": { "type": "array", "items": { "$ref": "#/$defs/options" } }
+      }
+    },
+    "behavior": {
+      "$ref": "#/$defs/action",
+      "properties": {
+        "store": false, "noResult": false,
+        "then": { "$ref": "#/$defs/behavior" },
+        "sequence": { "items": { "$ref": "#/$defs/behavior" } }
+      }
+    },
+    "permissionBehavior": {
+      "$ref": "#/$defs/action",
+      "properties": {
+        "store": false,
+        "then": { "$ref": "#/$defs/permissionBehavior" },
+        "sequence": { "items": { "$ref": "#/$defs/permissionBehavior" } }
+      }
+    },
+    "filesystemBehavior": {
+      "$ref": "#/$defs/action",
+      "properties": {
+        "noResult": false,
+        "then": { "$ref": "#/$defs/filesystemBehavior" },
+        "sequence": { "items": { "$ref": "#/$defs/filesystemBehavior" } }
+      }
+    },
+    "action": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "return": {},
+        "throw": { "type": "string" },
+        "noResult": { "const": true, "description": "Permission handler only" },
+        "waitForCancel": { "const": true },
+        "delayMs": { "$ref": "#/$defs/ms" },
+        "then": { "type": "object" },
+        "sequence": { "type": "array", "minItems": 1 },
+        "store": { "const": "memory", "description": "Session filesystem provider only" }
+      },
+      "oneOf": [
+        { "required": ["return"], "maxProperties": 1 },
+        { "required": ["throw"], "maxProperties": 1 },
+        { "required": ["noResult"], "maxProperties": 1 },
+        { "required": ["waitForCancel"], "maxProperties": 1 },
+        { "required": ["delayMs", "then"], "maxProperties": 2 },
+        { "required": ["sequence"], "maxProperties": 1 },
+        { "required": ["store"], "maxProperties": 1 }
+      ]
+    },
+    "peerScript": { "type": "array", "items": { "$ref": "#/$defs/entry" } },
+    "entry": {
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "expect": { "$ref": "#/$defs/request" },
+        "anyOrder": {
+          "type": "array", "minItems": 1,
+          "items": { "$ref": "#/$defs/entry", "required": ["expect"] }
+        },
+        "reply": { "$ref": "#/$defs/response" },
+        "send": { "$ref": "#/$defs/request", "required": ["params"] },
+        "expectResponse": { "$ref": "#/$defs/response" },
+        "expectCancel": {
+          "type": "object", "required": ["to"], "additionalProperties": false,
+          "properties": { "to": { "$ref": "#/$defs/name" } }
+        },
+        "wait": {
+          "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+          "properties": { "ms": { "$ref": "#/$defs/ms" }, "step": { "$ref": "#/$defs/name" } }
+        },
+        "stderr": { "$ref": "#/$defs/line" },
+        "stdout": { "$ref": "#/$defs/line" },
+        "closeTransport": { "type": "object", "maxProperties": 0 },
+        "exit": {
+          "type": "object", "required": ["code"], "additionalProperties": false,
+          "properties": { "code": { "type": "integer" } }
+        },
+        "quiet": {
+          "type": "object", "required": ["ms"], "additionalProperties": false,
+          "properties": { "ms": { "$ref": "#/$defs/ms" } }
+        }
+      }
+    },
+    "request": {
+      "type": "object", "required": ["method"], "additionalProperties": false,
+      "properties": {
+        "method": { "$ref": "#/$defs/name" }, "params": { "$ref": "#/$defs/pattern" }, "as": { "$ref": "#/$defs/name" }
+      }
+    },
+    "response": {
+      "type": "object", "required": ["to"], "additionalProperties": false,
+      "oneOf": [{ "required": ["result"] }, { "required": ["error"] }],
+      "properties": {
+        "to": { "$ref": "#/$defs/name" }, "result": { "$ref": "#/$defs/pattern" }, "error": { "$ref": "#/$defs/pattern" }
+      }
+    },
+    "line": {
+      "type": "object", "required": ["text"], "additionalProperties": false,
+      "properties": { "text": { "type": "string" } }
+    }
+  }
+}

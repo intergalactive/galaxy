@@ -1,0 +1,173 @@
+package Galaxy.Conformance.Tests
+
+import Galaxy.Base.Time
+import Galaxy.Conformance
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import System.Xml
+import Xunit
+
+internal class ScriptDriver : IDriver {
+    internal let Sent List[JsonElement] = List[JsonElement]()
+    internal let Lines Queue[JsonElement] = Queue[JsonElement]()
+    internal var Wait bool = false
+
+    internal init(lines string) {
+        for item in SuiteJson.Parse("[$lines]").EnumerateArray() {
+            Lines.Enqueue(item)
+        }
+    }
+
+    public func SendAsync(step JsonElement, token CancellationToken) Task {
+        Sent.Add(step)
+        return Task.CompletedTask
+    }
+
+    public async func ReadAsync(token CancellationToken) Task[JsonElement] {
+        if Lines.Count > 0 {
+            return Lines.Dequeue()
+        }
+        if Wait {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token)
+        }
+        return JsonElement()
+    }
+
+    public func CloseInput() {
+        Wait = false
+    }
+}
+
+public class RunnerTests {
+    private func Scenario(steps string) JsonElement {
+        return SuiteJson.Parse("{\"id\":\"framing-001\",\"title\":\"A < B & C\",\"tier\":\"wire\"," +
+                               "\"covers\":[\"16 §5.1\"],\"steps\":[$steps]}")
+    }
+
+    @Theory
+    @InlineData("", 5000)
+    @InlineData(",\"withinMs\":37", 37)
+    public async func ObservationDeadlineUsesOnlyInjectedTime(option string, limit int32) Task {
+        let clock = ManualTimeProvider()
+        let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"first\"}")
+        driver.Wait = true
+        let scenario = Scenario("{\"op\":\"observe\",\"args\":{\"expect\":[{\"name\":\"first\"},{\"name\":\"last\"}]$option}}")
+        let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
+        clock.Advance(TimeSpan.FromMilliseconds(limit - 1))
+        Assert.False(run.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        let result = await run.WaitAsync(TimeSpan.FromSeconds(3))
+        Assert.Contains("observation 2 not received within $limit ms", result.Failure!!, StringComparison.Ordinal)
+        Assert.Equal(TimeSpan.FromMilliseconds(limit), result.Duration)
+    }
+
+    @Fact
+    public async func ObserveNeverSkipsAnOutOfOrderNotification() Task {
+        let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"second\"}," +
+                                  "{\"kind\":\"callback.cancelled\",\"name\":\"first\"}," +
+                                  "{\"kind\":\"result\",\"step\":\"s\",\"value\":null}")
+        let scenario = Scenario("{\"id\":\"s\",\"op\":\"client.start\"}," +
+                                "{\"op\":\"observe\",\"args\":{\"expect\":[{\"name\":\"first\"},{\"name\":\"second\"}]}}")
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.Contains("#/name", result.Failure!!, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("python", "\"error\",\"errorKind\":\"cancelled\",\"message\":\"stopped\"")
+    @InlineData("dotnet", "\"result\",\"value\":7")
+    public async func CancelAndAwaitRouteInterleavedOutcomesAndDivergence(sdk string, outcome string) Task {
+        let driver = ScriptDriver("{\"kind\":$outcome,\"step\":\"call\"}," +
+                                  "{\"kind\":\"event\",\"session\":\"x\",\"event\":{\"n\":8}}," +
+                                  "{\"kind\":\"result\",\"step\":\"stop\",\"value\":null}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"async\":true,\"id\":\"call\"}," +
+                                "{\"op\":\"cancel\",\"id\":\"stop\",\"args\":{\"step\":\"call\"}}," +
+                                "{\"op\":\"await\",\"args\":{\"step\":\"call\"},\"expect\":{\"result\":7}," +
+                                "\"expectFor\":{\"python\":{\"divergence\":\"Cancelling a call (§5.1)\"," +
+                                "\"expect\":{\"error\":{\"kind\":\"cancelled\",\"message\":\"stopped\"}}}}}," +
+                                "{\"op\":\"observe\",\"args\":{\"expect\":[{\"event\":{\"n\":8}}]}}")
+        let result = await ScenarioRunner(sdk, ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.True(result.Failure == nil, result.Failure)
+        Assert.Equal(2, driver.Sent.Count)
+        Assert.True(driver.Sent[0].GetProperty("async").GetBoolean())
+        Assert.Equal("call", SuiteJson.Text(driver.Sent[1].GetProperty("args"), "step"))
+    }
+
+    @Theory
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"other\",\"message\":\"err\"}", "other")
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"unknown\",\"message\":\"err\"}", "unknown")
+    @InlineData("{\"kind\":\"unknown\"}", "observation kind")
+    @InlineData("{\"kind\":\"result\",\"step\":\"wrong\",\"value\":1}", "unexpected")
+    @InlineData("{\"kind\":\"result\",\"step\":\"s\",\"value\":1,\"errorKind\":\"rpcError\"}", "errorKind")
+    @InlineData("{\"kind\":\"result\",\"step\":\"s\",\"value\":1}", "expected error")
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"code\":10,\"message\":\"err\"}", "numbers")
+    public async func BadObservationFailsOnce(line string, diagnostic string) Task {
+        let driver = ScriptDriver(line)
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"rpcError\",\"code\":9}}}," +
+                                "{\"op\":\"client.stop\"}")
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.Contains(diagnostic, result.Failure!!, StringComparison.Ordinal)
+        Assert.Single(driver.Sent)
+    }
+
+    @Fact
+    public async func OtherIsNeverAnExpectedErrorEvenWithAnUnvalidatedScenario() Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"other\",\"message\":\"text\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"other\"}}}")
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.Contains("other", result.Failure!!, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func TrailingDriverErrorsFailWithoutLeakingPayloadToJUnit() Task {
+        using let directory = TestTempDirectory("conformance-report")
+        let driver = ScriptDriver("{\"kind\":\"result\",\"step\":\"s\",\"value\":null}," +
+                                  "{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"other\",\"message\":\"private-canary\"}")
+        let result = await ScenarioRunner("dotnet").RunAsync(Scenario("{\"op\":\"client.start\",\"id\":\"s\"}"), driver, ".")
+        let file = directory.ChildPath("report.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
+        Assert.DoesNotContain("private-canary", File.ReadAllText(file), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func RealSubprocessSpeaksProtocolOneAndReturnsParseableJUnit() Task {
+        using let directory = TestTempDirectory("conformance")
+        let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        let path = Path.Combine(AppContext.BaseDirectory, name)
+        let runner = ScenarioRunner("dotnet", TimeProvider.System)
+        let cases = List[ScenarioResult]()
+        let scenario = Scenario("{\"op\":\"client.new\",\"expect\":{\"result\":1}}," +
+                                "{\"op\":\"client.ping\",\"expect\":{\"result\":2}}," +
+                                "{\"op\":\"observe\",\"args\":{\"expect\":[{\"kind\":\"callback\",\"name\":\"π\"}]}}")
+        {
+            using let driver = DriverProcess(path)
+            let result = await runner.RunAsync(scenario, driver, directory.Path)
+            Assert.True(result.Failure == nil, result.Failure)
+            cases.Add(result)
+        }
+        {
+            using let driver = DriverProcess(path)
+            let bad = Scenario("{\"op\":\"client.stop\",\"id\":\"<&>\\\"\"}")
+            let result = await runner.RunAsync(bad, driver, directory.Path)
+            Assert.Contains("other", result.Failure!!, StringComparison.Ordinal)
+            cases.Add(result)
+        }
+        cases.Add(ScenarioResult("events-001", "skip", TimeSpan.Zero, nil, "reason & more"))
+        let file = directory.ChildPath("junit.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", cases))
+        let doc = XmlDocument()
+        doc.Load(file)
+        Assert.Equal("3", doc.DocumentElement!!.GetAttribute("tests"))
+        Assert.Equal("1", doc.SelectSingleNode("/testsuites/testsuite/@failures")!!.Value)
+        Assert.Equal(3, doc.SelectNodes("//testcase")!!.Count)
+        Assert.Equal(1, doc.SelectNodes("//testcase/skipped")!!.Count)
+        Assert.Equal(1, doc.SelectNodes("//testcase/failure")!!.Count)
+        Assert.Contains("<&>\"", doc.SelectSingleNode("//failure")!!.InnerText, StringComparison.Ordinal)
+        Assert.Contains("A < B & C", doc.SelectSingleNode("//testcase/@name")!!.Value!!, StringComparison.Ordinal)
+        Assert.True(XmlConvert.ToDouble(doc.DocumentElement!!.GetAttribute("time")) >= 0)
+    }
+}

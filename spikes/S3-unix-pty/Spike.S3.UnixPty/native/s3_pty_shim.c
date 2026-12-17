@@ -195,6 +195,27 @@ S3_EXPORT int32_t s3_pty_set_nonblocking(int32_t fd) {
     return 0;
 }
 
+S3_EXPORT int32_t s3_pty_pidfd_open(int32_t pid) {
+#if defined(__linux__) && defined(SYS_pidfd_open)
+    return (int32_t)syscall(SYS_pidfd_open, pid, 0U);
+#else
+    (void)pid;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+S3_EXPORT int32_t s3_pty_pidfd_send_signal(int32_t pidfd, int32_t sig) {
+#if defined(__linux__) && defined(SYS_pidfd_send_signal)
+    return (int32_t)syscall(SYS_pidfd_send_signal, pidfd, sig, NULL, 0U);
+#else
+    (void)pidfd;
+    (void)sig;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
 /* siginfo_t has different layouts on Linux and Darwin. Report a waitpid-style
  * status while WNOWAIT still reserves the root's PID for session discovery. */
 S3_EXPORT int32_t s3_pty_wait_status(const siginfo_t *info, int32_t pid, int32_t *status) {

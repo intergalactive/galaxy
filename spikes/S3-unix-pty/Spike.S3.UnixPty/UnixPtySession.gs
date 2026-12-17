@@ -344,9 +344,9 @@ public class UnixPtySession : IDisposable {
             let _ = sigTermSent.Add(DescendantIdentityKey(entry))
         }
 
-        // Graceful phase: SIGTERM to identity-verified descendants deepest-first, then process group and root last.
-        SignalDescendantsDeepestFirst(initialDescendants, UnixPtyNative.SigTerm)
-        SignalGroupAndRootIfAlive(UnixPtyNative.SigTerm)
+        // The group delivery covers the root and all descendants still in its group.
+        SignalEscapedDescendants(initialDescendants, UnixPtyNative.SigTerm)
+        SignalReservedGroup(UnixPtyNative.SigTerm)
 
         let graceElapsedTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let graceTimer = timeProvider.CreateTimer(
@@ -356,40 +356,19 @@ public class UnixPtySession : IDisposable {
             Timeout.InfiniteTimeSpan
         )
 
-        let allTerminatedTask = WaitForRootAndDescendantsTerminatedAsync(sigTermSent, graceElapsedTcs.Task)
-        let _ = await Task.WhenAny(allTerminatedTask, graceElapsedTcs.Task)
-        var forcedKillSent = false
+        await WaitForRootAndDescendantsTerminatedAsync(sigTermSent, graceElapsedTcs.Task)
 
         // Refresh before deciding graceful vs forced so children spawned during SIGTERM handling
         // or by surviving descendants are never missed.
         let snapshotAfterGrace = RefreshTrackedDescendants()
-        let rootStillAlive = !exitTcs.Task.IsCompleted
-        let anyDescendantStillAlive = HasAnyLiveMatchingDescendant(snapshotAfterGrace)
-
-        if rootStillAlive || anyDescendantStillAlive {
-            forcedKillSent = true
-
-            // Forced phase: signal identity-verified descendants deepest-first, then process group and root last.
-            SignalDescendantsDeepestFirst(snapshotAfterGrace, UnixPtyNative.SigKill)
-            SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
+        let force = !HasExited || HasAnyLiveMatchingDescendant(snapshotAfterGrace)
+        if force {
+            KillOwnedProcesses(snapshotAfterGrace)
         }
 
         let exitStatus = await exitTcs.Task
-
-        // Re-check once after root exit completes in case a child was spawned immediately prior to exit.
-        let finalDescendants = RefreshTrackedDescendants()
-        if HasAnyLiveMatchingDescendant(finalDescendants) {
-            forcedKillSent = true
-            SignalDescendantsDeepestFirst(finalDescendants, UnixPtyNative.SigKill)
-        }
-
-        // On Linux under PR_SET_CHILD_SUBREAPER, reap any killed descendants reparented to us so
-        // zero zombies remain even inside containers where PID 1 does not reap orphans.
-        if OperatingSystem.IsLinux() {
-            ReapReparentedDescendantsLinux(finalDescendants)
-        }
-
-        ReleaseRootReservation()
+        let finalDescendants = FinishCleanup(out let killedAfterExit)
+        let forcedKillSent = force || killedAfterExit
         WaitForProcessesGoneBestEffort(finalDescendants)
 
         return PtyTeardownResult(
@@ -419,7 +398,7 @@ public class UnixPtySession : IDisposable {
                 }
             }
             if newlyDiscovered.Count > 0 {
-                SignalDescendantsDeepestFirst(newlyDiscovered.ToArray(), UnixPtyNative.SigTerm)
+                SignalEscapedDescendants(newlyDiscovered.ToArray(), UnixPtyNative.SigTerm)
             }
             if !HasAnyLiveMatchingDescendant(current) {
                 return
@@ -475,21 +454,77 @@ public class UnixPtySession : IDisposable {
         return list.ToArray()
     }
 
-    private func SignalDescendantsDeepestFirst(descendants []DescendantEntry, sig int32) {
+    private func SignalEscapedDescendants(descendants []DescendantEntry, sig int32) {
+        // Darwin has no pidfd equivalent. Never fall back to an unreserved numeric PID.
+        if !OperatingSystem.IsLinux() {
+            return
+        }
         for entry in descendants {
-            if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.MatchesCapturedIdentity(entry) {
-                let _ = UnixPtyNative.Kill(entry.Pid, sig)
+            let _ = TrySignalEscapedDescendantLinux(entry, sig)
+        }
+    }
+
+    internal func TrySignalEscapedDescendantLinux(entry DescendantEntry, sig int32) bool {
+        if entry.Pid <= 1 || entry.Pid == ProcessId {
+            return false
+        }
+        // Bind the handle before checking identity. If the process exits after the
+        // stat read, signaling the handle cannot reach a replacement with that PID.
+        let pidfd = S3PtyShimNative.PidFdOpen(entry.Pid)
+        if pidfd < 0 {
+            return false
+        }
+        try {
+            if !ProcessTreeScanner.TryReadLinuxProcStatFull(
+                entry.Pid, out let state, out _, out let pgid, out _, out let startTime
+            ) || startTime != entry.StartTimeToken || state == 'Z' || pgid == ProcessGroupId {
+                return false
+            }
+            return S3PtyShimNative.PidFdSendSignal(pidfd, sig) == 0
+        } finally {
+            CloseFdDirect(pidfd)
+        }
+    }
+
+    private func SignalReservedGroup(sig int32) {
+        lock signalLock {
+            // WNOWAIT keeps this PGID reserved even after the root exits.
+            if !reaped && ProcessGroupId > 1 {
+                let _ = UnixPtyNative.Kill(-ProcessGroupId, sig)
             }
         }
     }
 
-    private func SignalGroupAndRootIfAlive(sig int32) {
+    private func KillOwnedProcesses(descendants []DescendantEntry) {
+        SignalReservedGroup(UnixPtyNative.SigKill)
+        SignalEscapedDescendants(descendants, UnixPtyNative.SigKill)
+    }
+
+    private func FinishCleanup(out killedAfterExit bool) []DescendantEntry {
         lock signalLock {
-            if rootExitObserved || reaped {
-                return
+            killedAfterExit = false
+            let deadline = Stopwatch.StartNew()
+            var descendants = RefreshTrackedDescendants()
+            while !reaped && deadline.ElapsedMilliseconds < 2000L {
+                let live = HasAnyLiveMatchingDescendant(descendants)
+                if live {
+                    killedAfterExit = true
+                    KillOwnedProcesses(descendants)
+                    Thread.Sleep(10)
+                }
+                // A survivor can fork and exit during a scan. Confirm the tracked
+                // set stopped growing after all known processes stopped running.
+                let refreshed = RefreshTrackedDescendants()
+                if !live && refreshed.Length == descendants.Length {
+                    break
+                }
+                descendants = refreshed
             }
-            let _ = UnixPtyNative.Kill(-ProcessGroupId, sig)
-            let _ = UnixPtyNative.Kill(ProcessId, sig)
+            if OperatingSystem.IsLinux() {
+                ReapReparentedDescendantsLinux(descendants)
+            }
+            ReleaseRootReservation()
+            return descendants
         }
     }
 
@@ -777,22 +812,14 @@ public class UnixPtySession : IDisposable {
             return
         }
 
+        KillOwnedProcesses(RefreshTrackedDescendants())
         if !HasExited {
-            let _ = RefreshTrackedDescendants()
-            SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
             try {
                 let _ = exitTcs.Task.Wait(2000)
             } catch (Exception) { }
         }
 
-        let surviving = RefreshTrackedDescendants()
-        if HasAnyLiveMatchingDescendant(surviving) {
-            SignalDescendantsDeepestFirst(surviving, UnixPtyNative.SigKill)
-        }
-        if OperatingSystem.IsLinux() {
-            ReapReparentedDescendantsLinux(surviving)
-        }
-        ReleaseRootReservation()
+        let surviving = FinishCleanup(out _)
         if surviving.Length > 0 {
             WaitForProcessesGoneBestEffort(surviving)
         }

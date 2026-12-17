@@ -549,6 +549,22 @@ public class SpikeCheckTests {
     }
 
     @Fact
+    public func NumberedSpikeFallsBackToInlineMatrixOnlyWhenInferredCallerIsAbsent() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let path = Path.Combine(root, ".github", "workflows", "spike-s5.yml")
+        let yaml = File.ReadAllText(path)
+        let valid = WorkflowMatrixValidator.ValidateFile(path, runners)
+        Assert.True(valid.Length == 0, string.Join("\n", valid))
+
+        let missing = WorkflowMatrixValidator.ValidateFile(path, runners, "spike-s5")
+        Assert.Contains(missing, e -> e.Contains("could not find expected matrix job 'spike-s5'", StringComparison.Ordinal))
+        let both = yaml + "\n  spike-s5:\n    uses: ./.github/workflows/unrelated.yml\n"
+        let invalid = WorkflowMatrixValidator.ValidateYaml(both, path, runners)
+        Assert.Contains(invalid, e -> e.Contains("job 'spike-s5' must use", StringComparison.Ordinal))
+    }
+
+    @Fact
     public func NumberedSpikeCallerValidatesScopeAndFollowsLocalMatrix() {
         let root = RepoPaths.FindRepoRoot()
         let workflows = Path.Combine(root, ".github", "workflows")

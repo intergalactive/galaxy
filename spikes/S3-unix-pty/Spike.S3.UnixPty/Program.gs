@@ -273,6 +273,63 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public async func VerifySingleSigtermAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; trap 'echo TERM >> root-term' TERM; " +
+            "(trap 'echo TERM >> child-term' TERM; echo CHILD_READY; " +
+            "while [ ! -s child-term ]; do :; done; sleep 0.1; exit 0) & " +
+            "while [ ! -s root-term ]; do :; done; wait"
+        )
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("CHILD_READY", TimeSpan.FromSeconds(5))
+        let result = await session.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+        if !result.GracefulExit || result.ExitStatus.ExitCode != 0 ||
+            File.ReadAllLines(Path.Combine(workingDir, "root-term")).Length != 1 ||
+            File.ReadAllLines(Path.Combine(workingDir, "child-term")).Length != 1 {
+            throw InvalidOperationException("Expected exactly one SIGTERM per process and a graceful exit, got $result.")
+        }
+    }
+
+    public async func VerifyLinuxEscapedDescendantAsync(workingDir string) Task {
+        let clock = ManualTimeProvider()
+        let options = UnixPtyOptions("/bin/bash", workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        // Job control gives the background child a different PGID without leaving the session.
+        options.Arguments.Add(
+            "set -m; trap '' HUP; " +
+            "(trap 'echo ESCAPED_TERM; exec sleep 30' TERM; echo ESCAPED_READY; " +
+            "while [ ! -f stop ]; do :; done) & " +
+            "echo ESCAPED_PID=$!; trap '' TERM; echo ROOT_READY; wait"
+        )
+        using let session = UnixPtySession.Start(options)
+        try {
+            let _ = await session.WaitForOutputAsync("ESCAPED_READY", TimeSpan.FromSeconds(5))
+            let output = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+            let pid = ParseTaggedPid(output, "ESCAPED_PID=")
+            if !ProcessTreeScanner.TryReadLinuxProcStatFull(
+                pid, out _, out _, out let pgid, out _, out let token
+            ) || pgid == session.ProcessGroupId {
+                throw InvalidOperationException("Expected a live background job outside the root group.")
+            }
+            if session.TrySignalEscapedDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm) {
+                throw InvalidOperationException("A stale identity was allowed to signal the background job.")
+            }
+
+            let teardown = session.TeardownAsync(TimeSpan.FromSeconds(5))
+            let _ = await session.WaitForOutputAsync("ESCAPED_TERM", TimeSpan.FromSeconds(5))
+            clock.Advance(TimeSpan.FromSeconds(5))
+            let result = await teardown.WaitAsync(TimeSpan.FromSeconds(10))
+            if !result.ForcedKillSent || ProcessTreeScanner.MatchesCapturedIdentity(DescendantEntry(pid, 1, token)) {
+                throw InvalidOperationException("Expected the escaped job to be killed and reaped after grace.")
+            }
+        } finally {
+            File.WriteAllText(Path.Combine(workingDir, "stop"), "")
+        }
+    }
+
     // Use exec so the root is signaled directly, not a shell returning its child's exit code.
     // Send teardown -> advance injected clock by 5 s -> SIGKILL fires -> every descendant dead, zero zombies.
     public async func VerifyGracefulThenForcedTeardownWithClockAsync(workingDir string) Task {
@@ -549,7 +606,7 @@ public shared class SpikeS3AcceptanceChecks {
         return child
     }
 
-    public async func VerifyReparentedGrandchildAsync(workingDir string) Task {
+    public async func VerifyReparentedGrandchildAsync(workingDir string, disposeOnly bool) Task {
         using let session = StartGatedDescendant(workingDir, true)
         let child = await ReleaseAfterRootExitAsync(session, workingDir)
         let pid = int32.Parse(File.ReadAllText(Path.Combine(workingDir, "grandchild")).Trim())
@@ -568,12 +625,18 @@ public shared class SpikeS3AcceptanceChecks {
         otherOptions.Arguments.Add("-c")
         otherOptions.Arguments.Add("exec sleep 30")
         using let unrelated = UnixPtySession.Start(otherOptions)
-        let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
-        if result.GracefulExit || !result.ForcedKillSent ||
-            !result.CapturedDescendants.Any(e -> e.Pid == pid && e.StartTimeToken == token) ||
-            ProcessTreeScanner.MatchesCapturedIdentity(child) || ProcessTreeScanner.MatchesCapturedIdentity(grandchild) ||
+        if disposeOnly {
+            session.Dispose()
+        } else {
+            let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
+            if result.GracefulExit || !result.ForcedKillSent ||
+                !result.CapturedDescendants.Any(e -> e.Pid == pid && e.StartTimeToken == token) {
+                throw InvalidOperationException("Expected forced teardown to capture the grandchild, got $result.")
+            }
+        }
+        if ProcessTreeScanner.MatchesCapturedIdentity(child) || ProcessTreeScanner.MatchesCapturedIdentity(grandchild) ||
             ProcessTreeScanner.IsProcessPresent(session.ProcessId) || unrelated.HasExited {
-            throw InvalidOperationException("Expected only the owned tree to be force-killed and reaped, got $result.")
+            throw InvalidOperationException("Expected only the owned tree to be force-killed and reaped.")
         }
     }
 
@@ -788,6 +851,16 @@ func Main(args []string) int32 {
                 Console.WriteLine("PASS:teardown-clock")
                 return 0
             }
+            case "--verify-single-sigterm" {
+                SpikeS3AcceptanceChecks.VerifySingleSigtermAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:single-sigterm")
+                return 0
+            }
+            case "--verify-escaped-descendant" {
+                SpikeS3AcceptanceChecks.VerifyLinuxEscapedDescendantAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:escaped-descendant")
+                return 0
+            }
             case "--verify-surviving-descendant" {
                 SpikeS3AcceptanceChecks.VerifySurvivingDescendantKilledWhenRootExitsOnSigtermAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:surviving-descendant")
@@ -804,8 +877,13 @@ func Main(args []string) int32 {
                 return 0
             }
             case "--verify-grandchild" {
-                SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(workDir).GetAwaiter().GetResult()
+                SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(workDir, false).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:grandchild")
+                return 0
+            }
+            case "--verify-dispose-grandchild" {
+                SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(workDir, true).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:dispose-grandchild")
                 return 0
             }
             case "--verify-dispose-zombie" {

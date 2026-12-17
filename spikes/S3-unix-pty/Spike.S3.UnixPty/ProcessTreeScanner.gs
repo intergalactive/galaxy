@@ -77,7 +77,7 @@ public shared class ProcessTreeScanner {
         return nil
     }
 
-    // Validates that pid still refers to the same process instance captured earlier (prevents PID reuse kills).
+    // A point-in-time observation only; it does not reserve the PID for signaling.
     public func MatchesCapturedIdentity(entry DescendantEntry) bool {
         if entry.Pid <= 1 || string.IsNullOrEmpty(entry.StartTimeToken) {
             return false

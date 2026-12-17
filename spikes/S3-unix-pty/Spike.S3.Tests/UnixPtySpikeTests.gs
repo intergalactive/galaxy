@@ -113,6 +113,32 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:ctrl-c", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Unix process group signaling requires Linux or macOS.")
+    public async func Jit_GracefulTeardownSendsSigtermOnceToRootAndChild() Task {
+        using let temp = TestTempDirectory("s3-jit-single-term")
+        await SpikeS3AcceptanceChecks.VerifySingleSigtermAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix process group signaling requires Linux or macOS.")
+    public async func Aot_GracefulTeardownSendsSigtermOnceToRootAndChild() Task {
+        using let temp = TestTempDirectory("s3-aot-single-term")
+        let result = await aotFixture.RunAotCommandAsync("--verify-single-sigterm", temp.Path)
+        Assert.Contains("PASS:single-sigterm", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Identity-bound signaling of escaped jobs requires Linux pidfds.")
+    public async func Jit_EscapedDescendantRejectsStaleIdentityAndReceivesTermThenKill() Task {
+        using let temp = TestTempDirectory("s3-jit-escaped")
+        await SpikeS3AcceptanceChecks.VerifyLinuxEscapedDescendantAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Linux, "Identity-bound signaling of escaped jobs requires Linux pidfds.")
+    public async func Aot_EscapedDescendantRejectsStaleIdentityAndReceivesTermThenKill() Task {
+        using let temp = TestTempDirectory("s3-aot-escaped")
+        let result = await aotFixture.RunAotCommandAsync("--verify-escaped-descendant", temp.Path)
+        Assert.Contains("PASS:escaped-descendant", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Unix, "Unix PTY process-group teardown check requires Linux or macOS.")
     public async func Jit_GracefulThenForcedTeardown_WithInjectedClock_KillsAllDescendantsAndLeavesZeroZombies() Task {
         using let temp = TestTempDirectory("s3-jit-teardown")
@@ -168,7 +194,7 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
     public async func Jit_TeardownFindsGrandchildBornAfterRootExitAndReparentedBeforeTeardown() Task {
         using let temp = TestTempDirectory("s3-jit-grandchild")
-        await SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(temp.Path)
+        await SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(temp.Path, false)
     }
 
     @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
@@ -176,6 +202,19 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         using let temp = TestTempDirectory("s3-aot-grandchild")
         let result = await aotFixture.RunAotCommandAsync("--verify-grandchild", temp.Path)
         Assert.Contains("PASS:grandchild", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
+    public async func Jit_DisposeKillsAndReapsGrandchildBornAfterRootExit() Task {
+        using let temp = TestTempDirectory("s3-jit-dispose-grandchild")
+        await SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(temp.Path, true)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
+    public async func Aot_DisposeKillsAndReapsGrandchildBornAfterRootExit() Task {
+        using let temp = TestTempDirectory("s3-aot-dispose-grandchild")
+        let result = await aotFixture.RunAotCommandAsync("--verify-dispose-grandchild", temp.Path)
+        Assert.Contains("PASS:dispose-grandchild", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
     @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")

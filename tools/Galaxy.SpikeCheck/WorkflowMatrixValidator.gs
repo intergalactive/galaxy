@@ -86,24 +86,31 @@ public shared class WorkflowMatrixValidator {
         if !File.Exists(workflowPath) {
             return []string{"Workflow file does not exist: '$workflowPath'."}
         }
-        let content = File.ReadAllText(workflowPath)
-        let jobName = explicitJobName ?? InferExpectedJobName(workflowPath)
-        return ValidateYaml(content, workflowPath, runners, jobName)
+        return ValidateYaml(File.ReadAllText(workflowPath), workflowPath, runners, explicitJobName)
     }
 
     public func ValidateYaml(yaml string, sourceName string, runners RunnerRecord) []string {
-        return ValidateYaml(yaml, sourceName, runners, InferExpectedJobName(sourceName))
+        return ValidateYaml(yaml, sourceName, runners, nil)
     }
 
     public func ValidateYaml(
         yaml string,
         sourceName string,
         runners RunnerRecord,
-        expectedJobName string
+        explicitJobName string?
     ) []string {
         let errors = List[string]()
         var targetExpr = "matrix"
-        let parsed = ParseJobMatrix(yaml, expectedJobName, targetExpr)
+        var expectedJobName = explicitJobName ?? InferExpectedJobName(sourceName)
+        var parsed = ParseJobMatrix(yaml, expectedJobName, targetExpr)
+        // Some numbered workflows (S5) define their own matrix instead of delegating.
+        if explicitJobName == nil && !parsed.FoundJob && IsSpikeCaller(expectedJobName) {
+            let inline = ParseJobMatrix(yaml, "spike", targetExpr)
+            if inline.FoundJob {
+                expectedJobName = "spike"
+                parsed = inline
+            }
+        }
 
         if !parsed.FoundJob {
             errors.Add("$sourceName: could not find expected matrix job '$expectedJobName' under 'jobs:'.")

@@ -1,0 +1,10 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-conformance-dotnet</AssemblyName>
+    <RootNamespace>Galaxy.Conformance.Dotnet</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../protocol/Galaxy.Conformance.Protocol.gsproj" />
+  </ItemGroup>
+</Project>

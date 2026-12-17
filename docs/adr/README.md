@@ -29,6 +29,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
 | [0013](0013-conformance-scenario-format-and-runner.md) | Conformance Scenario Format and Runner | Accepted | 2026-12-17 |
 | [0016](0016-scripted-peer-and-wire-tier.md) | Scripted Peer and Wire-Tier Conformance Harness | Accepted | 2026-12-17 |
+| [0019](0019-dotnet-conformance-driver-shell.md) | .NET Conformance Driver Shell | Accepted | 2026-12-17 |
 
 ## Template
 

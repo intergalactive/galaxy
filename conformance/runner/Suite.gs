@@ -10,29 +10,6 @@ import System.Text.Encodings.Web
 import System.Text.Json
 import System.Text.RegularExpressions
 
-public shared class SuiteJson {
-    // The framing scenarios can contain 1,000 nested payload levels plus the harness envelope.
-    public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: 1100, AllowDuplicateProperties: false})
-        // Escaped strings are normally decoded lazily, including unpaired surrogates.
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: 1100})
-            value.WriteTo(writer)
-        }
-        return value
-    }
-
-    public func Read(path string) JsonElement {
-        try {
-            return Parse(UTF8Encoding(false, true).GetString(File.ReadAllBytes(path)))
-        } catch (e JsonException) {
-            throw InvalidDataException("$path: ${e.Message}", e)
-        }
-    }
-
-    public func Text(value JsonElement, field string) string -> value.GetProperty(field).GetString()!!
-}
-
 public class ConformanceSuite {
     public let Scenarios SortedDictionary[string, JsonElement] = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
     public let Skips Dictionary[string, Dictionary[string, string]] = Dictionary[string, Dictionary[string, string]](StringComparer.Ordinal)

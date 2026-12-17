@@ -14,7 +14,7 @@ Galaxy Agent Runtime.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer (`conformance/peer/`), and isolated suite self-tests (`conformance/selftest/`).
+- `conformance/` — SDK scenarios, recordings, manifests, shared protocol and patterns, coverage map, runner, scripted wire peer (`conformance/peer/`), .NET driver shell (`conformance/drivers/dotnet/`), and isolated suite self-tests (`conformance/selftest/`).
 - `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - `bench/` — Performance benchmarks.
 - `spikes/` — Technical feasibility spikes.
@@ -74,6 +74,19 @@ suite-only fixture schema bundle:
 
 ```bash
 dotnet run --project conformance/runner -- selftest --root conformance --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer --schema-bundle conformance/selftest/schema/bundle.json --junit artifacts/selftest.xml
+```
+
+The [.NET driver shell](docs/adr/0019-dotnet-conformance-driver-shell.md)
+accepts `--conformance-protocol 1`. Its SDK operation table starts empty;
+an unregistered operation reports `other` and fails the scenario. After a
+Release build, exercise the shell with the separate wire fixture instead:
+
+```bash
+conformance/runner/bin/Release/net11.0/Galaxy.Conformance.Runner selftest \
+  --driver test/Fixtures/DotnetDriver/bin/Release/net11.0/galaxy-conformance-dotnet-fixture \
+  --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer \
+  --scenario conformance/selftest/scenarios/selftest-001.json \
+  --junit artifacts/dotnet-wire.xml
 ```
 
 See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)

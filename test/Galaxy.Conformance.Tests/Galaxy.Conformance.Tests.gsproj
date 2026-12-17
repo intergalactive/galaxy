@@ -6,10 +6,12 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <ProjectReference Include="../../conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj" />
     <ProjectReference Include="../../conformance/peer/Galaxy.Conformance.Peer.gsproj" />
     <ProjectReference Include="../../conformance/runner/Galaxy.Conformance.Runner.gsproj" />
     <ProjectReference Include="../../conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj" />
     <ProjectReference Include="../Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" />
     <ProjectReference Include="../Fixtures/ConformanceDriver/ConformanceDriver.gsproj" />
+    <ProjectReference Include="../Fixtures/DotnetDriver/DotnetDriver.gsproj" />
   </ItemGroup>
 </Project>

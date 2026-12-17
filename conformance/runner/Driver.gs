@@ -20,6 +20,7 @@ public interface IDriver {
 // stdin rather than the single byte buffer accepted by ChildProcessRunner.
 public class DriverProcess : IDriver, IDisposable {
     private let child Process
+    private let codec NdjsonCodec
     private let stderr Task
     private var disposed int32 = 0
 
@@ -34,20 +35,18 @@ public class DriverProcess : IDriver, IDisposable {
         start.ArgumentList.Add("--conformance-protocol")
         start.ArgumentList.Add("1")
         child = Process.Start(start)!!
-        child.StandardInput.NewLine = "\n"
+        codec = NdjsonCodec(child.StandardOutput, child.StandardInput)
         stderr = child.StandardError.BaseStream.CopyToAsync(Stream.Null)
     }
 
-    public async func SendAsync(step JsonElement, token CancellationToken) Task {
-        let line = step.GetRawText()
-        await child.StandardInput.WriteLineAsync(line.AsMemory(), token)
-        await child.StandardInput.FlushAsync(token)
+    public func SendAsync(step JsonElement, token CancellationToken) Task {
+        return codec.WriteAsync(writer -> step.WriteTo(writer), token)
     }
 
     public async func ReadAsync(token CancellationToken) Task[JsonElement] {
-        let line = await child.StandardOutput.ReadLineAsync(token)
-        if line != nil {
-            return SuiteJson.Parse(line)
+        let item = await codec.ReadAsync(token)
+        if item.ValueKind != JsonValueKind.Undefined {
+            return item
         }
         await child.WaitForExitAsync(token)
         await stderr.WaitAsync(token)

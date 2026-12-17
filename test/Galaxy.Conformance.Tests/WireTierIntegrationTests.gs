@@ -436,6 +436,8 @@ public class WireTierIntegrationTests {
             "schema/session-events.schema.json",
             "conformance/peer/Program.gs",
             "conformance/peer/PeerEngine.gs",
+            "conformance/drivers/dotnet/Program.gs",
+            "test/Fixtures/DotnetDriver/Program.gs",
             "src/Galaxy.Sdk/GalaxyClient.gs",
             "src/Galaxy.Sdk.Net/Client.gs",
             "src/Galaxy.Sdk.Python/client.py",

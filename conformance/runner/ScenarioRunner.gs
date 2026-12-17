@@ -381,11 +381,8 @@ internal class Execution {
 
     private func CheckError(item JsonElement) {
         let kind = SuiteJson.Text(item, "errorKind")
-        switch kind {
-            case "optionsError" or "startupFailed" or "protocolMismatch" or "rpcError" or
-                 "cancelled" or "timeout" or "aborted" or "runtimeRestarted" or "recoveryFailed" or
-                 "disconnected" or "featureUnavailable" or "structuredOutput" { }
-            default { throw InvalidDataException("unmatchable errorKind '$kind'") }
+        if !ErrorKinds.IsMatchable(kind) {
+            throw InvalidDataException("unmatchable errorKind '$kind'")
         }
         let _ = SuiteJson.Text(item, "message")
         if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null {

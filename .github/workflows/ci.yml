@@ -247,7 +247,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          WIRE_TRIGGER_PATTERN='^(schema/|conformance/peer/|src/Galaxy\.Sdk[^/]*/|conformance/)'
+          WIRE_TRIGGER_PATTERN='^(schema/|conformance/peer/|src/Galaxy\.Sdk[^/]*/|conformance/|test/Fixtures/DotnetDriver/)'
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REF_NAME" = "refs/heads/main" ] || [ "$IS_RELEASE_TAG" = "true" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -291,12 +291,26 @@ jobs:
             --schema-bundle conformance/selftest/schema/bundle.json \
             --junit artifacts/conformance-wire-selftest.xml
 
+      - name: Run the .NET driver wire fixture under full-trim NativeAOT
+        if: ${{ steps.filter.outputs.should_run == 'true' }}
+        shell: bash
+        run: |
+          for project in conformance/runner conformance/peer conformance/drivers/dotnet test/Fixtures/DotnetDriver; do
+            dotnet publish "$project" -c Release -r linux-x64 --nologo \
+              -p:PublishAot=true -p:TrimMode=full -o "artifacts/wire-aot/$(basename "$project")"
+          done
+          artifacts/wire-aot/runner/Galaxy.Conformance.Runner selftest \
+            --driver artifacts/wire-aot/DotnetDriver/galaxy-conformance-dotnet-fixture \
+            --peer artifacts/wire-aot/peer/galaxy-conformance-peer \
+            --scenario conformance/selftest/scenarios/selftest-001.json \
+            --junit artifacts/conformance-wire-dotnet.xml
+
       - name: Upload wire-tier JUnit XML report
         if: ${{ steps.filter.outputs.should_run == 'true' && always() }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-conformance-wire
-          path: artifacts/conformance-wire-selftest.xml
+          path: artifacts/conformance-wire-*.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14

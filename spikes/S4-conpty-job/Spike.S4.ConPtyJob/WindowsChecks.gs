@@ -66,6 +66,11 @@ internal class WindowsChecks {
     }
 
     internal func Context() {
+        // Windows on Arm inserts this entry even into an explicit block.
+        // Supply it up front so the child can still compare every UTF-16 unit.
+        if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 {
+            env["PROCESSOR_ARCHITECTURE"] = "ARM64"
+        }
         let block = WindowsStartup.EnvironmentBlock(env)
         let expected = Convert.ToBase64String(Encoding.Unicode.GetBytes(block))
         let args = []string{"--context", cwd, expected}

@@ -26,6 +26,13 @@ tests on both architectures. The piped handle census then exposed an increase
 of exactly 200 handles per 100 launches on each JIT host. ARM64 also failed
 the piped context check, before starting that test's terminal session.
 
+With a reused reader, [both handle probes passed](https://github.com/intergalactive/galaxy/actions/runs/50108654122).
+The [ARM64 diagnostic](https://github.com/intergalactive/galaxy/actions/runs/50108654122/job/154499471057)
+showed that Windows added `PROCESSOR_ARCHITECTURE` to the explicit block
+(84 UTF-16 units instead of 55). On ARM64 the probe now supplies
+`PROCESSOR_ARCHITECTURE=ARM64` itself and still compares the complete raw
+block, including order, casing and both terminating NULs.
+
 ## Local evidence
 
 .NET SDK 11.0.101, Release, `linux-x64`. The original solution build and full
@@ -98,7 +105,8 @@ executable on the host RID. The harness checks the reported architecture and
   environment via `GetEnvironmentStringsW` in both modes. Input and resize
   travel on separate pipes, so after its 16 KiB write PowerShell polls both
   dimensions every 15 ms for at most five seconds. The context child
-  receives only `SystemRoot` and two probe variables. The piped child must
+  receives `SystemRoot`, two probe variables and, on ARM64, the architecture
+  entry described above. The piped child must
   report `GetConsoleWindow() == 0`; a [pseudoconsole](https://learn.microsoft.com/windows/console/getconsolewindow)
   may have a message-only HWND, so its window must not be visible.
 - Job closure alone, explicit job termination and `taskkill.exe /PID <pid> /T /F`

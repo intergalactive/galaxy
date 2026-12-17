@@ -78,6 +78,21 @@ func CheckNullableShapes() {
     Check(decision.Decision.Value is DecisionAllow, "nullable known kind")
 }
 
+func CheckScopedNulls() {
+    let info = RpcJsonContext.Default.ScopedNulls
+    let wire = "{\"count\":null,\"label\":null,\"items\":[1,null],\"labels\":{\"left\":null,\"right\":\"sample\"}}"
+    let data = JsonSerializer.Deserialize(wire, info)
+    let count int64? = data.Count
+    let items List[int64?] = data.Items!!
+    let labels = data.Labels!!
+    Check(count == nil && data.Label.ValueKind == JsonValueKind.Null && items[1] == nil &&
+          labels["left"].Value == nil && labels["right"].Value == "sample",
+          "scoped nullable fields and collection members")
+    Check(JsonSerializer.Serialize(data, info) == wire, "scoped null round trip")
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{\"count\":1}", info), info) == "{\"count\":1}",
+          "absent optional nullable scalar")
+}
+
 func CheckMixedTypes() {
     let rpc = RpcJsonContext.Default
     for wire in []string{"\"text\"", "{\"value\":\"sample\",\"extra\":7}"} {
@@ -439,6 +454,7 @@ func Main() {
     CheckInvoice()
     CheckMaps()
     CheckNullableShapes()
+    CheckScopedNulls()
     CheckMixedTypes()
     CheckNullRequestId()
     CheckObjectComposition()

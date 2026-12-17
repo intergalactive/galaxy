@@ -246,7 +246,7 @@ internal class RpcLeaf {
         ResultName = Identifier(Method) + "Result"
         HasParams = Field(schema, "params").ValueKind != JsonValueKind.Undefined
         Notification = Field(schema, "notification").ValueKind == JsonValueKind.True
-        NullableResult = RpcResultAllowsNull(references, Field(schema, "result"))
+        NullableResult = AllowsNull(references, Field(schema, "result"), nil)
         Visibility = if Text(schema, "visibility") == "internal" { "internal" } else { "public" }
         Experimental = Text(schema, "stability") == "experimental"
         Handling = if Text(schema, "handling") == "engine" { "engine" } else { "router" }

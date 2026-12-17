@@ -45,6 +45,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   `Undefined` omitted and `Null` emitted. The raw converter writes the original
   token, preserving number lexemes and unpaired surrogate escapes in opaque
   keys and values. Open enums are string wrappers with known string constants.
+  Explicit null arms resolve in the same schema scope as the value arms.
+  Nullable collection values use nullable value types or, for references,
+  converter-backed wrappers because gsgen erases nested reference nullability.
 - Typed `additionalProperties` maps use insertion-ordered dictionaries.
   Free-form objects and heterogeneous choices remain raw JSON. Ordinary DTOs
   ignore unknown keys unless they explicitly allow `additionalProperties`;

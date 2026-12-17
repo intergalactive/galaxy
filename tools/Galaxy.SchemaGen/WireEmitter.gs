@@ -136,13 +136,14 @@ internal partial class WireEmitter {
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
             let schema = ResolveSchema(references, field, anchor)
+            let allowsNull = AllowsNull(references, field, anchor)
             var kind = if shape.ConflictingAlternatives.Contains(wire) {
                 "JsonElement"
             } else {
                 MemberType(root, name + member, wire, field, anchor)
             }
             // Nullable optional values need three states, not Nullable<T>'s two.
-            let optionalNull = !required && AllowsNull(schema)
+            let optionalNull = !required && allowsNull
             if optionalNull {
                 if kind == "decimal" {
                     kind = "OptionalMoney"
@@ -153,7 +154,7 @@ internal partial class WireEmitter {
                 }
             }
             let raw = kind == "JsonElement"
-            let nullable = !raw && !optionalNull && (!required || AllowsNull(schema) || !Primitive(kind))
+            let nullable = !raw && !optionalNull && (!required || allowsNull || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             members.Add("    @JsonPropertyName(${Quote(wire)})")
@@ -250,8 +251,9 @@ internal partial class WireEmitter {
         let child = if array { Field(schema, "items") } else { shape.Additional }
         let childAnchor = if array { anchor } else { shape.AdditionalAnchor }
         var item = MemberType(root, suggested + "Item", "", child, childAnchor)
-        if item != "JsonElement" && AllowsNull(ResolveSchema(references, child, childAnchor)) {
-            item += "?"
+        if item != "JsonElement" && AllowsNull(references, child, childAnchor) {
+            // gsgen erases reference nullability within generic metadata.
+            item = if Primitive(item) && item != "string" { "$item?" } else { OptionalReference(suggested + "NullableItem", item) }
         }
         return if array { "List[$item]" } else { "Dictionary[string, $item]" }
     }
@@ -261,7 +263,7 @@ internal partial class WireEmitter {
     private func OptionalReference(name string, kind string) string {
         Register(name)
         Reserve(name + "Converter")
-        if kind.Contains('[') {
+        if kind == "string" || kind.Contains('[') {
             let _ = collections.Add(kind)
         }
         source.Line("@JsonConverter(typeof(${name}Converter))")
@@ -464,29 +466,9 @@ func Primitive(kind string) bool {
     return kind == "string" || kind == "bool" || kind == "int64" || kind == "uint64" || kind == "decimal" || kind == "float64"
 }
 
-func AllowsNull(schema JsonElement) bool {
-    if Text(schema, "type") == "null" {
-        return true
-    }
-    for keyword in []string{"oneOf", "anyOf"} {
-        let branches = Field(schema, keyword)
-        if branches.ValueKind == JsonValueKind.Array {
-            for branch in branches.EnumerateArray() {
-                if Text(branch, "type") == "null" {
-                    return true
-                }
-            }
-        }
-    }
-    let types = Field(schema, "type")
-    if types.ValueKind == JsonValueKind.Array {
-        for value in types.EnumerateArray() {
-            if value.GetString() == "null" {
-                return true
-            }
-        }
-    }
-    return false
+func AllowsNull(references ApiReferences, schema JsonElement, anchor JsonElement?) bool {
+    let rule = AnalyzeNull(references, schema, anchor, HashSet[(JsonElement, JsonElement?)]())
+    return rule == NullRule.Allowed || rule == NullRule.Only
 }
 
 func NonNullBranch(references ApiReferences, schema JsonElement, anchor JsonElement?) JsonElement {
@@ -494,7 +476,7 @@ func NonNullBranch(references ApiReferences, schema JsonElement, anchor JsonElem
         let branches = Field(schema, keyword)
         if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 {
             for i in 0 ... 2 {
-                if NullOnly(ResolveSchema(references, branches[i], anchor)) {
+                if AnalyzeNull(references, branches[i], anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
                     return branches[1 - i]
                 }
             }
@@ -503,33 +485,94 @@ func NonNullBranch(references ApiReferences, schema JsonElement, anchor JsonElem
     return schema
 }
 
-func NullOnly(schema JsonElement) bool {
-    let values = Field(schema, "enum")
-    return Text(schema, "type") == "null" || Field(schema, "const").ValueKind == JsonValueKind.Null ||
-        (values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.Null)
+internal enum NullRule {
+    Unspecified,
+    Excluded,
+    Allowed,
+    Only
 }
 
-func RpcResultAllowsNull(references ApiReferences, result JsonElement) bool {
-    let (schema, anchor) = FollowSchema(references, result, nil)
-    if AllowsNull(schema) || NullOnly(schema) {
-        return true
+// Track explicit null arms of the supported wire shapes, not validation of
+// arbitrary schemas (an untyped object declaration is not a nullable marker).
+func AnalyzeNull(
+    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
+) NullRule {
+    let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+    if schema.ValueKind == JsonValueKind.False {
+        return NullRule.Excluded
     }
-    for keyword in []string{"oneOf", "anyOf"} {
+    if schema.ValueKind != JsonValueKind.Object || !active.Add((schema, anchor)) {
+        return NullRule.Unspecified
+    }
+    var rule = NullRule.Unspecified
+    let type = Field(schema, "type")
+    if type.ValueKind == JsonValueKind.String {
+        rule = if type.GetString() == "null" { NullRule.Only } else { NullRule.Excluded }
+    } else if type.ValueKind == JsonValueKind.Array {
+        rule = NullChoices(type, true)
+    }
+    let literal = Field(schema, "const")
+    if literal.ValueKind != JsonValueKind.Undefined {
+        rule = IntersectNull(rule, if literal.ValueKind == JsonValueKind.Null { NullRule.Only } else { NullRule.Excluded })
+    }
+    let values = Field(schema, "enum")
+    if values.ValueKind == JsonValueKind.Array {
+        rule = IntersectNull(rule, NullChoices(values, false))
+    }
+    let reference = ReferenceKeyword(schema)
+    if reference != "" {
+        rule = IntersectNull(rule, AnalyzeNull(references, Target(references, schema, reference, anchor), anchor, active))
+    }
+    for keyword in []string{"allOf", "oneOf", "anyOf"} {
         let branches = Field(schema, keyword)
-        if branches.ValueKind == JsonValueKind.Array {
-            for branch in branches.EnumerateArray() {
-                if NullOnly(ResolveSchema(references, branch, anchor)) {
-                    return true
+        if branches.ValueKind != JsonValueKind.Array {
+            continue
+        }
+        var matches = 0
+        var only = true
+        var unspecified = false
+        for branch in branches.EnumerateArray() {
+            let part = AnalyzeNull(references, branch, anchor, active)
+            if keyword == "allOf" {
+                rule = IntersectNull(rule, part)
+            } else {
+                if part == NullRule.Only || part == NullRule.Allowed {
+                    matches++
                 }
+                only = only && part == NullRule.Only
+                unspecified = unspecified || part == NullRule.Unspecified
             }
         }
+        if keyword != "allOf" {
+            let choice = if matches == 0 && unspecified { NullRule.Unspecified }
+                else if matches == 0 || (keyword == "oneOf" && matches > 1) { NullRule.Excluded }
+                else if only { NullRule.Only } else { NullRule.Allowed }
+            rule = IntersectNull(rule, choice)
+        }
     }
-    return false
+    let _ = active.Remove((schema, anchor))
+    return rule
+}
+
+func NullChoices(values JsonElement, types bool) NullRule {
+    for value in values.EnumerateArray() {
+        if (types && value.GetString() == "null") || (!types && value.ValueKind == JsonValueKind.Null) {
+            return if values.GetArrayLength() == 1 { NullRule.Only } else { NullRule.Allowed }
+        }
+    }
+    return NullRule.Excluded
+}
+
+func IntersectNull(first NullRule, second NullRule) NullRule {
+    if first == NullRule.Excluded || second == NullRule.Excluded { return NullRule.Excluded }
+    if first == NullRule.Only || second == NullRule.Only { return NullRule.Only }
+    if first == NullRule.Allowed || second == NullRule.Allowed { return NullRule.Allowed }
+    return NullRule.Unspecified
 }
 
 func SchemaType(schema JsonElement) string {
     let types = Field(schema, "type")
-    if types.ValueKind == JsonValueKind.Array && types.GetArrayLength() == 2 && AllowsNull(schema) {
+    if types.ValueKind == JsonValueKind.Array && types.GetArrayLength() == 2 && NullChoices(types, true) == NullRule.Allowed {
         return if types[0].GetString() == "null" { types[1].GetString()!! } else { types[0].GetString()!! }
     }
     return Text(schema, "type")

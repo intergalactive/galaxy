@@ -34,6 +34,22 @@
         "marker": { "const": "included" }
       }
     },
+    "ScopedNulls": {
+      "$id": "scoped-nulls",
+      "$defs": {
+        "LocalNull": { "$anchor": "local-null", "allOf": [{ "const": null }] }
+      },
+      "required": ["count"],
+      "properties": {
+        "count": { "oneOf": [{ "$ref": "#local-null" }, { "type": "integer" }] },
+        "label": { "anyOf": [{ "enum": [null] }, { "type": "string" }] },
+        "items": { "type": "array", "items": { "anyOf": [{ "$ref": "#local-null" }, { "type": "integer" }] } },
+        "labels": {
+          "type": "object",
+          "additionalProperties": { "anyOf": [{ "const": null }, { "type": "string" }] }
+        }
+      }
+    },
     "Invoice": {
       "type": "object",
       "required": ["signed", "costUsd", "unsigned", "currency", "secret"],

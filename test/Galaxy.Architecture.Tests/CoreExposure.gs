@@ -203,9 +203,12 @@ internal class CoreExposure {
         return builder.MoveToImmutable()
     }
 
-    private func ResolveMethodBody(
-        metadata MetadataReader, body EntityHandle, ownerContext ImmutableArray[string]
-    ) MethodDefinitionHandle {
+    private func OpenMemberSignature(reference MemberReference) string {
+        // A MemberRef identifies an open overload even when its parent is constructed.
+        return contractNames.Method(reference.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
+    }
+
+    private func ResolveMethodBody(metadata MetadataReader, body EntityHandle) MethodDefinitionHandle {
         if body.Kind == HandleKind.MethodDefinition {
             return MethodDefinitionHandle(body)
         }
@@ -213,19 +216,19 @@ internal class CoreExposure {
             return default
         }
         let memberRef = metadata.GetMemberReference(MemberReferenceHandle(body))
-        let target = DecodeTypeTarget(metadata, memberRef.Parent, ownerContext)
-        if target == nil || target.Handle.Kind != HandleKind.TypeDefinition {
+        let owner = UnwrapTypeHandle(metadata, memberRef.Parent)
+        if owner.IsNil || owner.Kind != HandleKind.TypeDefinition {
             return default
         }
-        let targetDef = metadata.GetTypeDefinition(TypeDefinitionHandle(target.Handle))
+        let targetDef = metadata.GetTypeDefinition(TypeDefinitionHandle(owner))
         let name = metadata.GetString(memberRef.Name)
-        let expected = contractNames.Method(memberRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, target.TypeArguments))
+        let expected = OpenMemberSignature(memberRef)
         for handle in targetDef.GetMethods() {
             let candidate = metadata.GetMethodDefinition(handle)
             if metadata.GetString(candidate.Name) != name {
                 continue
             }
-            let signature = contractNames.Method(candidate.DecodeSignature[string, ImmutableArray[string]](contractNames, target.TypeArguments))
+            let signature = contractNames.Method(candidate.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
             if signature == expected {
                 return handle
             }
@@ -260,7 +263,7 @@ internal class CoreExposure {
         for handle in step.Definition.GetMethodImplementations() {
             let implementation = metadata.GetMethodImplementation(handle)
             let declaration = implementation.MethodDeclaration
-            let body = MethodSlot(metadata, ResolveMethodBody(metadata, implementation.MethodBody, step.Context))
+            let body = MethodSlot(metadata, ResolveMethodBody(metadata, implementation.MethodBody))
             if declaration.Kind == HandleKind.MethodDefinition {
                 let declared = MethodDefinitionHandle(declaration)
                 let declMethod = metadata.GetMethodDefinition(declared)
@@ -280,11 +283,11 @@ internal class CoreExposure {
                     continue
                 }
                 let methodName = metadata.GetString(declRef.Name)
-                let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
                 if !VisibleInterface(metadata, declRef.Parent) {
-                    BindClassSlot(decoded, methodName, signature, body, slots)
+                    BindClassSlot(decoded.Handle, ImmutableArray[string].Empty, methodName, OpenMemberSignature(declRef), body, slots)
                     continue
                 }
+                let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
                 let _ = step.ExplicitSlots.Add("${decoded.ContractName}::$methodName$signature")
             } else {
                 continue
@@ -400,23 +403,27 @@ internal class CoreExposure {
             let methodName = metadata.GetString(method.Name)
             let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
             let parent = DecodeTypeTarget(metadata, step.Definition.BaseType, step.Context)
-            BindClassSlot(parent, methodName, signature, body, slots)
+            if parent != nil {
+                BindClassSlot(parent.Handle, parent.TypeArguments, methodName, signature, body, slots)
+            }
         }
     }
 
     private func BindClassSlot(
-        start DecodedType?,
+        start EntityHandle,
+        context ImmutableArray[string],
         methodName string,
-        normalizedSignature string,
+        expectedSignature string,
         body MethodSlot,
         slots VirtualSlots
     ) {
         var currentReader = body.Metadata
-        var target = start
+        var currentOwner = start
+        var currentContext = context
         let ancestors = HashSet[ValueTuple[MetadataReader, TypeDefinitionHandle]]()
-        while target != nil {
-            if !ResolveDefinition(ref currentReader, target.Handle, out let owner) {
-                if target.Handle.Kind == HandleKind.TypeReference {
+        while true {
+            if !ResolveDefinition(ref currentReader, currentOwner, out let owner) {
+                if currentOwner.Kind == HandleKind.TypeReference {
                     // Fail closed if an external base type cannot be resolved.
                     slots.Expose(body)
                 }
@@ -429,7 +436,7 @@ internal class CoreExposure {
             if (definition.Attributes & TypeAttributes.Interface) != TypeAttributes(0) {
                 return
             }
-            let matched = FindVirtualMethod(currentReader, definition, target.TypeArguments, methodName, normalizedSignature)
+            let matched = FindVirtualMethod(currentReader, definition, currentContext, methodName, expectedSignature)
             if !matched.IsNil {
                 // A newslot in any assembly can be rooted by an interface or MethodImpl.
                 slots.Bind(MethodSlot(currentReader, matched), body)
@@ -438,7 +445,12 @@ internal class CoreExposure {
             if definition.BaseType.IsNil {
                 return
             }
-            target = DecodeTypeTarget(currentReader, definition.BaseType, target.TypeArguments)
+            let parent = DecodeTypeTarget(currentReader, definition.BaseType, currentContext)
+            if parent == nil {
+                return
+            }
+            currentOwner = parent.Handle
+            currentContext = parent.TypeArguments
         }
     }
 
@@ -447,7 +459,7 @@ internal class CoreExposure {
         definition TypeDefinition,
         context ImmutableArray[string],
         methodName string,
-        normalizedSignature string
+        expectedSignature string
     ) MethodDefinitionHandle {
         var reuseMatch MethodDefinitionHandle = default
         for handle in definition.GetMethods() {
@@ -462,7 +474,7 @@ internal class CoreExposure {
                 continue
             }
             let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, context))
-            if signature != normalizedSignature {
+            if signature != expectedSignature {
                 continue
             }
             if (method.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
@@ -620,6 +632,21 @@ internal class CoreExposure {
         return !handle.IsNil && callableBodies.Contains(handle)
     }
 
+    private func GenericParameterEntries(handles GenericParameterHandleCollection, prefix string) string {
+        let parameters = SortedDictionary[int32, string]()
+        for handle in handles {
+            let parameter = reader.GetGenericParameter(handle)
+            let constraints = List[string]()
+            for constraint in parameter.GetConstraints() {
+                constraints.Add(names.TypeName(reader.GetGenericParameterConstraint(constraint).Type))
+            }
+            constraints.Sort(StringComparer.Ordinal)
+            let suffix = if constraints.Count == 0 { "" } else { " ${string.Join(", ", constraints)}" }
+            parameters.Add(parameter.Index, " where $prefix${parameter.Index}: [${parameter.Attributes}]$suffix")
+        }
+        return string.Concat(parameters.Values)
+    }
+
     private func TypeEntry(definition TypeDefinition) string {
         let owner = assembly.TypeName(definition)
         let access = definition.Attributes & TypeAttributes.VisibilityMask
@@ -632,14 +659,16 @@ internal class CoreExposure {
         }
         bases.Sort(StringComparer.Ordinal)
         let suffix = if bases.Count == 0 { "" } else { " : ${string.Join(", ", bases)}" }
-        return "type $access $owner$suffix"
+        let generic = GenericParameterEntries(definition.GetGenericParameters(), "!")
+        return "type $access $owner$suffix$generic"
     }
 
     private func MethodEntry(owner string, method MethodDefinition) string {
         let visibility = method.Attributes & MethodAttributes.MemberAccessMask
         let mode = if (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) { "static " } else { "" }
         let signature = names.Method(method.DecodeSignature[string, int32](names, 0))
-        return "method $visibility $mode$owner::${reader.GetString(method.Name)}$signature"
+        let generic = GenericParameterEntries(method.GetGenericParameters(), "!!")
+        return "method $visibility $mode$owner::${reader.GetString(method.Name)}$signature$generic"
     }
 
     private func PropertyEntry(owner string, property PropertyDefinition) string {

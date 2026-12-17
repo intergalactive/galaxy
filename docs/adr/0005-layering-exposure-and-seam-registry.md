@@ -27,12 +27,15 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
 - **R5:** [Core exposure checks](../../test/Galaxy.Architecture.Tests/CoreExposure.gs)
   compare visible types, fields, methods (including constructors and accessors),
   properties and events to the [reviewed surface](../../test/Galaxy.Architecture.Tests/core-exposed.txt).
-  The inventory uses decoded signatures rather than metadata tokens. Include
+  The inventory uses decoded signatures rather than metadata tokens and records
+  generic parameter attributes and constraints on types and methods. Include
   public and externally accessible protected members, respecting enclosing type
   visibility. Also include private method bodies and accessors callable through
   visible interfaces, identified by the `MethodImpl` table. For each inheritance
   chain, follow implicit overrides and explicit `MethodImpl` mappings from
   visible interface and base-class slots until no more bodies are reachable.
+  Resolve generic member references against open signatures to preserve
+  overload identity, but use substituted signatures for interface matching.
   Resolve interface bindings across referenced assemblies, including slots
   implemented by internal base types that grant Core friend access.
   A renamed or `newslot` body reached this way exposes its own overrides;

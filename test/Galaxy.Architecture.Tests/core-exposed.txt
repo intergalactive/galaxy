@@ -76,10 +76,10 @@ type Public Galaxy.Runtime.Core.ISubagentOrchestration : Galaxy.Runtime.Core.IFe
 type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
-type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
-type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object where !0: [None]
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object
-type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object
-type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook

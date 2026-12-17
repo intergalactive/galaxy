@@ -8,6 +8,9 @@ import System.IO
 import System.Linq
 import System.Reflection
 import System.Reflection.Emit
+import System.Reflection.Metadata
+import System.Reflection.Metadata.Ecma335
+import System.Reflection.PortableExecutable
 import System.Threading.Tasks
 import Xunit
 
@@ -265,6 +268,89 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public func MethodImplDeclarationReferencePreservesOpenOverloadIdentity() {
+        using let temp = TestTempDirectory("methodimpl-generic-declaration")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let newSlot = MethodAttributes.Virtual | MethodAttributes.NewSlot
+        let parent = module.DefineType("Fixture.Base`1", TypeAttributes.Public)
+        let parameter = parent.DefineGenericParameters("T")[0]
+        let literal = parent.DefineMethod("Apply", MethodAttributes.Assembly | newSlot, typeof(Void), []Type{typeof(int32)})
+        let generic = parent.DefineMethod("Apply", MethodAttributes.Family | newSlot, typeof(Void), []Type{parameter})
+        literal.GetILGenerator().Emit(OpCodes.Ret)
+        generic.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = parent.CreateType()
+
+        let closed = parent.MakeGenericType(typeof(int32))
+        let derived = module.DefineType("Fixture.Derived", TypeAttributes.NotPublic, closed)
+        let literalOverride = DefineMutator(derived, "Literal", MethodAttributes.Private | newSlot, []Type{typeof(int32)})
+        let genericOverride = DefineMutator(derived, "Generic", MethodAttributes.Private | newSlot, []Type{typeof(int32)})
+        derived.DefineMethodOverride(literalOverride, TypeBuilder.GetMethod(closed, literal))
+        derived.DefineMethodOverride(genericOverride, TypeBuilder.GetMethod(closed, generic))
+        let _ = derived.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Equal("ProcessGlobalMutator: method Private Fixture.Derived::Generic(Int32):Void", Assert.Single(errors))
+    }
+
+    @Fact
+    public func MethodImplBodyReferencePreservesOpenOverloadIdentity() {
+        using let temp = TestTempDirectory("methodimpl-generic-body")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let newSlot = MethodAttributes.Virtual | MethodAttributes.NewSlot
+        let contract = module.DefineType("Fixture.IApply`1", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+        let contractParameter = contract.DefineGenericParameters("T")[0]
+        let _ = contract.DefineMethod(
+            "Apply", MethodAttributes.Public | MethodAttributes.Abstract | newSlot, typeof(Void), []Type{contractParameter}
+        )
+        let _ = contract.CreateType()
+
+        let hidden = module.DefineType("Fixture.Hidden`1", TypeAttributes.NotPublic)
+        let parameter = hidden.DefineGenericParameters("T")[0]
+        hidden.AddInterfaceImplementation(contract.MakeGenericType(parameter))
+        let flags = MethodAttributes.Private | MethodAttributes.Final | newSlot
+        let _ = DefineMutator(hidden, "Apply", flags, []Type{typeof(int32)})
+        let _ = DefineMutator(hidden, "Apply", flags, []Type{parameter})
+        let _ = hidden.CreateType()
+        let closed = module.DefineType("Fixture.Closed", TypeAttributes.NotPublic, hidden.MakeGenericType(typeof(int32)))
+        let _ = closed.CreateType()
+
+        // Emit a MemberRef body for Hidden<!0>::Apply(!0) rather than the usual MethodDef.
+        let metadata = builder.GenerateMetadata(out let il, out let fieldData)
+        let owner = TypeDefinitionHandle(MetadataTokens.EntityHandle(hidden.MetadataToken))
+        let interfaceType = TypeDefinitionHandle(MetadataTokens.EntityHandle(contract.MetadataToken))
+        let bodyRef = GenericApplyReference(metadata, owner)
+        let declarationRef = GenericApplyReference(metadata, interfaceType)
+        let _ = metadata.AddMethodImplementation(owner, bodyRef, declarationRef)
+        let image = BlobBuilder()
+        ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), MetadataRootBuilder(metadata), il, fieldData).Serialize(image)
+        File.WriteAllBytes(path, image.ToArray())
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Equal("ProcessGlobalMutator: method Private Fixture.Hidden`1::Apply(!0):Void", Assert.Single(errors))
+    }
+
+    private func GenericApplyReference(metadata MetadataBuilder, owner TypeDefinitionHandle) MemberReferenceHandle {
+        let type = BlobBuilder()
+        BlobEncoder(type).TypeSpecificationSignature().GenericInstantiation(owner, 1, false).AddArgument().GenericTypeParameter(0)
+        let parent = metadata.AddTypeSpecification(metadata.GetOrAddBlob(type))
+
+        let signature = BlobBuilder()
+        BlobEncoder(signature).MethodSignature(SignatureCallingConvention.Default, 0, true).Parameters(1, out let returns, out let parameters)
+        returns.Void()
+        parameters.AddParameter().Type().GenericTypeParameter(0)
+        return metadata.AddMemberReference(parent, metadata.GetOrAddString("Apply"), metadata.GetOrAddBlob(signature))
+    }
+
+    @Fact
     public func PrivateInterfaceHelperDoesNotExposeSameNamedClassMethod() {
         using let temp = TestTempDirectory("interface-helper")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -286,8 +372,11 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.Empty(exposure.Check(exposure.Entries.ToArray()))
     }
 
-    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes) MethodBuilder {
-        let method = owner.DefineMethod(name, attributes, typeof(Void), Type.EmptyTypes)
+    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes) MethodBuilder ->
+        DefineMutator(owner, name, attributes, Type.EmptyTypes)
+
+    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes, parameters []Type) MethodBuilder {
+        let method = owner.DefineMethod(name, attributes, typeof(Void), parameters)
         let ctor = typeof(ProcessGlobalMutatorAttribute).GetConstructor(Type.EmptyTypes)!!
         method.SetCustomAttribute(CustomAttributeBuilder(ctor, Array.Empty[object?]()))
         method.GetILGenerator().Emit(OpCodes.Ret)
@@ -449,5 +538,55 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         let exposure = CoreExposure(assembly)
         let allowed = exposure.Entries.Append("type Public Fixture.Removed").ToArray()
         Assert.Contains("Stale: type Public Fixture.Removed", exposure.Check(allowed))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func GenericConstraintChangesRequireAnAllowlistUpdate(methodConstraint bool) {
+        using let temp = TestTempDirectory("generic-constraints")
+        let before = temp.ChildPath("before.dll")
+        let after = temp.ChildPath("after.dll")
+        WriteConstraintFixture(before, false, false)
+        WriteConstraintFixture(after, !methodConstraint, methodConstraint)
+
+        using let baseline = ManagedAssembly(before)
+        let approved = CoreExposure(baseline)
+        let allowlist = approved.Entries.ToArray()
+        Assert.Empty(approved.Check(allowlist))
+        using let changed = ManagedAssembly(after)
+        let errors = CoreExposure(changed).Check(allowlist)
+        Assert.Equal(2, errors.Length)
+        if methodConstraint {
+            let prefix = "method Public Fixture.Contract`1::Build``1():Void where !!0: [NotNullableValueTypeConstraint, DefaultConstructorConstraint]"
+            let valueType = "[System.Private.CoreLib]System.ValueType"
+            Assert.Contains("Stale: $prefix [System.Private.CoreLib]System.IComparable`1<!!0>, $valueType", errors)
+            Assert.Contains("Unlisted: $prefix [System.Private.CoreLib]System.IEquatable`1<!!0>, $valueType", errors)
+        } else {
+            let prefix = "type Public Fixture.Contract`1 where !0: [Covariant, ReferenceTypeConstraint]"
+            Assert.Contains("Stale: $prefix [System.Private.CoreLib]System.IDisposable", errors)
+            Assert.Contains("Unlisted: $prefix [System.Private.CoreLib]System.IAsyncDisposable", errors)
+        }
+    }
+
+    private func WriteConstraintFixture(path string, changeType bool, changeMethod bool) {
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let contract = module.DefineType("Fixture.Contract`1", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+        let typeParameter = contract.DefineGenericParameters("T")[0]
+        typeParameter.SetGenericParameterAttributes(GenericParameterAttributes.Covariant | GenericParameterAttributes.ReferenceTypeConstraint)
+        typeParameter.SetInterfaceConstraints(if changeType { typeof(IAsyncDisposable) } else { typeof(IDisposable) })
+
+        let method = contract.DefineMethod(
+            "Build", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Abstract,
+            typeof(Void), Type.EmptyTypes
+        )
+        let methodParameter = method.DefineGenericParameters("U")[0]
+        methodParameter.SetGenericParameterAttributes(GenericParameterAttributes.NotNullableValueTypeConstraint | GenericParameterAttributes.DefaultConstructorConstraint)
+        methodParameter.SetBaseTypeConstraint(typeof(ValueType))
+        let bound = if changeMethod { typeof(IEquatable[object]) } else { typeof(IComparable[object]) }
+        methodParameter.SetInterfaceConstraints(bound.GetGenericTypeDefinition().MakeGenericType(methodParameter))
+        let _ = contract.CreateType()
+        builder.Save(path)
     }
 }

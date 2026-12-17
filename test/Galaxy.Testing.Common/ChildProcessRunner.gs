@@ -805,9 +805,7 @@ public shared class ChildProcessRunner {
     }
 
     private func ConfigureDup2(actionsBuf nint, sourceFd int32, targetFd int32) {
-        if sourceFd == targetFd {
-            return
-        }
+        // Always register adddup2 even when sourceFd == targetFd so POSIX.1-2008 clears FD_CLOEXEC.
         let rc = UnixPosixNative.FileActionsAddDup2(actionsBuf, sourceFd, targetFd)
         if rc != 0 {
             throw Win32Exception(rc, "posix_spawn_file_actions_adddup2($sourceFd -> $targetFd) failed with errno $rc.")

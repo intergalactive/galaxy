@@ -52,11 +52,34 @@ public shared class JsonRpcProtocol {
                 )
             }
 
+            let hasId = root.TryGetProperty("id", out let idProp)
+            var idKey string? = nil
+            var idRawJson string? = nil
+            var hasValidId = false
+            if hasId && idProp.ValueKind != JsonValueKind.Null && TryFormatId(idProp, out idKey, out idRawJson) {
+                hasValidId = true
+            }
+
+            if !root.TryGetProperty("jsonrpc", out let versionProp) ||
+               versionProp.ValueKind != JsonValueKind.String ||
+               !versionProp.ValueEquals("2.0") {
+                return ParsedRpcMessage(
+                    RpcMessageKind.InvalidRequest,
+                    idKey,
+                    idRawJson,
+                    nil,
+                    nil,
+                    0.0,
+                    nil,
+                    "Missing or invalid 'jsonrpc' version (expected string \"2.0\")."
+                )
+            }
+
             if !root.TryGetProperty("method", out let methodProp) || methodProp.ValueKind != JsonValueKind.String {
                 return ParsedRpcMessage(
                     RpcMessageKind.InvalidRequest,
-                    nil,
-                    nil,
+                    idKey,
+                    idRawJson,
                     nil,
                     nil,
                     0.0,
@@ -66,22 +89,17 @@ public shared class JsonRpcProtocol {
             }
             let method = methodProp.GetString() ?? ""
 
-            let hasId = root.TryGetProperty("id", out let idProp)
-            var idKey string? = nil
-            var idRawJson string? = nil
-            if hasId {
-                if idProp.ValueKind == JsonValueKind.Null || !TryFormatId(idProp, out idKey, out idRawJson) {
-                    return ParsedRpcMessage(
-                        RpcMessageKind.InvalidRequest,
-                        nil,
-                        nil,
-                        method,
-                        nil,
-                        0.0,
-                        nil,
-                        "JSON-RPC 'id' must be a non-null number or string."
-                    )
-                }
+            if hasId && !hasValidId {
+                return ParsedRpcMessage(
+                    RpcMessageKind.InvalidRequest,
+                    nil,
+                    nil,
+                    method,
+                    nil,
+                    0.0,
+                    nil,
+                    "JSON-RPC 'id' must be a non-null number or string."
+                )
             }
 
             if method == "$/cancelRequest" {

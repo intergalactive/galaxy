@@ -6,6 +6,7 @@ import System
 import System.Buffers
 import System.Diagnostics
 import System.IO
+import System.IO.Pipelines
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -361,6 +362,335 @@ public class TransportStdioTests {
         Assert.Equal(1, exitCode)
     }
 
+    @Fact
+    public async func SleepRequestIdReuse_ReleasesIdBeforePublishingAndLateCleanupPreservesNewerRequest() Task {
+        let pipeOptions = PipeOptions(nil, nil, nil, 0L, 0L)
+        let inputPipe = Pipe(pipeOptions)
+        let outputPipe = Pipe(pipeOptions)
+        let manualClock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero))
+        using let recordingClock = RecordingTimeProvider(manualClock)
+        using let inputStream = inputPipe.Reader.AsStream()
+        using let rawOutputStream = outputPipe.Writer.AsStream()
+        using let gatedOutput = GatedWriteStream(rawOutputStream)
+
+        let server = TransportServer(inputStream, gatedOutput, recordingClock)
+        let serverTask = server.RunAsync(CancellationToken.None)
+        let outputFrameReader = ContentLengthFrameReader()
+
+        try {
+            // Phase 1: Force channel-capacity backpressure so old sleep(id=1) releases id=1 before
+            // parking on outboundWriter.WriteAsync, then reuse id=1 BEFORE old sleep(id=1)'s finally runs.
+            await WritePipeFrameAsync(inputPipe.Writer, BuildSleepRequestBody(1, 100))
+            await WritePipeFrameAsync(inputPipe.Writer, BuildPingRequestBody(999, 999))
+            Assert.True(await recordingClock.WaitForTimerAsync(TimeSpan.FromSeconds(10)))
+
+            let pong999 = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+            Assert.NotNull(pong999)
+            {
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pong999!!))
+                Assert.Equal(999, doc.RootElement.GetProperty("id").GetInt32())
+            }
+
+            // Pause the dedicated writer thread on ping(1000) and fill all 256 slots of the bounded channel.
+            gatedOutput.ArmPauseOnNextWrite()
+            await WritePipeFrameAsync(inputPipe.Writer, BuildPingRequestBody(1000, 1000))
+            Assert.True(gatedOutput.WaitUntilWritePaused(TimeSpan.FromSeconds(10)))
+
+            for i in 1 ... TransportServer.OutboundChannelCapacity + 1 {
+                await WritePipeFrameAsync(inputPipe.Writer, BuildPingRequestBody(1000 + i, 1000 + i))
+            }
+            // Sentinel sleep(id=3) registers its timer only after all 256 pings are queued in the channel.
+            await WritePipeFrameAsync(inputPipe.Writer, BuildSleepRequestBody(3, 60000))
+            Assert.True(await recordingClock.WaitForTimerAsync(TimeSpan.FromSeconds(10)))
+
+            // Complete old sleep(id=1); it calls GetUtcNow() after releasing id=1 and then parks on WriteAsync.
+            manualClock.Advance(TimeSpan.FromMilliseconds(100))
+            Assert.True(await recordingClock.WaitForUtcNowAsync(TimeSpan.FromSeconds(10)))
+
+            // Immediately reuse id=1 while old sleep(id=1) is still blocked on WriteAsync (finally pending).
+            await WritePipeFrameAsync(inputPipe.Writer, BuildSleepRequestBody(1, 60000))
+            Assert.True(await recordingClock.WaitForTimerAsync(TimeSpan.FromSeconds(10)))
+
+            // Unblock the writer so all queued pings and old sleep(id=1)'s reply flush and old finally runs.
+            gatedOutput.Resume()
+
+            for expectedPingId in 1000 ... 1000 + TransportServer.OutboundChannelCapacity + 1 {
+                let pong = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+                Assert.NotNull(pong)
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pong!!))
+                Assert.Equal(expectedPingId, doc.RootElement.GetProperty("id").GetInt32())
+                Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+            }
+
+            let oldSleepReply = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+            Assert.NotNull(oldSleepReply)
+            {
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](oldSleepReply!!))
+                Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+                Assert.False(doc.RootElement.TryGetProperty("error", out _))
+                Assert.Equal(100.0, doc.RootElement.GetProperty("result").GetProperty("sleptMs").GetDouble())
+            }
+
+            // Old sleep(id=1)'s finally has now run; verify the newer sleep(id=1) is still registered by cancelling it.
+            await WritePipeFrameAsync(inputPipe.Writer, BuildCancelNotificationBody(1))
+            let newSleepCancelReply = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+            Assert.NotNull(newSleepCancelReply)
+            {
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](newSleepCancelReply!!))
+                Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+                Assert.Equal(
+                    JsonRpcProtocol.RequestCancelledCode,
+                    doc.RootElement.GetProperty("error").GetProperty("code").GetInt32()
+                )
+            }
+
+            // Phase 2: Tight immediate reuse loops for both normal completion and cancellation replies.
+            for _ in 0 ... 50 {
+                await WritePipeFrameAsync(inputPipe.Writer, BuildSleepRequestBody(42, 0))
+                let reply = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+                Assert.NotNull(reply)
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+                Assert.Equal(42, doc.RootElement.GetProperty("id").GetInt32())
+                Assert.False(doc.RootElement.TryGetProperty("error", out _))
+                Assert.Equal(0.0, doc.RootElement.GetProperty("result").GetProperty("sleptMs").GetDouble())
+            }
+
+            for _ in 0 ... 25 {
+                await WritePipeFrameAsync(inputPipe.Writer, BuildSleepRequestBody(43, 60000))
+                Assert.True(await recordingClock.WaitForTimerAsync(TimeSpan.FromSeconds(10)))
+                await WritePipeFrameAsync(inputPipe.Writer, BuildCancelNotificationBody(43))
+                let reply = await ReadPipeFrameAsync(outputPipe.Reader, outputFrameReader, TimeSpan.FromSeconds(10))
+                Assert.NotNull(reply)
+                using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+                Assert.Equal(43, doc.RootElement.GetProperty("id").GetInt32())
+                Assert.Equal(
+                    JsonRpcProtocol.RequestCancelledCode,
+                    doc.RootElement.GetProperty("error").GetProperty("code").GetInt32()
+                )
+            }
+
+            await inputPipe.Writer.CompleteAsync()
+            let exitCode = await serverTask.WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(0, exitCode)
+        } finally {
+            gatedOutput.Resume()
+            await inputPipe.Writer.CompleteAsync()
+            try {
+                let _ = await serverTask.WaitAsync(TimeSpan.FromSeconds(5))
+            } catch (Exception) { }
+            await outputPipe.Writer.CompleteAsync()
+            await outputPipe.Reader.CompleteAsync()
+        }
+    }
+
+    @Fact
+    public async func ContentLengthFrameReader_LargeHeaderMultiChunkBody_ParsesHeaderOnceAndRejectsTruncatedBodyAtEof() Task {
+        // Frame 1: near-64 KiB header + 128 KiB body arriving in 4 KiB chunks.
+        let body1 = Encoding.UTF8.GetBytes("{\"pad\":\"" + String('z', 128 * 1024) + "\"}")
+        let fixedHeader1 = "Content-Length: ${body1.Length}\r\n\r\n"
+        let padHeaderPrefix = "X-Pad: "
+        let padHeaderSuffix = "\r\n"
+        let headerPadLen = 65000 - fixedHeader1.Length - padHeaderPrefix.Length - padHeaderSuffix.Length
+        let header1 = Encoding.ASCII.GetBytes(padHeaderPrefix + String('h', headerPadLen) + padHeaderSuffix + fixedHeader1)
+        Assert.Equal(65000, header1.Length)
+
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        let frameReader = ContentLengthFrameReader()
+
+        // Deliver header1 in two chunks; header must not be parsed until \r\n\r\n arrives.
+        let halfHeader = header1.Length / 2
+        let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](header1, 0, halfHeader))
+        {
+            let r = await pipe.Reader.ReadAsync()
+            let o = frameReader.TryReadFrame(r.Buffer)
+            Assert.Equal(FrameReadStatus.NeedMoreData, o.Status)
+            Assert.False(frameReader.HasPendingBody)
+            Assert.Equal(0L, frameReader.HeaderParseCount)
+            pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.End)
+        }
+
+        let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](header1, halfHeader, header1.Length - halfHeader))
+        {
+            let r = await pipe.Reader.ReadAsync()
+            let o = frameReader.TryReadFrame(r.Buffer)
+            Assert.Equal(FrameReadStatus.NeedMoreData, o.Status)
+            Assert.True(frameReader.HasPendingBody)
+            Assert.Equal(body1.Length, frameReader.PendingBodyLength)
+            Assert.Equal(0L, o.Remaining.Length)
+            Assert.Equal(1L, frameReader.HeaderParseCount)
+            pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.End)
+        }
+
+        // Deliver the 128 KiB body in 4 KiB chunks; HeaderParseCount must remain 1 on every read.
+        var decoded1 ([]uint8)? = nil
+        var offset = 0
+        while offset < body1.Length {
+            let chunkLen = Math.Min(4096, body1.Length - offset)
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](body1, offset, chunkLen))
+            offset += chunkLen
+
+            let r = await pipe.Reader.ReadAsync()
+            let o = frameReader.TryReadFrame(r.Buffer)
+            Assert.Equal(1L, frameReader.HeaderParseCount)
+            if offset < body1.Length {
+                Assert.Equal(FrameReadStatus.NeedMoreData, o.Status)
+                Assert.True(frameReader.HasPendingBody)
+                pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.End)
+            } else {
+                Assert.Equal(FrameReadStatus.FrameReady, o.Status)
+                Assert.False(frameReader.HasPendingBody)
+                decoded1 = o.Payload
+                pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.Start)
+            }
+        }
+        Assert.NotNull(decoded1)
+        Assert.Equal(body1, decoded1!!)
+
+        // Frame 2: 1-byte-at-a-time delivery across header and body must parse header exactly once more.
+        let body2 = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+        let frame2 = Encoding.ASCII.GetBytes("X-Extra: " + String('q', 512) + "\r\nContent-Length: ${body2.Length}\r\n\r\n")
+        let fullFrame2 = [frame2.Length + body2.Length]uint8
+        Buffer.BlockCopy(frame2, 0, fullFrame2, 0, frame2.Length)
+        Buffer.BlockCopy(body2, 0, fullFrame2, frame2.Length, body2.Length)
+
+        var decoded2 ([]uint8)? = nil
+        for i in 0 ... fullFrame2.Length {
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](fullFrame2, i, 1))
+            let r = await pipe.Reader.ReadAsync()
+            let o = frameReader.TryReadFrame(r.Buffer)
+            if i < fullFrame2.Length - 1 {
+                Assert.Equal(FrameReadStatus.NeedMoreData, o.Status)
+                pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.End)
+            } else {
+                Assert.Equal(FrameReadStatus.FrameReady, o.Status)
+                decoded2 = o.Payload
+                pipe.Reader.AdvanceTo(o.Remaining.Start, o.Remaining.Start)
+            }
+        }
+        Assert.Equal(2L, frameReader.HeaderParseCount)
+        Assert.NotNull(decoded2)
+        Assert.Equal(body2, decoded2!!)
+        await pipe.Writer.CompleteAsync()
+        await pipe.Reader.CompleteAsync()
+
+        // Truncated EOF right after a consumed header (0 body bytes) and mid-body must fail with exit code 2.
+        for truncatedText in []string{"Content-Length: 20\r\n\r\n", "Content-Length: 20\r\n\r\n12345"} {
+            using let truncIn = MemoryStream(Encoding.ASCII.GetBytes(truncatedText))
+            using let truncOut = MemoryStream()
+            let truncServer = TransportServer(truncIn, truncOut, ManualTimeProvider())
+            let truncExit = await truncServer.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(2, truncExit)
+        }
+    }
+
+    @Fact
+    public async func JsonRpcProtocol_MissingOrInvalidVersion_ReturnsInvalidRequestForRequestsAndNotifications() Task {
+        let missingWithId = Encoding.UTF8.GetBytes("{\"id\":101,\"method\":\"ping\"}")
+        let v1WithId = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"1.0\",\"id\":102,\"method\":\"ping\"}")
+        let numWithId = Encoding.UTF8.GetBytes("{\"jsonrpc\":2,\"id\":\"req-103\",\"method\":\"ping\"}")
+        let missingNoId = Encoding.UTF8.GetBytes("{\"method\":\"ping\"}")
+        let v1NoId = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"1.0\",\"method\":\"ping\"}")
+        let numNoId = Encoding.UTF8.GetBytes("{\"jsonrpc\":2,\"method\":\"ping\"}")
+        let v1Cancel = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"1.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":100}}")
+
+        // Direct parser assertions.
+        for raw in [][]uint8{missingWithId, v1WithId, numWithId, missingNoId, v1NoId, numNoId, v1Cancel} {
+            let parsed = JsonRpcProtocol.ParseMessage(raw)
+            Assert.Equal(RpcMessageKind.InvalidRequest, parsed.Kind)
+        }
+
+        // End-to-end transport verification (both with and without id, plus invalid $/cancelRequest).
+        let invocation = artifacts.GetReleaseInvocation(TransportRuntimeMode.Jit)
+        using let session = TransportProcessSession.Start(invocation, artifacts.RepoRoot, nil)
+
+        // Keep an active sleep(id=100) so an invalid-version $/cancelRequest must NOT cancel it.
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildSleepRequestBody(100, 60000)), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(missingWithId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(v1WithId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(numWithId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(missingNoId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(v1NoId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(numNoId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(v1Cancel), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(104, 104)), CancellationToken.None)
+
+        // 1. Missing jsonrpc with numeric id=101 -> -32600, id=101.
+        {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(101, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 2. jsonrpc="1.0" with numeric id=102 -> -32600, id=102.
+        {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(102, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 3. jsonrpc=2 with string id="req-103" -> -32600, id="req-103".
+        {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal("req-103", doc.RootElement.GetProperty("id").GetString())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 4-7. Missing/invalid jsonrpc without id (including $/cancelRequest) -> -32600 with id=null.
+        for _ in 0 ... 4 {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("id").ValueKind)
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 8. Valid jsonrpc="2.0" sentinel ping -> pong(104), and sleep(100) was NOT cancelled by v1Cancel.
+        {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(104, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        let summary = await session.WaitForCleanExitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal(0, summary.ExitCode)
+        Assert.Equal(8L, summary.ReportedOutboundFrames)
+        Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
+    }
+
+    private async func WritePipeFrameAsync(writer PipeWriter, payload []uint8) Task {
+        let frame = ContentLengthFramer.EncodeFrame(payload)
+        let _ = await writer.WriteAsync(ReadOnlyMemory[uint8](frame))
+    }
+
+    private async func ReadPipeFrameAsync(
+        reader PipeReader,
+        frameReader ContentLengthFrameReader,
+        timeout TimeSpan
+    ) Task[([]uint8)?] {
+        using let timeoutCts = CancellationTokenSource(timeout)
+        while true {
+            let readResult = await reader.ReadAsync(timeoutCts.Token)
+            let buffer = readResult.Buffer
+            let outcome = frameReader.TryReadFrame(buffer)
+            if outcome.Status == FrameReadStatus.FrameReady {
+                reader.AdvanceTo(outcome.Remaining.Start, outcome.Remaining.Start)
+                return outcome.Payload!!
+            }
+            if outcome.Status == FrameReadStatus.ProtocolError {
+                reader.AdvanceTo(buffer.End)
+                throw InvalidOperationException("Protocol error: ${outcome.ErrorMessage ?? "unknown"}")
+            }
+            reader.AdvanceTo(outcome.Remaining.Start, outcome.Remaining.End)
+            if readResult.IsCompleted {
+                return nil
+            }
+        }
+    }
+
     private func BuildSingleByteSegmentedSequence(bytes []uint8) ReadOnlySequence[uint8] {
         var first ByteSequenceSegment? = nil
         var current ByteSequenceSegment? = nil
@@ -470,5 +800,108 @@ internal class FaultingWriteStream : Stream {
 
     public override func Write(buffer []uint8, offset int32, count int32) {
         throw IOException("Simulated broken stdout pipe on write.")
+    }
+}
+
+internal class RecordingTimeProvider : TimeProvider, IDisposable {
+    private let inner ManualTimeProvider
+    private let timerCreatedSignal SemaphoreSlim = SemaphoreSlim(0)
+    private let utcNowCalledSignal SemaphoreSlim = SemaphoreSlim(0)
+
+    public init(inner ManualTimeProvider) {
+        this.inner = inner
+    }
+
+    public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+    public override func GetTimestamp() int64 -> inner.GetTimestamp()
+
+    public override func GetUtcNow() DateTimeOffset {
+        let now = inner.GetUtcNow()
+        let _ = utcNowCalledSignal.Release()
+        return now
+    }
+
+    public override func CreateTimer(
+        callback TimerCallback,
+        state object?,
+        dueTime TimeSpan,
+        period TimeSpan
+    ) ITimer {
+        let timer = inner.CreateTimer(callback, state, dueTime, period)
+        let _ = timerCreatedSignal.Release()
+        return timer
+    }
+
+    public func WaitForTimerAsync(timeout TimeSpan) Task[bool] {
+        return timerCreatedSignal.WaitAsync(timeout)
+    }
+
+    public func WaitForUtcNowAsync(timeout TimeSpan) Task[bool] {
+        return utcNowCalledSignal.WaitAsync(timeout)
+    }
+
+    public func Dispose() {
+        timerCreatedSignal.Dispose()
+        utcNowCalledSignal.Dispose()
+    }
+}
+
+internal class GatedWriteStream : Stream {
+    private let inner Stream
+    private var pauseNextWrite int32 = 0
+    private let writePaused ManualResetEventSlim = ManualResetEventSlim(false)
+    private let resumeWrite ManualResetEventSlim = ManualResetEventSlim(true)
+
+    public init(inner Stream) {
+        this.inner = inner
+    }
+
+    public func ArmPauseOnNextWrite() {
+        writePaused.Reset()
+        resumeWrite.Reset()
+        let _ = Interlocked.Exchange(ref pauseNextWrite, 1)
+    }
+
+    public func WaitUntilWritePaused(timeout TimeSpan) bool {
+        return writePaused.Wait(timeout)
+    }
+
+    public func Resume() {
+        resumeWrite.Set()
+    }
+
+    public override prop CanRead bool -> false
+    public override prop CanSeek bool -> false
+    public override prop CanWrite bool -> true
+    public override prop Length int64 -> throw NotSupportedException()
+    public override prop Position int64 {
+        get -> throw NotSupportedException()
+        set -> throw NotSupportedException()
+    }
+
+    public override func Flush() {
+        inner.Flush()
+    }
+
+    public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
+    public override func Seek(offset int64, origin SeekOrigin) int64 -> throw NotSupportedException()
+    public override func SetLength(value int64) -> throw NotSupportedException()
+
+    public override func Write(buffer []uint8, offset int32, count int32) {
+        if Interlocked.Exchange(ref pauseNextWrite, 0) == 1 {
+            writePaused.Set()
+            let _ = resumeWrite.Wait(TimeSpan.FromSeconds(15))
+        }
+        inner.Write(buffer, offset, count)
+    }
+
+    protected override func Dispose(disposing bool) {
+        if disposing {
+            resumeWrite.Set()
+            writePaused.Dispose()
+            resumeWrite.Dispose()
+        }
+        base.Dispose(disposing)
     }
 }

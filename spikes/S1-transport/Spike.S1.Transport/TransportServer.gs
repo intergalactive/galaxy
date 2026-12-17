@@ -2,6 +2,7 @@ package Spike.S1.Transport
 
 import System
 import System.Collections.Concurrent
+import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Linq
@@ -80,6 +81,7 @@ public class TransportServer {
             TaskScheduler.Default
         )
 
+        let frameReader = ContentLengthFrameReader()
         var protocolFailed = false
         var writerFailed = false
         try {
@@ -88,7 +90,7 @@ public class TransportServer {
                 var buffer = readResult.Buffer
 
                 while true {
-                    let outcome = ContentLengthFramer.TryReadFrame(buffer)
+                    let outcome = frameReader.TryReadFrame(buffer)
                     if outcome.Status == FrameReadStatus.FrameReady {
                         buffer = outcome.Remaining
                         await DispatchPayloadAsync(outcome.Payload!!, outbound.Writer, connectionCts.Token)
@@ -97,6 +99,7 @@ public class TransportServer {
                         Console.Error.WriteLine("PROTOCOL_ERROR=${outcome.ErrorMessage ?? "invalid frame"}")
                         break
                     } else {
+                        buffer = outcome.Remaining
                         break
                     }
                 }
@@ -107,7 +110,12 @@ public class TransportServer {
                     break
                 }
                 if readResult.IsCompleted {
-                    if buffer.Length > 0L {
+                    if frameReader.HasPendingBody {
+                        protocolFailed = true
+                        Console.Error.WriteLine(
+                            "PROTOCOL_ERROR=Truncated frame body at stdin EOF (expected ${frameReader.PendingBodyLength} bytes, got ${buffer.Length})."
+                        )
+                    } else if buffer.Length > 0L {
                         protocolFailed = true
                         Console.Error.WriteLine("PROTOCOL_ERROR=Truncated trailing bytes (${buffer.Length}) at stdin EOF.")
                     }
@@ -247,6 +255,10 @@ public class TransportServer {
         }
     }
 
+    private func TryReleaseInFlightRequest(idKey string, requestCts CancellationTokenSource) bool {
+        return inFlightCts.TryRemove(KeyValuePair.Create(idKey, requestCts))
+    }
+
     private async func RunSleepRequestAsync(
         idKey string,
         idRawJson string,
@@ -262,6 +274,9 @@ public class TransportServer {
             let delayTask = Task.Delay(TimeSpan.FromMilliseconds(sleepMs), clock, linkedCts.Token)
             await delayTask
 
+            // Release the request ID before enqueueing the response so a peer reusing the same ID
+            // immediately upon receiving the reply cannot hit a false duplicate-ID error.
+            let _ = TryReleaseInFlightRequest(idKey, requestCts)
             let resultPayload = JsonRpcProtocol.BuildSleepResultPayload(
                 idRawJson,
                 sleepMs,
@@ -270,6 +285,7 @@ public class TransportServer {
             let frame = ContentLengthFramer.EncodeFrame(resultPayload)
             await TryWriteOutboundFrameAsync(outboundWriter, frame)
         } catch (OperationCanceledException) {
+            let _ = TryReleaseInFlightRequest(idKey, requestCts)
             if requestCts.IsCancellationRequested {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
                     idRawJson,
@@ -280,7 +296,8 @@ public class TransportServer {
                 await TryWriteOutboundFrameAsync(outboundWriter, frame)
             }
         } finally {
-            let _ = inFlightCts.TryRemove(idKey, out _)
+            // Guarded by exact CTS instance so late cleanup can never remove a newer request reusing idKey.
+            let _ = TryReleaseInFlightRequest(idKey, requestCts)
             requestCts.Dispose()
         }
     }

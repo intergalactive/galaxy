@@ -86,6 +86,7 @@ public class TransportProcessSession : IDisposable {
     private let clockServer ClockHookServer?
     private let countingStdout CountingReadStream
     private let stdoutReader PipeReader
+    private let stdoutFrameReader ContentLengthFrameReader = ContentLengthFrameReader()
     private let stderrTask Task[string]
     private var stdinClosed int32 = 0
     private var disposed int32 = 0
@@ -118,7 +119,7 @@ public class TransportProcessSession : IDisposable {
         while true {
             let readResult = await stdoutReader.ReadAsync(timeoutCts.Token)
             let buffer = readResult.Buffer
-            let outcome = ContentLengthFramer.TryReadFrame(buffer)
+            let outcome = stdoutFrameReader.TryReadFrame(buffer)
 
             if outcome.Status == FrameReadStatus.FrameReady {
                 stdoutReader.AdvanceTo(outcome.Remaining.Start, outcome.Remaining.Start)
@@ -129,10 +130,15 @@ public class TransportProcessSession : IDisposable {
                 throw InvalidOperationException("Protocol error reading child stdout: ${outcome.ErrorMessage ?? "unknown"}")
             }
 
-            stdoutReader.AdvanceTo(buffer.Start, buffer.End)
+            stdoutReader.AdvanceTo(outcome.Remaining.Start, outcome.Remaining.End)
             if readResult.IsCompleted {
-                if buffer.Length > 0L {
-                    throw InvalidOperationException("Child stdout ended with ${buffer.Length} truncated trailing byte(s).")
+                if stdoutFrameReader.HasPendingBody {
+                    throw InvalidOperationException(
+                        "Child stdout ended mid-frame (expected ${stdoutFrameReader.PendingBodyLength} body byte(s), got ${outcome.Remaining.Length})."
+                    )
+                }
+                if outcome.Remaining.Length > 0L {
+                    throw InvalidOperationException("Child stdout ended with ${outcome.Remaining.Length} truncated trailing byte(s).")
                 }
                 return nil
             }

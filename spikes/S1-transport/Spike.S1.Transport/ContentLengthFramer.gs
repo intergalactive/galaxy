@@ -18,6 +18,59 @@ public data class FrameReadOutcome(
     ErrorMessage string?
 )
 
+public class ContentLengthFrameReader {
+    private var pendingBodyLength int32 = -1
+    private var headerParseCount int64 = 0L
+
+    public prop HasPendingBody bool -> pendingBodyLength >= 0
+    public prop PendingBodyLength int32 -> pendingBodyLength
+    public prop HeaderParseCount int64 -> headerParseCount
+
+    public func Reset() {
+        pendingBodyLength = -1
+    }
+
+    // Synchronous stateful framing helper: consumes and parses each frame header once so
+    // subsequent incomplete-body reads only wait for the remaining body bytes without
+    // re-scanning or re-decoding the header, and SequenceReader[uint8] never crosses await.
+    public func TryReadFrame(buffer ReadOnlySequence[uint8]) FrameReadOutcome {
+        var current = buffer
+
+        if pendingBodyLength < 0 {
+            let headerStatus = ContentLengthFramer.TryParseHeader(
+                current,
+                out let contentLength,
+                out let afterHeader,
+                out let errorMessage,
+                out let parsedHeader
+            )
+            if parsedHeader {
+                headerParseCount += 1L
+            }
+            if headerStatus != FrameReadStatus.FrameReady {
+                return FrameReadOutcome(headerStatus, current, nil, errorMessage)
+            }
+
+            pendingBodyLength = contentLength
+            current = afterHeader
+        }
+
+        let needed = pendingBodyLength
+        if current.Length < int64(needed) {
+            return FrameReadOutcome(FrameReadStatus.NeedMoreData, current, nil, nil)
+        }
+
+        let payload = [needed]uint8
+        if needed > 0 {
+            current.Slice(0L, int64(needed)).CopyTo(Span[uint8](payload))
+        }
+
+        let remaining = current.Slice(int64(needed))
+        pendingBodyLength = -1
+        return FrameReadOutcome(FrameReadStatus.FrameReady, remaining, payload, nil)
+    }
+}
+
 public shared class ContentLengthFramer {
     public const MaxHeaderBytes int32 = 65536
     public const MaxBodyBytes int32 = 16 * 1024 * 1024
@@ -25,56 +78,52 @@ public shared class ContentLengthFramer {
     private let headerDelimiter []uint8 = []uint8{0x0D, 0x0A, 0x0D, 0x0A}
     private let crLfDelimiter []uint8 = []uint8{0x0D, 0x0A}
 
-    // Synchronous framing helper so SequenceReader[uint8] (a ref struct) never crosses an await boundary.
+    // Stateless single-buffer framing helper for complete-frame callers; streaming PipeReader loops
+    // should use ContentLengthFrameReader so headers are parsed only once across partial-body reads.
     public func TryReadFrame(buffer ReadOnlySequence[uint8]) FrameReadOutcome {
+        let reader = ContentLengthFrameReader()
+        let outcome = reader.TryReadFrame(buffer)
+        if outcome.Status == FrameReadStatus.NeedMoreData {
+            return FrameReadOutcome(FrameReadStatus.NeedMoreData, buffer, nil, nil)
+        }
+        return outcome
+    }
+
+    internal func TryParseHeader(
+        buffer ReadOnlySequence[uint8],
+        out contentLength int32,
+        out afterHeader ReadOnlySequence[uint8],
+        out errorMessage string?,
+        out parsedHeader bool
+    ) FrameReadStatus {
+        contentLength = 0
+        afterHeader = buffer
+        errorMessage = nil
+        parsedHeader = false
+
         var reader = SequenceReader[uint8](buffer)
         var headerBlock ReadOnlySequence[uint8]
         if !reader.TryReadTo(out headerBlock, ReadOnlySpan[uint8](headerDelimiter), true) {
             if buffer.Length >= int64(MaxHeaderBytes) {
-                return FrameReadOutcome(
-                    FrameReadStatus.ProtocolError,
-                    buffer,
-                    nil,
-                    "Header block exceeds $MaxHeaderBytes-byte limit without CRLFCRLF terminator."
-                )
+                errorMessage = "Header block exceeds $MaxHeaderBytes-byte limit without CRLFCRLF terminator."
+                return FrameReadStatus.ProtocolError
             }
-            return FrameReadOutcome(FrameReadStatus.NeedMoreData, buffer, nil, nil)
+            return FrameReadStatus.NeedMoreData
         }
 
         let totalHeaderBytes = headerBlock.Length + int64(headerDelimiter.Length)
         if totalHeaderBytes > int64(MaxHeaderBytes) {
-            return FrameReadOutcome(
-                FrameReadStatus.ProtocolError,
-                buffer,
-                nil,
-                "Header block ($totalHeaderBytes bytes) exceeds $MaxHeaderBytes-byte limit."
-            )
+            errorMessage = "Header block ($totalHeaderBytes bytes) exceeds $MaxHeaderBytes-byte limit."
+            return FrameReadStatus.ProtocolError
         }
 
-        if !TryParseContentLength(headerBlock, out let contentLength, out let parseError) {
-            return FrameReadOutcome(FrameReadStatus.ProtocolError, buffer, nil, parseError)
+        parsedHeader = true
+        if !TryParseContentLength(headerBlock, out contentLength, out errorMessage) {
+            return FrameReadStatus.ProtocolError
         }
 
-        if reader.Remaining < int64(contentLength) {
-            return FrameReadOutcome(FrameReadStatus.NeedMoreData, buffer, nil, nil)
-        }
-
-        let payload = [contentLength]uint8
-        if contentLength > 0 {
-            let copied = reader.TryCopyTo(Span[uint8](payload))
-            if !copied {
-                return FrameReadOutcome(
-                    FrameReadStatus.ProtocolError,
-                    buffer,
-                    nil,
-                    "Failed to copy $contentLength-byte frame body from SequenceReader."
-                )
-            }
-            reader.Advance(int64(contentLength))
-        }
-
-        let remaining = buffer.Slice(reader.Position)
-        return FrameReadOutcome(FrameReadStatus.FrameReady, remaining, payload, nil)
+        afterHeader = buffer.Slice(reader.Position)
+        return FrameReadStatus.FrameReady
     }
 
     private func TryParseContentLength(

@@ -78,6 +78,20 @@ func CheckNullableShapes() {
     Check(decision.Decision.Value is DecisionAllow, "nullable known kind")
 }
 
+func CheckMixedTypes() {
+    let rpc = RpcJsonContext.Default
+    for wire in []string{"\"text\"", "{\"value\":\"sample\",\"extra\":7}"} {
+        let root = JsonSerializer.Deserialize(wire, rpc.MixedShape)
+        Check(JsonSerializer.Serialize(root, rpc.MixedShape) == wire, "heterogeneous root types")
+        let nested = "{\"inline\":$wire,\"alias\":$wire}"
+        let value = JsonSerializer.Deserialize(nested, rpc.MixedContainer)
+        Check(JsonSerializer.Serialize(value, rpc.MixedContainer) == nested, "heterogeneous field types")
+    }
+    let nullField = "{\"inline\":null}"
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nullField, rpc.MixedContainer), rpc.MixedContainer) == nullField,
+          "heterogeneous field preserves explicit null")
+}
+
 func CheckNullRequestId() {
     let info = RpcJsonContext.Default.RequestId
     let missing RequestId? = nil
@@ -425,6 +439,7 @@ func Main() {
     CheckInvoice()
     CheckMaps()
     CheckNullableShapes()
+    CheckMixedTypes()
     CheckNullRequestId()
     CheckObjectComposition()
     CheckRecursiveShapes()

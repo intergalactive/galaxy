@@ -3,6 +3,16 @@
   "definitions": {
     "Currency": { "type": "string", "x-extensible-enum": ["usd", "credit"] },
     "RequestId": { "type": ["string", "number", "null"] },
+    "MixedShape": {
+      "type": ["object", "string"],
+      "properties": { "value": { "type": "string" } }
+    },
+    "MixedContainer": {
+      "properties": {
+        "inline": { "type": ["object", "string", "null"], "properties": { "value": { "type": "string" } } },
+        "alias": { "$ref": "#/definitions/MixedShape" }
+      }
+    },
     "Headers": { "type": "object", "additionalProperties": { "type": "string" } },
     "Provider": {
       "type": "object",

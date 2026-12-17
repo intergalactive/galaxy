@@ -265,20 +265,20 @@ S3_EXPORT int32_t s3_pty_spawn(
         if (master_fd >= 0 && master_fd != errpipe[1]) {
             close(master_fd);
         }
-        if (keepalive_slave_fd >= 0 && keepalive_slave_fd != errpipe[1] && keepalive_slave_fd != master_fd) {
-            close(keepalive_slave_fd);
-        }
-
         if (setsid() < 0) {
             write_err_and_exit(errpipe[1], errno);
         }
 
-        int sfd = open(slave_path, O_RDWR | (acquire_controlling_terminal ? 0 : O_NOCTTY));
-        if (sfd < 0) {
-            write_err_and_exit(errpipe[1], errno);
-        }
-
-        if (acquire_controlling_terminal && ioctl(sfd, TIOCSCTTY, 0) < 0) {
+        /* Reuse the parent's already-open slave for stdio-only sessions. No
+         * slave open by the session leader means no implicit tty acquisition. */
+        int sfd = keepalive_slave_fd;
+        if (acquire_controlling_terminal) {
+            close(keepalive_slave_fd);
+            sfd = open(slave_path, O_RDWR);
+            if (sfd < 0 || ioctl(sfd, TIOCSCTTY, 0) < 0) {
+                write_err_and_exit(errpipe[1], errno);
+            }
+        } else if (sfd <= STDERR_FILENO && fcntl(sfd, F_SETFD, 0) < 0) {
             write_err_and_exit(errpipe[1], errno);
         }
 

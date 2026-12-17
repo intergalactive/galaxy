@@ -146,11 +146,19 @@ public shared class SpikeS3AcceptanceChecks {
         // slave as stdio without making it the controlling terminal in this case.
         options.AcquireControllingTerminal = !OperatingSystem.IsMacOS()
         options.Arguments.Add("-c")
-        // Ignore SIGHUP before forking so the root may exit immediately without a trap-install race.
-        options.Arguments.Add("trap '' HUP; (sleep 1; echo LATE_DESCENDANT_OUTPUT) & echo $!; exit 0")
+        // The child closes the readiness pipe only after installing its own HUP
+        // disposition and attaching stdout to the slave. The root then exits immediately.
+        options.Arguments.Add(
+            "trap '' HUP; exec 3>&1; " +
+            "pid=$( (trap '' HUP; exec 1>&3; sleep 1; echo LATE_DESCENDANT_OUTPUT) & echo $! ); " +
+            "echo $" + "pid; exit 0"
+        )
 
         using let session = UnixPtySession.Start(options)
         let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        if session.GetCapturedOutputUtf8().Contains("LATE_DESCENDANT_OUTPUT", StringComparison.Ordinal) {
+            throw InvalidOperationException("The root must exit before its descendant prints the marker.")
+        }
         let output = await session.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
         let lines = NormalizePtyLines(output)
         if OperatingSystem.IsLinux() && lines.Length > 0 && int32.TryParse(lines[0], out let pid) && pid > 1 {

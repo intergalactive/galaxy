@@ -591,10 +591,13 @@ public class UnixPtySession : IDisposable {
                 if err == UnixPtyNative.EIntr {
                     continue
                 }
-                if err == eAgain && (int32(pfd.Revents) & int32(UnixPtyNative.PollHup)) == 0 {
+                if err == eAgain {
+                    if (int32(pfd.Revents) & int32(UnixPtyNative.PollHup)) != 0 {
+                        Thread.Sleep(10)
+                    }
                     continue
                 }
-                if err == eAgain || err == UnixPtyNative.EIo {
+                if err == UnixPtyNative.EIo {
                     break
                 }
                 throw IOException("read(masterFd=$fd) failed with errno $err.")

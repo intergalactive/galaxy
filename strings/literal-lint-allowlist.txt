@@ -1,0 +1,9 @@
+# Assembly (or *) and exact JSON string. No length or substring exemptions.
+# Structural separators and XML wrappers.
+* ", "
+* ">"
+* "<system_reminder>\n"
+* "\n</system_reminder>"
+
+# The Core seam name overlaps the ACP mode label.
+Galaxy.Runtime.Core "Autopilot"

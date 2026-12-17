@@ -2,6 +2,7 @@ package Galaxy.Base.Strings
 
 import System
 import System.Collections.Generic
+import System.Linq
 import System.Text.RegularExpressions
 
 public class StringSlot {
@@ -47,45 +48,118 @@ public class StringSlot {
     }
 }
 
+public data class SlotBinding(Spelling string, Name string)
+
 public class StringEntry {
     public let Id string
     public let AliasOf string
-    public let Pattern string
+    public let AliasLine int32
+    public let Patterns IReadOnlyList[string]
     public let Contract string
-    public let Text string
-    private let required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let templates List[StringTemplate] = List[StringTemplate]()
 
-    public init(id string, pattern string, contract string = "", aliasOf string = "") {
+    public prop Pattern string -> if Patterns.Count == 0 { "" } else { Patterns[0] }
+    public prop Text string -> if templates.Count == 0 { "" } else { templates[0].Text }
+    public prop Texts IEnumerable[string] -> templates.Select(t -> t.Text)
+
+    public convenience init(id string, pattern string, contract string = "") {
+        init(id, []string{pattern}, contract, nil)
+    }
+
+    public init(id string, patterns []string, contract string = "", bindings IReadOnlyList[SlotBinding]? = nil) {
+        if patterns.Length == 0 {
+            throw ArgumentException("$id: expected at least one pattern.")
+        }
         Id = id
-        AliasOf = aliasOf
-        Pattern = pattern
+        AliasOf = ""
+        AliasLine = 0
+        Patterns = Array.AsReadOnly[string](patterns.ToArray())
         Contract = contract
-        Text = if contract == "" { pattern } else { pattern.Replace("{contract}", contract, StringComparison.Ordinal) }
-        for slot in slots.Matches(Text) {
+        for pattern in Patterns {
+            let text = if contract == "" { pattern } else { pattern.Replace("{contract}", contract, StringComparison.Ordinal) }
+            templates.Add(StringTemplate(text, bindings))
+        }
+    }
+
+    private init(id string, target string, line int32) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(target)
+        ArgumentOutOfRangeException.ThrowIfNegative(line)
+        Id = id
+        AliasOf = target
+        AliasLine = line
+        Patterns = Array.Empty[string]()
+        Contract = ""
+    }
+
+    shared {
+        public func Alias(id string, target string, line int32 = 0) StringEntry -> StringEntry(id, target, line)
+        public func Literal(id string, text string) StringEntry ->
+            StringEntry(id, []string{text}, "", Array.Empty[SlotBinding]())
+    }
+
+    internal func SelectLine(id string, line int32) StringEntry {
+        if templates.Count != 1 || Contract.Contains('\n') {
+            throw ArgumentException("$id: a line alias requires one message with stable line boundaries.")
+        }
+        let template = templates.Single()
+        let lines = template.Text.Split('\n')
+        if line < 1 || line > lines.Length {
+            throw ArgumentOutOfRangeException("line", "$id: no line $line in $Id.")
+        }
+        let text = lines[line - 1]
+        return StringEntry(id, []string{text}, "", template.Bindings())
+    }
+
+    public func Format(variant int32, values []StringSlot) string -> templates[variant].Format(Id, values)
+}
+
+internal class StringTemplate {
+    internal let Text string
+    private let names Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+
+    internal init(text string, bindings IReadOnlyList[SlotBinding]?) {
+        Text = text
+        // Explicit declarations disambiguate literal prose and reserved spellings.
+        // With no declarations, paired XML wrappers remain literal around their slots.
+        if bindings != nil {
+            for binding in bindings {
+                StringSlot.ValidateName(binding.Name)
+                if !binding.Spelling.StartsWith('/') && !text.Contains("</${binding.Spelling}>", StringComparison.Ordinal) &&
+                   text.Contains("<${binding.Spelling}>", StringComparison.Ordinal) {
+                    names.Add(binding.Spelling, binding.Name)
+                }
+            }
+            return
+        }
+        for slot in slots.Matches(text) {
             let name = slot.Groups[1].Value
+            if name.StartsWith('/') || text.Contains("</$name>", StringComparison.Ordinal) {
+                continue
+            }
             StringSlot.ValidateName(name)
-            let _ = required.Add(name)
+            names[name] = name
         }
     }
 
     shared {
         private let slots Regex = Regex("<([^<>\\r\\n]+)>", RegexOptions.CultureInvariant)
-        public func Alias(id string, target string) StringEntry -> StringEntry(id, "", "", target)
     }
 
-    internal func Format(values []StringSlot) string {
+    internal func Bindings() []SlotBinding -> names.Select(p -> SlotBinding(p.Key, p.Value)).ToArray()
+
+    internal func Format(id string, values []StringSlot) string {
         let supplied = Dictionary[string, string](StringComparer.Ordinal)
         for slot in values {
-            if !required.Contains(slot.Name) || !supplied.TryAdd(slot.Name, slot.Value) {
-                throw ArgumentException("$Id: unknown or repeated slot <${slot.Name}>.", "values")
+            if !names.ContainsValue(slot.Name) || !supplied.TryAdd(slot.Name, slot.Value) {
+                throw ArgumentException("$id: unknown or repeated slot <${slot.Name}>.", "values")
             }
         }
-        for name in required {
+        for name in names.Values {
             if !supplied.ContainsKey(name) {
-                throw ArgumentException("$Id: missing slot <$name>.", "values")
+                throw ArgumentException("$id: missing slot <$name>.", "values")
             }
         }
         // A replacement is opaque data, even if it looks like another placeholder.
-        return slots.Replace(Text, m -> supplied[m.Groups[1].Value])
+        return slots.Replace(Text, m -> if names.TryGetValue(m.Groups[1].Value, out let name) { supplied[name] } else { m.Value })
     }
 }

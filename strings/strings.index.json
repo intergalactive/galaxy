@@ -2494,15 +2494,6 @@
         },
         {
           "text": "prompt token count of <N> exceeds the limit of <M>"
-        },
-        {
-          "text": "error.type"
-        },
-        {
-          "text": "exceed_context_size_error"
-        },
-        {
-          "text": "n_ctx"
         }
       ]
     },
@@ -2780,9 +2771,6 @@
           "text": " Argument '<arg>' was sent as a string and was <how>."
         },
         {
-          "text": "<how>"
-        },
-        {
           "text": "parsed as a JSON array"
         },
         {
@@ -2923,9 +2911,6 @@
       "parts": [
         {
           "text": " You will be automatically notified when it completes."
-        },
-        {
-          "text": "…shellId: <N>."
         }
       ]
     },
@@ -3094,12 +3079,6 @@
       "parts": [
         {
           "text": "Invalid view_range: start line (<n>) is beyond the end of the file. The file has <m> line<s>."
-        },
-        {
-          "text": "s"
-        },
-        {
-          "text": "m"
         },
         {
           "text": "Invalid view_range: start line (<n>) must be greater than or equal to 1."
@@ -4289,13 +4268,6 @@
       "parts": [
         {
           "text": "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."
-        },
-        {
-          "text": "error"
-        },
-        {
-          "separator": "/",
-          "text": "sessionLog"
         }
       ]
     },
@@ -4432,9 +4404,6 @@
       "parts": [
         {
           "text": "Permission denied by a PermissionRequest hook: <reason>"
-        },
-        {
-          "text": "<reason>"
         },
         {
           "text": "Permission denied by hook."
@@ -4989,13 +4958,7 @@
           "text": " <S11-020> <S11-021>"
         },
         {
-          "text": "<progress hint>"
-        },
-        {
           "text": " The agent is actively working (<parts>)."
-        },
-        {
-          "text": "<parts>"
         },
         {
           "text": "current_intent: \"<intent>\""
@@ -6156,7 +6119,13 @@
         "Claude Agent uses your own Claude Code login, which Galaxy never sees. Sign in to Claude Code in a terminal with \"claude auth login\".\nClaude Code <version> is not signed in.",
         "Claude Agent uses your own Claude Code login, which Galaxy never sees. Sign in to Claude Code in a terminal with \"claude auth login\".\nClaude Code was not found. Install it from Anthropic, then sign in.",
         "Claude Agent uses your own Claude Code login, which Galaxy never sees. Sign in to Claude Code in a terminal with \"claude auth login\".\nClaude Code <found> is installed, but Claude Agent needs <min> or later. Update it with \"claude update\".",
-        "Claude Agent uses your own Claude Code login, which Galaxy never sees. Sign in to Claude Code in a terminal with \"claude auth login\".\nClaude Agent is not available: <reason>"
+        "Claude Agent uses your own Claude Code login, which Galaxy never sees. Sign in to Claude Code in a terminal with \"claude auth login\".\nClaude Agent is not available: <reason>",
+        "a Claude plan",
+        "a Claude plan, through a long-lived token",
+        "a Console API key",
+        "an API key from apiKeyHelper",
+        "a cloud provider (Amazon Bedrock, Google Vertex AI or Microsoft Foundry)",
+        "an unrecognized sign-in (<authMethod>)"
       ]
     },
     {
@@ -7768,51 +7737,30 @@
       "id": "S17-020",
       "parts": [
         {
-          "text": "none"
-        },
-        {
           "text": "No additional reasoning; fastest responses."
         },
         {
           "separator": "⏎",
-          "text": "minimal"
-        },
-        {
           "text": "Least reasoning; fastest responses."
         },
         {
           "separator": "⏎",
-          "text": "low"
-        },
-        {
           "text": "Minimal reasoning before responding."
         },
         {
           "separator": "⏎",
-          "text": "medium"
-        },
-        {
           "text": "Balanced reasoning and speed."
         },
         {
           "separator": "⏎",
-          "text": "high"
-        },
-        {
           "text": "More thorough reasoning; slower responses."
         },
         {
           "separator": "⏎",
-          "text": "xhigh"
-        },
-        {
           "text": "Extensive reasoning for the hardest problems."
         },
         {
           "separator": "⏎",
-          "text": "max"
-        },
-        {
           "text": "Maximum reasoning; slowest but most thorough."
         }
       ]
@@ -8082,9 +8030,6 @@
         {
           "separator": "⏎",
           "text": "Extension \"<name>\" wants to read <count> sensitive environment variable<s>: <names joined by \", \">"
-        },
-        {
-          "text": "s"
         }
       ]
     },
@@ -8172,23 +8117,14 @@
       "id": "S17-033",
       "parts": [
         {
-          "text": "small"
-        },
-        {
           "text": "Small model: fastest, for routine tasks."
         },
         {
           "separator": "⏎",
-          "text": "standard"
-        },
-        {
           "text": "Standard model: balanced speed and capability."
         },
         {
           "separator": "⏎",
-          "text": "frontier"
-        },
-        {
           "text": "Frontier model: most capable, for the hardest tasks."
         }
       ]
@@ -9138,9 +9074,6 @@
           "text": "No watch was active for #<n>."
         },
         {
-          "text": "pr"
-        },
-        {
           "text": "No watch was active for this branch."
         }
       ]
@@ -9528,14 +9461,8 @@
           "text": "Completion wait cancelled"
         },
         {
-          "text": "session.sendAndWait"
-        },
-        {
           "separator": "·",
           "text": "Revision read cancelled"
-        },
-        {
-          "text": "session.featureFlags.read"
         },
         {
           "separator": "·",
@@ -9563,19 +9490,10 @@
       "id": "SX-007",
       "parts": [
         {
-          "text": "-32602"
-        },
-        {
           "text": "Rejected session.create request with invalid sessionId: <id>"
         },
         {
           "separator": "·",
-          "text": "error"
-        },
-        {
-          "text": "{success:false}"
-        },
-        {
           "text": "Invalid sessionId"
         }
       ]
@@ -9821,9 +9739,6 @@
       "parts": [
         {
           "text": "Error asking user: <error>"
-        },
-        {
-          "text": "form"
         },
         {
           "text": "Error asking user: Failed to parse elicitation content: <error>"

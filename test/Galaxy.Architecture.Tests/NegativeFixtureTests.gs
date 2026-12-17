@@ -33,11 +33,29 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         this.graph = graph
     }
 
+    private func CatalogLint() LiteralLint {
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "strings")
+        let index = CatalogIndex.Read(File.ReadAllText(Path.Combine(path, "strings.index.json")))
+        return LiteralLint(index, InterfaceStrings.Entries, File.ReadLines(Path.Combine(path, "literal-lint-allowlist.txt")))
+    }
+
+    @Fact
+    public func StructuralIdentifiersAndEditorialExamplesAreNotCatalogMessages() {
+        using let assembly = graph.Open("galaxy")
+        CatalogLint().Check(assembly)
+    }
+
+    @Fact
+    public func CoreSeamExceptionDoesNotExemptFeatureLeaves() {
+        using let assembly = graph.Open("Galaxy.Runtime.Fixture")
+        let error = Assert.Throws[InvalidDataException](() -> CatalogLint().Check(assembly))
+        Assert.Contains("Autopilot", error.Message, StringComparison.Ordinal)
+    }
+
     @Fact
     public func CompiledProductCannotEmbedCatalogLiteral() {
         using let assembly = graph.Open("Galaxy.Runtime")
-        let path = Path.Combine(RepoPaths.FindRepoRoot(), "strings", "strings.index.json")
-        let lint = LiteralLint(CatalogIndex.Read(File.ReadAllText(path)), InterfaceStrings.Entries)
+        let lint = CatalogLint()
         let error = Assert.Throws[InvalidDataException](() -> lint.Check(assembly))
         Assert.Contains("Galaxy.Runtime: catalog literal", error.Message, StringComparison.Ordinal)
         Assert.Contains("interrupted.", error.Message, StringComparison.Ordinal)

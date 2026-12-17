@@ -16,6 +16,7 @@ public shared class MarkdownCatalog {
         "(?i:\\bcontract\\b)(?=[^`]*?(?:~|about\\s+)[0-9]+ words?)")
     private let wordCount Regex = Regex("(?:~|about\\s+)([0-9]+) words?")
     private let delimiter Regex = Regex("⏎(?:\\s*⏎)?|·|(?<!\\w)/(?!\\w)")
+    private let alternative Regex = Regex("(:|use message|defaults to|followed by|rules as|joined| /)\\s*$")
 
     public func Parse(source string) CatalogIndex {
         let index = CatalogIndex()
@@ -69,6 +70,8 @@ public shared class MarkdownCatalog {
             }
         }
         var previous = 0
+        var pendingSeparator = ""
+        var parentheses = 0
         var contract CatalogPart? = nil
         for span in token.Matches(exact) {
             let gap = exact.Substring(previous, span.Index - previous)
@@ -76,7 +79,20 @@ public shared class MarkdownCatalog {
             if gap.Contains('`') {
                 throw InvalidDataException("$id: malformed backtick span.")
             }
+            if gap.Contains("The classifier also matches", StringComparison.Ordinal) &&
+               exact.EndsWith("not a phrase", StringComparison.Ordinal) {
+                previous = exact.Length
+                break
+            }
+            for c in gap {
+                if c == '(' { parentheses += 1 }
+                if c == ')' { parentheses -= 1 }
+            }
             var separator = delimiter.Match(gap).Value
+            if separator == "" {
+                separator = pendingSeparator
+            }
+            pendingSeparator = ""
             if separator.Length > 1 {
                 separator = "⏎ ⏎"
             }
@@ -98,6 +114,22 @@ public shared class MarkdownCatalog {
                 }
             }
             literal = literal.Replace("\\`", "`").Replace("\\|", "|").Replace("⏎ ⏎", "\n\n").Replace("⏎", "\n")
+            if contract == nil {
+                // A by-value table labels descriptions with enum keys; a parenthesis may
+                // explain a field or method, or explicitly introduce another emitted text.
+                if description.Contains("by value", StringComparison.OrdinalIgnoreCase) &&
+                   exact.Substring(previous).StartsWith(": `", StringComparison.Ordinal) {
+                    pendingSeparator = separator
+                    continue
+                }
+                if (parentheses > 0 && !alternative.IsMatch(gap)) ||
+                   (literal.StartsWith('<') && literal.EndsWith('>') &&
+                    (gap.EndsWith("where ", StringComparison.Ordinal) ||
+                     exact.Substring(previous).StartsWith(" is ", StringComparison.Ordinal))) {
+                    pendingSeparator = if separator == "/" { "" } else { separator }
+                    continue
+                }
+            }
             // Inline examples in a contract describe its wording, not additional message lines.
             if contract != nil && separator == "" && !gap.Contains('+') {
                 contract.Tokens.Add(literal)

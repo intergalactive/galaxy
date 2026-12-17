@@ -11,10 +11,22 @@ public shared class StringKeys {
 public shared class InterfaceStrings {
     private let entries []StringEntry = []StringEntry{
         StringEntry(StringKeys.S01_001, "Runtime listening on port <port>"),
+        StringEntry("S01-027", []string{
+            "Native runtime process file logging disabled: redaction failed: <error>",
+            "Native runtime file logging is unavailable in this build",
+            "Native runtime process file logging disabled: <error>",
+            "Failed to flush native runtime process log: <error>"
+        }),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
         StringEntry.Alias("S03-001", StringKeys.S18_019),
+        StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
+        StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry.Alias("S08-013", "S18-027", 2),
+        StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>"),
+        StringEntry("S08-065", "<error>No more content available.</error>"),
         StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
             "<userCode>\nThe code expires in <m:ss>."),
+        StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
             "Preview (first <n> chars):\n<preview>",
@@ -37,13 +49,16 @@ public shared class InterfaceStrings {
         }
         for entry in entries {
             if entry.AliasOf != "" {
-                resources.Add(entry.Id, resources[entry.AliasOf])
+                let target = resources[entry.AliasOf]
+                resources.Add(entry.Id, if entry.AliasLine == 0 { target } else { target.SelectLine(entry.Id, entry.AliasLine) })
             }
         }
         return resources
     }
 
     public func Resolve(id string) StringEntry -> byId[id]
-    public func Format(id string, slots []StringSlot) string -> Resolve(id).Format(slots)
+    public func Format(id string, variant int32, slots []StringSlot) string -> Resolve(id).Format(variant, slots)
+    public func Format(id string, variant int32) string -> Format(id, variant, Array.Empty[StringSlot]())
+    public func Format(id string, slots []StringSlot) string -> Format(id, 0, slots)
     public func Format(id string) string -> Format(id, Array.Empty[StringSlot]())
 }

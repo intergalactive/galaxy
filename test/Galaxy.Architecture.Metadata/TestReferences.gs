@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Metadata
 
 import System
+import System.Collections.Generic
 import System.IO
 import System.Reflection
 import System.Reflection.Metadata
@@ -13,7 +14,8 @@ public shared class TestReferences {
         let location = "${assembly.Name}:$typeName::$methodName"
         for handle in reader.TypeDefinitions {
             let definition = reader.GetTypeDefinition(handle)
-            if assembly.TypeName(definition) != typeName {
+            if assembly.TypeName(definition) != typeName || !Visible(reader, definition) ||
+               (definition.Attributes & TypeAttributes.Abstract) != TypeAttributes(0) {
                 continue
             }
             for candidate in definition.GetMethods() {
@@ -23,9 +25,16 @@ public shared class TestReferences {
                     continue
                 }
                 for attribute in method.GetCustomAttributes() {
-                    let name = assembly.AttributeName(reader.GetCustomAttribute(attribute))
-                    if name == "Xunit.FactAttribute" || name == "Xunit.TheoryAttribute" {
-                        if !LoadsKey(assembly, method, id) {
+                    let data = reader.GetCustomAttribute(attribute)
+                    let name = assembly.AttributeName(data)
+                    if name == "Xunit.FactAttribute" || name == "Xunit.TheoryAttribute" ||
+                       name == "Galaxy.Testing.Common.OsFactAttribute" || name == "Galaxy.Testing.Common.OsTheoryAttribute" {
+                        for argument in data.DecodeValue[string](SignatureNames(assembly)).NamedArguments {
+                            if argument.Name == "Skip" && argument.Value is string reason && reason.Length > 0 {
+                                throw InvalidDataException("$id: skipped test $location.")
+                            }
+                        }
+                        if !LoadsKey(assembly, candidate, id, HashSet[MethodDefinitionHandle]()) {
                             throw InvalidDataException("$location does not load $id.")
                         }
                         return
@@ -36,8 +45,42 @@ public shared class TestReferences {
         throw InvalidDataException("$id: missing test $location.")
     }
 
-    private func LoadsKey(assembly ManagedAssembly, method MethodDefinition, id string) bool {
+    private func Visible(reader MetadataReader, definition TypeDefinition) bool {
+        let visibility = definition.Attributes & TypeAttributes.VisibilityMask
+        if !definition.IsNested {
+            return visibility == TypeAttributes.Public
+        }
+        return visibility == TypeAttributes.NestedPublic && Visible(reader, reader.GetTypeDefinition(definition.GetDeclaringType()))
+    }
+
+    private func LoadsKey(assembly ManagedAssembly, handle MethodDefinitionHandle, id string,
+                          visited HashSet[MethodDefinitionHandle]) bool {
         let reader = assembly.Metadata
+        let method = reader.GetMethodDefinition(handle)
+        if method.RelativeVirtualAddress == 0 || !visited.Add(handle) {
+            return false
+        }
+        for attribute in method.GetCustomAttributes() {
+            let data = reader.GetCustomAttribute(attribute)
+            if assembly.AttributeName(data) == "System.Runtime.CompilerServices.AsyncStateMachineAttribute" {
+                var blob = reader.GetBlobReader(data.Value)
+                if blob.ReadUInt16() != 1 {
+                    throw BadImageFormatException("Invalid async state machine attribute.")
+                }
+                let state = blob.ReadSerializedString()!!.Split(',', 2)[0]
+                for nested in reader.GetTypeDefinition(method.GetDeclaringType()).GetNestedTypes() {
+                    let type = reader.GetTypeDefinition(nested)
+                    if assembly.TypeName(type) == state {
+                        for body in type.GetMethods() {
+                            if reader.GetString(reader.GetMethodDefinition(body).Name) == "MoveNext" &&
+                               LoadsKey(assembly, body, id, visited) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
         var il = assembly.Image.GetMethodBody(method.RelativeVirtualAddress).GetILReader()
         while il.RemainingBytes > 0 {
             var op = int32(il.ReadByte())
@@ -58,6 +101,20 @@ public shared class TestReferences {
                     if (name == key || (op != 0x7e && name == "get_$key")) &&
                        member.Parent.Kind == HandleKind.TypeReference &&
                        SignatureNames(assembly).TypeName(member.Parent) == "[Galaxy.Base]Galaxy.Base.Strings.StringKeys" {
+                        return true
+                    }
+                }
+            } else if op == 0xfe06 { // ldftn: follow generated lambdas, not arbitrary named helpers
+                let target = MetadataTokens.EntityHandle(il.ReadInt32())
+                if target.Kind == HandleKind.MethodDefinition {
+                    let body = MethodDefinitionHandle(target)
+                    let lambda = reader.GetMethodDefinition(body)
+                    let owner = reader.GetTypeDefinition(lambda.GetDeclaringType())
+                    let name = reader.GetString(owner.Name)
+                    if (name.StartsWith("<closure_", StringComparison.Ordinal) ||
+                        name.StartsWith("<lambda_host_", StringComparison.Ordinal) ||
+                        reader.GetString(lambda.Name).StartsWith("<", StringComparison.Ordinal)) &&
+                       LoadsKey(assembly, body, id, visited) {
                         return true
                     }
                 }
@@ -84,7 +141,7 @@ public shared class TestReferences {
             return 8
         }
         if op == 0x20 || op == 0x22 || (op >= 0x27 && op <= 0x29) || (op >= 0x38 && op <= 0x44) ||
-           (op >= 0x6f && op <= 0x75) || (op >= 0x79 && op <= 0x81) ||
+           (op >= 0x6f && op <= 0x75) || op == 0x79 || (op >= 0x7b && op <= 0x81) ||
            op == 0x8c || op == 0x8d || op == 0x8f || (op >= 0xa3 && op <= 0xa5) ||
            op == 0xc2 || op == 0xc6 || op == 0xd0 || op == 0xdd || op == 0xfe06 ||
            op == 0xfe07 || op == 0xfe15 || op == 0xfe16 || op == 0xfe1c {

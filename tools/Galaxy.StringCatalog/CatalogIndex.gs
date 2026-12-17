@@ -44,11 +44,13 @@ public class CatalogRow {
         }
         if Layout == "fixedFirst" {
             let alternatives = List[string]()
+            var prefix = Parts[0].Text + "\n"
             for part in Parts.Skip(1) {
                 if part.Separator == "·" && alternatives.Count != 0 {
-                    break
+                    // The next group supplies values for slots in the alternatives.
+                    prefix = ""
                 }
-                alternatives.Add(Parts[0].Text + "\n" + part.Text)
+                alternatives.Add(prefix + part.Text)
             }
             return alternatives.ToArray()
         }

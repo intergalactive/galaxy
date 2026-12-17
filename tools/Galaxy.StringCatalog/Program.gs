@@ -55,32 +55,41 @@ func VerifyRepository(root string, configuration string) {
     let pending = File.ReadAllLines(Path.Combine(directory, "pending-ids.txt"))
     let active = InterfaceStrings.Entries
     CatalogChecks.CheckResources(index, active, pending)
-    let lint = LiteralLint(index, active)
-    let tests = Dictionary[string, string](StringComparer.Ordinal)
-    let framework = XDocument.Load(Path.Combine(root, "Directory.Build.props")).Descendants("TargetFramework").First().Value
-    let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
-    var products = 0
-    for project in solution.Descendants("Project") {
-        let relative = project.Attribute("Path")!!.Value.Replace('\\', '/')
-        let product = relative.StartsWith("src/", StringComparison.Ordinal)
-        if !product && !relative.StartsWith("test/", StringComparison.Ordinal) {
-            continue
+    let lint = LiteralLint(index, active, File.ReadLines(Path.Combine(directory, "literal-lint-allowlist.txt")))
+    let outputs = SolutionAssemblies(root, configuration)
+    for product in outputs.Products {
+        using let assembly = ManagedAssembly(product.Value)
+        if assembly.Name != product.Key {
+            throw InvalidDataException("${product.Value}: expected '${product.Key}', found '${assembly.Name}'.")
         }
-        let path = Path.Combine(root, relative)
-        let doc = XDocument.Load(path)
-        let name = doc.Descendants("AssemblyName").FirstOrDefault()?.Value ?? Path.GetFileNameWithoutExtension(path)
-        let binary = Path.Combine(Path.GetDirectoryName(path)!!, "bin", configuration, framework, "$name.dll")
-        if product {
-            using let assembly = ManagedAssembly(binary)
-            if assembly.Name != name {
-                throw InvalidDataException("$path: expected '$name', found '${assembly.Name}'.")
+        lint.Check(assembly)
+    }
+    CatalogChecks.CheckMap(File.ReadAllText(Path.Combine(directory, "strings.map.json")), active, outputs.Tests)
+    Console.WriteLine("Verified ${active.Count} active, ${pending.Length} pending, ${index.WithdrawnIds.Count} withdrawn; ${outputs.Products.Count} products.")
+}
+
+public class SolutionAssemblies {
+    public let Products Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    public let Tests Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+
+    public init(root string, configuration string) {
+        let framework = XDocument.Load(Path.Combine(root, "Directory.Build.props")).Descendants("TargetFramework").First().Value
+        let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
+        for project in solution.Descendants("Project") {
+            let relative = project.Attribute("Path")!!.Value.Replace('\\', '/')
+            let product = relative.StartsWith("src/", StringComparison.Ordinal)
+            if !product && !relative.StartsWith("test/", StringComparison.Ordinal) {
+                continue
             }
-            lint.Check(assembly)
-            products += 1
-        } else if doc.Descendants("IsTestProject").Any(e -> e.Value == "true") {
-            tests.Add(name, binary)
+            let path = Path.Combine(root, relative)
+            let doc = XDocument.Load(path)
+            let name = doc.Descendants("AssemblyName").FirstOrDefault()?.Value ?? Path.GetFileNameWithoutExtension(path)
+            let binary = Path.Combine(Path.GetDirectoryName(path)!!, "bin", configuration, framework, "$name.dll")
+            if product {
+                Products.Add(name, binary)
+            } else if doc.Descendants("IsTestProject").Any(e -> e.Value == "true") {
+                Tests.Add(name, binary)
+            }
         }
     }
-    CatalogChecks.CheckMap(File.ReadAllText(Path.Combine(directory, "strings.map.json")), active, tests)
-    Console.WriteLine("Verified ${active.Count} active, ${pending.Length} pending, ${index.WithdrawnIds.Count} withdrawn; $products products.")
 }

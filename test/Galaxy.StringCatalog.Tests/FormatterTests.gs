@@ -19,6 +19,44 @@ public class FormatterTests {
     }
 
     @Fact
+    public func VariantSlotsAreIndependent() {
+        Assert.Equal("Native runtime file logging is unavailable in this build", InterfaceStrings.Format("S01-027", 1))
+        let slots = []StringSlot{StringSlot("error", "disk full")}
+        Assert.Equal("Failed to flush native runtime process log: disk full", InterfaceStrings.Format("S01-027", 3, slots))
+        let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S01-027", 1, slots))
+        let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S01-027", 3))
+    }
+
+    @Fact
+    public func LineAliasUsesOnlyItsTargetLineSlots() {
+        let result = InterfaceStrings.Format("S08-013", []StringSlot{
+            StringSlot("grep tool name", "grep"), StringSlot("kind", "output")
+        })
+        Assert.Equal("Use grep (search), head/tail (beginning or end), view with view_range (selected sections), " +
+            "or jq (JSON) to inspect only parts of the saved output", result)
+        let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S08-013"))
+    }
+
+    @Fact
+    public func OmissionProseIsLiteral() {
+        Assert.Equal("<tool result has no content this model can read>", InterfaceStrings.Format("S06-003"))
+        Assert.Same(InterfaceStrings.Resolve("S06-004"), InterfaceStrings.Resolve("S18-013"))
+        Assert.Equal("<an image attachment was omitted from this request because image input is unavailable for the current model>",
+            InterfaceStrings.Format("S18-013"))
+    }
+
+    @Fact
+    public func XmlWrappersAreNotSlots() {
+        Assert.Equal("<error>No more content available.</error>", InterfaceStrings.Format("S08-065"))
+        Assert.Equal("<note>Content truncated. Call the fetch tool with a start_index of 40 to get more content.</note>",
+            InterfaceStrings.Format("S08-064", []StringSlot{StringSlot("n", "40")}))
+        let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S08-064"))
+        let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S08-065", []StringSlot{StringSlot("error", "x")}))
+        let wrapper = StringEntry("S18-999", "<system_reminder>\n<agent id>\n</system_reminder>")
+        Assert.Equal("<system_reminder>\n7\n</system_reminder>", wrapper.Format(0, []StringSlot{StringSlot("agent id", "7")}))
+    }
+
+    @Fact
     public func LoginHasThreeLinesAndOpaqueSlotValues() {
         let result = InterfaceStrings.Format("S14-018", []StringSlot{
             StringSlot("verificationUri", "example.test/<userCode>"),

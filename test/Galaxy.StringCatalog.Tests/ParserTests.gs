@@ -39,6 +39,20 @@ public class ParserTests {
     }
 
     @Fact
+    public func IgnoresEditorialFieldsWithoutDroppingParenthesizedAlternatives() {
+        let index = MarkdownCatalog.Parse(
+            "| SX-001 | count | `Found <m> file<s>.` (`s` omitted when `m` is 1) | x | x |\n" +
+            "| SX-002 | reply | `Failed` (`form` variant: `Could not read form`) | x | x |\n" +
+            "| SX-003 | by value | `off`: `No updates` ⏎ `on`: `Show updates` | x | x |\n" +
+            "| SX-004 | Methods | `First` (`session.sendAndWait`) · `Second` (`other.method`) | x | x |")
+        Assert.Equal("Found <m> file<s>.", index.Entries["SX-001"].Patterns().Single())
+        Assert.Equal([]string{"Failed", "Could not read form"}, index.Entries["SX-002"].Patterns())
+        Assert.Equal([]string{"No updates", "Show updates"}, index.Entries["SX-003"].Patterns())
+        Assert.Equal("⏎", index.Entries["SX-003"].Parts[1].Separator)
+        Assert.Equal([]string{"First", "Second"}, index.Entries["SX-004"].Patterns())
+    }
+
+    @Fact
     public func RejectsDuplicateAndMalformedRows() {
         let row = "| S01-001 | x | `same` | x | x |\n"
         let _ = Assert.Throws[InvalidDataException](() -> MarkdownCatalog.Parse(row + row))

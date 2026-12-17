@@ -18,7 +18,7 @@ public class RepositoryTests {
     public func SolutionProductAssembliesRespectLayeringAndStringOwnership() {
         let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
         let index = CatalogIndex.Read(File.ReadAllText(Path.Combine(root, "strings", "strings.index.json")))
-        let lint = LiteralLint(index, InterfaceStrings.Entries)
+        let lint = LiteralLint(index, InterfaceStrings.Entries, File.ReadLines(Path.Combine(root, "strings", "literal-lint-allowlist.txt")))
         let products = HashSet[string](StringComparer.OrdinalIgnoreCase)
         for project in solution.Descendants("Project") {
             let path = project.Attribute("Path")!!.Value.Replace('\\', '/')

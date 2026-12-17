@@ -36,6 +36,36 @@ public class VerificationTests {
     }
 
     @Fact
+    public func LineAliasesCannotSilentlyBecomeWholeAliases() {
+        let active = InterfaceStrings.Entries.Select(e -> if e.Id == "S08-013" {
+            StringEntry.Alias(e.Id, "S18-027")
+        } else { e })
+        let _ = Assert.Throws[InvalidDataException](() -> CatalogChecks.CheckResources(Index(), active, Pending()))
+    }
+
+    @Fact
+    public func EveryIndependentPatternAndFixedFirstTailCanBePromoted() {
+        let index = Index()
+        let row = index.Entries["S14-049"]
+        let patterns = row.Patterns()
+        Assert.Equal(11, patterns.Length)
+        Assert.Equal(row.Parts[0].Text + "\n" + row.Parts[5].Text, patterns[4])
+        Assert.Equal(row.Parts.Skip(6).Select(p -> p.Text).ToArray(), patterns.Skip(5).ToArray())
+        let options = index.Entries["S15-068"].Patterns()
+        let suggestion = StringEntry("S15-068", options, "", []SlotBinding{
+            SlotBinding("stem", "stem"), SlotBinding("name", "suggestion"), SlotBinding("a", "a"), SlotBinding("b", "b")
+        })
+        Assert.Equal("Unknown command: /halp. Did you mean /help?", suggestion.Format(0, []StringSlot{
+            StringSlot("stem", "/halp"), StringSlot("suggestion", "help")
+        }))
+        let active = InterfaceStrings.Entries.Append(suggestion).Append(StringEntry("S14-011", index.Entries["S14-011"].Patterns()))
+        let pending = Pending().Except([]string{"S14-049", "S15-068", "S14-011"})
+        CatalogChecks.CheckResources(index, active.Append(StringEntry(row.Id, patterns)), pending)
+        let missingTail = StringEntry(row.Id, patterns.Take(5).ToArray())
+        let _ = Assert.Throws[InvalidDataException](() -> CatalogChecks.CheckResources(index, active.Append(missingTail), pending))
+    }
+
+    @Fact
     public func AliasCannotResolveToAnotherKey() {
         let active = InterfaceStrings.Entries.Select(e -> if e.Id == "S02-007" {
             StringEntry.Alias(e.Id, "S18-019")
@@ -76,11 +106,21 @@ public class VerificationTests {
         }
     }
 
+    private func TestOutputs() IReadOnlyDictionary[string, string] {
+        let configuration = DirectoryInfo(AppContext.BaseDirectory).Parent!!.Name
+        return SolutionAssemblies(RepoPaths.FindRepoRoot(), configuration).Tests
+    }
+
     private func CheckMap(json string) {
-        let assemblies = Dictionary[string, string](StringComparer.Ordinal)
-        let name = "Galaxy.StringCatalog.Tests"
-        assemblies.Add(name, Path.Combine(AppContext.BaseDirectory, "$name.dll"))
-        CatalogChecks.CheckMap(json, InterfaceStrings.Entries, assemblies)
+        CatalogChecks.CheckMap(json, InterfaceStrings.Entries, TestOutputs())
+    }
+
+    @Fact
+    public func TestDiscoveryIncludesOtherSuitesButNotHelperLibraries() {
+        let assemblies = TestOutputs()
+        Assert.Contains("Galaxy.Base.Tests", assemblies.Keys)
+        Assert.Contains("Galaxy.Architecture.Tests", assemblies.Keys)
+        Assert.DoesNotContain("Galaxy.Testing.Common", assemblies.Keys)
     }
 
     @Fact

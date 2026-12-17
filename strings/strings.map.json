@@ -5,6 +5,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "ReadinessAliasesShareResource"
   },
+  "S01-027": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "VariantSlotsAreIndependent"
+  },
   "S02-007": {
     "sliceId": "P01.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -17,11 +23,47 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "InterruptionAliasesShareResource"
   },
+  "S06-003": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
+  },
+  "S06-004": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
+  },
+  "S08-013": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
+  },
+  "S08-064": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "XmlWrappersAreNotSlots"
+  },
+  "S08-065": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "XmlWrappersAreNotSlots"
+  },
   "S14-018": {
     "sliceId": "P01.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
+  },
+  "S18-013": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
   },
   "S18-019": {
     "sliceId": "P01.11",

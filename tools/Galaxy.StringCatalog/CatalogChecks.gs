@@ -35,17 +35,19 @@ public shared class CatalogChecks {
         }
         for entry in active.Values {
             let row = index.Entries[entry.Id]
-            if row.AliasOf != entry.AliasOf {
+            if row.AliasOf != entry.AliasOf || row.AliasLine != entry.AliasLine {
                 throw InvalidDataException("${row.Id}: alias target must be '${row.AliasOf}'.")
             }
             if row.AliasOf != "" {
-                if !active.ContainsKey(row.AliasOf) || entry.Pattern != "" || entry.Contract != "" || row.AliasLine != 0 {
-                    throw InvalidDataException("${row.Id}: alias must share an active whole resource key.")
+                if !active.TryGetValue(row.AliasOf, out let target) {
+                    throw InvalidDataException("${row.Id}: alias must reference an active resource.")
+                }
+                if row.AliasLine > 0 && (target.Patterns.Count != 1 || target.Contract.Contains('\n')) {
+                    throw InvalidDataException("${row.Id}: a line alias requires one message with stable line boundaries.")
                 }
                 continue
             }
-            let patterns = row.Patterns()
-            if patterns.Length != 1 || entry.Pattern != patterns[0] {
+            if !row.Patterns().SequenceEqual(entry.Patterns) {
                 throw InvalidDataException("${row.Id}: literal differs from index.")
             }
             let target = row.Parts.Sum(p -> p.TargetWordCount)
@@ -73,15 +75,22 @@ public shared class CatalogChecks {
             throw InvalidDataException("${row.Id}: not a canonical target: ${row.AliasOf}.")
         }
         var expected = target.Patterns()
+        var expectedWords = target.Parts.Sum(p -> p.TargetWordCount)
         if row.AliasLine != 0 {
-            let lines = expected.Single().Split('\n')
+            if expected.Length != 1 {
+                throw InvalidDataException("${row.Id}: line alias requires a single message.")
+            }
+            let lines = expected[0].Split('\n')
             if row.AliasLine < 1 || row.AliasLine > lines.Length {
                 throw InvalidDataException("${row.Id}: invalid alias line.")
             }
             expected = []string{lines[row.AliasLine - 1]}
+            if !expected[0].Contains("{contract}", StringComparison.Ordinal) {
+                expectedWords = 0
+            }
         }
         if row.Parts.Count > 0 && (!expected.SequenceEqual(row.Patterns()) ||
-           row.Parts.Sum(p -> p.TargetWordCount) != target.Parts.Sum(p -> p.TargetWordCount)) {
+           row.Parts.Sum(p -> p.TargetWordCount) != expectedWords) {
             throw InvalidDataException("${row.Id}: alias differs from ${row.AliasOf}.")
         }
     }
@@ -124,32 +133,47 @@ public shared class CatalogChecks {
 
 public class LiteralLint {
     private let literals Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    private let allowed Dictionary[string, HashSet[string]] = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
 
-    public init(index CatalogIndex, resources IEnumerable[StringEntry]) {
+    public init(index CatalogIndex, resources IEnumerable[StringEntry], allowlist IEnumerable[string]) {
         for row in index.Entries.Values {
             for part in row.Parts {
                 if part.TargetWordCount == 0 {
                     let _ = literals.TryAdd(part.Text, row.Id)
                 }
-                for token in part.Tokens {
-                    let _ = literals.TryAdd(token, row.Id)
-                }
             }
-            for pattern in row.Patterns() {
-                let _ = literals.TryAdd(pattern, row.Id)
+            if row.Layout != "" && !row.Parts.Any(p -> p.TargetWordCount > 0) {
+                for pattern in row.Patterns() {
+                    let _ = literals.TryAdd(pattern, row.Id)
+                }
             }
         }
         for entry in resources {
             if entry.AliasOf == "" {
-                let _ = literals.TryAdd(entry.Text, entry.Id)
+                for text in entry.Texts {
+                    let _ = literals.TryAdd(text, entry.Id)
+                }
                 if entry.Contract != "" {
                     let _ = literals.TryAdd(entry.Contract, entry.Id)
                 }
             }
         }
-        // Empty strings and individual punctuation are not catalog messages.
-        for excluded in []string{"", " ", ", ", ">", "- "} {
-            let _ = literals.Remove(excluded)
+        for line in allowlist {
+            if line.StartsWith('#') || string.IsNullOrWhiteSpace(line) {
+                continue
+            }
+            let pair = line.Split(' ', 2)
+            if pair.Length != 2 || pair[0] == "" {
+                throw InvalidDataException("Invalid literal exception: $line")
+            }
+            using let value = JsonDocument.Parse(pair[1])
+            let literal = value.RootElement.GetString()!!
+            if !allowed.ContainsKey(literal) {
+                allowed.Add(literal, HashSet[string](StringComparer.Ordinal))
+            }
+            if !allowed[literal].Add(pair[0]) {
+                throw InvalidDataException("Duplicate literal exception: $line")
+            }
         }
     }
 
@@ -158,8 +182,7 @@ public class LiteralLint {
             return
         }
         for text in assembly.UserStrings() {
-            // The seam registry uses the feature name, not the identically named UI label.
-            if assembly.Name == "Galaxy.Runtime.Core" && text == "Autopilot" {
+            if allowed.TryGetValue(text, out let owners) && (owners.Contains("*") || owners.Contains(assembly.Name)) {
                 continue
             }
             if literals.TryGetValue(text, out let id) {

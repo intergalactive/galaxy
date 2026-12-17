@@ -61,11 +61,43 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.DoesNotContain("Unlisted:", errors, StringComparison.Ordinal)
     }
 
-    @Fact
-    public func InternalsVisibleToLeafIsForbiddenEvenWithCompleteAllowlist() {
+    @Theory
+    @InlineData("Galaxy.Runtime.Fixture")
+    @InlineData("Galaxy.Runtime")
+    @InlineData("galaxy-runtime")
+    @InlineData("Galaxy.Tui")
+    @InlineData("Galaxy.Base")
+    @InlineData("galaxyd")
+    public func ProductFriendIsForbiddenEvenWithCompleteAllowlist(friend string) {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
-        Assert.Contains("InternalsVisibleTo: Galaxy.Runtime.Fixture", exposure.Check(exposure.Entries.ToArray()))
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("InternalsVisibleTo: $friend", errors)
+        Assert.DoesNotContain("InternalsVisibleTo: Galaxy.Architecture.Tests", errors)
+    }
+
+    @Fact
+    public func ExplicitImplementationsOfVisibleInterfacesRequireListing() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let errors = CoreExposure(assembly).Check(Array.Empty[string]())
+        Assert.Contains("Unlisted: method Private Fixture.Explicit::Fixture.IVisible.Read():Int32", errors)
+        Assert.Contains("Unlisted: method Private Fixture.Explicit::Fixture.IGeneric[int32].Write(Int32):Void", errors)
+        Assert.Contains("Unlisted: method Private Fixture.Explicit::System.IDisposable.Dispose():Void", errors)
+        Assert.Contains("Unlisted: method Private Fixture.Explicit::Fixture.IVisible.get_Name():String", errors)
+        Assert.Contains("Unlisted: property Fixture.Explicit::Fixture.IVisible.Name():String", errors)
+        Assert.Contains("Unlisted: method Private Fixture.Explicit::Fixture.IVisible.add_Changed([System.Runtime]System.Action):Void", errors)
+        Assert.Contains("Unlisted: event Fixture.Explicit::Changed:[System.Runtime]System.Action", errors)
+        Assert.DoesNotContain("Secret(", string.Join("\n", errors), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ListingExplicitImplementationsNeverPermitsMutators() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.Explicit::Fixture.IVisible.Change():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: property Fixture.Explicit::Fixture.IVisible.Name():String", errors)
+        Assert.Contains("ProcessGlobalMutator: event Fixture.Explicit::Changed:[System.Runtime]System.Action", errors)
     }
 
     @Fact

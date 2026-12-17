@@ -84,8 +84,15 @@ public shared class ContentLengthFramer {
     public const MaxHeaderBytes int32 = 65536
     public const MaxBodyBytes int32 = 16 * 1024 * 1024
 
+    private const ContentLengthPrefix string = "Content-Length: "
+    private const HeaderTerminator string = "\r\n\r\n"
+    private let maxEncodedHeaderBytes int32 =
+        ContentLengthPrefix.Length + MaxBodyBytes.ToString(CultureInfo.InvariantCulture).Length + HeaderTerminator.Length
+
     private let headerDelimiter []uint8 = []uint8{0x0D, 0x0A, 0x0D, 0x0A}
     private let crLfDelimiter []uint8 = []uint8{0x0D, 0x0A}
+
+    internal prop MaxEncodedHeaderBytes int32 -> maxEncodedHeaderBytes
 
     // Stateless single-buffer framing helper for complete-frame callers; streaming PipeReader loops
     // should use ContentLengthFrameReader so headers are parsed only once across partial-body reads.
@@ -219,7 +226,7 @@ public shared class ContentLengthFramer {
     }
 
     public func EncodeFrame(body []uint8) []uint8 {
-        let headerText = "Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n"
+        let headerText = ContentLengthPrefix + body.Length.ToString(CultureInfo.InvariantCulture) + HeaderTerminator
         let headerBytes = Encoding.ASCII.GetBytes(headerText)
         let frame = [headerBytes.Length + body.Length]uint8
         Buffer.BlockCopy(headerBytes, 0, frame, 0, headerBytes.Length)

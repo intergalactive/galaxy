@@ -52,6 +52,14 @@ public shared class JsonRpcProtocol {
     ) - 1
     public prop MaxIdBytes int32 -> ContentLengthFramer.MaxBodyBytes - maxReplyEnvelopeBytes
 
+    internal func GetReplyReservationBytes(idRawJson string?) int32 {
+        // Reserve the larger of the retained UTF-16 ID and the framed UTF-8 size.
+        // Only the writer materializes a reply's frame.
+        let idBytes = if let id = idRawJson { Encoding.UTF8.GetByteCount(id) } else { 4 }
+        let frameBytes = idBytes + maxReplyEnvelopeBytes + ContentLengthFramer.MaxEncodedHeaderBytes
+        return Math.Max(2 * (idRawJson?.Length ?? 0), frameBytes)
+    }
+
     public func ParseMessage(payload []uint8) ParsedRpcMessage {
         try {
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
@@ -475,6 +483,20 @@ public shared class JsonRpcProtocol {
     }
 
     public func BuildErrorPayload(idRawJson string?, code int32, message string) []uint8 {
+        return BuildErrorPayload(idRawJson, code, EncodeErrorMessage(message))
+    }
+
+    internal func EncodeErrorMessage(message string) JsonEncodedText {
+        if message.Length <= MaxEncodedErrorMessageBytes {
+            let encoded = JsonEncodedText.Encode(message)
+            if encoded.EncodedUtf8Bytes.Length <= MaxEncodedErrorMessageBytes {
+                return encoded
+            }
+        }
+        return errorDetailsTooLarge
+    }
+
+    internal func BuildErrorPayload(idRawJson string?, code int32, errorMessage JsonEncodedText) []uint8 {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream)
         writer.WriteStartObject()
@@ -488,13 +510,6 @@ public shared class JsonRpcProtocol {
         writer.WritePropertyName("error")
         writer.WriteStartObject()
         writer.WriteNumber("code", code)
-        var errorMessage = errorDetailsTooLarge
-        if message.Length <= MaxEncodedErrorMessageBytes {
-            let encoded = JsonEncodedText.Encode(message)
-            if encoded.EncodedUtf8Bytes.Length <= MaxEncodedErrorMessageBytes {
-                errorMessage = encoded
-            }
-        }
         writer.WriteString("message", errorMessage)
         writer.WriteEndObject()
         writer.WriteEndObject()

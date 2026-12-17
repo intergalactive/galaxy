@@ -47,16 +47,58 @@ public class TransportStats {
     }
 }
 
-internal data struct OutboundItem(Frame ([]uint8)?, StatsId string?)
+internal data struct OutboundItem(ReservedBytes int32, BuildPayload Func[[]uint8], FlushBefore bool = false)
+
+internal class OutboundByteBudget {
+    private let capacity int32
+    private let gate object = Object()
+    private var reservedBytes int32 = 0
+    private var spaceAvailable TaskCompletionSource? = nil
+
+    public init(capacity int32) {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity)
+        this.capacity = capacity
+    }
+
+    public func TryReserve(bytes int32, canWait bool, out waitForSpace Task?) bool {
+        lock gate {
+            waitForSpace = nil
+            if bytes <= capacity - reservedBytes {
+                reservedBytes += bytes
+                return true
+            }
+            if canWait && bytes <= capacity {
+                if spaceAvailable == nil {
+                    spaceAvailable = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                }
+                waitForSpace = spaceAvailable!!.Task
+            }
+            return false
+        }
+    }
+
+    public func Release(bytes int32) {
+        lock gate {
+            reservedBytes -= bytes
+            if let available = spaceAvailable {
+                spaceAvailable = nil
+                let _ = available.TrySetResult()
+            }
+        }
+    }
+}
 
 public class TransportServer {
     public const OutboundChannelCapacity int32 = 256
+    public const MaxOutboundQueuedBytes int32 = 32 * 1024 * 1024
     public const MaxInFlightAsyncRequests int32 = 256
     public const MaxFramesPerWriterBatch int32 = 64
+    public const MaxWriteBatchBytes int32 = 256 * 1024
 
     private let input Stream
     private let output Stream
     private let clock TimeProvider
+    private let outboundBudget OutboundByteBudget
     private let stats TransportStats = TransportStats()
     private let inFlightCts ConcurrentDictionary[string, CancellationTokenSource] = ConcurrentDictionary[string, CancellationTokenSource](StringComparer.Ordinal)
     private let inFlightTasks ConcurrentDictionary[int64, Task] = ConcurrentDictionary[int64, Task]()
@@ -64,13 +106,14 @@ public class TransportServer {
 
     public prop Stats TransportStats -> stats
 
-    public init(input Stream, output Stream, clock TimeProvider) {
+    public init(input Stream, output Stream, clock TimeProvider, maxOutboundQueuedBytes int32 = MaxOutboundQueuedBytes) {
         ArgumentNullException.ThrowIfNull(input)
         ArgumentNullException.ThrowIfNull(output)
         ArgumentNullException.ThrowIfNull(clock)
         this.input = input
         this.output = output
         this.clock = clock
+        this.outboundBudget = OutboundByteBudget(maxOutboundQueuedBytes)
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
@@ -84,7 +127,7 @@ public class TransportServer {
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
         let pipeReader = PipeReader.Create(input)
 
-        // One dedicated LongRunning writer task draining the bounded outbound channel in batches of up to 64 frames.
+        // One dedicated LongRunning writer task drains the bounded outbound channel.
         // If stdout write/flush fails, the writer completes the channel exceptionally and cancels connectionCts
         // so neither DispatchPayloadAsync nor PipeReader.ReadAsync can deadlock.
         let writerTask = Task.Factory.StartNew(
@@ -209,10 +252,8 @@ public class TransportServer {
 
         switch msg.Kind {
             case RpcMessageKind.Ping {
-                let reply = JsonRpcProtocol.BuildPongPayload(msg.IdRawJson!!, msg.Seq)
-                let frame = ContentLengthFramer.EncodeFrame(reply)
                 await AdmitReplyAsync(
-                    OutboundItem(frame, nil),
+                    PongReply(msg.IdRawJson!!, msg.Seq),
                     outboundWriter,
                     outboundCompletion,
                     connectionToken,
@@ -221,7 +262,7 @@ public class TransportServer {
             }
             case RpcMessageKind.Stats {
                 await AdmitReplyAsync(
-                    OutboundItem(nil, msg.IdRawJson!!),
+                    StatsReply(msg.IdRawJson!!),
                     outboundWriter,
                     outboundCompletion,
                     connectionToken,
@@ -244,13 +285,8 @@ public class TransportServer {
                 let idKey = msg.IdKey!!
                 let idRaw = msg.IdRawJson!!
                 if inFlightCts.ContainsKey(idKey) {
-                    let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                        idRaw,
-                        JsonRpcProtocol.InvalidRequestCode,
-                        "Duplicate in-flight request id."
-                    )
                     await AdmitReplyAsync(
-                        OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil),
+                        ErrorReply(idRaw, JsonRpcProtocol.InvalidRequestCode, "Duplicate in-flight request id."),
                         outboundWriter,
                         outboundCompletion,
                         connectionToken,
@@ -261,11 +297,8 @@ public class TransportServer {
                 // Only the reader adds tasks. Unlike request IDs, tasks stay registered
                 // until their response has cleared any channel-capacity wait.
                 if inFlightTasks.Count >= MaxInFlightAsyncRequests {
-                    let error = JsonRpcProtocol.BuildErrorPayload(
-                        idRaw, JsonRpcProtocol.ServerBusyCode, "Too many in-flight requests."
-                    )
                     await AdmitReplyAsync(
-                        OutboundItem(ContentLengthFramer.EncodeFrame(error), nil),
+                        ErrorReply(idRaw, JsonRpcProtocol.ServerBusyCode, "Too many in-flight requests."),
                         outboundWriter,
                         outboundCompletion,
                         connectionToken,
@@ -276,13 +309,8 @@ public class TransportServer {
                 let requestCts = CancellationTokenSource()
                 if !inFlightCts.TryAdd(idKey, requestCts) {
                     requestCts.Dispose()
-                    let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                        idRaw,
-                        JsonRpcProtocol.InvalidRequestCode,
-                        "Duplicate in-flight request id."
-                    )
                     await AdmitReplyAsync(
-                        OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil),
+                        ErrorReply(idRaw, JsonRpcProtocol.InvalidRequestCode, "Duplicate in-flight request id."),
                         outboundWriter,
                         outboundCompletion,
                         connectionToken,
@@ -303,13 +331,8 @@ public class TransportServer {
                 TrackInFlightTask(sleepTask)
             }
             case RpcMessageKind.UnknownMethod {
-                let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                    msg.IdRawJson,
-                    JsonRpcProtocol.MethodNotFoundCode,
-                    msg.ErrorMessage ?? "Method not found."
-                )
                 await AdmitReplyAsync(
-                    OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil),
+                    ErrorReply(msg.IdRawJson, JsonRpcProtocol.MethodNotFoundCode, msg.ErrorMessage ?? "Method not found."),
                     outboundWriter,
                     outboundCompletion,
                     connectionToken,
@@ -317,13 +340,8 @@ public class TransportServer {
                 )
             }
             case RpcMessageKind.InvalidRequest {
-                let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                    msg.IdRawJson,
-                    JsonRpcProtocol.InvalidRequestCode,
-                    msg.ErrorMessage ?? "Invalid request."
-                )
                 await AdmitReplyAsync(
-                    OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil),
+                    ErrorReply(msg.IdRawJson, JsonRpcProtocol.InvalidRequestCode, msg.ErrorMessage ?? "Invalid request."),
                     outboundWriter,
                     outboundCompletion,
                     connectionToken,
@@ -331,13 +349,8 @@ public class TransportServer {
                 )
             }
             case RpcMessageKind.ParseError {
-                let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                    nil,
-                    JsonRpcProtocol.ParseErrorCode,
-                    msg.ErrorMessage ?? "Parse error."
-                )
                 await AdmitReplyAsync(
-                    OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil),
+                    ErrorReply(nil, JsonRpcProtocol.ParseErrorCode, msg.ErrorMessage ?? "Parse error."),
                     outboundWriter,
                     outboundCompletion,
                     connectionToken,
@@ -347,6 +360,35 @@ public class TransportServer {
         }
     }
 
+    private func PongReply(id string, seq int64?) OutboundItem {
+        return OutboundItem(JsonRpcProtocol.GetReplyReservationBytes(id), () -> JsonRpcProtocol.BuildPongPayload(id, seq))
+    }
+
+    private func StatsReply(id string) OutboundItem {
+        return OutboundItem(
+            JsonRpcProtocol.GetReplyReservationBytes(id),
+            () -> JsonRpcProtocol.BuildStatsPayload(
+                id, stats.OutboundBytes, stats.OutboundFrames, stats.OutboundFlushes, stats.MaxBatchSize
+            ),
+            true
+        )
+    }
+
+    private func SleepReply(id string, sleepMs float64, utcTicks int64) OutboundItem {
+        return OutboundItem(
+            JsonRpcProtocol.GetReplyReservationBytes(id),
+            () -> JsonRpcProtocol.BuildSleepResultPayload(id, sleepMs, utcTicks)
+        )
+    }
+
+    private func ErrorReply(id string?, code int32, message string) OutboundItem {
+        let encodedMessage = JsonRpcProtocol.EncodeErrorMessage(message)
+        return OutboundItem(
+            JsonRpcProtocol.GetReplyReservationBytes(id),
+            () -> JsonRpcProtocol.BuildErrorPayload(id, code, encodedMessage)
+        )
+    }
+
     private async func AdmitReplyAsync(
         item OutboundItem,
         outboundWriter ChannelWriter[OutboundItem],
@@ -354,27 +396,43 @@ public class TransportServer {
         connectionToken CancellationToken,
         shutdownToken CancellationToken
     ) Task {
-        if outboundWriter.TryWrite(item) {
-            return
-        }
-        if outboundCompletion.IsCompleted {
-            throw ChannelClosedException()
-        }
-
-        // Never park the reader ahead of $/cancelRequest while any async request or pending
-        // reply producer is active: admit into bounded pending capacity or shed cleanly.
-        if !inFlightTasks.IsEmpty || !inFlightCts.IsEmpty {
-            if inFlightTasks.Count < MaxInFlightAsyncRequests {
-                TrackInFlightTask(TryWriteOutboundItemAsync(outboundWriter, item, shutdownToken))
+        // Only the reader can start new async work. If none is active, it can wait
+        // for bytes or a channel slot without blocking a cancellable request.
+        let canWait = inFlightTasks.IsEmpty && inFlightCts.IsEmpty
+        while !outboundBudget.TryReserve(item.ReservedBytes, canWait, out let waitForSpace) {
+            if let space = waitForSpace {
+                await space.WaitAsync(connectionToken)
+            } else {
+                stats.RecordDroppedOverloadReply()
                 return
             }
-            stats.RecordDroppedOverloadReply()
-            return
         }
 
-        // No async work is in flight, so applying backpressure cannot delay $/cancelRequest
-        // while preserving zero-drop FIFO delivery for pipelined bursts.
-        await outboundWriter.WriteAsync(item, connectionToken)
+        var handedOff = false
+        try {
+            if outboundWriter.TryWrite(item) {
+                handedOff = true
+                return
+            }
+            if outboundCompletion.IsCompleted {
+                throw ChannelClosedException()
+            }
+            if !canWait {
+                if inFlightTasks.Count < MaxInFlightAsyncRequests {
+                    handedOff = true
+                    TrackInFlightTask(WriteReservedReplyAsync(outboundWriter, item, shutdownToken))
+                } else {
+                    stats.RecordDroppedOverloadReply()
+                }
+                return
+            }
+            await outboundWriter.WriteAsync(item, connectionToken)
+            handedOff = true
+        } finally {
+            if !handedOff {
+                outboundBudget.Release(item.ReservedBytes)
+            }
+        }
     }
 
     private func TrackInFlightTask(task Task) {
@@ -414,23 +472,19 @@ public class TransportServer {
             // Release the request ID before enqueueing the response so a peer reusing the same ID
             // immediately upon receiving the reply cannot hit a false duplicate-ID error.
             let _ = TryReleaseInFlightRequest(idKey, requestCts)
-            let resultPayload = JsonRpcProtocol.BuildSleepResultPayload(
-                idRawJson,
-                sleepMs,
-                clock.GetUtcNow().UtcTicks
+            await TryAdmitSleepReplyAsync(
+                outboundWriter,
+                SleepReply(idRawJson, sleepMs, clock.GetUtcNow().UtcTicks),
+                shutdownToken
             )
-            let frame = ContentLengthFramer.EncodeFrame(resultPayload)
-            await TryWriteOutboundItemAsync(outboundWriter, OutboundItem(frame, nil), shutdownToken)
         } catch (OperationCanceledException) {
             let _ = TryReleaseInFlightRequest(idKey, requestCts)
             if requestCts.IsCancellationRequested {
-                let errPayload = JsonRpcProtocol.BuildErrorPayload(
-                    idRawJson,
-                    JsonRpcProtocol.RequestCancelledCode,
-                    "Request cancelled."
+                await TryAdmitSleepReplyAsync(
+                    outboundWriter,
+                    ErrorReply(idRawJson, JsonRpcProtocol.RequestCancelledCode, "Request cancelled."),
+                    shutdownToken
                 )
-                let frame = ContentLengthFramer.EncodeFrame(errPayload)
-                await TryWriteOutboundItemAsync(outboundWriter, OutboundItem(frame, nil), shutdownToken)
             }
         } finally {
             // Guarded by exact CTS instance so late cleanup can never remove a newer request reusing idKey.
@@ -439,25 +493,58 @@ public class TransportServer {
         }
     }
 
-    private async func TryWriteOutboundItemAsync(
+    private func TryAdmitSleepReplyAsync(
         outboundWriter ChannelWriter[OutboundItem],
         item OutboundItem,
         cancellationToken CancellationToken
     ) Task {
+        if !outboundBudget.TryReserve(item.ReservedBytes, false, out _) {
+            stats.RecordDroppedOverloadReply()
+            return Task.CompletedTask
+        }
+        return WriteReservedReplyAsync(outboundWriter, item, cancellationToken)
+    }
+
+    private async func WriteReservedReplyAsync(
+        outboundWriter ChannelWriter[OutboundItem],
+        item OutboundItem,
+        cancellationToken CancellationToken
+    ) Task {
+        var handedOff = false
         try {
             await outboundWriter.WriteAsync(item, cancellationToken)
+            handedOff = true
         } catch (ChannelClosedException) {
         } catch (OperationCanceledException) {
+        } finally {
+            if !handedOff {
+                outboundBudget.Release(item.ReservedBytes)
+            }
         }
     }
 
-    private func WriteBatch(batchBuffer MemoryStream, batchCount int32) {
-        let byteCount = int32(batchBuffer.Length)
-        output.Write(batchBuffer.GetBuffer(), 0, byteCount)
+    private func WriteAndFlush(buffer []uint8, byteCount int32, batchCount int32, reservedBytes int32) {
+        try {
+            output.Write(buffer, 0, byteCount)
+        } finally {
+            outboundBudget.Release(reservedBytes)
+        }
         stats.RecordWrite(int64(byteCount), batchCount)
         output.Flush()
         stats.RecordFlush()
+    }
+
+    private func WriteBatch(batchBuffer MemoryStream, ref batchCount int32, ref batchReservedBytes int32) {
+        if batchCount == 0 {
+            return
+        }
+        let bytes = int32(batchBuffer.Length)
+        let frames = batchCount
+        let reserved = batchReservedBytes
         batchBuffer.SetLength(0L)
+        batchCount = 0
+        batchReservedBytes = 0
+        WriteAndFlush(batchBuffer.GetBuffer(), bytes, frames, reserved)
     }
 
     private func RunOutboundWriterLoop(
@@ -465,7 +552,9 @@ public class TransportServer {
         writer ChannelWriter[OutboundItem],
         connectionCts CancellationTokenSource
     ) {
-        using let batchBuffer = MemoryStream(65536)
+        using let batchBuffer = MemoryStream(MaxWriteBatchBytes)
+        var batchCount int32 = 0
+        var batchReservedBytes int32 = 0
         try {
             for {
                 let hasMore = reader.WaitToReadAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult()
@@ -473,31 +562,43 @@ public class TransportServer {
                     break
                 }
 
-                var batchCount int32 = 0
                 while batchCount < MaxFramesPerWriterBatch && reader.TryRead(out let item) {
-                    let frame = if let id = item.StatsId {
-                        // Only the writer takes snapshots, after flushing all earlier replies.
-                        if batchCount > 0 {
-                            WriteBatch(batchBuffer, batchCount)
-                            batchCount = 0
+                    var itemReservedBytes = item.ReservedBytes
+                    try {
+                        if item.FlushBefore {
+                            // A stats snapshot must include all earlier replies.
+                            WriteBatch(batchBuffer, ref batchCount, ref batchReservedBytes)
                         }
-                        ContentLengthFramer.EncodeFrame(JsonRpcProtocol.BuildStatsPayload(
-                            id, stats.OutboundBytes, stats.OutboundFrames,
-                            stats.OutboundFlushes, stats.MaxBatchSize
-                        ))
-                    } else {
-                        item.Frame!!
+                        let frame = ContentLengthFramer.EncodeFrame(item.BuildPayload.Invoke())
+                        if batchBuffer.Length + int64(frame.Length) > int64(MaxWriteBatchBytes) {
+                            WriteBatch(batchBuffer, ref batchCount, ref batchReservedBytes)
+                        }
+                        if frame.Length > MaxWriteBatchBytes {
+                            itemReservedBytes = 0
+                            WriteAndFlush(frame, frame.Length, 1, item.ReservedBytes)
+                        } else {
+                            batchBuffer.Write(frame, 0, frame.Length)
+                            batchCount += 1
+                            batchReservedBytes += itemReservedBytes
+                            itemReservedBytes = 0
+                        }
+                    } finally {
+                        if itemReservedBytes != 0 {
+                            outboundBudget.Release(itemReservedBytes)
+                        }
                     }
-                    batchBuffer.Write(frame, 0, frame.Length)
-                    batchCount += 1
                 }
 
-                if batchCount > 0 {
-                    WriteBatch(batchBuffer, batchCount)
-                }
+                WriteBatch(batchBuffer, ref batchCount, ref batchReservedBytes)
             }
         } catch (ex Exception) {
             let _ = writer.TryComplete(ex)
+            if batchReservedBytes != 0 {
+                outboundBudget.Release(batchReservedBytes)
+            }
+            while reader.TryRead(out let abandoned) {
+                outboundBudget.Release(abandoned.ReservedBytes)
+            }
             try {
                 connectionCts.Cancel()
             } catch (ObjectDisposedException) { }

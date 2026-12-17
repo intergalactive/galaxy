@@ -4,6 +4,7 @@ import Galaxy.Base.Time
 import Spike.S1.Transport
 import System
 import System.Buffers
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.Pipelines
@@ -624,6 +625,112 @@ public class TransportStdioTests {
             Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
         }
         Assert.Equal(0L, remaining.Length)
+    }
+
+    @Fact
+    public async func BlockedStdout_LargeRepliesShareByteBudgetAndDoNotDelayCancellation() Task {
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        using let input = pipe.Reader.AsStream()
+        using let bytes = MemoryStream()
+        using let output = GatedWriteStream(bytes)
+        output.ArmPauseOnNextWrite()
+        using let clock = RecordingTimeProvider(ManualTimeProvider())
+        let server = TransportServer(input, output, clock, 256 * 1024)
+        let run = server.RunAsync(CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        let largeId = String('x', 48 * 1024)
+        let ping = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$largeId\",\"method\":\"ping\"}")
+        let stats = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$largeId\",\"method\":\"stats\"}")
+        let sleep = Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"$largeId\",\"method\":\"sleep\",\"params\":{\"ms\":0}}"
+        )
+        let excessPings = 8
+        let pausedFrames = TransportServer.OutboundChannelCapacity + 3L
+        try {
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(0, 0))
+            Assert.True(output.WaitUntilWritePaused(timeout))
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(1, 60000))
+            Assert.True(await clock.WaitForTimerAsync(timeout))
+
+            for id in 1 ... TransportServer.OutboundChannelCapacity {
+                await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(id, id))
+            }
+            // Ping takes the final channel slot. Stats consumes the remaining large
+            // reservation as a pending producer; subsequent large replies cannot fit.
+            await WritePipeFrameAsync(pipe.Writer, ping)
+            await WritePipeFrameAsync(pipe.Writer, stats)
+            for _ in 0 ... excessPings {
+                await WritePipeFrameAsync(pipe.Writer, ping)
+            }
+            await WritePipeFrameAsync(pipe.Writer, sleep)
+            await WritePipeFrameAsync(pipe.Writer, BuildCancelNotificationBody(1))
+
+            Assert.True(await clock.WaitForTimerDisposedAsync(timeout))
+            Assert.Equal(int64(excessPings + 1), server.Stats.DroppedOverloadReplies)
+            Assert.Equal(0L, server.Stats.OutboundFrames)
+
+            output.Resume()
+            Assert.True(SpinWait.SpinUntil(() -> server.Stats.OutboundFrames == pausedFrames, timeout))
+            await WritePipeFrameAsync(pipe.Writer, ping)
+        } finally {
+            output.Resume()
+            await pipe.Writer.CompleteAsync()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+        }
+
+        Assert.Equal(pausedFrames + 1L, server.Stats.OutboundFrames)
+        Assert.Equal(int64(excessPings + 1), server.Stats.DroppedOverloadReplies)
+        var remaining = ReadOnlySequence[uint8](bytes.ToArray())
+        for _ in 0 ... TransportServer.OutboundChannelCapacity + 2 {
+            remaining = ContentLengthFramer.TryReadFrame(remaining).Remaining
+        }
+        let cancelled = ContentLengthFramer.TryReadFrame(remaining)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](cancelled.Payload!!))
+        Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    @Fact
+    public async func OversizedFrame_WritesDirectlyAndLeavesBatchBufferCapped() Task {
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        using let input = pipe.Reader.AsStream()
+        using let bytes = MemoryStream()
+        let bufferSizes = List[int32]()
+        let writeSizes = List[int32]()
+        using let output = GatedWriteStream(bytes, (capacity, count) -> {
+            bufferSizes.Add(capacity)
+            writeSizes.Add(count)
+        })
+        output.ArmPauseOnNextWrite()
+        using let clock = RecordingTimeProvider(ManualTimeProvider())
+        let server = TransportServer(input, output, clock)
+        let run = server.RunAsync(CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        let batchLimit = TransportServer.MaxWriteBatchBytes
+        let mediumId = String('m', 3 * batchLimit / 4)
+        let oversizedId = String('x', batchLimit + 1024)
+        let medium = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$mediumId\",\"method\":\"ping\"}")
+        let oversized = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$oversizedId\",\"method\":\"ping\"}")
+        try {
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(1, 1))
+            Assert.True(output.WaitUntilWritePaused(timeout))
+            await WritePipeFrameAsync(pipe.Writer, medium)
+            await WritePipeFrameAsync(pipe.Writer, medium)
+            await WritePipeFrameAsync(pipe.Writer, oversized)
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(2, 2))
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(3, 60000))
+            Assert.True(await clock.WaitForTimerAsync(timeout))
+        } finally {
+            output.Resume()
+            await pipe.Writer.CompleteAsync()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+        }
+
+        let mediumLength = ContentLengthFramer.EncodeFrame(JsonRpcProtocol.BuildPongPayload("\"$mediumId\"", nil)).Length
+        let oversizedLength = ContentLengthFramer.EncodeFrame(JsonRpcProtocol.BuildPongPayload("\"$oversizedId\"", nil)).Length
+        let smallLength = ContentLengthFramer.EncodeFrame(JsonRpcProtocol.BuildPongPayload("1", 1L)).Length
+        Assert.Equal[int32]([]int32{smallLength, mediumLength, mediumLength, oversizedLength, smallLength}, writeSizes)
+        Assert.Equal[int32]([]int32{batchLimit, batchLimit, batchLimit, oversizedLength, batchLimit}, bufferSizes)
     }
 
     @Fact
@@ -1521,6 +1628,7 @@ internal class RecordingTimeProvider : TimeProvider, IDisposable {
 
 internal class GatedWriteStream : Stream {
     private let inner Stream
+    private let observeWrite Action[int32, int32]?
     private var pauseNextWrite int32 = 0
     private var usedThreadPool int32 = 0
     private var usedAsyncIo int32 = 0
@@ -1534,8 +1642,9 @@ internal class GatedWriteStream : Stream {
     public prop SyncWriteCount int32 -> Volatile.Read(in syncWriteCount)
     public prop SyncFlushCount int32 -> Volatile.Read(in syncFlushCount)
 
-    public init(inner Stream) {
+    public init(inner Stream, observeWrite Action[int32, int32]? = nil) {
         this.inner = inner
+        this.observeWrite = observeWrite
     }
 
     public func ArmPauseOnNextWrite() {
@@ -1586,6 +1695,9 @@ internal class GatedWriteStream : Stream {
         if Interlocked.Exchange(ref pauseNextWrite, 0) == 1 {
             writePaused.Set()
             let _ = resumeWrite.Wait(TimeSpan.FromSeconds(15))
+        }
+        if let observe = observeWrite {
+            observe.Invoke(buffer.Length, count)
         }
         inner.Write(buffer, offset, count)
     }

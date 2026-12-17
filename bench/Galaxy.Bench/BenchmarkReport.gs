@@ -88,6 +88,9 @@ public class BenchmarkReport {
         writer.WriteString("status", "ok")
         writer.WriteString("unit", unit)
         writer.WriteNumber("median", median)
+        if name == HotPathSuite.RedactionId && median > 0 {
+            writer.WriteNumber("medianMiBPerSecond", 1000.0 / median)
+        }
         writer.WriteNumber("p95", sorted[int32(Math.Ceiling(n * 0.95)) - 1])
         writer.WriteNumber("min", sorted[0])
         writer.WriteStartArray("samples")

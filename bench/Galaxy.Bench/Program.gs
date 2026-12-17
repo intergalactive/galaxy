@@ -27,7 +27,9 @@ func Main(args []string) int32 {
                 int32.Parse(flags.GetValueOrDefault("--warmup", "1"), CultureInfo.InvariantCulture),
                 int32.Parse(flags.GetValueOrDefault("--n", "10"), CultureInfo.InvariantCulture)
             )
-            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, nil)
+            let hotPaths = HotPathSuite()
+            hotPaths.RegisterRedaction()
+            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, hotPaths)
             File.WriteAllText(args[2], report.ToJson())
             Console.WriteLine("Wrote ${args[2]}.")
             return 0

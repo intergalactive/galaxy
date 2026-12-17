@@ -11,5 +11,9 @@
     <RootNamespace>Galaxy.Bench</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
   <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
 </Project>

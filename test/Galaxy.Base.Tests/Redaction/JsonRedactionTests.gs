@@ -1,0 +1,84 @@
+package Galaxy.Base.Tests.Redaction
+
+import Galaxy.Base.Redaction
+import System
+import System.Text
+import System.Text.Json
+import Xunit
+
+public class JsonRedactionTests {
+    private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
+
+    private func Quote(value string) string -> "\"${JsonEncodedText.Encode(value)}\""
+
+    private func Extract(json string) string {
+        using let doc = JsonDocument.Parse(json)
+        return doc.RootElement.GetProperty("text").GetString()!!
+    }
+
+    private func Wrap(text string) string -> "{\"text\":${Quote(text)}}"
+
+    @Fact
+    public func RegisteredDocumentsAreNotMistakenForUnrelatedJsonLeaves() {
+        let credential = "{\"field\":\"opaque-credential\"}"
+        using let lease = filter.Register(credential)
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap(credential))))
+        Assert.Equal("opaque-credential", Extract(filter.RedactJson(Wrap("opaque-credential"))))
+    }
+
+    @Fact
+    public func EightEncodedDocumentsAreWalkedButNineMaskTheOuterString() {
+        using let lease = filter.Register("sensitive")
+        var nested = "prefix sensitive suffix"
+        for i in 0 ... 8 {
+            nested = Wrap(nested)
+        }
+        var safe = filter.RedactJson(Wrap(nested))
+        for i in 0 ... 9 {
+            safe = Extract(safe)
+        }
+        Assert.Equal("prefix ****** suffix", safe)
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap(Wrap(nested)))))
+    }
+
+    @Fact
+    public func MatchBudgetIsSharedByNestedValuesButNotSiblingStrings() {
+        using let lease = filter.Register("replace")
+        let hits = StringBuilder("prefix ")
+        for i in 0 ... 4096 {
+            let _ = hits.Append("replace ")
+        }
+        let value = hits.ToString()
+        Assert.Equal(value.Replace("replace", "******"), filter.Redact(value))
+        Assert.Equal(value.Replace("replace", "******"), Extract(filter.RedactJson(Wrap(value))))
+        let tooMany = value + "replace suffix"
+        Assert.Equal("******", filter.Redact(tooMany))
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap(tooMany))))
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap("[${Quote(value)},\"replace\"]"))))
+        using let result = JsonDocument.Parse(filter.RedactJson("[${Quote(tooMany)},\"replace suffix\"]"))
+        Assert.Equal("******", result.RootElement[0].GetString())
+        Assert.Equal("****** suffix", result.RootElement[1].GetString())
+    }
+
+    @Fact
+    public func OnlyBinaryPayloadsAreBypassedAndKeysAndNumbersSurvive() {
+        using let lease = filter.Register("secret")
+        let input = "[{\"type\":\"session.binary_asset\",\"data\":{\"data\":\"c2VjcmV0\",\"description\":\"secret\"}}," +
+            "{\"galaxyArchive\":\"file\",\"encoding\":\"base64\",\"content\":\"c2VjcmV0\"}," +
+            "{\"galaxyArchive\":\"file\",\"encoding\":\"utf8\",\"content\":\"c2VjcmV0\"}," +
+            "{\"type\":\"image\",\"data\":\"c2VjcmV0\"},{\"mimeType\":\"image/png\",\"data\":\"c2VjcmV0\"}," +
+            "{\"data\":\"c2VjcmV0\",\"bytes\":\"c2VjcmV0\",\"secret\":\"secret\",\"large\":18446744073709551615}]"
+        using let doc = JsonDocument.Parse(filter.RedactJson(input, []string{"bytes"}))
+        let items = doc.RootElement
+        Assert.Equal("c2VjcmV0", items[0].GetProperty("data").GetProperty("data").GetString())
+        Assert.Equal("******", items[0].GetProperty("data").GetProperty("description").GetString())
+        Assert.Equal("c2VjcmV0", items[1].GetProperty("content").GetString())
+        Assert.Equal("******", items[2].GetProperty("content").GetString())
+        Assert.Equal("c2VjcmV0", items[3].GetProperty("data").GetString())
+        Assert.Equal("c2VjcmV0", items[4].GetProperty("data").GetString())
+        Assert.Equal("******", items[5].GetProperty("data").GetString())
+        Assert.Equal("c2VjcmV0", items[5].GetProperty("bytes").GetString())
+        Assert.Equal("******", items[5].GetProperty("secret").GetString())
+        Assert.Equal(uint64.MaxValue, items[5].GetProperty("large").GetUInt64())
+    }
+}

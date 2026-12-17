@@ -73,9 +73,16 @@ suite.Register("diff", () -> RunDiffFixture())
 let json = BenchmarkRunner.Run(target, options, suite).ToJson()
 ```
 
-Only the eleven exact, case-sensitive 00 §7.1 IDs listed in the schema are
-accepted. Each action runs `warmup` times and then once per sample. Only
-measured invocations appear under `hotPath`; passing `nil` omits the section.
+The host accepts the eleven exact, case-sensitive 00 §7.1 IDs and the
+report-only `redaction_1mib_100` baseline. Each action runs `warmup` times and
+then once per sample. Only measured invocations appear under `hotPath`;
+passing `nil` omits the section.
+
+`run` includes `redaction_1mib_100` by default. The in-process benchmark
+filters 1 MiB of ASCII log output containing all 100 synthetic registered values
+once each. Setup and index compilation are outside the samples. The report
+includes milliseconds and `medianMiBPerSecond` (1,000 divided by median ms).
+This measures the benchmark host, independent of the child target's build form.
 
 **BenchmarkDotNet probe (Linux x64, 2026-12-17):** With .NET SDK 11.0.101 and
 Gsharp.NET.Sdk 0.6.85, BenchmarkDotNet 0.15.8 rejected a default sealed G#

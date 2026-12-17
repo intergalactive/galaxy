@@ -56,6 +56,12 @@ public class BenchmarkTests {
         Assert.Equal("test-host", doc.RootElement.GetProperty("runnerLabel").GetString())
         Assert.Equal("abc123", doc.RootElement.GetProperty("commit").GetString())
         Assert.Equal(1, doc.RootElement.GetProperty("n").GetInt32())
+        let redaction = doc.RootElement.GetProperty("hotPath").GetProperty("redaction_1mib_100")
+        Assert.Equal(1, redaction.GetProperty("samples").GetArrayLength())
+        let throughput = redaction.GetProperty("medianMiBPerSecond").GetDouble()
+        Assert.True(throughput > 0)
+        Assert.Equal(1000.0 / redaction.GetProperty("median").GetDouble(), throughput)
+        output.WriteLine("Redaction (1 MiB, 100 values): $throughput MiB/s")
     }
 
     @Fact

@@ -60,6 +60,8 @@ public class RunningChildProcess : IDisposable {
     private let process Process
     private let stdoutStream Stream
     private let stderrStream Stream
+    private let stdinWriter StreamWriter?
+    private let stdinStream Stream?
     private let drainCts CancellationTokenSource
     private let stdoutTask Task[[]uint8]
     private let stderrTask Task[[]uint8]
@@ -79,6 +81,8 @@ public class RunningChildProcess : IDisposable {
         process Process,
         stdoutStream Stream,
         stderrStream Stream,
+        stdinWriter StreamWriter?,
+        stdinStream Stream?,
         drainCts CancellationTokenSource,
         stdoutTask Task[[]uint8],
         stderrTask Task[[]uint8],
@@ -91,6 +95,8 @@ public class RunningChildProcess : IDisposable {
         this.process = process
         this.stdoutStream = stdoutStream
         this.stderrStream = stderrStream
+        this.stdinWriter = stdinWriter
+        this.stdinStream = stdinStream
         this.drainCts = drainCts
         this.stdoutTask = stdoutTask
         this.stderrTask = stderrTask
@@ -103,8 +109,8 @@ public class RunningChildProcess : IDisposable {
                 timeoutTimer = tp.CreateTimer((_) -> OnTimeout(), nil, timeout.Value, Timeout.InfiniteTimeSpan)
             }
 
-            if let bytes = stdinBytes {
-                stdinTask = Task.Run(() -> PumpStdin(process, bytes))
+            if let bytes = stdinBytes, let writer = stdinWriter, let stream = stdinStream {
+                stdinTask = Task.Run(() -> PumpStdinAsync(writer, stream, bytes, drainCts.Token))
             } else {
                 stdinTask = Task.CompletedTask
             }
@@ -118,17 +124,22 @@ public class RunningChildProcess : IDisposable {
         }
     }
 
-    private func PumpStdin(proc Process, bytes []uint8) {
+    private async func PumpStdinAsync(
+        writer StreamWriter,
+        stream Stream,
+        bytes []uint8,
+        cancellationToken CancellationToken
+    ) Task {
         try {
-            let stream = proc.StandardInput.BaseStream
-            stream.Write(bytes, 0, bytes.Length)
-            stream.Flush()
+            await stream.WriteAsync(bytes, 0, bytes.Length, cancellationToken)
+            await stream.FlushAsync(cancellationToken)
+        } catch (OperationCanceledException) {
         } catch (IOException) {
         } catch (ObjectDisposedException) {
         } catch (InvalidOperationException) {
         } finally {
             try {
-                proc.StandardInput.Close()
+                writer.Close()
             } catch (Exception) { }
         }
     }
@@ -162,13 +173,19 @@ public class RunningChildProcess : IDisposable {
             return
         }
         KillProcessTree()
-        CancelAndCloseOutputStreams()
+        CancelAndCloseStreams()
     }
 
-    private func CancelAndCloseOutputStreams() {
+    private func CancelAndCloseStreams() {
         try {
             drainCts.Cancel()
         } catch (ObjectDisposedException) { }
+        try {
+            stdinStream?.Dispose()
+        } catch (Exception) { }
+        try {
+            stdinWriter?.Close()
+        } catch (Exception) { }
         try {
             stdoutStream.Dispose()
         } catch (Exception) { }
@@ -195,7 +212,7 @@ public class RunningChildProcess : IDisposable {
         }
         timeoutTimer?.Dispose()
         KillProcessTree()
-        CancelAndCloseOutputStreams()
+        CancelAndCloseStreams()
         clockServer?.Dispose()
         try {
             process.Dispose()
@@ -246,7 +263,6 @@ public shared class ChildProcessRunner {
         for arg in options.Arguments {
             psi.ArgumentList.Add(arg)
         }
-        psi.Environment[RunIdEnvironmentVariable] = runId
         for kv in options.EnvironmentVariables {
             if let value = kv.Value {
                 psi.Environment[kv.Key] = value
@@ -254,6 +270,8 @@ public shared class ChildProcessRunner {
                 let _ = psi.Environment.Remove(kv.Key)
             }
         }
+        // Apply runner-owned environment variables after caller overrides so they cannot be clobbered.
+        psi.Environment[RunIdEnvironmentVariable] = runId
         if let server = clockServer {
             psi.Environment[RuntimeClock.HookEnvironmentVariable] = server.EndpointSpec
         }
@@ -273,6 +291,12 @@ public shared class ChildProcessRunner {
             drainCts = localDrainCts
             let stdoutStream = process.StandardOutput.BaseStream
             let stderrStream = process.StandardError.BaseStream
+            var stdinWriter StreamWriter? = nil
+            var stdinStream Stream? = nil
+            if options.StdinBytes != nil {
+                stdinWriter = process.StandardInput
+                stdinStream = process.StandardInput.BaseStream
+            }
             let stdoutTask = Task.Run(() -> ReadAllBytesAsync(stdoutStream, options.OnStdoutLine, localDrainCts.Token))
             let stderrTask = Task.Run(() -> ReadAllBytesAsync(stderrStream, options.OnStderrLine, localDrainCts.Token))
 
@@ -280,6 +304,8 @@ public shared class ChildProcessRunner {
                 process,
                 stdoutStream,
                 stderrStream,
+                stdinWriter,
+                stdinStream,
                 localDrainCts,
                 stdoutTask,
                 stderrTask,

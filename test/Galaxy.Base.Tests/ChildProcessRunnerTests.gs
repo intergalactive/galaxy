@@ -173,6 +173,72 @@ public class ChildProcessRunnerTests {
     }
 
     @Fact
+    public async func OrphanDescendantHoldingStdinAndPipes_WithLargeStdin_TimesOutCleanly() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-orphan-large-stdin")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let readyFile = temp.ChildPath("orphan-stdin.ready")
+
+        // 4 MiB exceeds OS pipe buffers so PumpStdinAsync remains blocked until timeout cancels/closes stdin.
+        let largeStdin = [4 * 1024 * 1024]uint8
+        for i in 0 ... largeStdin.Length {
+            largeStdin[i] = uint8(i & 0xFF)
+        }
+
+        let clock = ManualTimeProvider()
+        let orphanReady = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("spawn-orphan-pipe")
+        options.Arguments.Add(readyFile)
+        options.StdinBytes = largeStdin
+        // Caller-supplied override must not clobber the runner's internal run id tag.
+        options.EnvironmentVariables["GALAXY_TEST_CHILD_RUN_ID"] = "caller-override"
+        options.Timeout = TimeSpan.FromSeconds(15)
+        options.TimeProvider = clock
+        options.OnStdoutLine = (line string) -> {
+            if line.StartsWith("ORPHAN_PID=", StringComparison.Ordinal) {
+                let text = line.Substring("ORPHAN_PID=".Length).Trim()
+                if int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out let pid) {
+                    let _ = orphanReady.TrySetResult(pid)
+                }
+            }
+        }
+
+        var orphanPid = 0
+        try {
+            using let running = ChildProcessRunner.Start(options)
+            let rootPid = running.ProcessId
+            orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+
+            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            Assert.True(rootExited, "Expected root child $rootPid to exit immediately after spawning orphan.")
+            Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding stdin/pipes.")
+
+            clock.Advance(TimeSpan.FromSeconds(15))
+
+            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(result.TimedOut)
+
+            if OperatingSystem.IsLinux() {
+                let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+                Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout even with caller override.")
+            }
+        } finally {
+            if orphanPid > 0 {
+                try {
+                    using let proc = Process.GetProcessById(orphanPid)
+                    if !proc.HasExited {
+                        proc.Kill(true)
+                    }
+                } catch (Exception) { }
+            }
+        }
+    }
+
+    @Fact
     public async func TimeoutOnControllableClock_KillsChildAndGrandchildProcessTree() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-tree-kill")

@@ -10,9 +10,11 @@ public class ManualTimeProvider : TimeProvider {
     private let gate object = Object()
     private var utcNowTicks int64
     private var nextOrder int64 = 0L
+    private var activeDrains int32 = 0
     private var drainDepth int32 = 0
-    private var drainOwnerThreadId int32 = 0
     private var notifyPending bool = false
+    private var notifyingListeners bool = false
+    private var lastNotifiedTicks int64 = -1L
     private let timers List[ManualTimer] = List[ManualTimer]()
     private let advanceListeners List[Action[int64]] = List[Action[int64]]()
 
@@ -93,10 +95,6 @@ public class ManualTimeProvider : TimeProvider {
         }
     }
 
-    private func IsDrainingOnCurrentThread() bool {
-        return Volatile.Read(in drainOwnerThreadId) == Environment.CurrentManagedThreadId
-    }
-
     private func DrainDueAtCurrentTime() {
         lock advanceGate {
             var currentTicks int64 = 0L
@@ -112,11 +110,13 @@ public class ManualTimeProvider : TimeProvider {
             notifyPending = true
         }
         drainDepth += 1
-        if drainDepth == 1 {
-            Volatile.Write(ref drainOwnerThreadId, Environment.CurrentManagedThreadId)
+
+        var activeDrainHeld = false
+        lock gate {
+            activeDrains += 1
+            activeDrainHeld = true
         }
 
-        var shouldNotify = false
         try {
             for {
                 var dueCallback TimerCallback? = nil
@@ -124,41 +124,45 @@ public class ManualTimeProvider : TimeProvider {
                 var done = false
 
                 lock gate {
-                    if utcNowTicks > targetTicks {
+                    let effectiveTarget = if targetTicks > utcNowTicks {
+                        targetTicks
+                    } else {
+                        utcNowTicks
+                    }
+
+                    var earliest ManualTimer? = nil
+                    for timer in timers {
+                        if timer.Disposed || !timer.Scheduled {
+                            continue
+                        }
+                        if timer.DueTicks <= effectiveTarget {
+                            if earliest == nil ||
+                               timer.DueTicks < earliest.DueTicks ||
+                               (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
+                                earliest = timer
+                            }
+                        }
+                    }
+
+                    if earliest == nil {
+                        if targetTicks > utcNowTicks {
+                            utcNowTicks = targetTicks
+                        }
+                        activeDrains -= 1
+                        activeDrainHeld = false
                         done = true
                     } else {
-                        var earliest ManualTimer? = nil
-                        for timer in timers {
-                            if timer.Disposed || !timer.Scheduled {
-                                continue
-                            }
-                            if timer.DueTicks <= targetTicks {
-                                if earliest == nil ||
-                                   timer.DueTicks < earliest.DueTicks ||
-                                   (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
-                                    earliest = timer
-                                }
-                            }
+                        let firing = earliest
+                        if firing.DueTicks > utcNowTicks {
+                            utcNowTicks = firing.DueTicks
                         }
-
-                        if earliest == nil {
-                            if targetTicks > utcNowTicks {
-                                utcNowTicks = targetTicks
-                            }
-                            done = true
+                        if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                            firing.DueTicks = utcNowTicks + firing.PeriodTicks
                         } else {
-                            let firing = earliest
-                            if firing.DueTicks > utcNowTicks {
-                                utcNowTicks = firing.DueTicks
-                            }
-                            if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                                firing.DueTicks = utcNowTicks + firing.PeriodTicks
-                            } else {
-                                firing.Scheduled = false
-                            }
-                            dueCallback = firing.Callback
-                            dueState = firing.State
+                            firing.Scheduled = false
                         }
+                        dueCallback = firing.Callback
+                        dueState = firing.State
                     }
                 }
 
@@ -168,27 +172,37 @@ public class ManualTimeProvider : TimeProvider {
                 dueCallback!!(dueState)
             }
         } finally {
-            drainDepth -= 1
-            if drainDepth == 0 {
-                Volatile.Write(ref drainOwnerThreadId, 0)
-                if notifyPending {
-                    notifyPending = false
-                    shouldNotify = true
+            if activeDrainHeld {
+                lock gate {
+                    activeDrains -= 1
+                    activeDrainHeld = false
                 }
             }
+            drainDepth -= 1
         }
 
-        if shouldNotify {
-            var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
-            var currentTicks int64 = 0L
-            lock gate {
-                currentTicks = utcNowTicks
-                if advanceListeners.Count > 0 {
-                    snapshot = advanceListeners.ToArray()
+        if drainDepth == 0 && notifyPending && !notifyingListeners {
+            notifyingListeners = true
+            try {
+                while notifyPending {
+                    notifyPending = false
+                    var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
+                    var currentTicks int64 = 0L
+                    lock gate {
+                        currentTicks = utcNowTicks
+                        if advanceListeners.Count > 0 {
+                            snapshot = advanceListeners.ToArray()
+                        }
+                    }
+                    if currentTicks >= lastNotifiedTicks {
+                        lastNotifiedTicks = currentTicks
+                        for listener in snapshot {
+                            listener(currentTicks)
+                        }
+                    }
                 }
-            }
-            for listener in snapshot {
-                listener(currentTicks)
+            } finally {
+                notifyingListeners = false
             }
         }
     }
@@ -198,15 +212,16 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var isZeroDue = false
+        var shouldDrain = false
         var timer ManualTimer
         lock gate {
             nextOrder += 1L
             timer = ManualTimer(this, callback, state, nextOrder)
             timers.Add(timer)
-            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            shouldDrain = isZeroDue && activeDrains == 0
         }
-        if isZeroDue && !IsDrainingOnCurrentThread() {
+        if shouldDrain {
             DrainDueAtCurrentTime()
         }
         return timer
@@ -216,16 +231,17 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var isZeroDue = false
+        var shouldDrain = false
         lock gate {
             if timer.Disposed {
                 return false
             }
             nextOrder += 1L
             timer.Order = nextOrder
-            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            shouldDrain = isZeroDue && activeDrains == 0
         }
-        if isZeroDue && !IsDrainingOnCurrentThread() {
+        if shouldDrain {
             DrainDueAtCurrentTime()
         }
         return true

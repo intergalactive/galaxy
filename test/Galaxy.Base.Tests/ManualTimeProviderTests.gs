@@ -164,6 +164,98 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public func ZeroDueTimerRegisteredAfterReentrantAdvancePastOuterTarget_FiresBeforeOuterAdvanceReturns() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let events = List[string]()
+        var zeroTimer ITimer? = nil
+
+        using let t10 = clock.CreateTimer(
+            (_) -> {
+                events.Add("t10-before@${(clock.GetUtcNow() - start).TotalSeconds}")
+                clock.Advance(TimeSpan.FromSeconds(30))
+                zeroTimer = clock.CreateTimer(
+                    (_) -> events.Add("zero@${(clock.GetUtcNow() - start).TotalSeconds}"),
+                    nil,
+                    TimeSpan.Zero,
+                    Timeout.InfiniteTimeSpan
+                )
+                events.Add("t10-after@${(clock.GetUtcNow() - start).TotalSeconds}")
+            },
+            nil,
+            TimeSpan.FromSeconds(10),
+            Timeout.InfiniteTimeSpan
+        )
+
+        // Outer target is +15s, while t10 advances to +40s and then registers a TimeSpan.Zero timer.
+        clock.Advance(TimeSpan.FromSeconds(15))
+        zeroTimer?.Dispose()
+
+        Assert.Equal([]string{"t10-before@10", "t10-after@40", "zero@40"}, events.ToArray())
+        Assert.Equal(start + TimeSpan.FromSeconds(40), clock.GetUtcNow())
+    }
+
+    @Fact
+    public func CrossThreadZeroDueTimerCreatedDuringCallback_DoesNotDeadlockAndFires() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        var crossThreadFired = 0
+        var zeroTimer ITimer? = nil
+
+        using let t10 = clock.CreateTimer(
+            (_) -> {
+                let creator = Task.Run(() -> {
+                    zeroTimer = clock.CreateTimer(
+                        (_) -> {
+                            let _ = Interlocked.Increment(ref crossThreadFired)
+                        },
+                        nil,
+                        TimeSpan.Zero,
+                        Timeout.InfiniteTimeSpan
+                    )
+                })
+                Assert.True(creator.Wait(2000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during active drain.")
+            },
+            nil,
+            TimeSpan.FromSeconds(10),
+            Timeout.InfiniteTimeSpan
+        )
+
+        clock.Advance(TimeSpan.FromSeconds(10))
+        zeroTimer?.Dispose()
+
+        Assert.Equal(1, Volatile.Read(in crossThreadFired))
+    }
+
+    @Fact
+    public func ReentrantAdvanceInsideListener_DeliversStrictlyNonDecreasingTicksIncludingFinalTick() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let listener2Ticks = List[int64]()
+        var listener1Advanced = false
+
+        using let sub1 = clock.SubscribeAdvance((_) -> {
+            if !listener1Advanced {
+                listener1Advanced = true
+                clock.Advance(TimeSpan.FromSeconds(5))
+            }
+        })
+        using let sub2 = clock.SubscribeAdvance((ticks int64) -> listener2Ticks.Add(ticks))
+
+        clock.Advance(TimeSpan.FromSeconds(10))
+
+        Assert.Equal(start + TimeSpan.FromSeconds(15), clock.GetUtcNow())
+        Assert.True(listener2Ticks.Count >= 2, "Expected listener 2 to observe both outer and nested advances.")
+        for i in 1 ... listener2Ticks.Count {
+            Assert.True(
+                listener2Ticks[i] >= listener2Ticks[i - 1],
+                "Listener 2 ticks decreased: ${listener2Ticks[i - 1]} -> ${listener2Ticks[i]}."
+            )
+        }
+        Assert.Equal((start + TimeSpan.FromSeconds(15)).UtcTicks, listener2Ticks[listener2Ticks.Count - 1])
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

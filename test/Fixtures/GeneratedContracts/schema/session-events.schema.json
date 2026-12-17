@@ -26,7 +26,7 @@
     }
   },
   "oneOf": [
-    { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
-    { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
+    { "stability": "stable", "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
+    { "stability": "stable", "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
   ]
 }

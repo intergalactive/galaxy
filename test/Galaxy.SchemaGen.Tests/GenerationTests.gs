@@ -21,7 +21,7 @@ public class GenerationTests {
         Assert.Equal(JsonValueKind.Null, error.Data.ValueKind)
         Assert.Equal("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", JsonSerializer.Serialize(error, rpc.JsonRpcError))
         let events = SessionEventsJsonContext.Default
-        let json = "{\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null,\"type\":\"future\",\"data\":null}"
+        let json = "{\"type\":\"future\",\"data\":null,\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null}"
         let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(json, events.SessionEvent))
         Assert.Equal(JsonValueKind.Null, unknown.RawData.ValueKind)
         Assert.Equal(json, JsonSerializer.Serialize[SessionEvent](unknown, events.SessionEvent))

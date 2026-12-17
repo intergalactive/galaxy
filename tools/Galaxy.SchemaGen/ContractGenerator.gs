@@ -45,7 +45,7 @@ public shared class ContractGenerator {
                 }
             }
             let session = WireEmitter("SessionEventsJsonContext", types)
-            session.Events(events)
+            session.Events(events, inputs.Events.PublicCases)
             let sdk = RpcEmitter(api, methods, types)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
@@ -53,6 +53,7 @@ public shared class ContractGenerator {
                 ["ContractSupport.g.gs"] = reader.ReadToEnd().ReplaceLineEndings("\n"),
                 ["RpcTypes.g.gs"] = rpc.Finish(),
                 ["SessionEvents.g.gs"] = session.Finish(),
+                ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
                 ["ContractTables.g.gs"] = sdk.Tables(),
                 ["RpcProxies.g.gs"] = sdk.Proxies(),
                 ["ClientHandlers.g.gs"] = sdk.Handlers()

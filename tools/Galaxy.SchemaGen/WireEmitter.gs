@@ -63,7 +63,8 @@ internal partial class WireEmitter {
             let definitions = Field(root, key)
             if definitions.ValueKind == JsonValueKind.Object {
                 for item in definitions.EnumerateObject() {
-                    if context == "SessionEventsJsonContext" && (item.Name == "SessionEvent" || item.Name == "SessionEventEnvelope") {
+                    if context == "SessionEventsJsonContext" &&
+                       (item.Name == "SessionEvent" || item.Name == "SessionEventEnvelope" || EventMarkers(root, item.Value).Internal) {
                         continue
                     }
                     Emit(root, Identifier(item.Name), item.Value)

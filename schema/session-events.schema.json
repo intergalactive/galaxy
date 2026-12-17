@@ -1,20 +1,92 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "title": "Galaxy session events",
-  "description": "Shared envelope for session events. Event owners define the payload for each event type.",
+  "description": "Known writer records. Log readers accept a wider range of IDs and timestamps and tolerate unknown event types.",
+  "$ref": "#/definitions/SessionEvent",
   "definitions": {
     "SessionEventEnvelope": {
       "type": "object",
-      "required": ["id", "timestamp", "parentId", "type", "data"],
+      "required": ["type", "data", "id", "timestamp", "parentId"],
+      "propertyNames": {
+        "not": { "enum": ["galaxyArchive", "galaxyTranscript", "galaxyTrajectory"] }
+      },
       "properties": {
-        "id": { "type": "string" },
-        "timestamp": { "type": "string" },
-        "parentId": { "type": ["string", "null"] },
         "type": { "type": "string", "minLength": 1 },
-        "data": {},
+        "data": { "description": "Raw event payload. The writer and each known branch constrain this to an object." },
         "ephemeral": { "type": "boolean" },
-        "agentId": { "type": "string" }
+        "agentId": { "type": "string", "description": "Subagent instance; absent for the root. Readers treat an empty string as absent." },
+        "id": { "type": "string", "description": "Event UUID. Readers accept either case and any version." },
+        "timestamp": { "type": "string", "description": "Creation time with an explicit UTC offset." },
+        "parentId": { "type": ["string", "null"], "description": "Latest public durable event ID, or null at the start of the chain." },
+        "checkpoint": { "type": "boolean", "description": "True only in a rotated journal's checkpoint prefix. Absent on live events." }
       }
+    },
+    "SessionEvent": {
+      "$ref": "#/definitions/SessionEventEnvelope",
+      "properties": {
+        "data": { "type": "object" },
+        "id": { "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+        "timestamp": { "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+        "parentId": { "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$" }
+      },
+      "oneOf": [
+        {
+          "stability": "stable",
+          "properties": {
+            "type": { "const": "user.message" },
+            "data": {
+              "type": "object",
+              "required": ["content"],
+              "properties": {
+                "content": { "type": "string" },
+                "transformedContent": { "type": "string" },
+                "messageId": { "type": "string" },
+                "clientTurnId": { "type": "string" },
+                "attachments": { "type": "array", "items": { "type": "object" } },
+                "supportedNativeDocumentMimeTypes": { "type": "array", "items": { "type": "string" } },
+                "nativeDocumentPathFallbackPaths": { "type": "array", "items": { "type": "string" } },
+                "source": { "type": "string" },
+                "delivery": { "type": "string", "enum": ["idle", "steering", "queued"] },
+                "agentMode": { "type": "string", "enum": ["interactive", "plan", "autopilot"] },
+                "isAutopilotContinuation": { "type": "boolean" },
+                "hasSubmittedTask": { "type": "boolean" },
+                "interactionId": { "type": "string" },
+                "turnId": { "type": "string" },
+                "parentAgentTaskId": { "type": "string" },
+                "causalDependencies": { "type": "array", "items": { "type": "string" } },
+                "responsesReasoning": { "type": "object" },
+                "codeContext": { "type": "object", "x-stability": "experimental" }
+              }
+            }
+          }
+        },
+        {
+          "stability": "stable",
+          "required": ["ephemeral"],
+          "properties": {
+            "type": { "const": "session.idle" },
+            "ephemeral": { "const": true },
+            "data": {
+              "type": "object",
+              "properties": {
+                "aborted": { "type": "boolean" },
+                "mode": { "type": "string", "enum": ["interactive", "plan", "autopilot"] }
+              }
+            }
+          }
+        },
+        {
+          "visibility": "internal",
+          "properties": {
+            "type": { "const": "session.usage_record" },
+            "data": {
+              "type": "object",
+              "required": ["usage"],
+              "properties": { "usage": { "type": "object" } }
+            }
+          }
+        }
+      ]
     }
   }
 }

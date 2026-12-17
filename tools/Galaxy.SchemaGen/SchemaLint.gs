@@ -15,6 +15,7 @@ public shared class SchemaLint {
 internal class SchemaInputs {
     internal let Errors List[string] = List[string]()
     internal let Documents Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
     internal init(schemaDir string, includeRemote bool) {
@@ -51,7 +52,15 @@ internal class SchemaInputs {
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules).Check(path)
             }
+            let before = Errors.Count
             rules.Check(schema, path, nil)
+            if name == "session-events.schema.json" && Errors.Count == before {
+                try {
+                    Events.Check(schema, path, Errors, rules)
+                } catch (e InvalidDataException) {
+                    Errors.Add("SG025 $path: ${e.Message}")
+                }
+            }
         }
         rules.CheckFeatures()
     }

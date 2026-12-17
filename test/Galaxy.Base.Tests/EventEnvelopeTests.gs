@@ -1,0 +1,200 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Time
+import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
+import System
+import System.Text.Json
+import Xunit
+
+public class EventEnvelopeTests {
+    private const Id string = "f0a8eefa-a7c0-4b1c-8e41-77bc2e8f241d"
+    private const Timestamp string = "2024-02-29T05:06:07.008Z"
+
+    private func Json(text string) JsonElement {
+        using let document = JsonDocument.Parse(text)
+        return document.RootElement.Clone()
+    }
+
+    @Fact
+    public func WriterMintsV4AndPreservesPremintedIdentityAndWireOrder() {
+        let clock = ManualTimeProvider(DateTimeOffset(2024, 2, 29, 6, 6, 7, 8, TimeSpan.FromHours(1)).AddTicks(9999))
+        let writer = EventEnvelopeWriter(clock)
+        let first = writer.Create("user.message", Json("{\"content\":\"hi\"}"), Id, nil)
+        Assert.Equal(Id, first.Id)
+        Assert.Equal(Timestamp, first.Timestamp)
+        Assert.Null(first.ParentId)
+        Assert.Null(first.Checkpoint)
+        let json = JsonSerializer.Serialize(first, SessionEventsJsonContext.Default.SessionEventEnvelope)
+        Assert.Equal("{\"type\":\"user.message\",\"data\":{\"content\":\"hi\"},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}", json)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        let next = writer.Create("assistant.message", Json("{}"))
+        Assert.Matches("^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", next.Id)
+        Assert.Equal("2024-02-29T05:06:07.009Z", next.Timestamp)
+        Assert.Equal(first.Id, next.ParentId)
+    }
+
+    @Theory
+    @InlineData("")
+    @InlineData("F0A8EEFA-A7C0-4B1C-8E41-77BC2E8F241D")
+    @InlineData("f0a8eefa-a7c0-1b1c-8e41-77bc2e8f241d")
+    @InlineData("f0a8eefa-a7c0-4b1c-7e41-77bc2e8f241d")
+    @InlineData("not-an-id")
+    public func BadPremintedIdsDoNotAdvanceParent(id string) {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let _ = Assert.Throws[ArgumentException](() -> writer.Create("user.message", Json("{}"), id, nil))
+        Assert.Null(writer.Create("user.message", Json("{}")).ParentId)
+    }
+
+    @Fact
+    public func OnlyDurablePublicEventsCanParent() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let data = Json("{}")
+        let root = writer.Create("user.message", data)
+        let idle = writer.Create("session.idle", data)
+        Assert.True(idle.Ephemeral)
+        Assert.Equal(root.Id, idle.ParentId)
+        Assert.Null(writer.PrepareForPersistence(idle))
+        let transient = writer.Create("session.info", data, nil, true)
+        Assert.Equal(root.Id, transient.ParentId)
+        let receipt = writer.Create("session.usage_record", data)
+        Assert.Equal(root.Id, receipt.ParentId)
+        Assert.NotNull(writer.PrepareForPersistence(receipt))
+        Assert.Equal(root.Id, writer.Create("session.run_started", data).ParentId)
+        Assert.Equal(root.Id, writer.Create("assistant.message", data).ParentId)
+    }
+
+    @Fact
+    public func BridgeUsesTheParentClockAndChainAndNeverCopiesPrivateEnvelopeState() {
+        let data = Json("{\"content\":\"hello\"}")
+        let child = EventEnvelopeWriter(ManualTimeProvider()).Create("assistant.message", data)
+        child.Checkpoint = true
+        let clock = ManualTimeProvider()
+        clock.Advance(TimeSpan.FromHours(2))
+        let writer = EventEnvelopeWriter(clock)
+        let root = writer.Create("user.message", data)
+        let _ = Assert.Throws[ArgumentException](() -> writer.Bridge(child, ""))
+        let _ = Assert.Throws[ArgumentException](() -> writer.Bridge(child, "  "))
+        let bridged = writer.Bridge(child, "agent-7")
+        Assert.NotEqual(child.Id, bridged.Id)
+        Assert.Equal(root.Timestamp, bridged.Timestamp)
+        Assert.NotEqual(child.Timestamp, bridged.Timestamp)
+        Assert.Equal(root.Id, bridged.ParentId)
+        Assert.Equal("agent-7", bridged.AgentId)
+        Assert.Equal(data.GetRawText(), bridged.Data.GetRawText())
+        Assert.Null(bridged.Checkpoint)
+        child.Ephemeral = true
+        Assert.True(writer.Bridge(child, "agent-7").Ephemeral)
+        Assert.Equal(bridged.Id, writer.Create("assistant.message", data).ParentId)
+    }
+
+    @Fact
+    public func OmissionRepairsAlreadyQueuedChildrenAndPreservesLiveEnvelope() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let prompt = Json("{\"role\":\"system\",\"name\":\"main\",\"content\":\"hello\"}")
+        let first = writer.Create("system.message", prompt)
+        Assert.NotNull(writer.PrepareForPersistence(first))
+        let other = writer.Create("system.message", Json("{\"role\":\"system\",\"name\":\"other\",\"content\":\"hello\"}"))
+        Assert.NotNull(writer.PrepareForPersistence(other))
+        let duplicate = writer.Create("system.message", prompt)
+        let nextDuplicate = writer.Create("system.message", prompt)
+        let queued = writer.Create("user.message", Json("{}"))
+        Assert.Null(writer.PrepareForPersistence(duplicate))
+        Assert.Null(writer.PrepareForPersistence(nextDuplicate))
+        Assert.Equal(other.Id, writer.PrepareForPersistence(queued)!!.ParentId)
+        Assert.Equal(nextDuplicate.Id, queued.ParentId)
+        Assert.Equal(queued.Id, writer.Create("assistant.message", Json("{}")).ParentId)
+    }
+
+    @Fact
+    public func Link1025PersistsRatherThanEvictingAnOlderLink() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let prompt = Json("{\"content\":\"hello\"}")
+        let first = writer.Create("system.message", prompt)
+        Assert.NotNull(writer.PrepareForPersistence(first))
+        for i in 0 ... 1024 {
+            let redundant = writer.Create("system.message", prompt)
+            Assert.Equal(first.Id, redundant.ParentId)
+            Assert.Null(writer.PrepareForPersistence(redundant))
+        }
+        let persisted = writer.PrepareForPersistence(writer.Create("system.message", prompt))!!
+        Assert.Equal(first.Id, persisted.ParentId)
+        Assert.Equal(persisted.Id, writer.Create("user.message", Json("{}")).ParentId)
+    }
+
+    @Theory
+    @InlineData("2024-02-29T05:06Z", true)
+    @InlineData("2000-02-29T05:06:07Z", true)
+    @InlineData("2024-02-29T05:06:07.008Z", true)
+    @InlineData("2024-02-29T05:06:07.123456+05:30", true)
+    @InlineData("2024-02-29T05:06:07.123456789-0830", true)
+    @InlineData("2024-02-29T05:06:07.1234567890123456789Z", true)
+    @InlineData("2025-02-29T05:06:07Z", false)
+    @InlineData("2100-02-29T05:06:07Z", false)
+    @InlineData("2024-04-31T05:06:07Z", false)
+    @InlineData("2024-02-29T05:06:07.008", false)
+    @InlineData("2024-02-29T05:06:07.Z", false)
+    @InlineData("2024-02-29T05:06:60Z", false)
+    @InlineData("2024-02-29T24:00Z", false)
+    @InlineData("2024-02-29T00:00+24:00", false)
+    @InlineData("2024-02-29T00:00-1260", false)
+    public func TimestampAcceptance(time string, valid bool) {
+        let record = Json("{\"timestamp\":\"$time\",\"type\":\"future\",\"data\":{},\"parentId\":null,\"id\":\"$Id\"}")
+        let result = EventEnvelopeReader().Read(record, 1)
+        if valid {
+            Assert.Equal(EnvelopeStatus.Valid, result.Status)
+            Assert.Equal(time, result.Envelope!!.Timestamp)
+        } else {
+            Assert.Equal(EnvelopeStatus.Invalid, result.Status)
+            Assert.Contains("timestamp", result.Reason!!, StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
+    @InlineData("\"type\":\"session.idle\",\"parentId\":null", "ephemeral")
+    @InlineData("\"type\":\"assistant.message_delta\",\"ephemeral\":false,\"parentId\":null", "ephemeral")
+    @InlineData("\"type\":\"future\",\"ephemeral\":null,\"parentId\":null", "ephemeral")
+    @InlineData("\"type\":\"future\",\"agentId\":1,\"parentId\":null", "agentId")
+    @InlineData("\"type\":\"future\",\"checkpoint\":\"true\",\"parentId\":null", "checkpoint")
+    @InlineData("\"type\":\"future\"", "parentId")
+    @InlineData("\"type\":\"future\",\"parentId\":\"\"", "parentId")
+    @InlineData("\"type\":\"future\",\"parentId\":null,\"galaxyArchive\":null", "galaxyArchive")
+    @InlineData("\"type\":\"future\",\"parentId\":null,\"galaxyTranscript\":1", "galaxyTranscript")
+    @InlineData("\"type\":\"future\",\"parentId\":null,\"galaxyTrajectory\":false", "galaxyTrajectory")
+    public func InvalidEnvelopeReturnsAReason(fields string, reason string) {
+        let record = Json("{$fields,\"timestamp\":\"$Timestamp\",\"id\":\"$Id\",\"data\":{}}")
+        let result = EventEnvelopeReader().Read(record, 1)
+        Assert.Equal(EnvelopeStatus.Invalid, result.Status)
+        Assert.Contains(reason, result.Reason!!, StringComparison.Ordinal)
+        Assert.Null(result.ForwardCursor)
+    }
+
+    @Theory
+    @InlineData("")
+    @InlineData("\\uD800")
+    @InlineData("f0a8eefaa7c04b1c8e4177bc2e8f241d")
+    @InlineData("f0a8eefa-a7c0-4b1c-8e41-77bc2e8f241z")
+    public func ReaderRejectsMalformedId(id string) {
+        let record = Json("{\"id\":\"$id\",\"type\":\"future\",\"timestamp\":\"$Timestamp\",\"parentId\":null,\"data\":{}}")
+        Assert.Equal(EnvelopeStatus.Invalid, EventEnvelopeReader().Read(record, 0).Status)
+    }
+
+    @Fact
+    public func UppercaseAnyVersionAndFirstValidOccurrenceWin() {
+        let reader = EventEnvelopeReader()
+        let id = "F0A8EEFA-A7C0-1B1C-8E41-77BC2E8F241D"
+        let fields = "\"id\":\"$id\",\"timestamp\":\"$Timestamp\",\"parentId\":\"${Id.ToUpperInvariant()}\",\"data\":{}"
+        Assert.Equal(EnvelopeStatus.Invalid, reader.Read(Json("{$fields,\"type\":\"session.idle\"}"), 0).Status)
+        let record = Json("{$fields,\"type\":\"session.idle\",\"ephemeral\":true,\"agentId\":\"\"}")
+        let first = reader.Read(record, 5)
+        Assert.True(reader.IdsUnique)
+        Assert.Equal(EnvelopeStatus.Valid, first.Status)
+        Assert.Equal(id, first.Envelope!!.Id)
+        Assert.Null(first.Envelope!!.AgentId)
+        Assert.True(first.Envelope!!.Ephemeral)
+        Assert.Equal(5L, first.ForwardCursor)
+        Assert.Equal(5L, reader.Read(record, 10).ForwardCursor)
+        Assert.False(reader.IdsUnique)
+        Assert.Equal(5L, reader.Read(record, 20).ForwardCursor)
+    }
+}

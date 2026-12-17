@@ -23,7 +23,7 @@ internal partial class WireEmitter {
         return true
     }
 
-    internal func Events(root JsonElement) {
+    internal func Events(root JsonElement, publicCases SortedDictionary[string, JsonElement]) {
         Definitions(root)
         let definitions = if Field(root, "definitions").ValueKind == JsonValueKind.Object { Field(root, "definitions") } else { Field(root, "$$defs") }
         let envelope = Field(definitions, "SessionEventEnvelope")
@@ -43,29 +43,8 @@ internal partial class WireEmitter {
         let _ = shape.Required.Add("data")
         ObjectDto(root, "SessionEventEnvelope", shape)
 
-        let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
-        let events = Field(root, "events")
-        if events.ValueKind == JsonValueKind.Object {
-            for item in events.EnumerateObject() {
-                AddCase(cases, item.Name, item.Value)
-            }
-        }
-        let union = Field(definitions, "SessionEvent")
-        for candidate in []JsonElement{root, union, envelope} {
-            let alternatives = Field(candidate, "oneOf")
-            if alternatives.ValueKind == JsonValueKind.Array {
-                for branch in alternatives.EnumerateArray() {
-                    let tag = Discriminator(root, branch, "type")
-                    let fields = ObjectShape(root, branch).Fields
-                    if tag == "" || !fields.ContainsKey("data") {
-                        throw InvalidDataException("Session event branches require type.const and data.")
-                    }
-                    AddCase(cases, tag, fields["data"])
-                }
-            }
-        }
         Register("SessionEvent")
-        Union(root, "SessionEvent", cases, shape)
+        Union(root, "SessionEvent", publicCases, shape)
     }
 
     private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?) {

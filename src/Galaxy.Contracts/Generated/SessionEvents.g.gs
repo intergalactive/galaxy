@@ -7,44 +7,179 @@ import System.Text.Json
 import System.Text.Json.Serialization
 
 public partial class SessionEventEnvelope {
-    @JsonPropertyName("id")
-    @JsonPropertyOrder(0)
-    public prop Id string
-
-    @JsonPropertyName("timestamp")
-    @JsonPropertyOrder(1)
-    public prop Timestamp string
-
-    @JsonPropertyName("parentId")
-    @JsonPropertyOrder(2)
-    public prop ParentId string?
-
     @JsonPropertyName("type")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(0)
     public prop Type string
 
     @JsonPropertyName("data")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(1)
     public prop Data JsonElement
 
     @JsonPropertyName("ephemeral")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Ephemeral bool?
 
     @JsonPropertyName("agentId")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop AgentId string?
 
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(4)
+    public prop Id string
+
+    @JsonPropertyName("timestamp")
+    @JsonPropertyOrder(5)
+    public prop Timestamp string
+
+    @JsonPropertyName("parentId")
+    @JsonPropertyOrder(6)
+    public prop ParentId string?
+
+    @JsonPropertyName("checkpoint")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Checkpoint bool?
+
     public init() {
-        Id = ""
-        Timestamp = ""
-        ParentId = nil
         Type = ""
         Data = default(JsonElement)
         Ephemeral = nil
         AgentId = nil
+        Id = ""
+        Timestamp = ""
+        ParentId = nil
+        Checkpoint = nil
+    }
+}
+
+public partial class SessionIdleData {
+    @JsonPropertyName("aborted")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Aborted bool?
+
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Mode string?
+
+    public init() {
+        Aborted = nil
+        Mode = nil
+    }
+}
+
+public partial class UserMessageData {
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(0)
+    public prop Content string
+
+    @JsonPropertyName("transformedContent")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TransformedContent string?
+
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageId string?
+
+    @JsonPropertyName("clientTurnId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientTurnId string?
+
+    @JsonPropertyName("attachments")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Attachments List[JsonElement]?
+
+    @JsonPropertyName("supportedNativeDocumentMimeTypes")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SupportedNativeDocumentMimeTypes List[string]?
+
+    @JsonPropertyName("nativeDocumentPathFallbackPaths")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop NativeDocumentPathFallbackPaths List[string]?
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    @JsonPropertyName("delivery")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Delivery string?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode string?
+
+    @JsonPropertyName("isAutopilotContinuation")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IsAutopilotContinuation bool?
+
+    @JsonPropertyName("hasSubmittedTask")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HasSubmittedTask bool?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("parentAgentTaskId")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ParentAgentTaskId string?
+
+    @JsonPropertyName("causalDependencies")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CausalDependencies List[string]?
+
+    @JsonPropertyName("responsesReasoning")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ResponsesReasoning JsonElement
+
+    @JsonPropertyName("codeContext")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop CodeContext JsonElement
+
+    public init() {
+        Content = ""
+        TransformedContent = nil
+        MessageId = nil
+        ClientTurnId = nil
+        Attachments = nil
+        SupportedNativeDocumentMimeTypes = nil
+        NativeDocumentPathFallbackPaths = nil
+        Source = nil
+        Delivery = nil
+        AgentMode = nil
+        IsAutopilotContinuation = nil
+        HasSubmittedTask = nil
+        InteractionId = nil
+        TurnId = nil
+        ParentAgentTaskId = nil
+        CausalDependencies = nil
+        ResponsesReasoning = default(JsonElement)
+        CodeContext = default(JsonElement)
     }
 }
 
@@ -56,6 +191,16 @@ public sealed partial class SessionEvent {
         Envelope = envelope
         Type = tag
     }
+}
+
+public class SessionIdleEvent : SessionEvent {
+    public let Data SessionIdleData
+    public init(envelope SessionEventEnvelope, data SessionIdleData) : base(envelope, "session.idle") { Data = data }
+}
+
+public class UserMessageEvent : SessionEvent {
+    public let Data UserMessageData
+    public init(envelope SessionEventEnvelope, data UserMessageData) : base(envelope, "user.message") { Data = data }
 }
 
 public class UnknownSessionEvent : SessionEvent {
@@ -70,14 +215,20 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         let tag = envelope.Type
         if raw.ValueKind == JsonValueKind.Undefined { throw JsonException("Missing event data.") }
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
-        return UnknownSessionEvent(envelope, raw)
+        return switch tag {
+            case "session.idle": SessionIdleEvent(envelope, ContractWire.Read(raw, SessionEventsJsonContext.Default.SessionIdleData))
+            case "user.message": UserMessageEvent(envelope, ContractWire.Read(raw, SessionEventsJsonContext.Default.UserMessageData))
+            default: UnknownSessionEvent(envelope, raw)
+        }
     }
     public override func Write(writer Utf8JsonWriter, value SessionEvent, options JsonSerializerOptions) {
         let envelope = value.Envelope
         let data = switch value {
+            case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
+            case item is UserMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.UserMessageData)
             case unknown is UnknownSessionEvent: unknown.RawData
         }
-        let wire = SessionEventEnvelope{Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId}
+        let wire = SessionEventEnvelope{Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
         JsonSerializer.Serialize(writer, wire, SessionEventsJsonContext.Default.SessionEventEnvelope)
     }
 }
@@ -87,4 +238,6 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(SessionEvent))
 @JsonSerializable(typeof(SessionEventEnvelope))
+@JsonSerializable(typeof(SessionIdleData))
+@JsonSerializable(typeof(UserMessageData))
 public partial class SessionEventsJsonContext : JsonSerializerContext { }

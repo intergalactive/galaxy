@@ -70,6 +70,109 @@ public class ChildProcessRunnerTests {
     }
 
     @Fact
+    public func Start_InvalidNegativeTimeout_ThrowsArgumentOutOfRangeWithoutLeakingClockHookServer() {
+        let clock = ManualTimeProvider()
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.TimeProvider = clock
+        options.EnableClockHook = true
+        options.Timeout = TimeSpan.FromSeconds(-2)
+
+        let _ = Assert.Throws[ArgumentOutOfRangeException](() -> ChildProcessRunner.Start(options))
+
+        clock.Advance(TimeSpan.FromSeconds(1))
+    }
+
+    @Fact
+    public async func TimeoutDisarmedOnCompletion_AdvancingClockBeforeWaitForExitDoesNotMarkTimedOut() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-disarm-timeout")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let clock = ManualTimeProvider()
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("raw-bytes")
+        options.Timeout = TimeSpan.FromSeconds(10)
+        options.TimeProvider = clock
+
+        using let running = ChildProcessRunner.Start(options)
+
+        let deadline = Stopwatch.StartNew()
+        while !running.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(15) {
+            await Task.Delay(15)
+        }
+        Assert.True(running.IsCompleted, "Expected fast child process to complete before WaitForExitAsync.")
+
+        // Advance the manual clock far past the timeout BEFORE calling WaitForExitAsync.
+        clock.Advance(TimeSpan.FromSeconds(60))
+
+        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.False(result.TimedOut)
+        Assert.Equal(0, result.ExitCode)
+        Assert.Equal([]uint8{0x00, 0x01, 0x02, 0xFF, 0xFE, 0x0D, 0x0A, 0x41}, result.StdoutBytes)
+    }
+
+    @Fact
+    public async func OrphanDescendantHoldingPipes_WhenRootExitsEarly_TimesOutCleanlyAndCleansUpDescendant() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-orphan-pipe")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let readyFile = temp.ChildPath("orphan.ready")
+
+        let clock = ManualTimeProvider()
+        let orphanReady = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("spawn-orphan-pipe")
+        options.Arguments.Add(readyFile)
+        options.Timeout = TimeSpan.FromSeconds(15)
+        options.TimeProvider = clock
+        options.OnStdoutLine = (line string) -> {
+            if line.StartsWith("ORPHAN_PID=", StringComparison.Ordinal) {
+                let text = line.Substring("ORPHAN_PID=".Length).Trim()
+                if int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out let pid) {
+                    let _ = orphanReady.TrySetResult(pid)
+                }
+            }
+        }
+
+        var orphanPid = 0
+        try {
+            using let running = ChildProcessRunner.Start(options)
+            let rootPid = running.ProcessId
+            orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+
+            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            Assert.True(rootExited, "Expected root child $rootPid to exit immediately after spawning orphan.")
+            Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding pipes.")
+            Assert.False(running.IsCompleted, "Runner should still wait for inherited stdout/stderr pipes to close.")
+
+            // Advance the controllable clock past timeout while only the orphan holds pipes open.
+            clock.Advance(TimeSpan.FromSeconds(15))
+
+            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(result.TimedOut)
+
+            if OperatingSystem.IsLinux() {
+                let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+                Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout.")
+            }
+        } finally {
+            if orphanPid > 0 {
+                try {
+                    using let proc = Process.GetProcessById(orphanPid)
+                    if !proc.HasExited {
+                        proc.Kill(true)
+                    }
+                } catch (Exception) { }
+            }
+        }
+    }
+
+    @Fact
     public async func TimeoutOnControllableClock_KillsChildAndGrandchildProcessTree() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-tree-kill")

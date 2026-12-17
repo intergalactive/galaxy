@@ -31,8 +31,22 @@ func Main(args[]string) int32 {
     if mode == "spawn-grandchild" {
         return RunSpawnGrandchild()
     }
+    if mode == "spawn-orphan-pipe" {
+        if args.Length < 2 {
+            Console.Error.WriteLine("spawn-orphan-pipe requires a ready-file path.")
+            return 1
+        }
+        return RunSpawnOrphanPipe(args[1])
+    }
     if mode == "hang" {
         return RunHang()
+    }
+    if mode == "hang-quiet" {
+        if args.Length < 2 {
+            Console.Error.WriteLine("hang-quiet requires a ready-file path.")
+            return 1
+        }
+        return RunHangQuiet(args[1])
     }
 
     Console.Error.WriteLine("Unknown mode '$mode'.")
@@ -121,6 +135,56 @@ func RunSpawnGrandchild() int32 {
 func RunHang() int32 {
     Console.Out.Write("GRANDCHILD_READY ${Environment.ProcessId}\n")
     Console.Out.Flush()
+    using let waitForever = ManualResetEventSlim(false)
+    waitForever.Wait()
+    return 0
+}
+
+func RunSpawnOrphanPipe(readyFile string) int32 {
+    let exePath = Environment.ProcessPath ?? "dotnet"
+    let assemblyPath = typeof(RunSpawnGrandchildMarker).Assembly.Location
+    let psi = ProcessStartInfo()
+    psi.UseShellExecute = false
+    psi.CreateNoWindow = true
+    // Inherit stdout/stderr directly so the descendant keeps the runner's pipes open after this process exits.
+    psi.RedirectStandardOutput = false
+    psi.RedirectStandardError = false
+
+    let exeName = Path.GetFileNameWithoutExtension(exePath)
+    if string.Equals(exeName, "dotnet", StringComparison.OrdinalIgnoreCase) {
+        psi.FileName = exePath
+        psi.ArgumentList.Add(assemblyPath)
+    } else {
+        psi.FileName = exePath
+    }
+    psi.ArgumentList.Add("hang-quiet")
+    psi.ArgumentList.Add(readyFile)
+
+    let child = Process.Start(psi)
+    if child == nil {
+        Console.Error.WriteLine("Failed to spawn orphan descendant.")
+        return 1
+    }
+
+    let deadline = Stopwatch.StartNew()
+    while !File.Exists(readyFile) && deadline.Elapsed < TimeSpan.FromSeconds(15) {
+        Thread.Sleep(15)
+    }
+    if !File.Exists(readyFile) {
+        try {
+            child.Kill(true)
+        } catch (Exception) { }
+        Console.Error.WriteLine("Orphan descendant did not signal readiness.")
+        return 1
+    }
+
+    Console.Out.Write("ORPHAN_PID=${child.Id}\n")
+    Console.Out.Flush()
+    return 0
+}
+
+func RunHangQuiet(readyFile string) int32 {
+    File.WriteAllText(readyFile, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
     using let waitForever = ManualResetEventSlim(false)
     waitForever.Wait()
     return 0

@@ -48,6 +48,38 @@ public class BuildAndAnalyzerTests {
     }
 
     @Fact
+    public async func ReflectionJsonFixture_InheritsProductAnalyzerPropertiesFromDirectoryBuildProps() Task {
+        let root = RepoPaths.FindRepoRoot()
+        let fixtureProject = Path.Combine(
+            root,
+            "test",
+            "Fixtures",
+            "ReflectionJsonFixture",
+            "ReflectionJsonFixture.gsproj"
+        )
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.Add("msbuild")
+        options.Arguments.Add(fixtureProject)
+        options.Arguments.Add("-nr:false")
+        options.Arguments.Add("--nologo")
+        options.Arguments.Add("-getProperty:IsAotCompatible,IsTrimmable,EnableTrimAnalyzer,EnableAotAnalyzer,EnableSingleFileAnalyzer,JsonSerializerIsReflectionEnabledByDefault")
+
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "MSBuild property query failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+
+        let output = result.StdoutUtf8
+        Assert.Contains("\"IsAotCompatible\": \"true\"", output, StringComparison.Ordinal)
+        Assert.Contains("\"IsTrimmable\": \"true\"", output, StringComparison.Ordinal)
+        Assert.Contains("\"EnableTrimAnalyzer\": \"true\"", output, StringComparison.Ordinal)
+        Assert.Contains("\"EnableAotAnalyzer\": \"true\"", output, StringComparison.Ordinal)
+        Assert.Contains("\"EnableSingleFileAnalyzer\": \"true\"", output, StringComparison.Ordinal)
+        Assert.Contains("\"JsonSerializerIsReflectionEnabledByDefault\": \"false\"", output, StringComparison.Ordinal)
+    }
+
+    @Fact
     public async func ReflectionJsonFixture_FailsTrimAndAotAnalysisWithIL2026AndIL3050() Task {
         let root = RepoPaths.FindRepoRoot()
         let fixtureProject = Path.Combine(

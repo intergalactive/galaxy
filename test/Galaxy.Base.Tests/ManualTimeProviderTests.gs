@@ -84,6 +84,86 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public func ZeroDueTimerCreatedInsideCallback_ExecutesAfterAlreadyDuePeersInRegistrationOrder() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let order = List[string]()
+        var timerC ITimer? = nil
+
+        using let timerA = clock.CreateTimer(
+            (_) -> {
+                order.Add("A")
+                timerC = clock.CreateTimer((_) -> order.Add("C"), nil, TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+            },
+            nil,
+            TimeSpan.FromSeconds(10),
+            Timeout.InfiniteTimeSpan
+        )
+        using let timerB = clock.CreateTimer(
+            (_) -> order.Add("B"),
+            nil,
+            TimeSpan.FromSeconds(10),
+            Timeout.InfiniteTimeSpan
+        )
+
+        clock.Advance(TimeSpan.FromSeconds(10))
+        timerC?.Dispose()
+
+        Assert.Equal([]string{"A", "B", "C"}, order.ToArray())
+    }
+
+    @Fact
+    public func ZeroDueTimerCreatedOutsideAdvance_FiresPromptly() {
+        let clock = ManualTimeProvider()
+        var fired = 0
+        using let timer = clock.CreateTimer((_) -> fired += 1, nil, TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+        Assert.Equal(1, fired)
+    }
+
+    @Fact
+    public async func Advance_ConcurrentAdvances_PreservesTotalElapsedTimeAndMonotonicListeners() Task {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let observedTicks = List[int64]()
+        let listenerGate = Object()
+
+        using let sub = clock.SubscribeAdvance((ticks int64) -> {
+            lock listenerGate {
+                observedTicks.Add(ticks)
+            }
+        })
+
+        let workerCount = 8
+        let stepsPerWorker = 50
+        let step = TimeSpan.FromMilliseconds(10)
+        let tasks = [workerCount]Task
+
+        for w in 0 ... workerCount {
+            tasks[w] = Task.Run(() -> {
+                for _ in 0 ... stepsPerWorker {
+                    clock.Advance(step)
+                }
+            })
+        }
+
+        await Task.WhenAll(tasks)
+
+        let expectedTotal = TimeSpan.FromMilliseconds(float64(workerCount * stepsPerWorker * 10))
+        Assert.Equal(start + expectedTotal, clock.GetUtcNow())
+
+        lock listenerGate {
+            Assert.Equal(workerCount * stepsPerWorker, observedTicks.Count)
+            for i in 1 ... observedTicks.Count {
+                Assert.True(
+                    observedTicks[i] >= observedTicks[i - 1],
+                    "Listener ticks decreased at index $i: ${observedTicks[i - 1]} -> ${observedTicks[i]}."
+                )
+            }
+            Assert.Equal((start + expectedTotal).UtcTicks, observedTicks[observedTicks.Count - 1])
+        }
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

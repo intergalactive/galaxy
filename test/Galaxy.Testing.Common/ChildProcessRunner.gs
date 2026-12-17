@@ -53,43 +53,68 @@ public class ChildProcessResult {
 }
 
 public class RunningChildProcess : IDisposable {
+    private const StateRunning int32 = 0
+    private const StateCompleted int32 = 1
+    private const StateTimedOut int32 = 2
+
     private let process Process
+    private let stdoutStream Stream
+    private let stderrStream Stream
+    private let drainCts CancellationTokenSource
     private let stdoutTask Task[[]uint8]
     private let stderrTask Task[[]uint8]
     private let stdinTask Task
     private let clockServer ClockHookServer?
-    private let timeoutTimer ITimer?
-    private var timedOut int32 = 0
+    private let runId string
+    private var timeoutTimer ITimer? = nil
+    private let completionTask Task[ChildProcessResult]
+    private var state int32 = StateRunning
     private var disposed int32 = 0
 
     public prop ProcessId int32 -> process.Id
     public prop ClockServer ClockHookServer? -> clockServer
+    public prop IsCompleted bool -> completionTask.IsCompleted
 
     internal init(
         process Process,
+        stdoutStream Stream,
+        stderrStream Stream,
+        drainCts CancellationTokenSource,
         stdoutTask Task[[]uint8],
         stderrTask Task[[]uint8],
         stdinBytes ([]uint8)?,
         clockServer ClockHookServer?,
+        runId string,
         timeout TimeSpan?,
         timeProvider TimeProvider?
     ) {
         this.process = process
+        this.stdoutStream = stdoutStream
+        this.stderrStream = stderrStream
+        this.drainCts = drainCts
         this.stdoutTask = stdoutTask
         this.stderrTask = stderrTask
         this.clockServer = clockServer
+        this.runId = runId
 
-        if timeout != nil {
-            let tp = timeProvider ?? TimeProvider.System
-            timeoutTimer = tp.CreateTimer((_) -> OnTimeout(), nil, timeout.Value, Timeout.InfiniteTimeSpan)
-        } else {
-            timeoutTimer = nil
-        }
+        try {
+            if timeout != nil && timeout.Value != Timeout.InfiniteTimeSpan {
+                let tp = timeProvider ?? TimeProvider.System
+                timeoutTimer = tp.CreateTimer((_) -> OnTimeout(), nil, timeout.Value, Timeout.InfiniteTimeSpan)
+            }
 
-        if let bytes = stdinBytes {
-            stdinTask = Task.Run(() -> PumpStdin(process, bytes))
-        } else {
-            stdinTask = Task.CompletedTask
+            if let bytes = stdinBytes {
+                stdinTask = Task.Run(() -> PumpStdin(process, bytes))
+            } else {
+                stdinTask = Task.CompletedTask
+            }
+
+            completionTask = MonitorCompletionAsync()
+        } catch (Exception) {
+            try {
+                timeoutTimer?.Dispose()
+            } catch (Exception) { }
+            rethrow
         }
     }
 
@@ -108,10 +133,48 @@ public class RunningChildProcess : IDisposable {
         }
     }
 
+    private async func MonitorCompletionAsync() Task[ChildProcessResult] {
+        try {
+            await process.WaitForExitAsync()
+        } catch (Exception) { }
+
+        try {
+            await stdinTask
+        } catch (Exception) { }
+
+        let stdoutBytes = await stdoutTask
+        let stderrBytes = await stderrTask
+
+        let previous = Interlocked.CompareExchange(ref state, StateCompleted, StateRunning)
+        timeoutTimer?.Dispose()
+
+        let wasTimedOut = previous == StateTimedOut || Volatile.Read(in state) == StateTimedOut
+        var exitCode = -1
+        try {
+            exitCode = process.ExitCode
+        } catch (Exception) { }
+
+        return ChildProcessResult(exitCode, wasTimedOut, stdoutBytes, stderrBytes)
+    }
+
     private func OnTimeout() {
-        if Interlocked.Exchange(ref timedOut, 1) == 0 {
-            KillProcessTree()
+        if Interlocked.CompareExchange(ref state, StateTimedOut, StateRunning) != StateRunning {
+            return
         }
+        KillProcessTree()
+        CancelAndCloseOutputStreams()
+    }
+
+    private func CancelAndCloseOutputStreams() {
+        try {
+            drainCts.Cancel()
+        } catch (ObjectDisposedException) { }
+        try {
+            stdoutStream.Dispose()
+        } catch (Exception) { }
+        try {
+            stderrStream.Dispose()
+        } catch (Exception) { }
     }
 
     public func KillProcessTree() {
@@ -121,17 +184,10 @@ public class RunningChildProcess : IDisposable {
             }
         } catch (InvalidOperationException) {
         } catch (Exception) { }
+        ChildProcessRunner.KillTaggedDescendants(runId)
     }
 
-    public async func WaitForExitAsync() Task[ChildProcessResult] {
-        await process.WaitForExitAsync()
-        timeoutTimer?.Dispose()
-        await stdinTask
-        let stdoutBytes = await stdoutTask
-        let stderrBytes = await stderrTask
-        let wasTimedOut = Volatile.Read(in timedOut) != 0
-        return ChildProcessResult(process.ExitCode, wasTimedOut, stdoutBytes, stderrBytes)
-    }
+    public func WaitForExitAsync() Task[ChildProcessResult] -> completionTask
 
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
@@ -139,26 +195,44 @@ public class RunningChildProcess : IDisposable {
         }
         timeoutTimer?.Dispose()
         KillProcessTree()
+        CancelAndCloseOutputStreams()
         clockServer?.Dispose()
         try {
             process.Dispose()
+        } catch (Exception) { }
+        try {
+            drainCts.Dispose()
         } catch (Exception) { }
     }
 }
 
 public shared class ChildProcessRunner {
+    private const RunIdEnvironmentVariable string = "GALAXY_TEST_CHILD_RUN_ID"
+
     public func Start(options ChildProcessOptions) RunningChildProcess {
         ArgumentNullException.ThrowIfNull(options)
+
+        if options.Timeout != nil {
+            let timeoutValue = options.Timeout.Value
+            if timeoutValue != Timeout.InfiniteTimeSpan && timeoutValue < TimeSpan.Zero {
+                throw ArgumentOutOfRangeException("options", "Timeout must be non-negative or Timeout.InfiniteTimeSpan.")
+            }
+        }
+
+        if options.EnableClockHook {
+            if !(options.TimeProvider is ManualTimeProvider) {
+                throw InvalidOperationException("EnableClockHook requires options.TimeProvider to be a ManualTimeProvider.")
+            }
+        }
 
         var clockServer ClockHookServer? = nil
         if options.EnableClockHook {
             if options.TimeProvider is ManualTimeProvider manualClock {
                 clockServer = ClockHookServer(manualClock)
-            } else {
-                throw InvalidOperationException("EnableClockHook requires options.TimeProvider to be a ManualTimeProvider.")
             }
         }
 
+        let runId = Guid.NewGuid().ToString("N")
         let psi = ProcessStartInfo(options.FileName)
         psi.UseShellExecute = false
         psi.CreateNoWindow = true
@@ -172,6 +246,7 @@ public shared class ChildProcessRunner {
         for arg in options.Arguments {
             psi.ArgumentList.Add(arg)
         }
+        psi.Environment[RunIdEnvironmentVariable] = runId
         for kv in options.EnvironmentVariables {
             if let value = kv.Value {
                 psi.Environment[kv.Key] = value
@@ -186,30 +261,57 @@ public shared class ChildProcessRunner {
         let process = Process()
         process.StartInfo = psi
 
+        var started = false
+        var drainCts CancellationTokenSource? = nil
         try {
             if !process.Start() {
-                clockServer?.Dispose()
-                process.Dispose()
                 throw InvalidOperationException("Failed to start child process '${options.FileName}'.")
             }
+            started = true
+
+            let localDrainCts = CancellationTokenSource()
+            drainCts = localDrainCts
+            let stdoutStream = process.StandardOutput.BaseStream
+            let stderrStream = process.StandardError.BaseStream
+            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(stdoutStream, options.OnStdoutLine, localDrainCts.Token))
+            let stderrTask = Task.Run(() -> ReadAllBytesAsync(stderrStream, options.OnStderrLine, localDrainCts.Token))
+
+            return RunningChildProcess(
+                process,
+                stdoutStream,
+                stderrStream,
+                localDrainCts,
+                stdoutTask,
+                stderrTask,
+                options.StdinBytes,
+                clockServer,
+                runId,
+                options.Timeout,
+                options.TimeProvider
+            )
         } catch (Exception) {
-            clockServer?.Dispose()
-            process.Dispose()
+            if started {
+                try {
+                    if !process.HasExited {
+                        process.Kill(true)
+                    }
+                } catch (Exception) { }
+                KillTaggedDescendants(runId)
+            }
+            try {
+                drainCts?.Cancel()
+            } catch (Exception) { }
+            try {
+                drainCts?.Dispose()
+            } catch (Exception) { }
+            try {
+                clockServer?.Dispose()
+            } catch (Exception) { }
+            try {
+                process.Dispose()
+            } catch (Exception) { }
             rethrow
         }
-
-        let stdoutTask = Task.Run(() -> ReadAllBytes(process.StandardOutput.BaseStream, options.OnStdoutLine))
-        let stderrTask = Task.Run(() -> ReadAllBytes(process.StandardError.BaseStream, options.OnStderrLine))
-
-        return RunningChildProcess(
-            process,
-            stdoutTask,
-            stderrTask,
-            options.StdinBytes,
-            clockServer,
-            options.Timeout,
-            options.TimeProvider
-        )
     }
 
     public async func RunAsync(options ChildProcessOptions) Task[ChildProcessResult] {
@@ -217,35 +319,90 @@ public shared class ChildProcessRunner {
         return await running.WaitForExitAsync()
     }
 
-    private func ReadAllBytes(stream Stream, onLine Action[string]?) []uint8 {
+    internal func KillTaggedDescendants(runId string) {
+        if !OperatingSystem.IsLinux() || string.IsNullOrEmpty(runId) {
+            return
+        }
+        let marker = Encoding.UTF8.GetBytes("$RunIdEnvironmentVariable=$runId")
+        let selfPid = Environment.ProcessId
+        try {
+            for procDir in Directory.EnumerateDirectories("/proc") {
+                let name = Path.GetFileName(procDir)
+                if !int32.TryParse(name, out let pid) || pid <= 1 || pid == selfPid {
+                    continue
+                }
+                let environPath = Path.Combine(procDir, "environ")
+                try {
+                    let data = File.ReadAllBytes(environPath)
+                    if ContainsByteSequence(data, marker) {
+                        using let proc = Process.GetProcessById(pid)
+                        if !proc.HasExited {
+                            proc.Kill(true)
+                        }
+                    }
+                } catch (Exception) { }
+            }
+        } catch (Exception) { }
+    }
+
+    private func ContainsByteSequence(haystack []uint8, needle []uint8) bool {
+        if needle.Length == 0 || haystack.Length < needle.Length {
+            return false
+        }
+        let limit = haystack.Length - needle.Length + 1
+        for i in 0 ... limit {
+            var matched = true
+            for j in 0 ... needle.Length {
+                if haystack[i + j] != needle[j] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                let endIdx = i + needle.Length
+                let validStart = i == 0 || haystack[i - 1] == uint8(0)
+                let validEnd = endIdx == haystack.Length || haystack[endIdx] == uint8(0)
+                if validStart && validEnd {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private async func ReadAllBytesAsync(stream Stream, onLine Action[string]?, cancellationToken CancellationToken) Task[[]uint8] {
         using let ms = MemoryStream()
         using let lineBuffer = MemoryStream()
         let chunk = [4096]uint8
 
-        for {
-            let read = stream.Read(chunk, 0, chunk.Length)
-            if read <= 0 {
-                break
-            }
-            ms.Write(chunk, 0, read)
+        try {
+            for {
+                let read = await stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken)
+                if read <= 0 {
+                    break
+                }
+                ms.Write(chunk, 0, read)
 
-            if let handler = onLine {
-                for i in 0 ... read {
-                    let b = chunk[i]
-                    if b == uint8(10) {
-                        let lineBytes = lineBuffer.ToArray()
-                        lineBuffer.SetLength(0L)
-                        var len = lineBytes.Length
-                        if len > 0 && lineBytes[len - 1] == uint8(13) {
-                            len -= 1
+                if let handler = onLine {
+                    for i in 0 ... read {
+                        let b = chunk[i]
+                        if b == uint8(10) {
+                            let lineBytes = lineBuffer.ToArray()
+                            lineBuffer.SetLength(0L)
+                            var len = lineBytes.Length
+                            if len > 0 && lineBytes[len - 1] == uint8(13) {
+                                len -= 1
+                            }
+                            handler(Encoding.UTF8.GetString(lineBytes, 0, len))
+                        } else {
+                            lineBuffer.WriteByte(b)
                         }
-                        handler(Encoding.UTF8.GetString(lineBytes, 0, len))
-                    } else {
-                        lineBuffer.WriteByte(b)
                     }
                 }
             }
-        }
+        } catch (OperationCanceledException) {
+        } catch (ObjectDisposedException) {
+        } catch (IOException) { }
 
         if let handler = onLine {
             if lineBuffer.Length > 0L {

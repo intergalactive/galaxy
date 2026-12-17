@@ -6,9 +6,13 @@ import System.Threading
 import System.Threading.Tasks
 
 public class ManualTimeProvider : TimeProvider {
+    private let advanceGate object = Object()
     private let gate object = Object()
     private var utcNowTicks int64
     private var nextOrder int64 = 0L
+    private var drainDepth int32 = 0
+    private var drainOwnerThreadId int32 = 0
+    private var notifyPending bool = false
     private let timers List[ManualTimer] = List[ManualTimer]()
     private let advanceListeners List[Action[int64]] = List[Action[int64]]()
 
@@ -54,93 +58,138 @@ public class ManualTimeProvider : TimeProvider {
         if delta < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("delta", "Cannot advance clock backwards.")
         }
-        var targetTicks int64 = 0L
-        lock gate {
-            if delta.Ticks > DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                throw ArgumentOutOfRangeException("delta", "Advancing clock would exceed DateTimeOffset.MaxValue.")
+        lock advanceGate {
+            var targetTicks int64 = 0L
+            lock gate {
+                if delta.Ticks > DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                    throw ArgumentOutOfRangeException("delta", "Advancing clock would exceed DateTimeOffset.MaxValue.")
+                }
+                targetTicks = utcNowTicks + delta.Ticks
             }
-            targetTicks = utcNowTicks + delta.Ticks
+            AdvanceUnderLock(targetTicks, true)
         }
-        AdvanceToTicks(targetTicks)
     }
 
     public func AdvanceTo(targetUtc DateTimeOffset) {
         let targetTicks = targetUtc.UtcTicks
-        lock gate {
-            if targetTicks < utcNowTicks {
-                throw ArgumentOutOfRangeException("targetUtc", "Cannot advance clock backwards.")
+        lock advanceGate {
+            lock gate {
+                if targetTicks < utcNowTicks {
+                    throw ArgumentOutOfRangeException("targetUtc", "Cannot advance clock backwards.")
+                }
             }
+            AdvanceUnderLock(targetTicks, true)
         }
-        AdvanceToTicks(targetTicks)
     }
 
     internal func AdvanceToTicks(targetTicks int64) {
-        lock gate {
-            if targetTicks < utcNowTicks {
-                throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
-            }
-        }
-
-        for {
-            var dueCallback TimerCallback? = nil
-            var dueState object? = nil
-            var done = false
-
+        lock advanceGate {
             lock gate {
-                if utcNowTicks > targetTicks {
-                    done = true
-                } else {
-                    var earliest ManualTimer? = nil
-                    for timer in timers {
-                        if timer.Disposed || !timer.Scheduled {
-                            continue
-                        }
-                        if timer.DueTicks <= targetTicks {
-                            if earliest == nil ||
-                               timer.DueTicks < earliest.DueTicks ||
-                               (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
-                                earliest = timer
-                            }
-                        }
-                    }
-
-                    if earliest == nil {
-                        if targetTicks > utcNowTicks {
-                            utcNowTicks = targetTicks
-                        }
-                        done = true
-                    } else {
-                        let firing = earliest
-                        if firing.DueTicks > utcNowTicks {
-                            utcNowTicks = firing.DueTicks
-                        }
-                        if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                            firing.DueTicks = utcNowTicks + firing.PeriodTicks
-                        } else {
-                            firing.Scheduled = false
-                        }
-                        dueCallback = firing.Callback
-                        dueState = firing.State
-                    }
+                if targetTicks < utcNowTicks {
+                    throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
                 }
             }
+            AdvanceUnderLock(targetTicks, true)
+        }
+    }
 
-            if done {
-                break
+    private func IsDrainingOnCurrentThread() bool {
+        return Volatile.Read(in drainOwnerThreadId) == Environment.CurrentManagedThreadId
+    }
+
+    private func DrainDueAtCurrentTime() {
+        lock advanceGate {
+            var currentTicks int64 = 0L
+            lock gate {
+                currentTicks = utcNowTicks
             }
-            dueCallback!!(dueState)
+            AdvanceUnderLock(currentTicks, false)
+        }
+    }
+
+    private func AdvanceUnderLock(targetTicks int64, notifyListeners bool) {
+        if notifyListeners {
+            notifyPending = true
+        }
+        drainDepth += 1
+        if drainDepth == 1 {
+            Volatile.Write(ref drainOwnerThreadId, Environment.CurrentManagedThreadId)
         }
 
-        var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
-        var currentTicks int64 = 0L
-        lock gate {
-            currentTicks = utcNowTicks
-            if advanceListeners.Count > 0 {
-                snapshot = advanceListeners.ToArray()
+        var shouldNotify = false
+        try {
+            for {
+                var dueCallback TimerCallback? = nil
+                var dueState object? = nil
+                var done = false
+
+                lock gate {
+                    if utcNowTicks > targetTicks {
+                        done = true
+                    } else {
+                        var earliest ManualTimer? = nil
+                        for timer in timers {
+                            if timer.Disposed || !timer.Scheduled {
+                                continue
+                            }
+                            if timer.DueTicks <= targetTicks {
+                                if earliest == nil ||
+                                   timer.DueTicks < earliest.DueTicks ||
+                                   (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
+                                    earliest = timer
+                                }
+                            }
+                        }
+
+                        if earliest == nil {
+                            if targetTicks > utcNowTicks {
+                                utcNowTicks = targetTicks
+                            }
+                            done = true
+                        } else {
+                            let firing = earliest
+                            if firing.DueTicks > utcNowTicks {
+                                utcNowTicks = firing.DueTicks
+                            }
+                            if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                                firing.DueTicks = utcNowTicks + firing.PeriodTicks
+                            } else {
+                                firing.Scheduled = false
+                            }
+                            dueCallback = firing.Callback
+                            dueState = firing.State
+                        }
+                    }
+                }
+
+                if done {
+                    break
+                }
+                dueCallback!!(dueState)
+            }
+        } finally {
+            drainDepth -= 1
+            if drainDepth == 0 {
+                Volatile.Write(ref drainOwnerThreadId, 0)
+                if notifyPending {
+                    notifyPending = false
+                    shouldNotify = true
+                }
             }
         }
-        for listener in snapshot {
-            listener(currentTicks)
+
+        if shouldNotify {
+            var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
+            var currentTicks int64 = 0L
+            lock gate {
+                currentTicks = utcNowTicks
+                if advanceListeners.Count > 0 {
+                    snapshot = advanceListeners.ToArray()
+                }
+            }
+            for listener in snapshot {
+                listener(currentTicks)
+            }
         }
     }
 
@@ -149,16 +198,16 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var fireImmediately = false
+        var isZeroDue = false
         var timer ManualTimer
         lock gate {
             nextOrder += 1L
             timer = ManualTimer(this, callback, state, nextOrder)
             timers.Add(timer)
-            fireImmediately = ApplyScheduleLocked(timer, dueTime, period)
+            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
         }
-        if fireImmediately {
-            callback(state)
+        if isZeroDue && !IsDrainingOnCurrentThread() {
+            DrainDueAtCurrentTime()
         }
         return timer
     }
@@ -167,21 +216,17 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var fireImmediately = false
-        var callback TimerCallback? = nil
-        var state object? = nil
+        var isZeroDue = false
         lock gate {
             if timer.Disposed {
                 return false
             }
-            fireImmediately = ApplyScheduleLocked(timer, dueTime, period)
-            if fireImmediately {
-                callback = timer.Callback
-                state = timer.State
-            }
+            nextOrder += 1L
+            timer.Order = nextOrder
+            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
         }
-        if fireImmediately {
-            callback!!(state)
+        if isZeroDue && !IsDrainingOnCurrentThread() {
+            DrainDueAtCurrentTime()
         }
         return true
     }
@@ -209,12 +254,8 @@ public class ManualTimeProvider : TimeProvider {
         timer.PeriodTicks = periodTicks
 
         if dueTime == TimeSpan.Zero {
-            if periodTicks > 0L && periodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                timer.DueTicks = utcNowTicks + periodTicks
-                timer.Scheduled = true
-            } else {
-                timer.Scheduled = false
-            }
+            timer.DueTicks = utcNowTicks
+            timer.Scheduled = true
             return true
         }
 
@@ -254,7 +295,7 @@ public class ManualTimeProvider : TimeProvider {
         private let owner ManualTimeProvider
         internal let Callback TimerCallback
         internal let State object?
-        internal let Order int64
+        internal var Order int64
         internal var DueTicks int64 = 0L
         internal var PeriodTicks int64 = -1L
         internal var Scheduled bool = false

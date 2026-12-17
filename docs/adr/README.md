@@ -31,6 +31,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
 | [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
+| [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
 
 ## Template
 

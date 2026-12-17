@@ -1,28 +1,45 @@
 # S4 — Windows ConPTY and Job Objects
 
-**2026-12-17 UTC · Runtime maintainers · Local Linux x64 evidence only**
+**2026-12-17 UTC · Runtime maintainers**
 
-The Win64 declarations and ownership model compile in G# 0.6.85 and survive
-ILLink and NativeAOT analysis. **Windows behavior is not yet verified.** Neither
-native Windows runner has executed this spike. There is no CI verdict yet.
+## Redirected host streams bypassed ConPTY
+
+In the first native run ([x64](https://github.com/intergalactive/galaxy/actions/runs/50096469399/job/154456463017),
+[ARM64](https://github.com/intergalactive/galaxy/actions/runs/50096469399/job/154456462813)),
+the CLI's **own captured stdout** contained `CMD-S4`, `VISIBLE=0` and
+`GRANDCHILD=…;READY`. Only terminal control sequences reached its ConPTY
+reader. The child had printed the markers; the issue was routing, not
+buffering, early exit or a visible window.
+
+With `bInheritHandles=FALSE` and no explicit standard handles, Windows can
+[duplicate the host's redirected handles](https://github.com/microsoft/terminal/discussions/15814#discussioncomment-6684984)
+into a console child. [Startup](Spike.S4.ConPtyJob/WindowsStartup.gs) now
+sets `STARTF_USESTDHANDLES` with three non-null `INVALID_HANDLE_VALUE`
+sentinels, as in [portable-pty](https://github.com/wezterm/wezterm/blob/main/pty/src/win/pseudocon.rs).
+This prevents the copies and lets the pseudoconsole supply stdin, stdout and
+stderr. Only the piped path substitutes real inheritable handles and sets
+`CREATE_NO_WINDOW`. Native verification of the change is pending.
 
 ## Local evidence
 
-.NET SDK 11.0.101, Release, `linux-x64`, based on `e1602ba`:
+.NET SDK 11.0.101, Release, `linux-x64`. The original solution build and full
+link used base `e1602ba`; the S4 tests and build were repeated on `b397b23`:
 
 | Check | Result |
 | --- | --- |
 | Spike and [solution](../../Galaxy.slnx) builds | 0 warnings, 0 errors |
-| [xUnit suite](Spike.S4.Tests/) | 13 passed, 7 Windows-only skipped, 0 failed (20 total) |
+| [xUnit suite](Spike.S4.Tests/) | 14 passed, 7 Windows-only skipped, 0 failed (21 total) |
 | Self-contained trimmed publish and `IlcCompile` | 0 `IL2xxx` / `IL3xxx` diagnostics; linked assembly and native object verified |
 | Full `PublishAot=true` with GCC 15.2.0 / BFD | Linked successfully; the executable rejected a Windows scenario on Linux with exit code 2 |
-| `galaxy-spikecheck` against the reusable matrix | 0 errors; no verdicts or result files supplied |
+| `galaxy-spikecheck` against the reusable matrix | 0 errors; the S4 caller delegates the matrix to `spike.yml` |
 
 The [ABI tests](Spike.S4.Tests/AbiTests.gs) check every field offset and the
 absence of managed references, including the nested job limits and I/O counters.
 The six Win64 sizes in bytes are `COORD` 4, `SECURITY_ATTRIBUTES` 24,
 `STARTUPINFOW` 104, `STARTUPINFOEXW` 112, `PROCESS_INFORMATION` 24 and
-`JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 144. The [portable tests](Spike.S4.Tests/PortableTests.gs)
+`JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 144. Both the initial and resized
+`COORD` values have the by-value bit pattern `(Y << 16) | X` for the tested
+positive dimensions. The [portable tests](Spike.S4.Tests/PortableTests.gs)
 also compare quoting and environment encoding to the [test harness](../../test/Galaxy.Testing.Common/ChildProcessRunner.gs).
 
 ## G# findings
@@ -56,7 +73,7 @@ also compare quoting and environment encoding to the [test harness](../../test/G
   rejects that diagnostic as well as IL warnings. No additional G# compiler
   blocker was observed.
 
-## Windows checks awaiting native execution
+## Windows checks
 
 The [S4 workflow](../../.github/workflows/spike-s4.yml) uses the shared
 [matrix](../../ci/runners.md). Each [Windows test](Spike.S4.Tests/CliTests.gs)
@@ -71,7 +88,7 @@ executable on the host RID. The harness checks the reported architecture and
   closes the two parent copies of the console-side endpoints immediately,
   and drains output across [console shutdown](https://learn.microsoft.com/windows/console/creating-a-pseudoconsole-session).
 - [Probes](Spike.S4.ConPtyJob/WindowsChecks.gs) require `cmd` echo, PowerShell
-  output at 120×40 and 97×31 after resize, and matching cwd and raw UTF-16
+  input, stderr, output at 120×40 and 97×31 after resize, and matching cwd and raw UTF-16
   environment via `GetEnvironmentStringsW` in both modes. Input and resize
   travel on separate pipes, so after its 16 KiB write PowerShell polls both
   dimensions every 15 ms for at most five seconds. The context child

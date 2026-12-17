@@ -47,6 +47,8 @@ public class PortableTests {
         let actual = WindowsStartup.CommandLine(exe, args)
         Assert.Equal(expected, actual)
         Assert.Equal(WindowsCommandLine.BuildCommandLine(exe, args), actual)
+        let cmd = "C:\\Windows\\System32\\cmd.exe"
+        Assert.Equal("$cmd /d /c echo CMD-S4", WindowsStartup.CommandLine(cmd, []string{"/d", "/c", "echo", "CMD-S4"}))
     }
 
     @Fact

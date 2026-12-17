@@ -61,7 +61,7 @@ internal class WindowsSession : IDisposable {
             if pty {
                 var raw = IntPtr.Zero
                 let hr = Native.CreatePseudoConsole(
-                    Size(120, 40), input.Read.DangerousGetHandle(), output.Write.DangerousGetHandle(), 0U, out raw
+                    WindowsStartup.Size(120, 40), input.Read.DangerousGetHandle(), output.Write.DangerousGetHandle(), 0U, out raw
                 )
                 Marshal.ThrowExceptionForHR(hr)
                 console = SafePseudoConsoleHandle(raw)
@@ -74,13 +74,6 @@ internal class WindowsSession : IDisposable {
         }
     }
 
-    private func Size(width int32, height int32) Coord {
-        var size = default(Coord)
-        size.X = int16(width)
-        size.Y = int16(height)
-        return size
-    }
-
     private func CloseChildEnds() {
         input.Read.Dispose()
         output.Write.Dispose()
@@ -88,9 +81,7 @@ internal class WindowsSession : IDisposable {
 
     private func SpawnSuspended(executable string, line string, cwd string, block string) {
         using let attributes = SafeProcThreadAttributeList()
-        var startup = default(StartupInfoExW)
-        startup.StartupInfo.Cb = uint32(Marshal.SizeOf[StartupInfoExW]())
-        startup.AttributeList = attributes.DangerousGetHandle()
+        var startup = WindowsStartup.StartupInfo(attributes.DangerousGetHandle())
         var inherit = 0
         var flags = Native.ExtendedStartupInfoPresent | Native.CreateSuspended | Native.CreateUnicodeEnvironment
         if let pty = console {
@@ -98,7 +89,6 @@ internal class WindowsSession : IDisposable {
         } else {
             inherit = 1
             flags = flags | Native.CreateNoWindow
-            startup.StartupInfo.Flags = Native.StartfUseStdHandles
             startup.StartupInfo.StdInput = input.Read.DangerousGetHandle()
             startup.StartupInfo.StdOutput = output.Write.DangerousGetHandle()
             startup.StartupInfo.StdError = startup.StartupInfo.StdOutput
@@ -177,7 +167,7 @@ internal class WindowsSession : IDisposable {
 
     internal func Resize(width int32, height int32) {
         let pty = console ?? throw InvalidOperationException("Not a ConPTY session.")
-        let hr = Native.ResizePseudoConsole(pty.DangerousGetHandle(), Size(width, height))
+        let hr = Native.ResizePseudoConsole(pty.DangerousGetHandle(), WindowsStartup.Size(width, height))
         GC.KeepAlive(pty)
         Marshal.ThrowExceptionForHR(hr)
     }

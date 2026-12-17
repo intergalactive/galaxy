@@ -21,7 +21,20 @@ public class AbiTests {
     @Fact
     public func CoordAndPipeSecurityHaveWin64Layout() {
         Layout[Coord](4, []string{"X", "Y"}, []int32{0, 2})
+        Assert.Equal((40U << 16) | 120U, Unsafe.BitCast[Coord, uint32](WindowsStartup.Size(120, 40)))
+        Assert.Equal((31U << 16) | 97U, Unsafe.BitCast[Coord, uint32](WindowsStartup.Size(97, 31)))
         Layout[SecurityAttributes](24, []string{"Length", "SecurityDescriptor", "InheritHandle"}, []int32{0, 8, 16})
+    }
+
+    @Fact
+    public func ConPtyStartupOptsOutOfDuplicatingRedirectedHostStreams() {
+        let startup = WindowsStartup.StartupInfo(IntPtr(42))
+        Assert.Equal(112U, startup.StartupInfo.Cb)
+        Assert.Equal(IntPtr(42), startup.AttributeList)
+        Assert.Equal(0x100U, startup.StartupInfo.Flags)
+        Assert.Equal(IntPtr(-1), startup.StartupInfo.StdInput)
+        Assert.Equal(IntPtr(-1), startup.StartupInfo.StdOutput)
+        Assert.Equal(IntPtr(-1), startup.StartupInfo.StdError)
     }
 
     @Fact
@@ -56,7 +69,7 @@ public class AbiTests {
     public func LibraryImportPreservesByValueCoordAndByRefStartupStructures() {
         let native = typeof(Coord).Assembly.GetType("Spike.S4.ConPtyJob.Native", true)!!
         let flags = BindingFlags.Static | BindingFlags.NonPublic
-        for name in []string{"CreatePseudoConsole", "CreateProcessW"} {
+        for name in []string{"CreatePseudoConsole", "ResizePseudoConsole", "CreateProcessW"} {
             let wrapper = native.GetMethod(name, flags)!!
             Assert.NotNull(wrapper.GetMethodBody())
             let stub = native.GetMethod("<${name}>g__PInvoke|0_0", flags)!!
@@ -70,6 +83,10 @@ public class AbiTests {
                 Assert.False(binding.SetLastError)
                 Assert.Equal(typeof(Coord), parameters[0].ParameterType)
                 Assert.Equal(typeof(IntPtr).MakeByRefType(), parameters[4].ParameterType)
+            } else if name == "ResizePseudoConsole" {
+                Assert.False(binding.SetLastError)
+                Assert.Equal(typeof(IntPtr), parameters[0].ParameterType)
+                Assert.Equal(typeof(Coord), parameters[1].ParameterType)
             } else {
                 Assert.True(binding.SetLastError)
                 Assert.Equal(typeof(StartupInfoExW).MakeByRefType(), parameters[8].ParameterType)

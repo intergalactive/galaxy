@@ -2,9 +2,31 @@ package Spike.S4.ConPtyJob
 
 import System
 import System.Collections.Generic
+import System.Runtime.InteropServices
 import System.Text
 
 public shared class WindowsStartup {
+    public func StartupInfo(attributeList nint) StartupInfoExW {
+        var startup = default(StartupInfoExW)
+        startup.StartupInfo.Cb = uint32(Marshal.SizeOf[StartupInfoExW]())
+        startup.AttributeList = attributeList
+        // Even with inheritance disabled, Windows can duplicate the host's
+        // redirected stdio into a console child. Explicit INVALID_HANDLE_VALUE
+        // lets ConPTY supply all three streams; piped launches replace them.
+        startup.StartupInfo.Flags = Native.StartfUseStdHandles
+        startup.StartupInfo.StdInput = IntPtr(-1)
+        startup.StartupInfo.StdOutput = IntPtr(-1)
+        startup.StartupInfo.StdError = IntPtr(-1)
+        return startup
+    }
+
+    public func Size(width int32, height int32) Coord {
+        var size = default(Coord)
+        size.X = int16(width)
+        size.Y = int16(height)
+        return size
+    }
+
     public func CommandLine(executable string, arguments []string) string {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable)
         let text = StringBuilder()

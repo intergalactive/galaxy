@@ -79,6 +79,10 @@ public class BuildFixture : IAsyncLifetime {
             let log = await RunCheckedAsync(options)
             let arch = rid.Substring("win-".Length)
             Assert.Contains("PASS $scenario $mode $arch", log, StringComparison.OrdinalIgnoreCase)
+            if scenario == "shells" {
+                Assert.DoesNotContain("CMD-S4", log)
+                Assert.DoesNotContain("STDERR-S4", log)
+            }
         }
     }
 

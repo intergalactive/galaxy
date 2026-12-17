@@ -47,18 +47,20 @@ internal class WindowsChecks {
         let printSize = "[Console]::WriteLine(('SIZE={0}x{1}' -f [Console]::WindowWidth, [Console]::WindowHeight))"
         // ConPTY processes input and resize signals on separate pipes. A line read
         // acknowledges the input, not necessarily the preceding resize.
-        let script = "$printSize; [void][Console]::ReadLine(); [Console]::WriteLine(('x' * 16384)); " +
+        let script = "$printSize; if ([Console]::ReadLine() -ne 'continue') { throw 'Missing ConPTY input' }; " +
+                     "[Console]::WriteLine(('x' * 16384)); " +
                      "$$resize = [Diagnostics.Stopwatch]::StartNew(); " +
                      "while ([Console]::WindowWidth -ne 97 -or [Console]::WindowHeight -ne 31) { " +
                      "if ($$resize.ElapsedMilliseconds -ge 5000) { throw 'ConPTY resize timed out' }; " +
-                     "[Threading.Thread]::Sleep(15) }; $printSize"
+                     "[Threading.Thread]::Sleep(15) }; $printSize; [Console]::Error.WriteLine('STDERR-S4')"
         let args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script}
         using let session = WindowsSession(powershell, args, cwd, shellEnv, true)
         let _ = session.WaitFor("SIZE=120x40")
         session.Resize(97, 31)
-        session.Send("\r")
+        session.Send("continue\r")
         let output = session.Complete()
         Require(output.Contains("SIZE=97x31", StringComparison.Ordinal), "PowerShell after resize: $output")
+        Require(output.Contains("STDERR-S4", StringComparison.Ordinal), "Missing ConPTY stderr: $output")
     }
 
     internal func Context() {
@@ -72,7 +74,7 @@ internal class WindowsChecks {
         // Compare the raw block inside the child before it renders the report.
         using let pty = WindowsSession(self, args, cwd, env, true)
         let terminal = pty.Complete()
-        Require(terminal.Contains("CONTEXT-MATCH", StringComparison.Ordinal), "Unexpected ConPTY context.")
+        Require(terminal.Contains("CONTEXT-MATCH", StringComparison.Ordinal), "Unexpected ConPTY context: $terminal")
     }
 
     internal func Window() {
@@ -82,7 +84,7 @@ internal class WindowsChecks {
         // A pseudoconsole may expose a message-only HWND. It must not be visible.
         using let pty = WindowsSession(self, []string{"--window"}, cwd, env, true)
         let terminal = pty.Complete()
-        Require(terminal.Contains("VISIBLE=0", StringComparison.Ordinal), "Visible ConPTY window: $terminal")
+        Require(terminal.Contains("VISIBLE=0", StringComparison.Ordinal), "Expected VISIBLE=0 from ConPTY: $terminal")
     }
 
     internal func Tree(action string) {

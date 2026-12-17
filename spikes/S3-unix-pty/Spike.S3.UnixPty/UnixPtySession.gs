@@ -22,7 +22,9 @@ public class UnixPtyOptions {
     public prop OnOutputChunk Action[string]?
     public prop OnExit Action[PtyExitStatus]?
     internal prop DisableLinuxPidFd bool
+    internal prop AbortBeforePidTransfer bool
     internal prop BeforeInitialTeardownSignal Action[UnixPtySession]?
+    internal prop BeforeGraceLivenessCheck Action[UnixPtySession]?
 
     public init(fileName string, workingDirectory string) {
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName, "fileName")
@@ -88,7 +90,6 @@ public class UnixPtySession : IDisposable {
     private let outputLock object = Object()
     private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
     private let signaledIdentities HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    private let groupTermRecipients Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
     private let outputBuffer MemoryStream = MemoryStream()
     private let timeProvider TimeProvider
@@ -102,6 +103,7 @@ public class UnixPtySession : IDisposable {
     private let supervisorPid int32
     private var supervisorChannel int32
     private let beforeInitialTeardownSignal Action[UnixPtySession]?
+    private let beforeGraceLivenessCheck Action[UnixPtySession]?
     private let exitTcs TaskCompletionSource[PtyExitStatus] = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
     private var masterFd int32
@@ -144,7 +146,8 @@ public class UnixPtySession : IDisposable {
         timeProvider TimeProvider,
         onOutputChunk Action[string]?,
         onExit Action[PtyExitStatus]?,
-        beforeInitialTeardownSignal Action[UnixPtySession]?
+        beforeInitialTeardownSignal Action[UnixPtySession]?,
+        beforeGraceLivenessCheck Action[UnixPtySession]?
     ) {
         rootPid = pid
         reservedPgid = pid
@@ -163,6 +166,7 @@ public class UnixPtySession : IDisposable {
         this.onOutputChunk = onOutputChunk
         this.onExit = onExit
         this.beforeInitialTeardownSignal = beforeInitialTeardownSignal
+        this.beforeGraceLivenessCheck = beforeGraceLivenessCheck
 
         readerTask = Task.Factory.StartNew(
             () -> PumpMasterOutputLoop(),
@@ -336,21 +340,27 @@ public class UnixPtySession : IDisposable {
             Timeout.InfiniteTimeSpan
         )
 
-        await WaitForRootAndDescendantsTerminatedAsync(graceElapsedTcs.Task)
+        let graceful = await WaitForRootAndDescendantsTerminatedAsync(graceElapsedTcs.Task)
+        if let captured = graceful {
+            let status = await exitTcs.Task
+            WaitForProcessesGoneBestEffort(captured)
+            return PtyTeardownResult(status, true, false, captured)
+        }
 
-        // Refresh before deciding graceful vs forced so children spawned during SIGTERM handling
-        // or by surviving descendants are never missed.
+        if !graceElapsedTcs.Task.IsCompleted {
+            let _ = await exitTcs.Task
+            throw BuildReservationLossException()
+        }
         let snapshotAfterGrace = RefreshTrackedDescendants()
         let force = !HasExited || HasAnyLiveMatchingDescendant(snapshotAfterGrace)
         if force {
             KillOwnedProcesses(snapshotAfterGrace)
         }
-
         let exitStatus = await exitTcs.Task
         let finalDescendants = FinishCleanup(false, out let killedAfterExit, out let surviving)
         lock signalLock {
             if supervisorLost {
-                throw IOException("Linux PTY supervisor $supervisorPid ended the reservation for root $rootPid unexpectedly after reporting its exit status.")
+                throw BuildReservationLossException()
             }
         }
         if surviving.Length > 0 {
@@ -368,7 +378,11 @@ public class UnixPtySession : IDisposable {
         )
     }
 
-    private async func WaitForRootAndDescendantsTerminatedAsync(graceElapsedTask Task[bool]) Task {
+    private func BuildReservationLossException() IOException {
+        return IOException("Linux PTY supervisor $supervisorPid ended the reservation for root $rootPid unexpectedly after reporting its exit status.")
+    }
+
+    private async func WaitForRootAndDescendantsTerminatedAsync(graceElapsedTask Task[bool]) Task[([]DescendantEntry)?] {
         if !exitTcs.Task.IsCompleted && !graceElapsedTask.IsCompleted {
             let _ = await Task.WhenAny(exitTcs.Task, Task.Delay(20), graceElapsedTask)
         }
@@ -376,25 +390,37 @@ public class UnixPtySession : IDisposable {
             let current = RefreshTrackedDescendants()
             lock signalLock {
                 if supervisorLost {
-                    return
+                    return nil
                 }
             }
             if useLinuxPidFd {
                 SignalTermByIdentity(current)
-            } else if HasExited {
-                SignalLateGroupMembers(current)
             }
 
-            if HasExited && !HasAnyLiveMatchingDescendant(current) {
-                return
+            if HasExited {
+                beforeGraceLivenessCheck?.Invoke(this)
+                if !HasAnyLiveMatchingDescendant(current) {
+                    lock signalLock {
+                        // A former survivor may have handed off work since the snapshot.
+                        // Stay in the TERM loop if the confirmation finds a live child.
+                        let confirmed = RefreshTrackedDescendants()
+                        if confirmed.Length == current.Length && !HasAnyLiveMatchingDescendant(confirmed) {
+                            ReleaseRootReservation()
+                            if !supervisorLost {
+                                return confirmed
+                            }
+                            return nil
+                        }
+                    }
+                }
             }
-
             if !HasExited {
                 let _ = await Task.WhenAny(exitTcs.Task, Task.Delay(20), graceElapsedTask)
             } else {
                 let _ = await Task.WhenAny(Task.Delay(20), graceElapsedTask)
             }
         }
+        return nil
     }
 
     private func SignalTermByIdentity(descendants []DescendantEntry) {
@@ -412,26 +438,6 @@ public class UnixPtySession : IDisposable {
         let key = DescendantIdentityKey(entry)
         if !signaledIdentities.Contains(key) && TrySignalIdentityLinux(entry, UnixPtyNative.SigTerm) {
             let _ = signaledIdentities.Add(key)
-        }
-    }
-
-    private func SignalLateGroupMembers(current []DescendantEntry) {
-        lock signalLock {
-            // Without pidfd, repeat a group TERM only after known recipients have left the group.
-            if HasAnyLiveSignaledMemberInReservedGroup(groupTermRecipients) {
-                return
-            }
-            let pending = List[DescendantEntry]()
-            for entry in current {
-                if !groupTermRecipients.ContainsKey(DescendantIdentityKey(entry)) && IsLiveInReservedGroup(entry) {
-                    pending.Add(entry)
-                }
-            }
-            if pending.Count > 0 && SignalReservedLocked(UnixPtyNative.SigTerm, false) {
-                for entry in pending {
-                    groupTermRecipients[DescendantIdentityKey(entry)] = entry
-                }
-            }
         }
     }
 
@@ -486,31 +492,6 @@ public class UnixPtySession : IDisposable {
             }
         }
         return live.ToArray()
-    }
-
-    private func IsLiveInReservedGroup(entry DescendantEntry) bool {
-        if entry.Pid <= 1 || entry.Pid == ProcessId {
-            return false
-        }
-        if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(
-            entry.Pid, out let pgid, out let isZombie, out let startTime
-        ) {
-            return false
-        }
-        return !isZombie &&
-            string.Equals(startTime, entry.StartTimeToken, StringComparison.Ordinal) &&
-            pgid == ProcessGroupId
-    }
-
-    private func HasAnyLiveSignaledMemberInReservedGroup(
-        sigTermSentEntries Dictionary[string, DescendantEntry]
-    ) bool {
-        for kv in sigTermSentEntries {
-            if IsLiveInReservedGroup(kv.Value) {
-                return true
-            }
-        }
-        return false
     }
 
     private func BuildDeepestFirstList(entries Dictionary[string, DescendantEntry]) []DescendantEntry {
@@ -600,18 +581,9 @@ public class UnixPtySession : IDisposable {
             if rootTermSent {
                 return
             }
-            let recipients = List[DescendantEntry]()
-            for entry in RefreshTrackedDescendants() {
-                if IsLiveInReservedGroup(entry) {
-                    recipients.Add(entry)
-                }
-            }
-            if SignalReservedLocked(UnixPtyNative.SigTerm, true) {
-                rootTermSent = true
-                for entry in recipients {
-                    groupTermRecipients[DescendantIdentityKey(entry)] = entry
-                }
-            }
+            // Group delivery cannot be attributed to individual identities. Do not retry it.
+            rootTermSent = true
+            let _ = SignalReservedLocked(UnixPtyNative.SigTerm, true)
         }
     }
 
@@ -1192,6 +1164,7 @@ public class UnixPtySession : IDisposable {
                     options.AcquireControllingTerminal,
                     targetChildOom ?? 0,
                     applyOom,
+                    options.AbortBeforePidTransfer,
                     out let childPid,
                     out let supervisorPid,
                     out let supervisorChannel,
@@ -1222,7 +1195,8 @@ public class UnixPtySession : IDisposable {
                     options.TimeProvider ?? TimeProvider.System,
                     options.OnOutputChunk,
                     options.OnExit,
-                    options.BeforeInitialTeardownSignal
+                    options.BeforeInitialTeardownSignal,
+                    options.BeforeGraceLivenessCheck
                 )
             } catch (Exception) {
                 CloseFdDirect(keepAliveSlaveFd)

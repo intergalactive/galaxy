@@ -76,12 +76,20 @@ static void write_err_and_exit(int err_fd, int32_t err_code) {
     _exit(127);
 }
 
-static int create_cloexec_pipe(int fds[2]) {
-#ifdef __linux__
-    if (pipe2(fds, O_CLOEXEC) != 0) {
-        return errno;
+static int move_above_stdio(int *fd) {
+    if (*fd <= STDERR_FILENO) {
+        int moved = fcntl(*fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (moved < 0) {
+            return errno;
+        }
+        close(*fd);
+        *fd = moved;
     }
-#else
+    return 0;
+}
+
+#ifndef __linux__
+static int create_cloexec_pipe(int fds[2]) {
     if (pipe(fds) != 0) {
         return errno;
     }
@@ -91,20 +99,14 @@ static int create_cloexec_pipe(int fds[2]) {
         close(fds[1]);
         return err;
     }
-#endif
-    if (fds[1] <= 2) {
-        int moved = fcntl(fds[1], F_DUPFD_CLOEXEC, 3);
-        if (moved < 0) {
-            int err = errno;
-            close(fds[0]);
-            close(fds[1]);
-            return err;
-        }
+    int err = move_above_stdio(&fds[1]);
+    if (err != 0) {
+        close(fds[0]);
         close(fds[1]);
-        fds[1] = moved;
     }
-    return 0;
+    return err;
 }
+#endif
 
 #ifdef __linux__
 /* Kernel getdents64 ABI, independent of libc's optional struct dirent64 alias. */
@@ -558,8 +560,8 @@ S3_EXPORT int32_t s3_pty_darwin_list_pids(
  *   setsid() -> open(slave, O_RDWR) -> ioctl(TIOCSCTTY, 0) -> dup2(0/1/2) ->
  *   close extraneous fds -> reset signals & sigmask -> chdir(cwd) ->
  *   Linux /proc/self/oom_score_adj -> execve(exec_path, argv, envp).
- * - Close-on-exec error pipe reports exact pre-exec/execve errno to parent
- *   without racing against child execution.
+ * - A close-on-exec descriptor reports exact pre-exec/execve errno to the
+ *   parent. On Linux the socket also gates exec until ownership is transferred.
  */
 S3_EXPORT int32_t s3_pty_spawn(
     const char *exec_path,
@@ -572,6 +574,7 @@ S3_EXPORT int32_t s3_pty_spawn(
     int32_t acquire_controlling_terminal,
     int32_t oom_score_adj,
     int32_t apply_oom_score_adj,
+    int32_t abort_before_pid_transfer,
     int32_t *out_pid,
     int32_t *out_supervisor_pid,
     int32_t *out_channel,
@@ -605,13 +608,27 @@ S3_EXPORT int32_t s3_pty_spawn(
 #else
     (void)oom_score_adj;
     (void)apply_oom_score_adj;
+    (void)abort_before_pid_transfer;
 #endif
 
     int errpipe[2] = {-1, -1};
+#ifdef __linux__
+    /* Also carry the host's exec permit in the opposite direction. */
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, errpipe) != 0) {
+        return errno;
+    }
+    int gate_err = move_above_stdio(&errpipe[1]);
+    if (gate_err != 0) {
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return gate_err;
+    }
+#else
     int pipe_err = create_cloexec_pipe(errpipe);
     if (pipe_err != 0) {
         return pipe_err;
     }
+#endif
 
 #ifdef __linux__
     int channel[2];
@@ -621,18 +638,13 @@ S3_EXPORT int32_t s3_pty_spawn(
         close(errpipe[1]);
         return err;
     }
-    if (channel[1] <= STDERR_FILENO) {
-        int moved = fcntl(channel[1], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
-        if (moved < 0) {
-            int err = errno;
-            close(channel[0]);
-            close(channel[1]);
-            close(errpipe[0]);
-            close(errpipe[1]);
-            return err;
-        }
+    int channel_err = move_above_stdio(&channel[1]);
+    if (channel_err != 0) {
+        close(channel[0]);
         close(channel[1]);
-        channel[1] = moved;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return channel_err;
     }
 #endif
 
@@ -668,9 +680,16 @@ S3_EXPORT int32_t s3_pty_spawn(
         }
         if (command > 0) {
             close(errpipe[1]);
+            if (abort_before_pid_transfer) {
+                _exit(1);
+            }
             supervise_command(command, channel[1]);
         }
         close(channel[1]);
+        uint8_t permit = 0;
+        if (read_exact(errpipe[1], &permit, sizeof(permit)) != sizeof(permit) || permit != 1) {
+            write_err_and_exit(errpipe[1], ECANCELED);
+        }
 #endif
 
         if (master_fd >= 0 && master_fd != errpipe[1]) {
@@ -752,6 +771,19 @@ S3_EXPORT int32_t s3_pty_spawn(
     close(errpipe[1]);
 #ifdef __linux__
     close(channel[1]);
+    int32_t command_pid;
+    int received = receive_command(channel[0], &command_pid, out_pidfd);
+    uint8_t permit = 1;
+    ssize_t sent = 0;
+    if (received) {
+        do {
+            sent = send(errpipe[0], &permit, sizeof(permit), MSG_NOSIGNAL);
+        } while (sent < 0 && errno == EINTR);
+    }
+    if (sent != (ssize_t)sizeof(permit)) {
+        /* Release a still-gated command before waiting for its startup error. */
+        (void)shutdown(errpipe[0], SHUT_WR);
+    }
 #endif
 
     int32_t child_err = 0;
@@ -759,12 +791,15 @@ S3_EXPORT int32_t s3_pty_spawn(
     close(errpipe[0]);
 
 #ifdef __linux__
-    int32_t command_pid;
-    if (got == 0 && receive_command(channel[0], &command_pid, out_pidfd)) {
+    if (received && sent == (ssize_t)sizeof(permit) && got == 0) {
         *out_pid = command_pid;
         *out_supervisor_pid = (int32_t)pid;
         *out_channel = channel[0];
         return 0;
+    }
+    if (*out_pidfd >= 0) {
+        close(*out_pidfd);
+        *out_pidfd = -1;
     }
     close(channel[0]);
     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {

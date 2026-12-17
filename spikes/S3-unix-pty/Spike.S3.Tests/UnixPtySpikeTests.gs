@@ -146,13 +146,13 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:escaped-descendant", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
-    @OsFact(TestOs.Unix, "Late same-group child SIGTERM delivery requires Linux or macOS.")
+    @OsFact(TestOs.Linux, "Late same-group child SIGTERM delivery requires Linux pidfds.")
     public async func Jit_LateSameGroupChildForkedInSigtermHandler_ReceivesOneSigtermAndExitsGracefully() Task {
         using let temp = TestTempDirectory("s3-jit-late-same-group")
         await SpikeS3AcceptanceChecks.VerifyLateSameGroupChildReceivesSigtermOnceAsync(temp.Path)
     }
 
-    @OsFact(TestOs.Unix, "Late same-group child SIGTERM delivery requires Linux or macOS.")
+    @OsFact(TestOs.Linux, "Late same-group child SIGTERM delivery requires Linux pidfds.")
     public async func Aot_LateSameGroupChildForkedInSigtermHandler_ReceivesOneSigtermAndExitsGracefully() Task {
         using let temp = TestTempDirectory("s3-aot-late-same-group")
         let result = await aotFixture.RunAotCommandAsync("--verify-late-same-group-term", temp.Path)
@@ -170,6 +170,32 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         using let temp = TestTempDirectory("s3-aot-snapshot-gap")
         let result = await aotFixture.RunAotCommandAsync("--verify-snapshot-gap", temp.Path)
         Assert.Contains("PASS:snapshot-gap", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "The reserved-group fallback is Unix-only.")
+    public async func Jit_FallbackDoesNotRepeatGroupTermForSnapshotGapRecipient() Task {
+        using let temp = TestTempDirectory("s3-jit-fallback-term")
+        await SpikeS3AcceptanceChecks.VerifyFallbackDoesNotRepeatGroupTermAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "The reserved-group fallback is Unix-only.")
+    public async func Aot_FallbackDoesNotRepeatGroupTermForSnapshotGapRecipient() Task {
+        using let temp = TestTempDirectory("s3-aot-fallback-term")
+        let result = await aotFixture.RunAotCommandAsync("--verify-fallback-term", temp.Path)
+        Assert.Contains("PASS:fallback-term", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Identity-bound late TERM requires Linux pidfds.")
+    public async func Jit_DescendantHandoffDoesNotShortenGrace() Task {
+        using let temp = TestTempDirectory("s3-jit-grace-handoff")
+        await SpikeS3AcceptanceChecks.VerifyGraceSurvivesDescendantHandoffAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Linux, "Identity-bound late TERM requires Linux pidfds.")
+    public async func Aot_DescendantHandoffDoesNotShortenGrace() Task {
+        using let temp = TestTempDirectory("s3-aot-grace-handoff")
+        let result = await aotFixture.RunAotCommandAsync("--verify-grace-handoff", temp.Path)
+        Assert.Contains("PASS:grace-handoff", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
     @OsFact(TestOs.Unix, "Escaped job cleanup-failure regression requires Linux or macOS.")

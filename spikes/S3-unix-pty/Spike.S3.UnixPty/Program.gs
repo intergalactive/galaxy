@@ -385,6 +385,9 @@ public shared class SpikeS3AcceptanceChecks {
     // process group and traps SIGTERM to exit cleanly. Teardown must deliver one SIGTERM to the
     // late child without repeating delivery to the root or existing same-group members.
     public async func VerifyLateSameGroupChildReceivesSigtermOnceAsync(workingDir string) Task {
+        if !UnixPtySession.LinuxPidFdAvailable() {
+            return
+        }
         let clock = ManualTimeProvider()
         let options = UnixPtyOptions("/bin/sh", workingDir)
         options.TimeProvider = clock
@@ -468,60 +471,106 @@ public shared class SpikeS3AcceptanceChecks {
 
         }
 
-        if OperatingSystem.IsLinux() {
-            let noPidFdDir = Path.Combine(workingDir, "no-pidfd")
-            let _ = Directory.CreateDirectory(noPidFdDir)
-            let noPidFdClock = ManualTimeProvider()
-            let noPidFdOptions = UnixPtyOptions("/bin/sh", noPidFdDir)
-            noPidFdOptions.TimeProvider = noPidFdClock
-            noPidFdOptions.DisableLinuxPidFd = true
-            noPidFdOptions.Arguments.Add("-c")
-            noPidFdOptions.Arguments.Add(
-                "trap '' HUP; " +
-                "trap 'echo TERM >> root-term; " +
-                "(trap \"echo TERM >> late-term; exit 0\" TERM; " +
-                "echo READY > late-ready; " +
-                "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
-                "echo $! > late-pid; " +
-                "while [ ! -f release-existing ]; do sleep 0.02; done; " +
-                "exit 0' TERM; " +
-                "(trap 'echo TERM >> existing-term' TERM; " +
-                "echo EXISTING_READY; " +
-                "while [ ! -f release-existing ]; do sleep 0.05; done) & " +
-                "echo ROOT_READY; " +
-                "while [ ! -s root-term ]; do sleep 0.05; done"
-            )
-            using let noPidFdSession = UnixPtySession.Start(noPidFdOptions)
-            let _ = await noPidFdSession.WaitForOutputAsync("EXISTING_READY", TimeSpan.FromSeconds(5))
-            let _ = await noPidFdSession.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
-            let initial = noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5))
+    }
+
+    public async func VerifyFallbackDoesNotRepeatGroupTermAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.DisableLinuxPidFd = true
+        options.AcquireControllingTerminal = false
+        let clock = ManualTimeProvider()
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; trap '" +
+            "(trap \"echo TERM > late-term; exit 0\" TERM; touch late-ready; while :; do sleep 0.05; done) & " +
+            "while [ ! -f late-ready ]; do sleep 0.02; done; exit 0' TERM; echo ROOT_READY; " +
+            "while [ ! -f fork ]; do :; done; " +
+            "(trap 'echo TERM >> gap-term; echo GAP_TERM' TERM; echo GAP_READY; " +
+            "while [ ! -f finish ]; do :; done) & " +
+            "echo GAP_PID=$!; echo DISPATCH_READY; wait"
+        )
+        options.BeforeInitialTeardownSignal = (session UnixPtySession) -> {
+            File.WriteAllText(Path.Combine(workingDir, "fork"), "")
+            let _ = session.WaitForOutputAsync("GAP_READY", TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            let _ = session.WaitForOutputAsync("DISPATCH_READY", TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+        }
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        let teardown = session.TeardownAsync(TimeSpan.FromSeconds(5))
+        var retry = teardown
+        var recipient DescendantEntry? = nil
+        try {
+            let output = await session.WaitForOutputAsync("GAP_TERM", TimeSpan.FromSeconds(5))
+            let pid = ParseTaggedPid(output, "GAP_PID=")
+            recipient = DescendantEntry(pid, 1, ProcessTreeScanner.TryReadProcessStartTimeToken(pid)!!)
+            let _ = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            retry = session.TeardownAsync(TimeSpan.FromSeconds(5))
+            await Task.Delay(150)
+            if teardown.IsCompleted || retry.IsCompleted {
+                throw InvalidOperationException("Teardown finished while the owned recipient was still running.")
+            }
+        } finally {
+            File.WriteAllText(Path.Combine(workingDir, "finish"), "")
+        }
+        let deadline = Stopwatch.StartNew()
+        while ProcessTreeScanner.IsMatchingProcessLive(recipient) && deadline.ElapsedMilliseconds < 5000L {
+            await Task.Delay(20)
+        }
+        await Task.Delay(150)
+        if ProcessTreeScanner.IsMatchingProcessLive(recipient) || File.Exists(Path.Combine(workingDir, "late-term")) ||
+            teardown.IsCompleted || retry.IsCompleted {
+            throw InvalidOperationException("Fallback retried a broadcast or skipped the remaining grace for a late child.")
+        }
+        clock.Advance(TimeSpan.FromSeconds(5))
+        let result = await teardown.WaitAsync(TimeSpan.FromSeconds(10))
+        let repeated = await retry.WaitAsync(TimeSpan.FromSeconds(10))
+        if (!result.ForcedKillSent && !repeated.ForcedKillSent) ||
+            File.ReadAllLines(Path.Combine(workingDir, "gap-term")).Length != 1 {
+            throw InvalidOperationException("Fallback did not limit group TERM to one attempt and force cleanup after grace.")
+        }
+    }
+
+    public async func VerifyGraceSurvivesDescendantHandoffAsync(workingDir string) Task {
+        if !UnixPtySession.LinuxPidFdAvailable() {
+            return
+        }
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.TimeProvider = ManualTimeProvider()
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; trap 'exit 0' TERM; " +
+            "(trap ':' TERM; echo HANDOFF_READY; while [ ! -f handoff ]; do :; done; " +
+            "(trap 'echo TERM > late-term; exit 0' TERM; echo LATE_READY; while :; do sleep 0.05; done) & " +
+            "while [ ! -f parent-exit ]; do :; done) & " +
+            "echo HANDOFF_PID=$!; echo ROOT_READY; wait"
+        )
+        var handedOff = false
+        var parent DescendantEntry? = nil
+        options.BeforeGraceLivenessCheck = (session UnixPtySession) -> {
+            if handedOff {
+                return
+            }
+            handedOff = true
+            File.WriteAllText(Path.Combine(workingDir, "handoff"), "")
+            let _ = session.WaitForOutputAsync("LATE_READY", TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            File.WriteAllText(Path.Combine(workingDir, "parent-exit"), "")
             let deadline = Stopwatch.StartNew()
-            while !File.Exists(Path.Combine(noPidFdDir, "late-ready")) && deadline.ElapsedMilliseconds < 5000L {
-                await Task.Delay(20)
+            while ProcessTreeScanner.IsMatchingProcessLive(parent!!) && deadline.ElapsedMilliseconds < 5000L {
+                Thread.Sleep(10)
             }
-            let retry = noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5))
-            try {
-                await Task.Delay(150)
-                if File.Exists(Path.Combine(noPidFdDir, "late-term")) {
-                    throw InvalidOperationException("Fallback retried a group TERM while its original recipients were alive.")
-                }
-            } finally {
-                File.WriteAllText(Path.Combine(noPidFdDir, "release-existing"), "")
+            if ProcessTreeScanner.IsMatchingProcessLive(parent!!) {
+                throw TimeoutException("The owning test parent did not finish its handoff.")
             }
-            let noPidFdResult = await initial.WaitAsync(TimeSpan.FromSeconds(10))
-            let retryResult = await retry.WaitAsync(TimeSpan.FromSeconds(10))
-            let noPidFdLatePid = int32.Parse(File.ReadAllText(Path.Combine(noPidFdDir, "late-pid")).Trim())
-            let noPidFdRootTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "root-term")).Length
-            let noPidFdExistingTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "existing-term")).Length
-            let noPidFdLateTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "late-term")).Length
-            if !noPidFdResult.GracefulExit || !retryResult.GracefulExit ||
-                noPidFdResult.ForcedKillSent || noPidFdResult.ExitStatus.ExitCode != 0 ||
-                noPidFdRootTerms != 1 || noPidFdExistingTerms != 1 || noPidFdLateTerms != 1 ||
-                !noPidFdResult.CapturedDescendants.Any(e -> e.Pid == noPidFdLatePid) {
-                throw InvalidOperationException(
-                    "Expected pidfd-less fallback graceful exit with 1 SIGTERM each (root=$noPidFdRootTerms, existing=$noPidFdExistingTerms, late=$noPidFdLateTerms), got $noPidFdResult."
-                )
-            }
+        }
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("HANDOFF_READY", TimeSpan.FromSeconds(5))
+        let output = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        let pid = ParseTaggedPid(output, "HANDOFF_PID=")
+        parent = DescendantEntry(pid, 1, ProcessTreeScanner.TryReadProcessStartTimeToken(pid)!!)
+        let result = await session.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+        if !handedOff || !result.GracefulExit || result.ForcedKillSent ||
+            !File.Exists(Path.Combine(workingDir, "late-term")) {
+            throw InvalidOperationException("A descendant discovered at the graceful handoff did not get TERM before force.")
         }
     }
 
@@ -1057,6 +1106,22 @@ public shared class SpikeS3AcceptanceChecks {
     }
 
     internal async func LoseSupervisorAfterStatusAsync(workingDir string) Task {
+        let aborted = UnixPtyOptions("/bin/sh", workingDir)
+        aborted.AcquireControllingTerminal = false
+        aborted.AbortBeforePidTransfer = true
+        aborted.Arguments.Add("-c")
+        aborted.Arguments.Add("echo unexpected > ungated-exec")
+        try {
+            using let _ = UnixPtySession.Start(aborted)
+            throw InvalidOperationException("Startup succeeded without an ownership transfer.")
+        } catch (ex InvalidOperationException) {
+            if !ex.Message.StartsWith("s3_pty_spawn(", StringComparison.Ordinal) {
+                rethrow
+            }
+        }
+        if File.Exists(Path.Combine(workingDir, "ungated-exec")) {
+            throw InvalidOperationException("The startup command ran before the host received ownership.")
+        }
         let options = UnixPtyOptions("/bin/sh", workingDir)
         options.DisableLinuxPidFd = true
         options.Arguments.Add("-c")
@@ -1424,6 +1489,16 @@ func Main(args []string) int32 {
             case "--verify-snapshot-gap" {
                 SpikeS3AcceptanceChecks.VerifyForkBetweenSnapshotAndSignalAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:snapshot-gap")
+                return 0
+            }
+            case "--verify-fallback-term" {
+                SpikeS3AcceptanceChecks.VerifyFallbackDoesNotRepeatGroupTermAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:fallback-term")
+                return 0
+            }
+            case "--verify-grace-handoff" {
+                SpikeS3AcceptanceChecks.VerifyGraceSurvivesDescendantHandoffAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:grace-handoff")
                 return 0
             }
             case "--verify-escaped-cleanup-failure" {

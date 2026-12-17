@@ -183,6 +183,9 @@ func Main(args[]string) int32 {
         } catch (ex FormatException) {
             Console.Error.WriteLine("Invalid '--secret-base64' value: ${ex.Message}")
             return 2
+        } catch (ex DecoderFallbackException) {
+            Console.Error.WriteLine("Invalid UTF-8 byte sequence in secret input: ${ex.Message}")
+            return 2
         }
         if secret == nil {
             Console.Error.WriteLine("Action 'put' requires one of '--secret', '--secret-base64', or '--secret-stdin'.")
@@ -209,18 +212,19 @@ func Main(args[]string) int32 {
 }
 
 func ResolveSecretInput(secretArg string?, secretBase64 string?, secretFromStdin bool) string? {
+    let strictUtf8 = UTF8Encoding(false, true)
     if let s = secretArg {
         return s
     }
     if let b64 = secretBase64 {
         let bytes = Convert.FromBase64String(b64)
-        return Encoding.UTF8.GetString(bytes)
+        return strictUtf8.GetString(bytes)
     }
     if secretFromStdin {
         using let stdin = Console.OpenStandardInput()
         using let ms = MemoryStream()
         stdin.CopyTo(ms)
-        return Encoding.UTF8.GetString(ms.ToArray())
+        return strictUtf8.GetString(ms.ToArray())
     }
     return nil
 }

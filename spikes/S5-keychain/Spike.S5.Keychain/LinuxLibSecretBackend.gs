@@ -1,29 +1,150 @@
 package Galaxy.Spikes.S5.Keychain
 
 import System
+import System.IO
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
 import System.Threading
 
-public class LinuxLibSecretBackend : IKeychainBackend {
-    private const ProbeService string = "intergalactive.galaxy.s5.probe"
-    private const ProbeAccount string = "availability-check"
-
+internal shared class LinuxLibSecretRuntime {
     private let initGate object = Object()
     private var initialized bool = false
     private var loaded bool = false
     private var loadError string = ""
 
-    private var gStrHashPtr nint = IntPtr.Zero
-    private var gStrEqualPtr nint = IntPtr.Zero
-    private var gFreePtr nint = IntPtr.Zero
-    private var schemaPtr nint = IntPtr.Zero
-    private var defaultCollectionPtr nint = IntPtr.Zero
+    internal var GStrHashPtr nint = IntPtr.Zero
+    internal var GStrEqualPtr nint = IntPtr.Zero
+    internal var GFreePtr nint = IntPtr.Zero
+    internal var SchemaPtr nint = IntPtr.Zero
+    internal var DefaultCollectionPtr nint = IntPtr.Zero
+
+    internal func EnsureLoaded() KeychainResult? {
+        lock initGate {
+            if !initialized {
+                initialized = true
+                loaded = TryInitializeNativeLocked()
+            }
+            if !loaded {
+                return KeychainResult.Unavailable(loadError)
+            }
+        }
+        return nil
+    }
+
+    private func TryInitializeNativeLocked() bool {
+        var secretHandle nint = IntPtr.Zero
+        var glibHandle nint = IntPtr.Zero
+        var gobjHandle nint = IntPtr.Zero
+        var schemaMem nint = IntPtr.Zero
+        var schemaNamePtr nint = IntPtr.Zero
+        var attrServiceNamePtr nint = IntPtr.Zero
+        var attrUsernameNamePtr nint = IntPtr.Zero
+        var defaultCollPtr nint = IntPtr.Zero
+        var succeeded = false
+
+        try {
+            if !NativeLibrary.TryLoad(KeychainNativeConstants.LibSecretLibraryName, out secretHandle) {
+                loadError = "Linux libsecret unavailable: failed to dynamically load '${KeychainNativeConstants.LibSecretLibraryName}'."
+                return false
+            }
+            if !NativeLibrary.TryLoad(KeychainNativeConstants.LibGlibLibraryName, out glibHandle) {
+                loadError = "Linux libsecret unavailable: failed to dynamically load '${KeychainNativeConstants.LibGlibLibraryName}'."
+                return false
+            }
+            if !NativeLibrary.TryLoad(KeychainNativeConstants.LibGobjectLibraryName, out gobjHandle) {
+                loadError = "Linux libsecret unavailable: failed to dynamically load '${KeychainNativeConstants.LibGobjectLibraryName}'."
+                return false
+            }
+
+            if !NativeLibrary.TryGetExport(glibHandle, "g_str_hash", out let strHash) ||
+               !NativeLibrary.TryGetExport(glibHandle, "g_str_equal", out let strEqual) ||
+               !NativeLibrary.TryGetExport(glibHandle, "g_free", out let gFree) ||
+               !NativeLibrary.TryGetExport(glibHandle, "g_quark_to_string", out _) ||
+               !NativeLibrary.TryGetExport(gobjHandle, "g_object_unref", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_service_get_sync", out _) {
+                loadError = "Linux libsecret unavailable: required libsecret/GLib/GObject symbols are missing."
+                return false
+            }
+
+            // Allocate process-wide static-storage-duration SecretSchema matching C's `static const SecretSchema`.
+            // Name = "org.freedesktop.Secret.Generic", Flags = SECRET_SCHEMA_DONT_MATCH_NAME (2),
+            // Attributes = { {"service", STRING}, {"username", STRING}, {NULL, 0} }.
+            let schemaSize = Unsafe.SizeOf[SecretSchema]()
+            schemaMem = Marshal.AllocHGlobal(schemaSize)
+            for offset in 0 ... schemaSize {
+                Marshal.WriteByte(schemaMem, offset, uint8(0))
+            }
+
+            schemaNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretSchemaGenericName)
+            attrServiceNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretAttributeService)
+            attrUsernameNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretAttributeUsername)
+            defaultCollPtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretCollectionDefault)
+
+            let ptrSize = IntPtr.Size
+            let attrStride = ptrSize * 2
+            let attrsOffset = ptrSize * 2
+
+            Marshal.WriteIntPtr(schemaMem, 0, schemaNamePtr)
+            Marshal.WriteInt32(schemaMem, ptrSize, KeychainNativeConstants.SecretSchemaFlagDontMatchName)
+
+            // attributes[0] = { "service", SECRET_SCHEMA_ATTRIBUTE_STRING (0) }
+            Marshal.WriteIntPtr(schemaMem, attrsOffset, attrServiceNamePtr)
+            Marshal.WriteInt32(schemaMem, attrsOffset + ptrSize, KeychainNativeConstants.SecretSchemaAttributeTypeString)
+
+            // attributes[1] = { "username", SECRET_SCHEMA_ATTRIBUTE_STRING (0) }
+            Marshal.WriteIntPtr(schemaMem, attrsOffset + attrStride, attrUsernameNamePtr)
+            Marshal.WriteInt32(schemaMem, attrsOffset + attrStride + ptrSize, KeychainNativeConstants.SecretSchemaAttributeTypeString)
+
+            NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.LibSecretLibraryName, secretHandle)
+            NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.LibGlibLibraryName, glibHandle)
+            NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.LibGobjectLibraryName, gobjHandle)
+
+            GStrHashPtr = strHash
+            GStrEqualPtr = strEqual
+            GFreePtr = gFree
+            SchemaPtr = schemaMem
+            DefaultCollectionPtr = defaultCollPtr
+            succeeded = true
+            return true
+        } finally {
+            if !succeeded {
+                if defaultCollPtr != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(defaultCollPtr)
+                }
+                if attrUsernameNamePtr != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(attrUsernameNamePtr)
+                }
+                if attrServiceNamePtr != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(attrServiceNamePtr)
+                }
+                if schemaNamePtr != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(schemaNamePtr)
+                }
+                if schemaMem != IntPtr.Zero {
+                    Marshal.FreeHGlobal(schemaMem)
+                }
+                if gobjHandle != IntPtr.Zero {
+                    NativeLibrary.Free(gobjHandle)
+                }
+                if glibHandle != IntPtr.Zero {
+                    NativeLibrary.Free(glibHandle)
+                }
+                if secretHandle != IntPtr.Zero {
+                    NativeLibrary.Free(secretHandle)
+                }
+            }
+        }
+    }
+}
+
+public class LinuxLibSecretBackend : IKeychainBackend {
+    private const ProbeService string = "intergalactive.galaxy.s5.probe"
+    private const ProbeAccount string = "availability-check"
 
     public prop Name string -> "linux-libsecret"
 
     public func Probe() KeychainResult {
-        if let unavailable = EnsureReady() {
+        if let unavailable = EnsureDbusSecretServiceReady("probe") {
             return unavailable
         }
         let attrs = BuildAttributesHashTable(ProbeService, ProbeAccount)
@@ -33,7 +154,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         try {
             var errorPtr nint = IntPtr.Zero
             let passwordPtr = LinuxLibSecretNative.SecretPasswordLookupvSync(
-                schemaPtr,
+                LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 IntPtr.Zero,
                 out errorPtr
@@ -57,7 +178,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                 "Secret contains a NUL character, which cannot be stored via C-string libsecret password API."
             )
         }
-        if let unavailable = EnsureReady() {
+        if let unavailable = EnsureDbusSecretServiceReady("put") {
             return unavailable
         }
 
@@ -75,9 +196,9 @@ public class LinuxLibSecretBackend : IKeychainBackend {
 
             var errorPtr nint = IntPtr.Zero
             let stored = LinuxLibSecretNative.SecretPasswordStorevSync(
-                schemaPtr,
+                LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
-                defaultCollectionPtr,
+                LinuxLibSecretRuntime.DefaultCollectionPtr,
                 labelPtr,
                 secretPtr,
                 IntPtr.Zero,
@@ -105,7 +226,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
     }
 
     public func Get(service string, account string) KeychainResult {
-        if let unavailable = EnsureReady() {
+        if let unavailable = EnsureDbusSecretServiceReady("get") {
             return unavailable
         }
 
@@ -116,7 +237,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         try {
             var errorPtr nint = IntPtr.Zero
             let passwordPtr = LinuxLibSecretNative.SecretPasswordLookupvSync(
-                schemaPtr,
+                LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 IntPtr.Zero,
                 out errorPtr
@@ -142,7 +263,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
     }
 
     public func Delete(service string, account string) KeychainResult {
-        if let unavailable = EnsureReady() {
+        if let unavailable = EnsureDbusSecretServiceReady("delete") {
             return unavailable
         }
 
@@ -153,7 +274,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         try {
             var errorPtr nint = IntPtr.Zero
             let cleared = LinuxLibSecretNative.SecretPasswordClearvSync(
-                schemaPtr,
+                LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 IntPtr.Zero,
                 out errorPtr
@@ -170,7 +291,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         }
     }
 
-    private func EnsureReady() KeychainResult? {
+    private func EnsureDbusSecretServiceReady(operation string) KeychainResult? {
         if !OperatingSystem.IsLinux() {
             return KeychainResult.Unavailable("Linux libsecret backend is only supported on Linux.")
         }
@@ -182,77 +303,64 @@ public class LinuxLibSecretBackend : IKeychainBackend {
             )
         }
 
-        lock initGate {
-            if !initialized {
-                initialized = true
-                loaded = TryInitializeNativeLocked()
+        // Refuse libsecret's file-backed backend overrides/fallbacks so os-keychain mode never writes files to disk.
+        let secretBackend = Environment.GetEnvironmentVariable("SECRET_BACKEND")
+        if secretBackend != nil && !string.IsNullOrWhiteSpace(secretBackend) &&
+           !string.Equals(secretBackend.Trim(), "service", StringComparison.OrdinalIgnoreCase) {
+            return KeychainResult.Unavailable(
+                "Linux Secret Service unavailable: SECRET_BACKEND='${secretBackend.Trim()}' is disallowed in os-keychain mode (no file-backed fallback)."
+            )
+        }
+        let fileTestPath = Environment.GetEnvironmentVariable("SECRET_FILE_TEST_PATH")
+        let fileTestPassword = Environment.GetEnvironmentVariable("SECRET_FILE_TEST_PASSWORD")
+        if (fileTestPath != nil && !string.IsNullOrWhiteSpace(fileTestPath)) ||
+           (fileTestPassword != nil && !string.IsNullOrWhiteSpace(fileTestPassword)) {
+            return KeychainResult.Unavailable(
+                "Linux Secret Service unavailable: libsecret file-backend test override (SECRET_FILE_TEST_PATH/SECRET_FILE_TEST_PASSWORD) is disallowed in os-keychain mode."
+            )
+        }
+        if File.Exists("/.flatpak-info") &&
+           (secretBackend == nil || !string.Equals(secretBackend.Trim(), "service", StringComparison.OrdinalIgnoreCase)) {
+            return KeychainResult.Unavailable(
+                "Linux Secret Service unavailable: Flatpak environment defaults libsecret to file-backed storage, which is disallowed in os-keychain mode."
+            )
+        }
+
+        if let loadUnavailable = LinuxLibSecretRuntime.EnsureLoaded() {
+            return loadUnavailable
+        }
+
+        // Require a live D-Bus org.freedesktop.secrets session via secret_service_get_sync before any operation.
+        var errorPtr nint = IntPtr.Zero
+        let servicePtr = LinuxLibSecretNative.SecretServiceGetSync(
+            KeychainNativeConstants.SecretServiceFlagOpenSession,
+            IntPtr.Zero,
+            out errorPtr
+        )
+        try {
+            if errorPtr != IntPtr.Zero {
+                return ReadAndFreeGError(errorPtr, operation, true)
             }
-            if !loaded {
-                return KeychainResult.Unavailable(loadError)
+            if servicePtr == IntPtr.Zero {
+                return KeychainResult.Unavailable(
+                    "Linux Secret Service unavailable: secret_service_get_sync returned NULL for $operation."
+                )
+            }
+            return nil
+        } finally {
+            if servicePtr != IntPtr.Zero {
+                LinuxGobjectNative.ObjectUnref(servicePtr)
             }
         }
-        return nil
-    }
-
-    private func TryInitializeNativeLocked() bool {
-        if !NativeLibrary.TryLoad(KeychainNativeConstants.LibSecretLibraryName, out let secretHandle) {
-            loadError = "Linux libsecret unavailable: failed to dynamically load '${KeychainNativeConstants.LibSecretLibraryName}'."
-            return false
-        }
-        if !NativeLibrary.TryLoad(KeychainNativeConstants.LibGlibLibraryName, out let glibHandle) {
-            loadError = "Linux libsecret unavailable: failed to dynamically load '${KeychainNativeConstants.LibGlibLibraryName}'."
-            return false
-        }
-
-        if !NativeLibrary.TryGetExport(glibHandle, "g_str_hash", out let strHash) ||
-           !NativeLibrary.TryGetExport(glibHandle, "g_str_equal", out let strEqual) ||
-           !NativeLibrary.TryGetExport(glibHandle, "g_free", out let gFree) {
-            loadError = "Linux libsecret unavailable: required GLib hash-table symbols (g_str_hash/g_str_equal/g_free) are missing."
-            return false
-        }
-
-        NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.LibSecretLibraryName, secretHandle)
-        NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.LibGlibLibraryName, glibHandle)
-
-        gStrHashPtr = strHash
-        gStrEqualPtr = strEqual
-        gFreePtr = gFree
-
-        // Allocate static-storage-duration SecretSchema matching C's `static const SecretSchema`.
-        // Name = "org.freedesktop.Secret.Generic", Flags = SECRET_SCHEMA_DONT_MATCH_NAME (2),
-        // Attributes = { {"service", STRING}, {"username", STRING}, {NULL, 0} }.
-        let schemaSize = Unsafe.SizeOf[SecretSchema]()
-        let schemaMem = Marshal.AllocHGlobal(schemaSize)
-        for offset in 0 ... schemaSize {
-            Marshal.WriteByte(schemaMem, offset, uint8(0))
-        }
-
-        let schemaNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretSchemaGenericName)
-        let attrServiceNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretAttributeService)
-        let attrUsernameNamePtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretAttributeUsername)
-        defaultCollectionPtr = Marshal.StringToCoTaskMemUTF8(KeychainNativeConstants.SecretCollectionDefault)
-
-        let ptrSize = IntPtr.Size
-        let attrStride = ptrSize * 2
-        let attrsOffset = ptrSize * 2
-
-        Marshal.WriteIntPtr(schemaMem, 0, schemaNamePtr)
-        Marshal.WriteInt32(schemaMem, ptrSize, KeychainNativeConstants.SecretSchemaFlagDontMatchName)
-
-        // attributes[0] = { "service", SECRET_SCHEMA_ATTRIBUTE_STRING (0) }
-        Marshal.WriteIntPtr(schemaMem, attrsOffset, attrServiceNamePtr)
-        Marshal.WriteInt32(schemaMem, attrsOffset + ptrSize, KeychainNativeConstants.SecretSchemaAttributeTypeString)
-
-        // attributes[1] = { "username", SECRET_SCHEMA_ATTRIBUTE_STRING (0) }
-        Marshal.WriteIntPtr(schemaMem, attrsOffset + attrStride, attrUsernameNamePtr)
-        Marshal.WriteInt32(schemaMem, attrsOffset + attrStride + ptrSize, KeychainNativeConstants.SecretSchemaAttributeTypeString)
-
-        schemaPtr = schemaMem
-        return true
     }
 
     private func BuildAttributesHashTable(service string, account string) nint {
-        let ht = LinuxGlibNative.HashTableNewFull(gStrHashPtr, gStrEqualPtr, gFreePtr, gFreePtr)
+        let ht = LinuxGlibNative.HashTableNewFull(
+            LinuxLibSecretRuntime.GStrHashPtr,
+            LinuxLibSecretRuntime.GStrEqualPtr,
+            LinuxLibSecretRuntime.GFreePtr,
+            LinuxLibSecretRuntime.GFreePtr
+        )
         if ht == IntPtr.Zero {
             return IntPtr.Zero
         }
@@ -284,6 +392,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         var domain uint32 = 0U
         var code int32 = 0
         var message = ""
+        var domainName = ""
         try {
             domain = uint32(Marshal.ReadInt32(errorPtr, 0))
             code = Marshal.ReadInt32(errorPtr, 4)
@@ -291,20 +400,37 @@ public class LinuxLibSecretBackend : IKeychainBackend {
             if msgPtr != IntPtr.Zero {
                 message = Marshal.PtrToStringUTF8(msgPtr) ?? ""
             }
+            let quarkPtr = LinuxGlibNative.QuarkToString(domain)
+            if quarkPtr != IntPtr.Zero {
+                domainName = Marshal.PtrToStringUTF8(quarkPtr) ?? ""
+            }
         } finally {
             LinuxGlibNative.ErrorFree(errorPtr)
         }
 
-        let detail = "Linux libsecret $operation failed (GError domain=$domain, code=$code): $message"
-        if treatAllAsUnavailable || IsLikelyUnavailableGError(message) {
+        let detail = "Linux libsecret $operation failed (GError domain='$domainName'/$domain, code=$code): $message"
+        if treatAllAsUnavailable || IsUnavailableGError(domainName, code, message) {
             return KeychainResult.Unavailable(detail, code)
         }
         return KeychainResult.Failed(KeychainStatus.Error, detail, code)
     }
 
-    private func IsLikelyUnavailableGError(message string) bool {
+    private func IsUnavailableGError(domainName string, code int32, message string) bool {
+        // GLib/GIO/D-Bus/libsecret domain-based classification (consistent across probe/put/get/delete).
+        if string.Equals(domainName, "g-dbus-error-quark", StringComparison.Ordinal) ||
+           string.Equals(domainName, "g-io-error-quark", StringComparison.Ordinal) ||
+           string.Equals(domainName, "g-spawn-error-quark", StringComparison.Ordinal) {
+            return true
+        }
+        if string.Equals(domainName, "secret-error", StringComparison.Ordinal) {
+            // SECRET_ERROR_PROTOCOL (1), SECRET_ERROR_IS_LOCKED (2), SECRET_ERROR_NO_SESSION (4)
+            if code == 1 || code == 2 || code == 4 {
+                return true
+            }
+        }
         return message.Contains("org.freedesktop.secrets", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("dbus", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("could not connect", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("Cannot autolaunch", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("Failed to execute child process", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("locked", StringComparison.OrdinalIgnoreCase) ||
@@ -316,6 +442,9 @@ public class LinuxLibSecretBackend : IKeychainBackend {
 }
 
 internal shared class LinuxLibSecretNative {
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_get_sync")
+    internal func SecretServiceGetSync(flags int32, cancellable nint, out error nint) nint;
+
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_storev_sync")
     internal func SecretPasswordStorevSync(
         schema nint,
@@ -367,4 +496,12 @@ internal shared class LinuxGlibNative {
 
     @DllImport("libglib-2.0.so.0", EntryPoint: "g_error_free")
     internal func ErrorFree(error nint);
+
+    @DllImport("libglib-2.0.so.0", EntryPoint: "g_quark_to_string")
+    internal func QuarkToString(quark uint32) nint;
+}
+
+internal shared class LinuxGobjectNative {
+    @DllImport("libgobject-2.0.so.0", EntryPoint: "g_object_unref")
+    internal func ObjectUnref(obj nint);
 }

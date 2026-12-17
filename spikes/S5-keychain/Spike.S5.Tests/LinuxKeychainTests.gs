@@ -16,63 +16,96 @@ public class LinuxKeychainTests {
     }
 
     @OsFact(TestOs.Linux, "Linux D-Bus / libsecret unavailable no-fallback check runs only on Linux.")
-    public async func Linux_UnsetDbus_ExitsNonZeroReportsUnavailableAndWritesNoFallbackFiles_JitAndNativeAot() Task {
+    public async func Linux_UnsetAndUnreachableDbus_AllFourActionsReturnUnavailableAndWriteNoFiles_JitAndNativeAot() Task {
         let binaries = await fixture.EnsureBuiltAsync()
 
         for useAot in []bool{false, true} {
             using let dataDir = TestTempDirectory("s5-linux-unavail-data")
 
-            // 1. Probe with DBUS_SESSION_BUS_ADDRESS unset
-            let probeOpts = fixture.CreateInvocationOptions(
+            // 1. All 4 actions (probe, put, get, delete) with DBUS_SESSION_BUS_ADDRESS unset
+            await AssertAllFourActionsUnavailableAsync(
                 binaries,
                 useAot,
-                []string{"--mode", "os-keychain", "--data-dir", dataDir.Path, "--action", "probe"},
+                dataDir.Path,
+                nil,
+                nil,
+                nil,
+                nil,
                 nil
             )
-            probeOpts.EnvironmentVariables["DBUS_SESSION_BUS_ADDRESS"] = nil
-
-            let probeRes = await ChildProcessRunner.RunAsync(probeOpts)
-            Assert.NotEqual(0, probeRes.ExitCode)
-            Assert.Equal(3, probeRes.ExitCode)
-            Assert.Contains("STATUS=unavailable", probeRes.StderrUtf8, StringComparison.Ordinal)
-            Assert.Contains("DBUS_SESSION_BUS_ADDRESS", probeRes.StderrUtf8, StringComparison.Ordinal)
             S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
 
-            // 2. Put with DBUS_SESSION_BUS_ADDRESS unset must also fail closed and write nothing to data-dir
-            let putOpts = fixture.CreateInvocationOptions(
+            // 2. All 4 actions (probe, put, get, delete) with an unreachable D-Bus socket path
+            let missingSocket = "unix:path=${dataDir.Path}/missing-bus.sock"
+            await AssertAllFourActionsUnavailableAsync(
                 binaries,
                 useAot,
-                []string{
-                    "--mode", "os-keychain",
-                    "--data-dir", dataDir.Path,
-                    "--action", "put",
-                    "--service", "s5.no-fallback",
-                    "--account", "user",
-                    "--secret", "must-never-touch-disk"
-                },
+                dataDir.Path,
+                missingSocket,
+                nil,
+                nil,
+                nil,
                 nil
             )
-            putOpts.EnvironmentVariables["DBUS_SESSION_BUS_ADDRESS"] = nil
-
-            let putRes = await ChildProcessRunner.RunAsync(putOpts)
-            Assert.NotEqual(0, putRes.ExitCode)
-            Assert.Equal(3, putRes.ExitCode)
-            Assert.Contains("STATUS=unavailable", putRes.StderrUtf8, StringComparison.Ordinal)
             S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+        }
+    }
 
-            // 3. Probe with bogus D-Bus socket path fails closed cleanly without writing fallback files
-            let badBusOpts = fixture.CreateInvocationOptions(
+    @OsFact(TestOs.Linux, "Linux libsecret file-backed fallback rejection check runs only on Linux.")
+    public async func Linux_UnreachableDbusWithFileFallbackEnvOverrides_StaysUnavailableAndCreatesZeroFiles_JitAndNativeAot() Task {
+        let binaries = await fixture.EnsureBuiltAsync()
+
+        for useAot in []bool{false, true} {
+            using let dataDir = TestTempDirectory("s5-linux-filefb-data")
+            using let xdgDataHome = TestTempDirectory("s5-linux-filefb-xdg")
+            using let fileBackendDir = TestTempDirectory("s5-linux-filefb-dir")
+
+            let missingSocket = "unix:path=${dataDir.Path}/missing-bus.sock"
+            let fileTestPath = Path.Combine(fileBackendDir.Path, "fallback.keyring")
+
+            // Case A: unreachable D-Bus + XDG_DATA_HOME set (no SECRET_FILE_TEST_PATH) -> all 4 actions stay unavailable, 0 files/dirs created
+            await AssertAllFourActionsUnavailableAsync(
                 binaries,
                 useAot,
-                []string{"--mode", "os-keychain", "--data-dir", dataDir.Path, "--action", "probe"},
+                dataDir.Path,
+                missingSocket,
+                xdgDataHome.Path,
+                nil,
+                nil,
                 nil
             )
-            badBusOpts.EnvironmentVariables["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=${dataDir.Path}/missing-bus.sock"
-
-            let badBusRes = await ChildProcessRunner.RunAsync(badBusOpts)
-            Assert.NotEqual(0, badBusRes.ExitCode)
-            Assert.Contains("STATUS=unavailable", badBusRes.StderrUtf8, StringComparison.Ordinal)
             S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(xdgDataHome.Path)
+
+            // Case B: unreachable D-Bus + SECRET_FILE_TEST_PATH + XDG_DATA_HOME -> rejected as unavailable, 0 files/dirs created
+            await AssertAllFourActionsUnavailableAsync(
+                binaries,
+                useAot,
+                dataDir.Path,
+                missingSocket,
+                xdgDataHome.Path,
+                fileTestPath,
+                nil,
+                nil
+            )
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(xdgDataHome.Path)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(fileBackendDir.Path)
+
+            // Case C: unreachable D-Bus + SECRET_BACKEND=file + SECRET_FILE_TEST_PATH + SECRET_FILE_TEST_PASSWORD + XDG_DATA_HOME
+            await AssertAllFourActionsUnavailableAsync(
+                binaries,
+                useAot,
+                dataDir.Path,
+                missingSocket,
+                xdgDataHome.Path,
+                fileTestPath,
+                "fallback-test-password",
+                "file"
+            )
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(xdgDataHome.Path)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(fileBackendDir.Path)
         }
     }
 
@@ -80,18 +113,15 @@ public class LinuxKeychainTests {
     public async func Linux_IsolatedDbusGnomeKeyring_RoundTripAttributesAndSecretToolInterop_JitAndNativeAot() Task {
         let dbusRunSession = S5TestSecrets.FindOnPath("dbus-run-session")
         let gnomeKeyring = S5TestSecrets.FindOnPath("gnome-keyring-daemon")
-        let requireKeyring = Environment.GetEnvironmentVariable("GALAXY_S5_REQUIRE_KEYRING_DAEMON") == "1"
         let requireSecretTool = Environment.GetEnvironmentVariable("GALAXY_S5_REQUIRE_SECRET_TOOL") == "1"
 
-        if dbusRunSession == nil || gnomeKeyring == nil {
-            if requireKeyring {
-                Assert.Fail(
-                    "GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 was set, but required tools are missing " +
-                    "(dbus-run-session=${dbusRunSession ?? "<missing>"}, gnome-keyring-daemon=${gnomeKeyring ?? "<missing>"})."
-                )
-            }
-            return
-        }
+        // Never silently skip/pass when required Linux keyring daemon tools are absent.
+        Assert.True(
+            dbusRunSession != nil && gnomeKeyring != nil,
+            "Linux Secret Service round-trip requires both 'dbus-run-session' and 'gnome-keyring-daemon' on PATH " +
+            "(dbus-run-session=${dbusRunSession ?? "<missing>"}, gnome-keyring-daemon=${gnomeKeyring ?? "<missing>"}). " +
+            "Install dbus-x11/dbus and gnome-keyring."
+        )
 
         let secretTool = S5TestSecrets.FindOnPath("secret-tool")
         if requireSecretTool && secretTool == nil {
@@ -133,7 +163,7 @@ public class LinuxKeychainTests {
         )
         Assert.True(File.Exists(scriptPath), "Expected helper script at '$scriptPath'.")
 
-        let options = ChildProcessOptions(dbusRunSession)
+        let options = ChildProcessOptions(dbusRunSession!!)
         options.WorkingDirectory = fixture.RepoRoot
         options.Timeout = TimeSpan.FromSeconds(60)
         options.EnvironmentVariables["HOME"] = kHome
@@ -161,5 +191,51 @@ public class LinuxKeychainTests {
             Assert.Contains("SECRET_TOOL_STORE_INTEROP_OK=true", result.StdoutUtf8, StringComparison.Ordinal)
         }
         S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir)
+    }
+
+    private async func AssertAllFourActionsUnavailableAsync(
+        binaries BuiltKeychainBinaries,
+        useAot bool,
+        dataDir string,
+        dbusAddress string?,
+        xdgDataHome string?,
+        secretFileTestPath string?,
+        secretFileTestPassword string?,
+        secretBackend string?
+    ) Task {
+        let actionArgSets = [][]string{
+            []string{"--mode", "os-keychain", "--data-dir", dataDir, "--action", "probe"},
+            []string{
+                "--mode", "os-keychain", "--data-dir", dataDir, "--action", "put",
+                "--service", "s5.no-fallback", "--account", "user", "--secret", "must-never-touch-disk"
+            },
+            []string{
+                "--mode", "os-keychain", "--data-dir", dataDir, "--action", "get",
+                "--service", "s5.no-fallback", "--account", "user"
+            },
+            []string{
+                "--mode", "os-keychain", "--data-dir", dataDir, "--action", "delete",
+                "--service", "s5.no-fallback", "--account", "user"
+            }
+        }
+
+        for argSet in actionArgSets {
+            let opts = fixture.CreateInvocationOptions(binaries, useAot, argSet, nil)
+            opts.EnvironmentVariables["DBUS_SESSION_BUS_ADDRESS"] = dbusAddress
+            if xdgDataHome != nil {
+                opts.EnvironmentVariables["XDG_DATA_HOME"] = xdgDataHome
+            }
+            opts.EnvironmentVariables["SECRET_FILE_TEST_PATH"] = secretFileTestPath
+            opts.EnvironmentVariables["SECRET_FILE_TEST_PASSWORD"] = secretFileTestPassword
+            opts.EnvironmentVariables["SECRET_BACKEND"] = secretBackend
+
+            let res = await ChildProcessRunner.RunAsync(opts)
+            Assert.True(
+                res.ExitCode == 3,
+                "Expected exit code 3 (unavailable) for '${string.Join(" ", argSet)}' (aot=$useAot), " +
+                "got ${res.ExitCode}.\nSTDOUT: ${res.StdoutUtf8}\nSTDERR: ${res.StderrUtf8}"
+            )
+            Assert.Contains("STATUS=unavailable", res.StderrUtf8, StringComparison.Ordinal)
+        }
     }
 }

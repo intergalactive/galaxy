@@ -217,4 +217,106 @@ public class TimeoutAndSerializationTests {
         Assert.True(wallWatch.Elapsed < TimeSpan.FromSeconds(10), "Expected prompt 5 s virtual-clock timeout, took ${wallWatch.Elapsed}.")
         S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
     }
+
+    @Fact
+    public async func DelayedWorker_SkippedAtomicallyWhenTimeoutFiresBeforeNativeEntry() Task {
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 3, 0, 0, TimeSpan.Zero))
+        let backend = GatedHangingBackend()
+        let workerPausedTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowWorkerResume = ManualResetEventSlim(false)
+        let workerResumedTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        var hookFired int32 = 0
+
+        let client = KeychainClient(
+            backend,
+            clock,
+            TimeSpan.FromSeconds(5),
+            nil,
+            () -> {
+                if Interlocked.Exchange(ref hookFired, 1) == 0 {
+                    let _ = workerPausedTcs.TrySetResult(true)
+                    allowWorkerResume.Wait()
+                    let _ = workerResumedTcs.TrySetResult(true)
+                }
+            }
+        )
+
+        try {
+            // 1. Start call #1; worker thread acquires process lock and pauses BEFORE entering operation().
+            let call1Task = client.PutAsync("svc-delayed", "acct-delayed", "secret-never-written")
+            let _ = await workerPausedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(0, backend.TotalCalls)
+
+            // 2. Advance clock by 5 s while worker is still delayed before native entry -> call #1 times out.
+            clock.Advance(TimeSpan.FromSeconds(5))
+            let result1 = await call1Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(KeychainStatus.TimedOut, result1.Status)
+            Assert.True(result1.IsUnavailable)
+
+            // 3. Unblock the delayed worker -> atomic Pending(0)->TimedOut(2) transition must cause it
+            //    to skip operation() completely (0 backend calls) and release the process-wide lock.
+            allowWorkerResume.Set()
+            let _ = await workerResumedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5))
+
+            // 4. Subsequent normal call must acquire the released lock and succeed; total backend calls == 1 (only call #2).
+            let backend2 = GatedHangingBackend()
+            backend2.ReleaseFirstCall()
+            let client2 = KeychainClient(backend2, clock)
+            let result2 = await client2.GetAsync("svc-after-skip", "acct-after-skip").WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(KeychainStatus.Success, result2.Status)
+            Assert.Equal(0, backend.TotalCalls)
+            Assert.Equal(1, backend2.TotalCalls)
+        } finally {
+            allowWorkerResume.Set()
+            backend.ReleaseFirstCall()
+        }
+    }
+
+    @Fact
+    public async func CliPut_InvalidUtf8Base64AndStdin_RejectedWithUsageErrorAndNoFallbackFiles_JitAndNativeAot() Task {
+        let binaries = await fixture.EnsureBuiltAsync()
+
+        for useAot in []bool{false, true} {
+            using let dataDir = TestTempDirectory("s5-invalid-utf8-data")
+
+            // 1. Base64 "/w==" decodes to single byte 0xFF (invalid UTF-8) -> must fail with exit code 2.
+            let b64Opts = fixture.CreateInvocationOptions(
+                binaries,
+                useAot,
+                []string{
+                    "--mode", "os-keychain",
+                    "--data-dir", dataDir.Path,
+                    "--action", "put",
+                    "--service", "galaxy.s5.invalid-utf8",
+                    "--account", "acct",
+                    "--secret-base64", "/w=="
+                },
+                nil
+            )
+            let b64Res = await ChildProcessRunner.RunAsync(b64Opts)
+            Assert.Equal(2, b64Res.ExitCode)
+            Assert.Contains("Invalid UTF-8", b64Res.StderrUtf8, StringComparison.Ordinal)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+
+            // 2. Raw invalid UTF-8 bytes on stdin ([0xFF, 0xFE]) -> must also fail with exit code 2.
+            let stdinOpts = fixture.CreateInvocationOptions(
+                binaries,
+                useAot,
+                []string{
+                    "--mode", "os-keychain",
+                    "--data-dir", dataDir.Path,
+                    "--action", "put",
+                    "--service", "galaxy.s5.invalid-utf8",
+                    "--account", "acct",
+                    "--secret-stdin"
+                },
+                nil
+            )
+            stdinOpts.StdinBytes = []uint8{uint8(0xFF), uint8(0xFE)}
+            let stdinRes = await ChildProcessRunner.RunAsync(stdinOpts)
+            Assert.Equal(2, stdinRes.ExitCode)
+            Assert.Contains("Invalid UTF-8", stdinRes.StderrUtf8, StringComparison.Ordinal)
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+        }
+    }
 }

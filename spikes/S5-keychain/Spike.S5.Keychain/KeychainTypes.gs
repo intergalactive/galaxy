@@ -64,6 +64,14 @@ public shared class KeychainProcessLock {
     public let Shared SemaphoreSlim = SemaphoreSlim(1, 1)
 }
 
+internal class ExecutionArbitrationGate {
+    public const StatePending int32 = 0
+    public const StateEntered int32 = 1
+    public const StateTimedOut int32 = 2
+
+    public var State int32 = StatePending
+}
+
 public class KeychainClient {
     public const DefaultTimeoutSeconds int32 = 5
 
@@ -71,6 +79,7 @@ public class KeychainClient {
     private let timeProvider TimeProvider
     private let timeout TimeSpan
     private let processLock SemaphoreSlim
+    private let beforeWorkerEnter Action?
 
     public prop BackendName string -> backend.Name
     public prop Timeout TimeSpan -> timeout
@@ -81,6 +90,7 @@ public class KeychainClient {
         this.timeProvider = TimeProvider.System
         this.timeout = TimeSpan.FromSeconds(DefaultTimeoutSeconds)
         this.processLock = KeychainProcessLock.Shared
+        this.beforeWorkerEnter = nil
     }
 
     public init(backend IKeychainBackend, timeProvider TimeProvider) {
@@ -90,6 +100,7 @@ public class KeychainClient {
         this.timeProvider = timeProvider
         this.timeout = TimeSpan.FromSeconds(DefaultTimeoutSeconds)
         this.processLock = KeychainProcessLock.Shared
+        this.beforeWorkerEnter = nil
     }
 
     public init(backend IKeychainBackend, timeProvider TimeProvider, timeout TimeSpan, processLock SemaphoreSlim?) {
@@ -102,6 +113,26 @@ public class KeychainClient {
         this.timeProvider = timeProvider
         this.timeout = timeout
         this.processLock = processLock ?? KeychainProcessLock.Shared
+        this.beforeWorkerEnter = nil
+    }
+
+    public init(
+        backend IKeychainBackend,
+        timeProvider TimeProvider,
+        timeout TimeSpan,
+        processLock SemaphoreSlim?,
+        beforeWorkerEnter Action?
+    ) {
+        ArgumentNullException.ThrowIfNull(backend)
+        ArgumentNullException.ThrowIfNull(timeProvider)
+        if timeout <= TimeSpan.Zero {
+            throw ArgumentOutOfRangeException("timeout", "Timeout must be positive.")
+        }
+        this.backend = backend
+        this.timeProvider = timeProvider
+        this.timeout = timeout
+        this.processLock = processLock ?? KeychainProcessLock.Shared
+        this.beforeWorkerEnter = beforeWorkerEnter
     }
 
     public func ProbeAsync() Task[KeychainResult] {
@@ -152,10 +183,17 @@ public class KeychainClient {
 
     private async func ExecuteAsync(operationName string, operation Func[KeychainResult]) Task[KeychainResult] {
         var timerFired = 0
+        let execGate = ExecutionArbitrationGate()
         using let timeoutCts = CancellationTokenSource()
         using let timer = timeProvider.CreateTimer(
             (_) -> {
                 if Interlocked.CompareExchange(ref timerFired, 1, 0) == 0 {
+                    // Atomically claim TimedOut if worker has not yet entered native operation().
+                    let _ = Interlocked.CompareExchange(
+                        ref execGate.State,
+                        ExecutionArbitrationGate.StateTimedOut,
+                        ExecutionArbitrationGate.StatePending
+                    )
                     try {
                         timeoutCts.Cancel()
                     } catch (ObjectDisposedException) { }
@@ -178,7 +216,12 @@ public class KeychainClient {
             )
         }
 
-        if timeoutCts.IsCancellationRequested {
+        if timeoutCts.IsCancellationRequested || Volatile.Read(in execGate.State) == ExecutionArbitrationGate.StateTimedOut {
+            let _ = Interlocked.CompareExchange(
+                ref execGate.State,
+                ExecutionArbitrationGate.StateTimedOut,
+                ExecutionArbitrationGate.StatePending
+            )
             let _ = processLock.Release()
             let _ = Interlocked.Exchange(ref timerFired, 1)
             timer.Dispose()
@@ -192,6 +235,23 @@ public class KeychainClient {
         try {
             let worker = Thread(() -> {
                 try {
+                    if let hook = beforeWorkerEnter {
+                        hook()
+                    }
+                    // Atomic arbitration: if timeout transitioned Pending(0) -> TimedOut(2) before
+                    // this worker claimed Entered(1), skip operation() completely and release the lock.
+                    if Interlocked.CompareExchange(
+                           ref execGate.State,
+                           ExecutionArbitrationGate.StateEntered,
+                           ExecutionArbitrationGate.StatePending
+                       ) != ExecutionArbitrationGate.StatePending {
+                        let _ = opTcs.TrySetResult(
+                            KeychainResult.TimedOut(
+                                "Keychain $operationName timed out after ${timeout.TotalSeconds:0.###}s before worker entered native backend."
+                            )
+                        )
+                        return
+                    }
                     let result = operation()
                     let _ = opTcs.TrySetResult(result)
                 } catch (ex Exception) {
@@ -220,6 +280,11 @@ public class KeychainClient {
         try {
             return await opTcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false)
         } catch (OperationCanceledException) {
+            let _ = Interlocked.CompareExchange(
+                ref execGate.State,
+                ExecutionArbitrationGate.StateTimedOut,
+                ExecutionArbitrationGate.StatePending
+            )
             return KeychainResult.TimedOut(
                 "Keychain $operationName timed out after ${timeout.TotalSeconds:0.###}s; native call remains serialized until it returns."
             )

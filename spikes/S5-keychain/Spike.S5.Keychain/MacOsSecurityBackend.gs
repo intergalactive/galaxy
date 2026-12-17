@@ -5,171 +5,27 @@ import System.IO
 import System.Runtime.InteropServices
 import System.Text
 
-public class MacOsSecurityBackend : IKeychainBackend {
-    private const ProbeService string = "intergalactive.galaxy.s5.probe"
-    private const ProbeAccount string = "availability-check"
-
+internal shared class MacOsSecurityRuntime {
     private let initGate object = Object()
     private var initialized bool = false
     private var loaded bool = false
     private var loadError string = ""
 
-    private var kSecClass nint = IntPtr.Zero
-    private var kSecClassGenericPassword nint = IntPtr.Zero
-    private var kSecAttrService nint = IntPtr.Zero
-    private var kSecAttrAccount nint = IntPtr.Zero
-    private var kSecValueData nint = IntPtr.Zero
-    private var kSecReturnData nint = IntPtr.Zero
-    private var kSecMatchLimit nint = IntPtr.Zero
-    private var kSecMatchLimitOne nint = IntPtr.Zero
-    private var kCfBooleanTrue nint = IntPtr.Zero
-    private var kCfTypeDictionaryKeyCallBacks nint = IntPtr.Zero
-    private var kCfTypeDictionaryValueCallBacks nint = IntPtr.Zero
-    private var hasKeychainStatusApis bool = false
-    private var hasUserInteractionApi bool = false
+    internal var KSecClass nint = IntPtr.Zero
+    internal var KSecClassGenericPassword nint = IntPtr.Zero
+    internal var KSecAttrService nint = IntPtr.Zero
+    internal var KSecAttrAccount nint = IntPtr.Zero
+    internal var KSecValueData nint = IntPtr.Zero
+    internal var KSecReturnData nint = IntPtr.Zero
+    internal var KSecMatchLimit nint = IntPtr.Zero
+    internal var KSecMatchLimitOne nint = IntPtr.Zero
+    internal var KCfBooleanTrue nint = IntPtr.Zero
+    internal var KCfTypeDictionaryKeyCallBacks nint = IntPtr.Zero
+    internal var KCfTypeDictionaryValueCallBacks nint = IntPtr.Zero
+    internal var HasKeychainStatusApis bool = false
+    internal var HasUserInteractionApis bool = false
 
-    public prop Name string -> "macos-security"
-
-    public func Probe() KeychainResult {
-        if let unavailable = EnsureReady() {
-            return unavailable
-        }
-
-        let query = CreateBaseQuery(ProbeService, ProbeAccount, true)
-        if query == IntPtr.Zero {
-            return KeychainResult.Unavailable("macOS CoreFoundation failed to create probe query dictionary.")
-        }
-        var resultPtr nint = IntPtr.Zero
-        try {
-            let status = MacOsSecurityNative.SecItemCopyMatching(query, out resultPtr)
-            if status == KeychainNativeConstants.ErrSecSuccess || status == KeychainNativeConstants.ErrSecItemNotFound {
-                return KeychainResult.Ok("macOS Security framework keychain is available.")
-            }
-            return MapOsStatus(status, "probe", true)
-        } finally {
-            ReleaseCf(resultPtr)
-            ReleaseCf(query)
-        }
-    }
-
-    public func Put(service string, account string, secret string) KeychainResult {
-        if let unavailable = EnsureReady() {
-            return unavailable
-        }
-
-        let secretBytes = Encoding.UTF8.GetBytes(secret)
-        var dataRef nint = IntPtr.Zero
-        var addDict nint = IntPtr.Zero
-        var updateQuery nint = IntPtr.Zero
-        var updateAttrs nint = IntPtr.Zero
-        try {
-            dataRef = CreateCfData(secretBytes)
-            if dataRef == IntPtr.Zero {
-                return KeychainResult.Failed(KeychainStatus.Error, "CFDataCreate returned NULL.")
-            }
-
-            addDict = CreateBaseQuery(service, account, false)
-            if addDict == IntPtr.Zero {
-                return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
-            }
-            MacOsCoreFoundationNative.DictionarySetValue(addDict, kSecValueData, dataRef)
-
-            var status = MacOsSecurityNative.SecItemAdd(addDict, IntPtr.Zero)
-            if status == KeychainNativeConstants.ErrSecDuplicateItem {
-                updateQuery = CreateBaseQuery(service, account, false)
-                updateAttrs = CreateMutableDict(1)
-                if updateQuery == IntPtr.Zero || updateAttrs == IntPtr.Zero {
-                    return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL during update.")
-                }
-                MacOsCoreFoundationNative.DictionarySetValue(updateAttrs, kSecValueData, dataRef)
-                status = MacOsSecurityNative.SecItemUpdate(updateQuery, updateAttrs)
-            }
-
-            if status == KeychainNativeConstants.ErrSecSuccess {
-                return KeychainResult.Ok("Stored secret in macOS keychain.")
-            }
-            return MapOsStatus(status, "put", false)
-        } finally {
-            Array.Clear(secretBytes, 0, secretBytes.Length)
-            ReleaseCf(updateAttrs)
-            ReleaseCf(updateQuery)
-            ReleaseCf(addDict)
-            ReleaseCf(dataRef)
-        }
-    }
-
-    public func Get(service string, account string) KeychainResult {
-        if let unavailable = EnsureReady() {
-            return unavailable
-        }
-
-        let query = CreateBaseQuery(service, account, true)
-        if query == IntPtr.Zero {
-            return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
-        }
-        var resultPtr nint = IntPtr.Zero
-        try {
-            let status = MacOsSecurityNative.SecItemCopyMatching(query, out resultPtr)
-            if status == KeychainNativeConstants.ErrSecItemNotFound {
-                return KeychainResult.NotFound("No secret found in macOS keychain for service='$service', account='$account'.")
-            }
-            if status != KeychainNativeConstants.ErrSecSuccess {
-                return MapOsStatus(status, "get", false)
-            }
-            if resultPtr == IntPtr.Zero {
-                return KeychainResult.Found("")
-            }
-            let length = int32(MacOsCoreFoundationNative.DataGetLength(resultPtr))
-            if length <= 0 {
-                return KeychainResult.Found("")
-            }
-            let bytePtr = MacOsCoreFoundationNative.DataGetBytePtr(resultPtr)
-            if bytePtr == IntPtr.Zero {
-                return KeychainResult.Failed(KeychainStatus.Error, "CFDataGetBytePtr returned NULL for non-empty secret.")
-            }
-            let buffer = [length]uint8
-            Marshal.Copy(bytePtr, buffer, 0, length)
-            let decoded = Encoding.UTF8.GetString(buffer)
-            Array.Clear(buffer, 0, buffer.Length)
-            return KeychainResult.Found(decoded)
-        } finally {
-            ReleaseCf(resultPtr)
-            ReleaseCf(query)
-        }
-    }
-
-    public func Delete(service string, account string) KeychainResult {
-        if let unavailable = EnsureReady() {
-            return unavailable
-        }
-
-        let query = CreateBaseQuery(service, account, false)
-        if query == IntPtr.Zero {
-            return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
-        }
-        try {
-            let status = MacOsSecurityNative.SecItemDelete(query)
-            if status == KeychainNativeConstants.ErrSecItemNotFound {
-                return KeychainResult.NotFound("No secret matched for deletion in macOS keychain for service='$service', account='$account'.")
-            }
-            if status != KeychainNativeConstants.ErrSecSuccess {
-                return MapOsStatus(status, "delete", false)
-            }
-            return KeychainResult.Ok("Deleted secret from macOS keychain.")
-        } finally {
-            ReleaseCf(query)
-        }
-    }
-
-    private func EnsureReady() KeychainResult? {
-        if !OperatingSystem.IsMacOS() {
-            return KeychainResult.Unavailable("macOS Security backend is only supported on macOS.")
-        }
-
-        if let homeUnavailable = CheckHomeKeychainPresence() {
-            return homeUnavailable
-        }
-
+    internal func EnsureLoaded() KeychainResult? {
         lock initGate {
             if !initialized {
                 initialized = true
@@ -179,36 +35,275 @@ public class MacOsSecurityBackend : IKeychainBackend {
                 return KeychainResult.Unavailable(loadError)
             }
         }
+        return nil
+    }
 
-        if hasUserInteractionApi {
-            let _ = MacOsSecurityNative.SecKeychainSetUserInteractionAllowed(uint8(0))
+    private func TryInitializeNativeLocked() bool {
+        var secHandle nint = IntPtr.Zero
+        var cfHandle nint = IntPtr.Zero
+        var succeeded = false
+
+        try {
+            if !NativeLibrary.TryLoad(KeychainNativeConstants.MacOsSecurityLibraryPath, out secHandle) {
+                loadError = "macOS Security framework could not be loaded."
+                return false
+            }
+            if !NativeLibrary.TryLoad(KeychainNativeConstants.MacOsCoreFoundationLibraryPath, out cfHandle) {
+                loadError = "macOS CoreFoundation framework could not be loaded."
+                return false
+            }
+
+            // Exported CFStringRef / CFBooleanRef globals store a pointer value at the symbol address.
+            if !TryReadPointerExport(secHandle, "kSecClass", out let secClass) ||
+               !TryReadPointerExport(secHandle, "kSecClassGenericPassword", out let secClassGeneric) ||
+               !TryReadPointerExport(secHandle, "kSecAttrService", out let secAttrService) ||
+               !TryReadPointerExport(secHandle, "kSecAttrAccount", out let secAttrAccount) ||
+               !TryReadPointerExport(secHandle, "kSecValueData", out let secValueData) ||
+               !TryReadPointerExport(secHandle, "kSecReturnData", out let secReturnData) ||
+               !TryReadPointerExport(secHandle, "kSecMatchLimit", out let secMatchLimit) ||
+               !TryReadPointerExport(secHandle, "kSecMatchLimitOne", out let secMatchLimitOne) ||
+               !TryReadPointerExport(cfHandle, "kCFBooleanTrue", out let cfBooleanTrue) {
+                loadError = "macOS Security/CoreFoundation required symbol exports could not be resolved."
+                return false
+            }
+
+            // Exported CFDictionaryKeyCallBacks / CFDictionaryValueCallBacks are struct globals;
+            // their symbol addresses ARE the struct pointers (do NOT dereference).
+            if !NativeLibrary.TryGetExport(cfHandle, "kCFTypeDictionaryKeyCallBacks", out let keyCallbacks) ||
+               !NativeLibrary.TryGetExport(cfHandle, "kCFTypeDictionaryValueCallBacks", out let valCallbacks) {
+                loadError = "macOS CoreFoundation dictionary callback symbols could not be resolved."
+                return false
+            }
+
+            NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.MacOsSecurityLibraryPath, secHandle)
+            NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.MacOsCoreFoundationLibraryPath, cfHandle)
+
+            KSecClass = secClass
+            KSecClassGenericPassword = secClassGeneric
+            KSecAttrService = secAttrService
+            KSecAttrAccount = secAttrAccount
+            KSecValueData = secValueData
+            KSecReturnData = secReturnData
+            KSecMatchLimit = secMatchLimit
+            KSecMatchLimitOne = secMatchLimitOne
+            KCfBooleanTrue = cfBooleanTrue
+            KCfTypeDictionaryKeyCallBacks = keyCallbacks
+            KCfTypeDictionaryValueCallBacks = valCallbacks
+
+            HasKeychainStatusApis =
+                NativeLibrary.TryGetExport(secHandle, "SecKeychainCopyDefault", out _) &&
+                NativeLibrary.TryGetExport(secHandle, "SecKeychainGetStatus", out _)
+
+            HasUserInteractionApis =
+                NativeLibrary.TryGetExport(secHandle, "SecKeychainGetUserInteractionAllowed", out _) &&
+                NativeLibrary.TryGetExport(secHandle, "SecKeychainSetUserInteractionAllowed", out _)
+
+            succeeded = true
+            return true
+        } finally {
+            if !succeeded {
+                if cfHandle != IntPtr.Zero {
+                    NativeLibrary.Free(cfHandle)
+                }
+                if secHandle != IntPtr.Zero {
+                    NativeLibrary.Free(secHandle)
+                }
+            }
+        }
+    }
+
+    private func TryReadPointerExport(handle nint, symbolName string, out value nint) bool {
+        if !NativeLibrary.TryGetExport(handle, symbolName, out let symbolAddr) || symbolAddr == IntPtr.Zero {
+            value = IntPtr.Zero
+            return false
+        }
+        value = Marshal.ReadIntPtr(symbolAddr)
+        return value != IntPtr.Zero
+    }
+}
+
+public class MacOsSecurityBackend : IKeychainBackend {
+    private const ProbeService string = "intergalactive.galaxy.s5.probe"
+    private const ProbeAccount string = "availability-check"
+
+    public prop Name string -> "macos-security"
+
+    public func Probe() KeychainResult {
+        return ExecuteNonInteractive(() -> {
+            let query = CreateBaseQuery(ProbeService, ProbeAccount, true)
+            if query == IntPtr.Zero {
+                return KeychainResult.Unavailable("macOS CoreFoundation failed to create probe query dictionary.")
+            }
+            var resultPtr nint = IntPtr.Zero
+            try {
+                let status = MacOsSecurityNative.SecItemCopyMatching(query, out resultPtr)
+                if status == KeychainNativeConstants.ErrSecSuccess || status == KeychainNativeConstants.ErrSecItemNotFound {
+                    return KeychainResult.Ok("macOS Security framework keychain is available.")
+                }
+                return MapOsStatus(status, "probe", true)
+            } finally {
+                ReleaseCf(resultPtr)
+                ReleaseCf(query)
+            }
+        })
+    }
+
+    public func Put(service string, account string, secret string) KeychainResult {
+        return ExecuteNonInteractive(() -> {
+            let secretBytes = Encoding.UTF8.GetBytes(secret)
+            var dataRef nint = IntPtr.Zero
+            var addDict nint = IntPtr.Zero
+            var updateQuery nint = IntPtr.Zero
+            var updateAttrs nint = IntPtr.Zero
+            try {
+                dataRef = CreateCfData(secretBytes)
+                if dataRef == IntPtr.Zero {
+                    return KeychainResult.Failed(KeychainStatus.Error, "CFDataCreate returned NULL.")
+                }
+
+                addDict = CreateBaseQuery(service, account, false)
+                if addDict == IntPtr.Zero {
+                    return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
+                }
+                MacOsCoreFoundationNative.DictionarySetValue(addDict, MacOsSecurityRuntime.KSecValueData, dataRef)
+
+                var status = MacOsSecurityNative.SecItemAdd(addDict, IntPtr.Zero)
+                if status == KeychainNativeConstants.ErrSecDuplicateItem {
+                    updateQuery = CreateBaseQuery(service, account, false)
+                    updateAttrs = CreateMutableDict(1)
+                    if updateQuery == IntPtr.Zero || updateAttrs == IntPtr.Zero {
+                        return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL during update.")
+                    }
+                    MacOsCoreFoundationNative.DictionarySetValue(updateAttrs, MacOsSecurityRuntime.KSecValueData, dataRef)
+                    status = MacOsSecurityNative.SecItemUpdate(updateQuery, updateAttrs)
+                }
+
+                if status == KeychainNativeConstants.ErrSecSuccess {
+                    return KeychainResult.Ok("Stored secret in macOS keychain.")
+                }
+                return MapOsStatus(status, "put", false)
+            } finally {
+                Array.Clear(secretBytes, 0, secretBytes.Length)
+                ReleaseCf(updateAttrs)
+                ReleaseCf(updateQuery)
+                ReleaseCf(addDict)
+                ReleaseCf(dataRef)
+            }
+        })
+    }
+
+    public func Get(service string, account string) KeychainResult {
+        return ExecuteNonInteractive(() -> {
+            let query = CreateBaseQuery(service, account, true)
+            if query == IntPtr.Zero {
+                return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
+            }
+            var resultPtr nint = IntPtr.Zero
+            try {
+                let status = MacOsSecurityNative.SecItemCopyMatching(query, out resultPtr)
+                if status == KeychainNativeConstants.ErrSecItemNotFound {
+                    return KeychainResult.NotFound("No secret found in macOS keychain for service='$service', account='$account'.")
+                }
+                if status != KeychainNativeConstants.ErrSecSuccess {
+                    return MapOsStatus(status, "get", false)
+                }
+                if resultPtr == IntPtr.Zero {
+                    return KeychainResult.Found("")
+                }
+                let length = int32(MacOsCoreFoundationNative.DataGetLength(resultPtr))
+                if length <= 0 {
+                    return KeychainResult.Found("")
+                }
+                let bytePtr = MacOsCoreFoundationNative.DataGetBytePtr(resultPtr)
+                if bytePtr == IntPtr.Zero {
+                    return KeychainResult.Failed(KeychainStatus.Error, "CFDataGetBytePtr returned NULL for non-empty secret.")
+                }
+                let buffer = [length]uint8
+                Marshal.Copy(bytePtr, buffer, 0, length)
+                let decoded = Encoding.UTF8.GetString(buffer)
+                Array.Clear(buffer, 0, buffer.Length)
+                return KeychainResult.Found(decoded)
+            } finally {
+                ReleaseCf(resultPtr)
+                ReleaseCf(query)
+            }
+        })
+    }
+
+    public func Delete(service string, account string) KeychainResult {
+        return ExecuteNonInteractive(() -> {
+            let query = CreateBaseQuery(service, account, false)
+            if query == IntPtr.Zero {
+                return KeychainResult.Failed(KeychainStatus.Error, "CFDictionaryCreateMutable returned NULL.")
+            }
+            try {
+                let status = MacOsSecurityNative.SecItemDelete(query)
+                if status == KeychainNativeConstants.ErrSecItemNotFound {
+                    return KeychainResult.NotFound("No secret matched for deletion in macOS keychain for service='$service', account='$account'.")
+                }
+                if status != KeychainNativeConstants.ErrSecSuccess {
+                    return MapOsStatus(status, "delete", false)
+                }
+                return KeychainResult.Ok("Deleted secret from macOS keychain.")
+            } finally {
+                ReleaseCf(query)
+            }
+        })
+    }
+
+    private func ExecuteNonInteractive(operation Func[KeychainResult]) KeychainResult {
+        if !OperatingSystem.IsMacOS() {
+            return KeychainResult.Unavailable("macOS Security backend is only supported on macOS.")
         }
 
-        if hasKeychainStatusApis {
-            var defaultKeychain nint = IntPtr.Zero
-            let copyStatus = MacOsSecurityNative.SecKeychainCopyDefault(out defaultKeychain)
-            try {
-                if copyStatus != KeychainNativeConstants.ErrSecSuccess || defaultKeychain == IntPtr.Zero {
-                    return KeychainResult.Unavailable(
-                        "macOS keychain unavailable: no default keychain available (OSStatus=$copyStatus).",
-                        copyStatus
-                    )
-                }
-                var kcStatus uint32 = 0U
-                let statusRc = MacOsSecurityNative.SecKeychainGetStatus(defaultKeychain, out kcStatus)
-                if statusRc == KeychainNativeConstants.ErrSecSuccess &&
-                   (kcStatus & KeychainNativeConstants.SecUnlockStateStatus) == 0U {
-                    return KeychainResult.Unavailable(
-                        "macOS keychain unavailable: default keychain is locked (status=0x${kcStatus:X}).",
-                        KeychainNativeConstants.ErrSecInteractionNotAllowed
-                    )
-                }
-            } finally {
-                ReleaseCf(defaultKeychain)
+        if let homeUnavailable = CheckHomeKeychainPresence() {
+            return homeUnavailable
+        }
+
+        if let loadUnavailable = MacOsSecurityRuntime.EnsureLoaded() {
+            return loadUnavailable
+        }
+
+        var shouldRestoreInteraction = false
+        var previousInteractionAllowed uint8 = uint8(1)
+        if MacOsSecurityRuntime.HasUserInteractionApis {
+            if MacOsSecurityNative.SecKeychainGetUserInteractionAllowed(out previousInteractionAllowed) == KeychainNativeConstants.ErrSecSuccess {
+                let _ = MacOsSecurityNative.SecKeychainSetUserInteractionAllowed(uint8(0))
+                shouldRestoreInteraction = true
             }
         }
 
-        return nil
+        try {
+            if MacOsSecurityRuntime.HasKeychainStatusApis {
+                var defaultKeychain nint = IntPtr.Zero
+                let copyStatus = MacOsSecurityNative.SecKeychainCopyDefault(out defaultKeychain)
+                try {
+                    if copyStatus != KeychainNativeConstants.ErrSecSuccess || defaultKeychain == IntPtr.Zero {
+                        return KeychainResult.Unavailable(
+                            "macOS keychain unavailable: no default keychain available (OSStatus=$copyStatus).",
+                            copyStatus
+                        )
+                    }
+                    var kcStatus uint32 = 0U
+                    let statusRc = MacOsSecurityNative.SecKeychainGetStatus(defaultKeychain, out kcStatus)
+                    if statusRc == KeychainNativeConstants.ErrSecSuccess &&
+                       (kcStatus & KeychainNativeConstants.SecUnlockStateStatus) == 0U {
+                        return KeychainResult.Unavailable(
+                            "macOS keychain unavailable: default keychain is locked (status=0x${kcStatus:X}).",
+                            KeychainNativeConstants.ErrSecInteractionNotAllowed
+                        )
+                    }
+                } finally {
+                    ReleaseCf(defaultKeychain)
+                }
+            }
+
+            return operation()
+        } finally {
+            if shouldRestoreInteraction {
+                let _ = MacOsSecurityNative.SecKeychainSetUserInteractionAllowed(previousInteractionAllowed)
+            }
+        }
     }
 
     private func CheckHomeKeychainPresence() KeychainResult? {
@@ -243,66 +338,12 @@ public class MacOsSecurityBackend : IKeychainBackend {
         return nil
     }
 
-    private func TryInitializeNativeLocked() bool {
-        if !NativeLibrary.TryLoad(KeychainNativeConstants.MacOsSecurityLibraryPath, out let secHandle) {
-            loadError = "macOS Security framework could not be loaded."
-            return false
-        }
-        if !NativeLibrary.TryLoad(KeychainNativeConstants.MacOsCoreFoundationLibraryPath, out let cfHandle) {
-            loadError = "macOS CoreFoundation framework could not be loaded."
-            return false
-        }
-
-        NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.MacOsSecurityLibraryPath, secHandle)
-        NativeLibraryResolver.RegisterHandle(KeychainNativeConstants.MacOsCoreFoundationLibraryPath, cfHandle)
-
-        // Exported CFStringRef / CFBooleanRef globals store a pointer value at the symbol address.
-        if !TryReadPointerExport(secHandle, "kSecClass", out kSecClass) ||
-           !TryReadPointerExport(secHandle, "kSecClassGenericPassword", out kSecClassGenericPassword) ||
-           !TryReadPointerExport(secHandle, "kSecAttrService", out kSecAttrService) ||
-           !TryReadPointerExport(secHandle, "kSecAttrAccount", out kSecAttrAccount) ||
-           !TryReadPointerExport(secHandle, "kSecValueData", out kSecValueData) ||
-           !TryReadPointerExport(secHandle, "kSecReturnData", out kSecReturnData) ||
-           !TryReadPointerExport(secHandle, "kSecMatchLimit", out kSecMatchLimit) ||
-           !TryReadPointerExport(secHandle, "kSecMatchLimitOne", out kSecMatchLimitOne) ||
-           !TryReadPointerExport(cfHandle, "kCFBooleanTrue", out kCfBooleanTrue) {
-            loadError = "macOS Security/CoreFoundation required symbol exports could not be resolved."
-            return false
-        }
-
-        // Exported CFDictionaryKeyCallBacks / CFDictionaryValueCallBacks are struct globals;
-        // their symbol addresses ARE the struct pointers (do NOT dereference).
-        if !NativeLibrary.TryGetExport(cfHandle, "kCFTypeDictionaryKeyCallBacks", out kCfTypeDictionaryKeyCallBacks) ||
-           !NativeLibrary.TryGetExport(cfHandle, "kCFTypeDictionaryValueCallBacks", out kCfTypeDictionaryValueCallBacks) {
-            loadError = "macOS CoreFoundation dictionary callback symbols could not be resolved."
-            return false
-        }
-
-        hasKeychainStatusApis =
-            NativeLibrary.TryGetExport(secHandle, "SecKeychainCopyDefault", out _) &&
-            NativeLibrary.TryGetExport(secHandle, "SecKeychainGetStatus", out _)
-
-        hasUserInteractionApi =
-            NativeLibrary.TryGetExport(secHandle, "SecKeychainSetUserInteractionAllowed", out _)
-
-        return true
-    }
-
-    private func TryReadPointerExport(handle nint, symbolName string, out value nint) bool {
-        if !NativeLibrary.TryGetExport(handle, symbolName, out let symbolAddr) || symbolAddr == IntPtr.Zero {
-            value = IntPtr.Zero
-            return false
-        }
-        value = Marshal.ReadIntPtr(symbolAddr)
-        return value != IntPtr.Zero
-    }
-
     private func CreateMutableDict(capacity int32) nint {
         return MacOsCoreFoundationNative.DictionaryCreateMutable(
             IntPtr.Zero,
             nint(capacity),
-            kCfTypeDictionaryKeyCallBacks,
-            kCfTypeDictionaryValueCallBacks
+            MacOsSecurityRuntime.KCfTypeDictionaryKeyCallBacks,
+            MacOsSecurityRuntime.KCfTypeDictionaryValueCallBacks
         )
     }
 
@@ -320,12 +361,12 @@ public class MacOsSecurityBackend : IKeychainBackend {
                 ReleaseCf(dict)
                 return IntPtr.Zero
             }
-            MacOsCoreFoundationNative.DictionarySetValue(dict, kSecClass, kSecClassGenericPassword)
-            MacOsCoreFoundationNative.DictionarySetValue(dict, kSecAttrService, svcRef)
-            MacOsCoreFoundationNative.DictionarySetValue(dict, kSecAttrAccount, acctRef)
+            MacOsCoreFoundationNative.DictionarySetValue(dict, MacOsSecurityRuntime.KSecClass, MacOsSecurityRuntime.KSecClassGenericPassword)
+            MacOsCoreFoundationNative.DictionarySetValue(dict, MacOsSecurityRuntime.KSecAttrService, svcRef)
+            MacOsCoreFoundationNative.DictionarySetValue(dict, MacOsSecurityRuntime.KSecAttrAccount, acctRef)
             if returnSingleData {
-                MacOsCoreFoundationNative.DictionarySetValue(dict, kSecReturnData, kCfBooleanTrue)
-                MacOsCoreFoundationNative.DictionarySetValue(dict, kSecMatchLimit, kSecMatchLimitOne)
+                MacOsCoreFoundationNative.DictionarySetValue(dict, MacOsSecurityRuntime.KSecReturnData, MacOsSecurityRuntime.KCfBooleanTrue)
+                MacOsCoreFoundationNative.DictionarySetValue(dict, MacOsSecurityRuntime.KSecMatchLimit, MacOsSecurityRuntime.KSecMatchLimitOne)
             }
             return dict
         } finally {
@@ -413,6 +454,9 @@ internal shared class MacOsSecurityNative {
 
     @DllImport("/System/Library/Frameworks/Security.framework/Security", EntryPoint: "SecKeychainGetStatus")
     internal func SecKeychainGetStatus(keychain nint, out status uint32) int32;
+
+    @DllImport("/System/Library/Frameworks/Security.framework/Security", EntryPoint: "SecKeychainGetUserInteractionAllowed")
+    internal func SecKeychainGetUserInteractionAllowed(out state uint8) int32;
 
     @DllImport("/System/Library/Frameworks/Security.framework/Security", EntryPoint: "SecKeychainSetUserInteractionAllowed")
     internal func SecKeychainSetUserInteractionAllowed(state uint8) int32;

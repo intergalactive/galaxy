@@ -7,6 +7,9 @@ public shared class KeychainNativeConstants {
     // Linux libsecret constants
     public const LibSecretLibraryName string = "libsecret-1.so.0"
     public const LibGlibLibraryName string = "libglib-2.0.so.0"
+    public const LibGobjectLibraryName string = "libgobject-2.0.so.0"
+    public const SecretServiceFlagNone int32 = 0
+    public const SecretServiceFlagOpenSession int32 = 2
     public const SecretCollectionDefault string = "default"
     public const SecretSchemaGenericName string = "org.freedesktop.Secret.Generic"
     public const SecretSchemaFlagNone int32 = 0

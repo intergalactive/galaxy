@@ -7,7 +7,7 @@
 
 - `spikes/S5-keychain/Spike.S5.Keychain/` — Product-analyzer-enforced (`GalaxyEnforceProductAnalyzers=true`, `IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`) library and CLI executable supporting `--mode os-keychain --data-dir <dir> --action probe|put|get|delete` (plus `--fake-hang` for process-level clock-hook testing).
 - `spikes/S5-keychain/Spike.S5.Tests/` — xUnit 2 test suite covering ABI struct layouts, deterministic 5 s `ManualTimeProvider` timeouts & process-wide lock serialization, and JIT + NativeAOT OS keychain round-trip and no-fallback verification across Linux, macOS, and Windows.
-- `.github/workflows/spike-s5.yml` — Reusable `./.github/workflows/spike.yml` invocation plus 8-RID keyring-provisioned verification (Ubuntu `dbus-x11` + `gnome-keyring` + `libsecret-1-0` + `libsecret-tools`, Alpine `dbus` + `gnome-keyring` + `libsecret` + `glib`, macOS temporary unlocked keychain, Windows Credential Manager).
+- `.github/workflows/spike-s5.yml` — Authoritative 8-RID keyring-provisioned matrix emitting validated spike result JSON artifacts (Ubuntu `dbus-x11` + `gnome-keyring` + `libsecret-1-0` + `libsecret-tools` + `libglib2.0-bin`, Alpine `dbus` + `gnome-keyring` + `libsecret` + `glib`, macOS temporary unlocked keychain with parent-process state restoration, Windows Credential Manager) plus `validate-verdicts` enforcement via `galaxy-spikecheck`.
 
 ## Empirical Findings (Local `linux-x64`)
 
@@ -36,10 +36,11 @@ Verified live against `libsecret-1.so.0` + `libglib-2.0.so.0` + `gnome-keyring-d
     - Label: `'<service>/<account>'`
     - Attributes: `{'service': '<service>', 'username': '<account>', 'xdg:schema': 'org.freedesktop.Secret.Generic'}` (exactly 3 attributes; no extra caller attributes).
   - Setting `SECRET_SCHEMA_DONT_MATCH_NAME` (`2`) ensures lookups and deletes match strictly on `(service, username)` regardless of `xdg:schema`, guaranteeing bidirectional compatibility with `secret-tool store` / `secret-tool lookup` (`org.freedesktop.Secret.Generic`) and other Secret Service clients.
-- **Locked/ununlocked keyring behavior & why 5 s timeout + process-wide serialization is required:**
-  - When `DBUS_SESSION_BUS_ADDRESS` is unset, `libsecret` otherwise attempts to spawn `dbus-launch`; checking `DBUS_SESSION_BUS_ADDRESS` before calling into `libsecret` fails closed immediately (`STATUS=unavailable`, exit code `3`, 0 files in `--data-dir`).
+- **Locked keyring & file-fallback refusal:**
+  - When `DBUS_SESSION_BUS_ADDRESS` is unset, `libsecret` otherwise attempts to spawn `dbus-launch`; checking `DBUS_SESSION_BUS_ADDRESS` up front fails closed immediately (`STATUS=unavailable`, exit code `3`, 0 files in `--data-dir`).
+  - All 4 operations (`probe`, `put`, `get`, `delete`) reject file-backed libsecret overrides (`SECRET_BACKEND` != `"service"`, `SECRET_FILE_TEST_PATH`, `SECRET_FILE_TEST_PASSWORD`, or Flatpak default file backend) and require a live D-Bus `org.freedesktop.secrets` session via `secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION)`, classifying `g-dbus-error-quark` / `g-io-error-quark` / `g-spawn-error-quark` and locked/no-session `secret-error` failures consistently as `STATUS=unavailable` (exit `3`).
   - When `DBUS_SESSION_BUS_ADDRESS` points to a session where `gnome-keyring-daemon` is D-Bus-activated but **locked**, `secret_password_storev_sync` triggers `org.gnome.keyring.SystemPrompter` (`gcr-prompter`) and blocks synchronously waiting for GUI input.
-  - Bounding all operations to 5 s on the injected `TimeProvider` while holding a single process-wide `SemaphoreSlim(1, 1)` on a dedicated background thread until the native call actually returns prevents unbounded hangs and prevents overlapping native keychain calls.
+  - Bounding all operations to 5 s on the injected `TimeProvider` with atomic `Pending -> Entered / TimedOut` arbitration while holding a single process-wide `SemaphoreSlim(1, 1)` on a dedicated background thread until an entered native call actually returns prevents unbounded hangs, prevents late-entry execution after timeout, and prevents overlapping native keychain calls.
 
 ### 3. Local `secret-tool` Availability
 

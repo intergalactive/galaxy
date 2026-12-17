@@ -10,8 +10,23 @@
     "MixedContainer": {
       "properties": {
         "inline": { "type": ["object", "string", "null"], "properties": { "value": { "type": "string" } } },
-        "alias": { "$ref": "#/definitions/MixedShape" }
+        "alias": { "$ref": "#/definitions/MixedShape" },
+        "tagged": { "$ref": "#/definitions/MixedTagged" }
       }
+    },
+    "ObjectOrText": {
+      "anyOf": [
+        { "type": "object", "properties": { "value": { "type": "string" } } },
+        { "type": "string" }
+      ]
+    },
+    "MixedTagged": {
+      "$ref": "#/definitions/ObjectOrText",
+      "oneOf": [{ "required": ["kind"], "properties": { "kind": { "const": "sample" } } }]
+    },
+    "ObjectTagged": {
+      "type": "object",
+      "$ref": "#/definitions/MixedTagged"
     },
     "Headers": { "type": "object", "additionalProperties": { "type": "string" } },
     "Provider": {

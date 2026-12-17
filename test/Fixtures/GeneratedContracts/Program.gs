@@ -119,6 +119,17 @@ func CheckMixedTypes() {
     let nullField = "{\"inline\":null}"
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nullField, rpc.MixedContainer), rpc.MixedContainer) == nullField,
           "heterogeneous field preserves explicit null")
+    let tagged = "{\"value\":\"sample\",\"kind\":\"sample\"}"
+    for wire in []string{"\"plain\"", tagged} {
+        let root = JsonSerializer.Deserialize(wire, rpc.MixedTagged)
+        Check(JsonSerializer.Serialize(root, rpc.MixedTagged) == wire, "mixed root must not require a tag on strings")
+        let nested = "{\"tagged\":$wire}"
+        Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nested, rpc.MixedContainer), rpc.MixedContainer) == nested,
+              "mixed field preserves objects and strings")
+    }
+    let objectOnly = JsonSerializer.Deserialize(tagged, rpc.ObjectTagged)
+    Check(objectOnly is ObjectTaggedSample && JsonSerializer.Serialize(objectOnly, rpc.ObjectTagged) == tagged,
+          "explicitly object-only composition keeps typed variants")
 }
 
 func CheckNullRequestId() {

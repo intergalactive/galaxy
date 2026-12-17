@@ -73,6 +73,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Flat payloads include shared enclosing fields and reference siblings.
   A `oneOf` can sit alongside a `$ref` to shared fields; multiple
   kind-discriminated groups in one reference chain are rejected with SG024.
+  Tags alone do not narrow mixed value alternatives to objects. A mixed
+  composition remains raw unless its types and composition require an object.
   Known flat variants write their generated tag without modifying the payload.
 - `ContractRouterTable.Lookup` excludes engine dispatch and records the
   declared scope, dotted implementation path, zero/one params arity, visibility

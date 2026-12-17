@@ -1,0 +1,281 @@
+package Spike.S1.Transport
+
+import System
+import System.Globalization
+import System.IO
+import System.Text.Json
+
+public enum RpcMessageKind {
+    Ping,
+    Sleep,
+    Stats,
+    CancelRequest,
+    UnknownMethod,
+    InvalidRequest,
+    ParseError
+}
+
+public data class ParsedRpcMessage(
+    Kind RpcMessageKind,
+    IdKey string?,
+    IdRawJson string?,
+    Method string?,
+    Seq int64?,
+    SleepMs float64,
+    CancelTargetIdKey string?,
+    ErrorMessage string?
+)
+
+public shared class JsonRpcProtocol {
+    public const ParseErrorCode int32 = -32700
+    public const InvalidRequestCode int32 = -32600
+    public const MethodNotFoundCode int32 = -32601
+    public const RequestCancelledCode int32 = -32800
+
+    public func ParseMessage(payload []uint8) ParsedRpcMessage {
+        try {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
+            let root = doc.RootElement
+            if root.ValueKind != JsonValueKind.Object {
+                return ParsedRpcMessage(
+                    RpcMessageKind.InvalidRequest,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0.0,
+                    nil,
+                    "JSON-RPC message must be a JSON object."
+                )
+            }
+
+            if !root.TryGetProperty("method", out let methodProp) || methodProp.ValueKind != JsonValueKind.String {
+                return ParsedRpcMessage(
+                    RpcMessageKind.InvalidRequest,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0.0,
+                    nil,
+                    "Missing or non-string 'method' property."
+                )
+            }
+            let method = methodProp.GetString() ?? ""
+
+            var idKey string? = nil
+            var idRawJson string? = nil
+            if root.TryGetProperty("id", out let idProp) && idProp.ValueKind != JsonValueKind.Null {
+                if !TryFormatId(idProp, out idKey, out idRawJson) {
+                    return ParsedRpcMessage(
+                        RpcMessageKind.InvalidRequest,
+                        nil,
+                        nil,
+                        method,
+                        nil,
+                        0.0,
+                        nil,
+                        "JSON-RPC 'id' must be a number or string."
+                    )
+                }
+            }
+
+            if method == "$/cancelRequest" {
+                var cancelTargetKey string? = nil
+                if root.TryGetProperty("params", out let cancelParams) &&
+                   cancelParams.ValueKind == JsonValueKind.Object &&
+                   cancelParams.TryGetProperty("id", out let cancelIdProp) {
+                    let _ = TryFormatId(cancelIdProp, out cancelTargetKey, out _)
+                }
+                return ParsedRpcMessage(
+                    RpcMessageKind.CancelRequest,
+                    idKey,
+                    idRawJson,
+                    method,
+                    nil,
+                    0.0,
+                    cancelTargetKey,
+                    nil
+                )
+            }
+
+            if idKey == nil || idRawJson == nil {
+                return ParsedRpcMessage(
+                    RpcMessageKind.InvalidRequest,
+                    nil,
+                    nil,
+                    method,
+                    nil,
+                    0.0,
+                    nil,
+                    "Request '$method' requires a non-null 'id'."
+                )
+            }
+
+            if method == "ping" {
+                var seq int64? = nil
+                if root.TryGetProperty("params", out let pingParams) &&
+                   pingParams.ValueKind == JsonValueKind.Object &&
+                   pingParams.TryGetProperty("seq", out let seqProp) &&
+                   seqProp.ValueKind == JsonValueKind.Number &&
+                   seqProp.TryGetInt64(out let parsedSeq) {
+                    seq = parsedSeq
+                }
+                return ParsedRpcMessage(RpcMessageKind.Ping, idKey, idRawJson, method, seq, 0.0, nil, nil)
+            }
+
+            if method == "sleep" {
+                var sleepMs float64 = 0.0
+                var hasDuration = false
+                if root.TryGetProperty("params", out let sleepParams) && sleepParams.ValueKind == JsonValueKind.Object {
+                    if sleepParams.TryGetProperty("ms", out let msProp) && msProp.ValueKind == JsonValueKind.Number {
+                        sleepMs = msProp.GetDouble()
+                        hasDuration = true
+                    } else if sleepParams.TryGetProperty("seconds", out let secProp) && secProp.ValueKind == JsonValueKind.Number {
+                        sleepMs = secProp.GetDouble() * 1000.0
+                        hasDuration = true
+                    }
+                }
+                if !hasDuration || sleepMs < 0.0 || float64.IsNaN(sleepMs) || float64.IsInfinity(sleepMs) {
+                    return ParsedRpcMessage(
+                        RpcMessageKind.InvalidRequest,
+                        idKey,
+                        idRawJson,
+                        method,
+                        nil,
+                        0.0,
+                        nil,
+                        "Request 'sleep' requires non-negative numeric 'params.ms' or 'params.seconds'."
+                    )
+                }
+                return ParsedRpcMessage(RpcMessageKind.Sleep, idKey, idRawJson, method, nil, sleepMs, nil, nil)
+            }
+
+            if method == "stats" {
+                return ParsedRpcMessage(RpcMessageKind.Stats, idKey, idRawJson, method, nil, 0.0, nil, nil)
+            }
+
+            return ParsedRpcMessage(
+                RpcMessageKind.UnknownMethod,
+                idKey,
+                idRawJson,
+                method,
+                nil,
+                0.0,
+                nil,
+                "Method not found: '$method'."
+            )
+        } catch (ex JsonException) {
+            return ParsedRpcMessage(
+                RpcMessageKind.ParseError,
+                nil,
+                nil,
+                nil,
+                nil,
+                0.0,
+                nil,
+                ex.Message
+            )
+        }
+    }
+
+    private func TryFormatId(idProp JsonElement, out idKey string?, out idRawJson string?) bool {
+        idKey = nil
+        idRawJson = nil
+        if idProp.ValueKind == JsonValueKind.Number {
+            let raw = idProp.GetRawText()
+            idKey = "n:$raw"
+            idRawJson = raw
+            return true
+        }
+        if idProp.ValueKind == JsonValueKind.String {
+            let str = idProp.GetString() ?? ""
+            idKey = "s:$str"
+            idRawJson = idProp.GetRawText()
+            return true
+        }
+        return false
+    }
+
+    public func BuildPongPayload(idRawJson string, seq int64?) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        writer.WriteRawValue(idRawJson)
+        writer.WritePropertyName("result")
+        writer.WriteStartObject()
+        writer.WriteBoolean("pong", true)
+        if seq != nil {
+            writer.WriteNumber("seq", seq.Value)
+        }
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    public func BuildSleepResultPayload(idRawJson string, sleptMs float64, utcTicks int64) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        writer.WriteRawValue(idRawJson)
+        writer.WritePropertyName("result")
+        writer.WriteStartObject()
+        writer.WriteNumber("sleptMs", sleptMs)
+        writer.WriteNumber("utcTicks", utcTicks)
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    public func BuildStatsPayload(
+        idRawJson string,
+        outboundBytes int64,
+        outboundFrames int64,
+        outboundFlushes int64,
+        maxBatchSize int32
+    ) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        writer.WriteRawValue(idRawJson)
+        writer.WritePropertyName("result")
+        writer.WriteStartObject()
+        writer.WriteNumber("outboundBytes", outboundBytes)
+        writer.WriteNumber("outboundFrames", outboundFrames)
+        writer.WriteNumber("outboundFlushes", outboundFlushes)
+        writer.WriteNumber("maxBatchSize", maxBatchSize)
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    public func BuildErrorPayload(idRawJson string?, code int32, message string) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        if let raw = idRawJson {
+            writer.WriteRawValue(raw)
+        } else {
+            writer.WriteNullValue()
+        }
+        writer.WritePropertyName("error")
+        writer.WriteStartObject()
+        writer.WriteNumber("code", code)
+        writer.WriteString("message", message)
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return stream.ToArray()
+    }
+}

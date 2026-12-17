@@ -254,6 +254,9 @@ public shared class WorkflowMatrixValidator {
 
     public func InferExpectedJobName(pathOrName string) string {
         let fileName = Path.GetFileName(pathOrName).ToLowerInvariant()
+        if fileName == "bench.yml" || fileName == "bench.yaml" {
+            return "bench"
+        }
         if fileName == "spike.yml" || fileName == "spike.yaml" || fileName.Contains("spike", StringComparison.Ordinal) {
             return "spike"
         }

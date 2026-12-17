@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Galaxy benchmark report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "commit", "rid", "form", "runnerLabel", "warmup", "n", "metrics"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "commit": { "$ref": "#/$defs/text" },
+    "rid": { "$ref": "#/$defs/text" },
+    "form": { "enum": ["jit", "aot", "r2r"] },
+    "runnerLabel": { "$ref": "#/$defs/text" },
+    "warmup": { "type": "integer", "minimum": 0 },
+    "n": { "type": "integer", "minimum": 1 },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startup.cold_to_connect", "recovery.crash_to_first_response",
+        "transport.per_frame_overhead.stdio", "transport.per_frame_overhead.socket",
+        "transport.per_frame_overhead.inprocess", "memory.rss_idle", "memory.rss_load",
+        "threads.worker_count", "shutdown.latency"
+      ],
+      "properties": {
+        "startup.cold_to_connect": { "$ref": "#/$defs/latency" },
+        "recovery.crash_to_first_response": { "$ref": "#/$defs/latency" },
+        "transport.per_frame_overhead.stdio": { "$ref": "#/$defs/latency" },
+        "transport.per_frame_overhead.socket": { "$ref": "#/$defs/deferredTransport" },
+        "transport.per_frame_overhead.inprocess": { "$ref": "#/$defs/deferredTransport" },
+        "memory.rss_idle": { "$ref": "#/$defs/memory" },
+        "memory.rss_load": { "$ref": "#/$defs/memory" },
+        "threads.worker_count": { "$ref": "#/$defs/metric", "properties": { "unit": { "const": "count" } } },
+        "shutdown.latency": { "$ref": "#/$defs/latency" }
+      }
+    },
+    "hotPath": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
+          "resume_hydrate", "resume_orphan_scan", "diff", "image_stage",
+          "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
+        ]
+      },
+      "additionalProperties": { "$ref": "#/$defs/latency" }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "value": { "type": "number", "minimum": 0 },
+    "latency": { "$ref": "#/$defs/metric", "properties": { "unit": { "const": "ms" } } },
+    "memory": { "$ref": "#/$defs/metric", "properties": { "unit": { "const": "bytes" } } },
+    "metric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "unit", "median", "p95", "min"],
+          "properties": {
+            "status": { "const": "ok" },
+            "unit": { "enum": ["ms", "bytes", "count"] },
+            "median": { "$ref": "#/$defs/value" },
+            "p95": { "$ref": "#/$defs/value" },
+            "min": { "$ref": "#/$defs/value" },
+            "samples": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/value" } }
+          }
+        },
+        { "$ref": "#/$defs/unavailable" }
+      ]
+    },
+    "unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "enablingPhase", "reason"],
+      "properties": {
+        "status": { "const": "unavailable" },
+        "enablingPhase": { "type": "string", "pattern": "^P[0-9]{2}$" },
+        "reason": { "$ref": "#/$defs/text" }
+      }
+    },
+    "deferredTransport": {
+      "$ref": "#/$defs/unavailable",
+      "properties": { "enablingPhase": { "const": "P22" } }
+    }
+  }
+}

@@ -1,0 +1,100 @@
+package Galaxy.Bench
+
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Text
+import System.Text.Json
+
+public data class RunOptions(
+    Commit string,
+    Rid string,
+    Form string,
+    RunnerLabel string,
+    Warmup int32,
+    N int32
+) {
+    internal func Validate() {
+        ArgumentException.ThrowIfNullOrWhiteSpace(Commit, "commit")
+        ArgumentException.ThrowIfNullOrWhiteSpace(Rid, "rid")
+        ArgumentException.ThrowIfNullOrWhiteSpace(RunnerLabel, "runnerLabel")
+        if Form != "aot" && Form != "r2r" && Form != "jit" {
+            throw ArgumentException("form must be aot, r2r or jit.")
+        }
+        if Warmup < 0 || N < 1 {
+            throw ArgumentException("warmup must be non-negative and n must be positive.")
+        }
+    }
+}
+
+public class BenchmarkReport {
+    private let options RunOptions
+    private let trials []Trial
+    private let hotPath Dictionary[string, []float64]?
+
+    internal init(options RunOptions, trials []Trial, hotPath Dictionary[string, []float64]?) {
+        this.options = options
+        this.trials = trials
+        this.hotPath = hotPath
+    }
+
+    public func ToJson() string {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream, JsonWriterOptions{Indented: true})
+        writer.WriteStartObject()
+        writer.WriteNumber("schemaVersion", 1)
+        writer.WriteString("commit", options.Commit)
+        writer.WriteString("rid", options.Rid)
+        writer.WriteString("form", options.Form)
+        writer.WriteString("runnerLabel", options.RunnerLabel)
+        writer.WriteNumber("warmup", options.Warmup)
+        writer.WriteNumber("n", options.N)
+
+        writer.WriteStartObject("metrics")
+        WriteMetric(writer, "startup.cold_to_connect", "ms", trials.Select(t -> t.StartupMs).ToArray())
+        WriteMetric(writer, "recovery.crash_to_first_response", "ms", trials.Select(t -> t.RecoveryMs).ToArray())
+        WriteMetric(writer, "transport.per_frame_overhead.stdio", "ms", trials.Select(t -> t.FrameMs).ToArray())
+        for transport in []string{"socket", "inprocess"} {
+            writer.WriteStartObject("transport.per_frame_overhead.$transport")
+            writer.WriteString("status", "unavailable")
+            writer.WriteString("enablingPhase", "P22")
+            writer.WriteString("reason", "The $transport transport is not implemented yet.")
+            writer.WriteEndObject()
+        }
+        WriteMetric(writer, "memory.rss_idle", "bytes", trials.Select(t -> float64(t.IdleBytes)).ToArray())
+        WriteMetric(writer, "memory.rss_load", "bytes", trials.Select(t -> float64(t.LoadBytes)).ToArray())
+        WriteMetric(writer, "threads.worker_count", "count", trials.Select(t -> float64(t.Threads)).ToArray())
+        WriteMetric(writer, "shutdown.latency", "ms", trials.Select(t -> t.ShutdownMs).ToArray())
+        writer.WriteEndObject()
+
+        if let cases = hotPath {
+            writer.WriteStartObject("hotPath")
+            for item in cases {
+                WriteMetric(writer, item.Key, "ms", item.Value)
+            }
+            writer.WriteEndObject()
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return Encoding.UTF8.GetString(stream.ToArray())
+    }
+
+    private func WriteMetric(writer Utf8JsonWriter, name string, unit string, samples []float64) {
+        let sorted = samples.OrderBy(x -> x).ToArray()
+        let n = sorted.Length
+        let median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2.0
+        writer.WriteStartObject(name)
+        writer.WriteString("status", "ok")
+        writer.WriteString("unit", unit)
+        writer.WriteNumber("median", median)
+        writer.WriteNumber("p95", sorted[int32(Math.Ceiling(n * 0.95)) - 1])
+        writer.WriteNumber("min", sorted[0])
+        writer.WriteStartArray("samples")
+        for sample in samples {
+            writer.WriteNumberValue(sample)
+        }
+        writer.WriteEndArray()
+        writer.WriteEndObject()
+    }
+}

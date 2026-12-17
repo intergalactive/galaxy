@@ -53,7 +53,7 @@ func CallOverDuplex(connection ProtocolConnection) int32 {
     return id
 }
 
-func CheckCanonicalCoreFeature() {
+func CheckCanonicalCoreFeature(notificationWithoutEngine string? = nil, registerAsOutbound bool = false) {
     let rows = List[NativeContractRoute]()
     let handlers = NativeHandlerRegistry()
     for method in []string{"ping", "runtime.getSchema", "runtime.shutdown", "models.list", "sessions.open"} {
@@ -74,12 +74,19 @@ func CheckCanonicalCoreFeature() {
         rows.Add(Route(method, "session", "core"))
         handlers.RegisterSession(method, (_, value, _) -> Reply(value))
     }
-    for method in []string{"session.event", "session.resyncRequired"} {
-        rows.Add(Route(method, "clientSession", "core", handling: "engine"))
-        handlers.RegisterEngineHandled("clientSession", method)
+    for (method, methodScope) in [](string, string){
+        ("session.event", "clientSession"), ("session.lifecycle", "clientGlobal"), ("session.resyncRequired", "clientSession")
+    } {
+        if method == notificationWithoutEngine && registerAsOutbound {
+            rows.Add(Route(method, methodScope, "core"))
+            handlers.RegisterOutbound(methodScope, method)
+        } else {
+            rows.Add(Route(method, methodScope, "core", handling: "engine"))
+            if method != notificationWithoutEngine {
+                handlers.RegisterEngineHandled(methodScope, method)
+            }
+        }
     }
-    rows.Add(Route("session.lifecycle", "clientGlobal", "core", handling: "engine"))
-    handlers.RegisterEngineHandled("clientGlobal", "session.lifecycle")
     let outboundCancel = Route("$/cancelRequest", "clientGlobal", "core", handling: "engine")
     rows.Add(outboundCancel)
     handlers.RegisterEngineHandled("clientGlobal", "$/cancelRequest")
@@ -89,6 +96,11 @@ func CheckCanonicalCoreFeature() {
     handlers.DeclareLeafProvided("session", "session.send")
     Check(!ProtocolEngine(rows, handlers).Features.Contains("core"), "declared leaf has no implementation")
     handlers.RegisterSession("session.send", (_, value, _) -> Reply(value))
+    if let method = notificationWithoutEngine {
+        let registration = if registerAsOutbound { "ordinary outbound registration" } else { "engine declaration alone" }
+        Check(!ProtocolEngine(rows, handlers).Features.Contains("core"), "$registration does not implement '$method' for core")
+        return
+    }
     Check(ProtocolEngine(rows, handlers).Features.SequenceEqual([]string{"core"}), "complete canonical core")
     let _ = rows.Remove(outboundCancel)
     rows.Add(Route("$/cancelRequest", "clientGlobal", "test.cancel", handling: "engine"))
@@ -98,6 +110,10 @@ func CheckCanonicalCoreFeature() {
 
 func CheckProtocolRouter() {
     CheckCanonicalCoreFeature()
+    for method in []string{"session.event", "session.lifecycle", "session.resyncRequired"} {
+        CheckCanonicalCoreFeature(method, registerAsOutbound: true)
+    }
+    CheckCanonicalCoreFeature("session.event")
     Check(RuntimeHost.CreateProtocolEngine().Features.Count == 0, "empty production schema")
     let handlers = NativeHandlerRegistry()
     let publicRoute = Route("catalog", "server", "catalog", declaresParams: false)

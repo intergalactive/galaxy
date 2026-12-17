@@ -35,7 +35,9 @@ or runtime discovery.
 - Connection registration maps start empty. The engine computes its sorted
   complete features once. `core` requires every canonical protocol §5.6
   member to be declared under `core` and implemented, including cancellation
-  in both directions. Other features still use their declared contract rows.
+  in both directions. Per §10.1, `session.event`, `session.lifecycle`, and
+  `session.resyncRequired` require both an engine-handled declaration and an
+  engine registration. Other features still use their declared contract rows.
   The P02 plan leaves `core` absent until P04 supplies the remaining surfaces,
   including resync and `sessions.open` attach (P04.33); there is no runtime phase switch.
   Transport admission, token authentication,

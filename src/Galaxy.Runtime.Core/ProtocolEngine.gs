@@ -130,15 +130,20 @@ public sealed class ProtocolEngine {
         let complete = SortedSet[string](StringComparer.Ordinal)
         let incomplete = HashSet[string](StringComparer.Ordinal)
         let implementedCore = HashSet[(bool, string)]()
+        let coreEngineNotifications = HashSet[string](StringComparer.Ordinal)
         for route in contract {
             let key = (route.Scope, route.WireName)
+            let inbound = IsInbound(route.Scope)
             let implemented = if route.Handling == "engine" { engineHandled.Contains(key) }
-                else if IsInbound(route.Scope) { handlers.ContainsKey(route.WireName) }
+                else if inbound { handlers.ContainsKey(route.WireName) }
                 else { registry.Outbound.Contains(key) }
             if implemented {
                 let _ = complete.Add(route.Feature)
                 if route.Feature == "core" {
-                    let _ = implementedCore.Add((IsInbound(route.Scope), route.WireName))
+                    let _ = implementedCore.Add((inbound, route.WireName))
+                    if !inbound && route.Handling == "engine" {
+                        let _ = coreEngineNotifications.Add(route.WireName)
+                    }
                 }
             } else {
                 if route.Handling != "engine" && !registry.LeafProvided.Contains(key) {
@@ -148,7 +153,7 @@ public sealed class ProtocolEngine {
             }
         }
         complete.ExceptWith(incomplete)
-        if complete.Contains("core") && !HasCanonicalCore(implementedCore) {
+        if complete.Contains("core") && !HasCanonicalCore(implementedCore, coreEngineNotifications) {
             let _ = complete.Remove("core")
         }
         Features = Array.AsReadOnly(complete.ToArray())
@@ -157,7 +162,7 @@ public sealed class ProtocolEngine {
 
     // Protocol §5.6 defines core membership independently of a partial schema.
     // Use the wire direction so the two cancellation notifications count separately.
-    private func HasCanonicalCore(implemented HashSet[(bool, string)]) bool {
+    private func HasCanonicalCore(implemented HashSet[(bool, string)], engineNotifications HashSet[string]) bool {
         let inbound = []string{
             "connect", "ping", "status.get", "runtime.getSchema", "runtime.shutdown", "models.list",
             "session.create", "session.resume", "session.detach", "session.destroy", "session.delete",
@@ -167,9 +172,11 @@ public sealed class ProtocolEngine {
             "session.permissions.handlePendingPermissionRequest", "session.permissions.pendingRequests",
             "sessions.open", "$/cancelRequest"
         }
-        let outbound = []string{"session.event", "session.lifecycle", "session.resyncRequired", "$/cancelRequest"}
+        // §10.1 requires the engine itself to send these notifications.
+        let engineOutbound = []string{"session.event", "session.lifecycle", "session.resyncRequired"}
         return inbound.All(method -> implemented.Contains((true, method))) &&
-            outbound.All(method -> implemented.Contains((false, method)))
+            implemented.Contains((false, "$/cancelRequest")) &&
+            engineOutbound.All(method -> engineNotifications.Contains(method))
     }
 
     // The host supplies connection state; RPC parameters never set these flags.

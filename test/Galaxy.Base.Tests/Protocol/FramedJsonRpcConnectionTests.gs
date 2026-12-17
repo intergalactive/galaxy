@@ -376,8 +376,7 @@ public class FramedJsonRpcConnectionTests {
         using let tasks = OwnedTaskScope(clock)
         let pipe = Pipe()
         let sink = RecordingSink(false)
-        let budget = RetainedBytesBudget(int64(Limits.RetainedRequestOverheadBytes + 160))
-        let reserve = RetainedBytesBudget(int64(Limits.RetainedRequestOverheadBytes + 160))
+        let budget = RetainedBytesBudget(2L * int64(Limits.RetainedRequestOverheadBytes + 160))
         let pending = RuntimeRequestIds()
         let resultId = pending.Allocate()
         let unavailableId = pending.Allocate()
@@ -389,42 +388,55 @@ public class FramedJsonRpcConnectionTests {
         let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {}, budget,
             pending.TryAcceptResponse, failUnbufferedResponse: id -> {
                 if pending.TryAcceptResponse(id) { unavailable.SetResult(id.GetInt64()) }
-            }, replyReserve: reserve)
+            })
         let running = connection.RunAsync(frame -> {
             switch frame.Classification {
                 case _ is Request { handler.SetResult(frame) }
                 case _ is Response { result.SetResult(frame) }
                 case reply is ErrorResponse {
-                    using let owned = frame
-                    error.SetResult(reply.Message.Body.GetProperty("error").GetProperty("message").GetString()!!)
+                    let text = reply.Message.Body.GetProperty("error").GetProperty("message").GetString()!!
+                    frame.Dispose()
+                    error.SetResult(text)
                 }
                 default { throw InvalidOperationException("Unexpected dispatch.") }
             }
         }, CancellationToken.None)
 
-        await WriteText(pipe, Request(framing, 99))
+        let handlerWire = Request(framing, 99)
+        await WriteText(pipe, handlerWire)
         using let held = await handler.Task
         let retained = budget.RetainedBytes
-        Assert.True(retained > 0L)
-        await WriteText(pipe, Notice(framing, "busy") + Request(framing, 100))
-        using let refused = await ReadReply(sink, framing)
-        Assert.Equal(100, refused.RootElement.GetProperty("id").GetInt32())
-        Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal(WireCharge(framing, handlerWire), retained)
+        await WriteText(pipe, Notice(framing, "busy"))
+        for id in []string{"1152921504606846976", "\"client-雪\""} {
+            await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}"))
+            using let refused = await ReadReply(sink, framing)
+            using let expected = JsonDocument.Parse(id)
+            let actual = refused.RootElement.GetProperty("id")
+            if expected.RootElement.ValueKind == JsonValueKind.String {
+                Assert.Equal(expected.RootElement.GetString(), actual.GetString())
+            } else {
+                Assert.Equal(id, actual.GetRawText())
+            }
+            Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
 
-        await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$resultId,\"result\":1152921504606846976}"))
+        let responseWire = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$resultId,\"result\":1152921504606846976}")
+        await WriteText(pipe, responseWire)
         using let received = await result.Task
         let response = Assert.IsType[Response](received.Classification)
         Assert.Equal(1152921504606846976L, response.Message.Body.GetProperty("result").GetInt64())
-        Assert.True(reserve.RetainedBytes > 0L)
+        Assert.Equal(retained + WireCharge(framing, responseWire), budget.RetainedBytes)
+        Assert.InRange(budget.RetainedBytes, retained, budget.Capacity)
 
         // A duplicate and an unmatched reply do not claim a pending call. The
-        // matching reply is explicitly settled even while both reserves are full.
+        // matching reply is explicitly settled when the aggregate cannot fit it.
         await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$resultId,\"result\":null}") +
             FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":80,\"result\":null}") +
             FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$unavailableId,\"result\":true}"))
         Assert.Equal(unavailableId, await unavailable.Task)
         received.Dispose()
-        Assert.Equal(0L, reserve.RetainedBytes)
+        Assert.Equal(retained, budget.RetainedBytes)
 
         await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$errorId,\"error\":{\"code\":-1,\"message\":\"declined\"}}"))
         Assert.Equal("declined", await error.Task)
@@ -436,9 +448,11 @@ public class FramedJsonRpcConnectionTests {
         Assert.False(pending.TryRemove(unavailableId))
         Assert.False(pending.TryRemove(errorId))
         Assert.Equal(0L, budget.RetainedBytes)
-        Assert.Equal(0L, reserve.RetainedBytes)
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
+
+    private func WireCharge(framing FramingKind, wire string) int64 ->
+        int64(Limits.RetainedRequestOverheadBytes + Encoding.UTF8.GetByteCount(wire) - (framing == FramingKind.Ndjson ? 1 : 0))
 
     private func Request(framing FramingKind, id int32) string {
         let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}"

@@ -9,6 +9,7 @@ public class RetainedBytesBudget {
 
     private let capacity int64
     private var retained int64
+    public prop Capacity int64 -> capacity
     public prop RetainedBytes int64 -> Interlocked.CompareExchange(ref retained, 0L, 0L)
 
     public init(capacity int64 = Limits.MaxRetainedRequestBytesPerConnection) {
@@ -16,13 +17,18 @@ public class RetainedBytesBudget {
         this.capacity = capacity
     }
 
-    public func TryReserve(wireLength int64) IDisposable? {
+    public func TryReserve(wireLength int64) IDisposable? -> TryReserve(wireLength, 0L)
+
+    // Both admission paths charge the same counter; only their ceilings differ.
+    public func TryReserve(wireLength int64, headroomBytes int64) IDisposable? {
         if wireLength < 0 { throw ArgumentOutOfRangeException(nameof(wireLength)) }
-        if wireLength > capacity - Limits.RetainedRequestOverheadBytes { return nil }
+        if headroomBytes < 0 || headroomBytes > capacity { throw ArgumentOutOfRangeException(nameof(headroomBytes)) }
+        let ceiling = capacity - headroomBytes
+        if wireLength > ceiling - Limits.RetainedRequestOverheadBytes { return nil }
         let charge = wireLength + Limits.RetainedRequestOverheadBytes
         for {
             let current = RetainedBytes
-            if charge > capacity - current { return nil }
+            if charge > ceiling - current { return nil }
             if Interlocked.CompareExchange(ref retained, current + charge, current) == current {
                 return Lease(this, charge)
             }

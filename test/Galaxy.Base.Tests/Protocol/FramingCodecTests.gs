@@ -164,6 +164,27 @@ public class FramingCodecTests {
         Assert.Equal(int64(Limits.RetainedRequestOverheadBytes + 3), budget.RetainedBytes)
     }
 
+    @Fact
+    public func ReplyHeadroomAndHandlerLeasesShareOneCeiling() {
+        let frameBytes = 128L
+        let charge = Limits.RetainedRequestOverheadBytes + frameBytes
+        let budget = RetainedBytesBudget(2L * charge)
+        using let handler = budget.TryReserve(frameBytes, charge)!!
+        Assert.Null(budget.TryReserve(frameBytes, charge))
+        using let reply = budget.TryReserve(frameBytes)!!
+        Assert.Equal(budget.Capacity, budget.RetainedBytes)
+        Assert.Null(budget.TryReserve(0L))
+
+        handler.Dispose()
+        using let nextReply = budget.TryReserve(frameBytes)!!
+        handler.Dispose()
+        Assert.Equal(budget.Capacity, budget.RetainedBytes)
+        reply.Dispose()
+        nextReply.Dispose()
+        using let nextHandler = budget.TryReserve(frameBytes, charge)!!
+        Assert.Equal(charge, budget.RetainedBytes)
+    }
+
     private async func ReadFrames(codec IFrameCodec) Task[List[Frame]] {
         let frames = List[Frame]()
         for {

@@ -41,17 +41,21 @@ must preserve the JSON-RPC classification and ordered writer in
   five seconds on the injected clock. Clean EOF instead allows admitted
   handlers and their queued replies to drain within the request drain
   deadline before transport close.
-- Each in-flight handler holds a lease for 4 KiB plus its wire frame length
-  (NDJSON counts line bytes before the terminator). Content-Length reserves
+- Each in-flight handler or reply holds a lease for 4 KiB plus its wire frame
+  length (NDJSON counts line bytes before the terminator). Content-Length reserves
   before allocating a body buffer and releases on rejection or handler
-  settlement. A connection that accepts responses has a separate bounded
-  reply reserve (also 256 MiB by default).
+  settlement. One 256 MiB aggregate budget covers both paths. Connections
+  that accept replies leave 16 MiB of headroom by default for reply-only
+  admission (at most half the budget when configured smaller). Without
+  response hooks, ordinary admission can use the full budget.
   Content-Length provisionally reserves before reading because `id` and
-  `result` may come last. A frame staged in the reply reserve cannot admit
-  a request or notification. A matched result or error goes to dispatch;
-  unmatched replies have no wire response. If neither budget has room,
-  the owner can explicitly fail a pending call identified by the drained
-  reply without first claiming it through successful-reply matching.
+  `result` may come last. A frame staged using reply headroom cannot admit
+  a request or notification. A buffered request uses its classified ID in
+  the `-32603` refusal, without the streamed scanner's limits. A matched
+  result or error goes to dispatch; unmatched replies have no wire response.
+  If the aggregate has no room, the owner can explicitly fail a pending
+  call identified by the drained reply without claiming it through
+  successful-reply matching.
 
 ## Open contract question: refusals outside the scan window
 
@@ -70,7 +74,8 @@ The existing fallback remains imperfect: its 32 KiB ID capture and
 or `-32700`. The overflow settlement hook likewise needs an identifiable
 response; it cannot deliver arbitrary unbuffered result bodies. This
 change does not introduce new wire limits or reinterpret those errors.
-Resolve the contract before changing that fallback:
+Resolve [issue 24](https://github.com/intergalactive/galaxy/issues/24) before
+changing that fallback:
 
 - Specify bounded wire IDs and server nesting, with one defined error
   and connection policy when those limits are exceeded.

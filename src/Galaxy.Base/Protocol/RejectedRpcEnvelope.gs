@@ -61,8 +61,20 @@ internal class RejectedRpcEnvelope {
         // retaining an unbounded token or inventing a different ID.
         if id.Length == 0 { return JsonRpcFailure(JsonRpcClassifier.InvalidRequestCode, nullId) }
         return JsonRpcFailure(RetainedBytesBudget.RejectionCode,
-            JsonElement.Parse(ReadOnlySpan[uint8](JsonRpcClassifier.SanitizeSurrogates(id))))
+            ReadId())
     }
+
+    internal func TryGetResponseId(out result JsonElement) bool {
+        result = default(JsonElement)
+        if failed || root != JsonTokenType.StartObject || id.Length == 0 { return false }
+        let kind = shape.Kind
+        if kind != EnvelopeKind.Response && kind != EnvelopeKind.ErrorResponse { return false }
+        result = ReadId()
+        return true
+    }
+
+    private func ReadId() JsonElement ->
+        JsonElement.Parse(ReadOnlySpan[uint8](JsonRpcClassifier.SanitizeSurrogates(id)))
 
     private func ValidateUtf8(span ReadOnlySpan[uint8], final bool) {
         var remaining = span

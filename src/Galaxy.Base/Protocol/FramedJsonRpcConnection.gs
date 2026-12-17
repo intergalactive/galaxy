@@ -41,24 +41,32 @@ public class FramedJsonRpcConnection {
     private let timeProvider TimeProvider
     private let closeTransport Action
     private let budget RetainedBytesBudget
+    private let replyReserve RetainedBytesBudget?
     private let admission ContentAdmission?
     private let tryAcceptResponse Func[JsonElement, bool]?
+    private let failUnbufferedResponse Action[JsonElement]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
     private var writer OutboundFrameWriter?
     private var started int32
 
-    // The owner supplies a prompt transport close/abort callback. The reader
-    // and writer queue are owned by this connection for the duration of RunAsync.
+    // Both response hooks are nonblocking. If a valid reply could not be retained,
+    // failUnbufferedResponse must atomically match and fail its pending call, or
+    // ignore it if unmatched. It borrows the ID; tryAcceptResponse has not run.
     public init(input PipeReader, framing FramingKind, sink IOutboundFrameSink, tasks OwnedTaskScope,
                 timeProvider TimeProvider, closeTransport Action, budget RetainedBytesBudget? = nil,
                 tryAcceptResponse Func[JsonElement, bool]? = nil,
-                maxNdjsonLineBytes int32 = Limits.MaxNdjsonLineBytes) {
+                maxNdjsonLineBytes int32 = Limits.MaxNdjsonLineBytes,
+                failUnbufferedResponse Action[JsonElement]? = nil,
+                replyReserve RetainedBytesBudget? = nil) {
         ArgumentNullException.ThrowIfNull(input)
         ArgumentNullException.ThrowIfNull(sink)
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(timeProvider)
         ArgumentNullException.ThrowIfNull(closeTransport)
+        if (tryAcceptResponse == nil) != (failUnbufferedResponse == nil) {
+            throw ArgumentException("Supply both response hooks or neither.", nameof(failUnbufferedResponse))
+        }
         this.input = input
         this.sink = sink
         this.tasks = tasks
@@ -66,8 +74,10 @@ public class FramedJsonRpcConnection {
         this.closeTransport = closeTransport
         this.budget = budget ?? RetainedBytesBudget()
         this.tryAcceptResponse = tryAcceptResponse
+        this.failUnbufferedResponse = failUnbufferedResponse
+        this.replyReserve = tryAcceptResponse != nil ? replyReserve ?? RetainedBytesBudget() : nil
         if framing == FramingKind.ContentLength {
-            let content = ContentAdmission(this.budget)
+            let content = ContentAdmission(this.budget, this.replyReserve)
             admission = content
             codec = ContentLengthCodec(input, content)
         } else if framing == FramingKind.Ndjson {
@@ -116,9 +126,11 @@ public class FramedJsonRpcConnection {
                     }
                     case _ is DrainedFrame {
                         let source = admission!!
-                        if let failure = source.TakeFailure() {
-                            let message = source.Unsupported ? "MessagePack bodies are not supported." : nil
-                            SendFailure(failure, message)
+                        if source.Unsupported {
+                            SendFailure(JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement)),
+                                "MessagePack bodies are not supported.")
+                        } else {
+                            FinishRejected(source.TakeRejected()!!)
                         }
                     }
                     case error is FatalError {
@@ -177,15 +189,23 @@ public class FramedJsonRpcConnection {
 
     private func DispatchFrame(frame Frame, dispatch Action[InboundJsonRpcMessage, CancellationToken],
                                cancellationToken CancellationToken) {
-        var lease = admission != nil ? admission.TakeLease() : budget.TryReserve(frame.WireLength)
-        if lease == nil {
-            let refused = RejectedRpcEnvelope()
-            refused.Feed(ReadOnlySequence[uint8](frame.Body), true)
-            if let failure = refused.Failure() { SendFailure(failure) }
+        let reservation = admission != nil ? admission.TakeReservation() :
+            BufferReservation.TryReserve(frame.WireLength, budget, replyReserve)
+        if reservation == nil {
+            RejectBuffered(frame.Body)
             return
         }
+        var lease IDisposable? = reservation.Lease
         try {
-            let classification = JsonRpcClassifier.Classify(frame.Body, tryAcceptResponse)
+            let kind = JsonRpcClassifier.Inspect(frame.Body)
+            if reservation.ReplyOnly {
+                if kind == EnvelopeKind.Request {
+                    RejectBuffered(frame.Body)
+                    return
+                }
+                if kind == EnvelopeKind.Notification || kind == EnvelopeKind.Unknown { return }
+            }
+            let classification = JsonRpcClassifier.Classify(frame.Body, kind, tryAcceptResponse)
             let message JsonRpcMessage? = switch classification {
                 case request is Request: request.Message
                 case notification is Notification: notification.Message
@@ -194,10 +214,10 @@ public class FramedJsonRpcConnection {
                 default: nil
             }
             if let accepted = message {
-                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished)
+                let owned = InboundJsonRpcMessage(classification, accepted, reservation.Lease, HandlerFinished)
                 let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
-                try { dispatch(owned, cancellationToken) }
+                try { dispatch.Invoke(owned, cancellationToken) }
                 catch (Exception) {
                     owned.Dispose()
                     rethrow
@@ -214,19 +234,48 @@ public class FramedJsonRpcConnection {
         }
     }
 
+    private func RejectBuffered(body ReadOnlyMemory[uint8]) {
+        let scanner = RejectedRpcEnvelope()
+        scanner.Feed(ReadOnlySequence[uint8](body), true)
+        FinishRejected(scanner)
+    }
+
+    private func FinishRejected(scanner RejectedRpcEnvelope) {
+        if let failure = scanner.Failure() {
+            SendFailure(failure)
+        } else if failUnbufferedResponse != nil && scanner.TryGetResponseId(out let id) {
+            failUnbufferedResponse.Invoke(id)
+        }
+    }
+
+    private data class BufferReservation(Lease IDisposable, ReplyOnly bool) {
+        shared {
+            internal func TryReserve(wireLength int64, budget RetainedBytesBudget,
+                                     replyReserve RetainedBytesBudget?) BufferReservation? {
+                if let lease = budget.TryReserve(wireLength) { return BufferReservation(lease, false) }
+                if let lease = replyReserve?.TryReserve(wireLength) { return BufferReservation(lease, true) }
+                return nil
+            }
+        }
+    }
+
     private class ContentAdmission : IContentLengthAdmission, IDisposable {
         private let budget RetainedBytesBudget
-        private var lease IDisposable?
+        private let replyReserve RetainedBytesBudget?
+        private var reservation BufferReservation?
         private var rejected RejectedRpcEnvelope?
         internal prop Unsupported bool
 
-        internal init(budget RetainedBytesBudget) { this.budget = budget }
+        internal init(budget RetainedBytesBudget, replyReserve RetainedBytesBudget?) {
+            this.budget = budget
+            this.replyReserve = replyReserve
+        }
 
         public func TryBuffer(encoding FrameEncoding, wireLength int64) bool {
             Unsupported = encoding != FrameEncoding.Json
             if Unsupported { return false }
-            lease = budget.TryReserve(wireLength)
-            if lease != nil { return true }
+            reservation = BufferReservation.TryReserve(wireLength, budget, replyReserve)
+            if reservation != nil { return true }
             rejected = RejectedRpcEnvelope()
             return false
         }
@@ -235,23 +284,20 @@ public class FramedJsonRpcConnection {
             rejected?.Feed(chunk, isFinal)
         }
 
-        internal func TakeLease() IDisposable? {
-            let held = lease
-            lease = nil
+        internal func TakeReservation() BufferReservation? {
+            let held = reservation
+            reservation = nil
             return held
         }
 
-        internal func TakeFailure() JsonRpcFailure? {
-            if Unsupported {
-                return JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement))
-            }
+        internal func TakeRejected() RejectedRpcEnvelope? {
             let scanner = rejected
             rejected = nil
-            return scanner?.Failure()
+            return scanner
         }
 
         public func Dispose() {
-            TakeLease()?.Dispose()
+            TakeReservation()?.Lease.Dispose()
             rejected = nil
         }
     }

@@ -48,16 +48,23 @@ public shared class JsonRpcClassifier {
     // Keep the input stable until classification returns. Accepted outcomes own a
     // message that the caller disposes after dispatch. The response hook only borrows its id.
     public func Classify(utf8 ReadOnlyMemory[uint8], tryAcceptResponse Func[JsonElement, bool]? = nil) JsonRpcClassification {
-        var kind EnvelopeKind
+        return Classify(utf8, Inspect(utf8), tryAcceptResponse)
+    }
+
+    internal func Inspect(utf8 ReadOnlyMemory[uint8]) EnvelopeKind {
         try {
             let _ = strictUtf8.GetCharCount(utf8.Span)
-            kind = ScanEnvelope(utf8.Span)
+            return ScanEnvelope(utf8.Span)
         } catch (JsonException) {
-            return parseError
+            return EnvelopeKind.Malformed
         } catch (DecoderFallbackException) {
-            return parseError
+            return EnvelopeKind.Malformed
         }
+    }
 
+    internal func Classify(utf8 ReadOnlyMemory[uint8], kind EnvelopeKind,
+                           tryAcceptResponse Func[JsonElement, bool]?) JsonRpcClassification {
+        if kind == EnvelopeKind.Malformed { return parseError }
         if kind == EnvelopeKind.Invalid { return invalidRequest }
         let isReply = kind == EnvelopeKind.Response || kind == EnvelopeKind.ErrorResponse
         if kind == EnvelopeKind.Unknown || (isReply && tryAcceptResponse == nil) { return Unknown{} }
@@ -243,7 +250,7 @@ public shared class JsonRpcClassifier {
     }
 }
 
-internal enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse }
+internal enum EnvelopeKind { Malformed, Invalid, Unknown, Request, Notification, Response, ErrorResponse }
 internal enum RpcMember { Other, Version, Id, Method, Result, Error }
 internal enum RpcErrorMember { Other, Code, Message }
 

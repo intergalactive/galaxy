@@ -1,6 +1,10 @@
 <Project>
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- The CI matrix provisions .NET 11. Opt into the matching runtime
+         tests on hosts that already have the corresponding runtime. -->
+    <TargetFrameworks>net11.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(GalaxyTestFramingNet8)' == 'true'">$(TargetFrameworks);net8.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(GalaxyTestFramingNet10)' == 'true'">$(TargetFrameworks);net10.0</TargetFrameworks>
     <GsharpNoExtensions>true</GsharpNoExtensions>
     <GsharpNoChannelsRuntime>true</GsharpNoChannelsRuntime>
     <GsharpNoValuesRuntime>true</GsharpNoValuesRuntime>
@@ -19,8 +23,7 @@
     <Compile Include="..\Galaxy.Base.Tests\Protocol\FramingCodecTests.gs" Link="FramingCodecTests.gs" />
     <None Include="..\..\conformance\vectors\framing\vectors.json" Link="framing-vectors.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Galaxy.Framing\Galaxy.Framing.gsproj">
-      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
-      <SetTargetFramework Condition="'$(TargetFramework)' == 'net10.0'">TargetFramework=net8.0</SetTargetFramework>
+      <SkipGetTargetFrameworkProperties Condition="'$(TargetFramework)' == 'net11.0'">true</SkipGetTargetFrameworkProperties>
       <SetTargetFramework Condition="'$(TargetFramework)' == 'net11.0'">TargetFramework=netstandard2.0</SetTargetFramework>
     </ProjectReference>
   </ItemGroup>

@@ -16,11 +16,14 @@ must preserve the JSON-RPC classification and ordered writer in
   `Galaxy.Base` and `Galaxy.Sdk` (P02.18) reference it. It keeps the
   `Galaxy.Base.Protocol` namespace and builds for `net11.0`, `net10.0`,
   `net8.0`, and `netstandard2.0`. `Galaxy.Base` type-forwards `IFrameEncoder`
-  and `Limits` to preserve their original assembly identity. The shared
-  suite tests the native `net11.0` asset and loads the compiled `net8.0`
-  and `netstandard2.0` assets into .NET 10 and .NET 11 test hosts,
-  respectively; this does not execute the .NET 8 runtime. CI retains a
-  separate test report for each host target.
+  and `Limits` to preserve their original assembly identity. Routing,
+  reply settlement, and budget refusal policy are in `Galaxy.Base`, not
+  the framing leaf. The default suite exercises both the `net11.0` and
+  `netstandard2.0` assets on .NET 11. On hosts with .NET 8 or .NET 10
+  installed, opt into `GalaxyTestFramingNet8` or `GalaxyTestFramingNet10`
+  on the compatibility test project. The suite asserts the actual runtime
+  version and the matching asset's target framework; no major roll-forward
+  or matrix-wide runtime install is needed.
 - Both decoders consume scanned prefixes from `PipeReader`. They preserve
   delimiter state and running byte counts across reads, so fragmented input
   does not trigger rescans or stall a backpressured pipe. Content-Length uses
@@ -40,13 +43,41 @@ must preserve the JSON-RPC classification and ordered writer in
   deadline before transport close.
 - Each in-flight handler holds a lease for 4 KiB plus its wire frame length
   (NDJSON counts line bytes before the terminator). Content-Length reserves
-  before allocating a body buffer, and releases on rejection or handler
-  settlement. When the 256 MiB budget is exhausted, a bounded incremental
-  UTF-8/JSON scan drains the body without materializing its subtrees. It
-  returns a budget error with the intact request ID, drops notifications
-  without replying, and leaves the connection open. For rejected bodies,
-  the scan limits nesting to 1,000 and ID capture to 32 KiB: an ID beyond
-  that buffer is not echoed or replaced with a different ID.
+  before allocating a body buffer and releases on rejection or handler
+  settlement. A connection that accepts responses has a separate bounded
+  reply reserve (also 256 MiB by default).
+  Content-Length provisionally reserves before reading because `id` and
+  `result` may come last. A frame staged in the reply reserve cannot admit
+  a request or notification. A matched result or error goes to dispatch;
+  unmatched replies have no wire response. If neither budget has room,
+  the owner can explicitly fail a pending call identified by the drained
+  reply without first claiming it through successful-reply matching.
+
+## Open contract question: refusals outside the scan window
+
+The request budget rule (02 §4.2) requires a `-32603` refusal on the open
+connection, with the original ID. The same section leaves Content-Length
+bodies unbounded on the server path, and §4.4 accepts strings and integer
+IDs without a length bound. The SDK's reader depth limit is specific to
+that client, not the server. An arbitrary ID can appear before later
+members that decide whether the message is a valid request. An exact reply
+after validation requires retaining that ID or replaying the input. Exact
+validation of arbitrary mixed JSON nesting also requires a stack growing
+with depth.
+
+The existing fallback remains imperfect: its 32 KiB ID capture and
+1,000-level scanner can turn a valid over-budget request into `-32600`
+or `-32700`. The overflow settlement hook likewise needs an identifiable
+response; it cannot deliver arbitrary unbuffered result bodies. This
+change does not introduce new wire limits or reinterpret those errors.
+Resolve the contract before changing that fallback:
+
+- Specify bounded wire IDs and server nesting, with one defined error
+  and connection policy when those limits are exceeded.
+- Or define an explicit refusal outcome when a server cannot verify the
+  envelope or echo its ID, including how the peer settles any pending call.
+- Or permit replayable storage, with explicit quotas and exhaustion
+  semantics. That moves the resource problem and is not authorized here.
 
 ## Alternatives Considered
 

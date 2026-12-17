@@ -145,8 +145,8 @@ internal class RpcEmitter {
         var parameters = "default(JsonElement)"
         if leaf.HasParams {
             var value = "parameters"
-            let union = session && wire.IsUnion(leaf.ParamsName)
-            if session && !union {
+            let bindSerialized = session && wire.BindsSerializedSession(leaf.ParamsName)
+            if session && !bindSerialized {
                 let shape = ObjectShape(references, Field(leaf.Schema, "params"))
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
@@ -165,7 +165,7 @@ internal class RpcEmitter {
                 value = "bound"
             }
             output.Line("        let payload = JsonSerializer.SerializeToElement($value, RpcJsonContext.Default.${leaf.ParamsName})")
-            parameters = if union { "ContractWire.BindSession(payload, sessionId)" } else { "payload" }
+            parameters = if bindSerialized { "ContractWire.BindSession(payload, sessionId)" } else { "payload" }
         }
         let method = Quote(leaf.Method)
         if leaf.Notification {

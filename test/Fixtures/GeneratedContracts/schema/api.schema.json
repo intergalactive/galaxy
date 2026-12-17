@@ -7,11 +7,21 @@
       "type": ["object", "string"],
       "properties": { "value": { "type": "string" } }
     },
+    "ComposedMixed": {
+      "allOf": [{ "$ref": "#/definitions/MixedShape" }]
+    },
+    "NarrowedMixed": {
+      "type": "object",
+      "$ref": "#/definitions/ComposedMixed",
+      "properties": { "extra": { "type": "integer" } }
+    },
     "MixedContainer": {
       "properties": {
         "inline": { "type": ["object", "string", "null"], "properties": { "value": { "type": "string" } } },
         "alias": { "$ref": "#/definitions/MixedShape" },
-        "tagged": { "$ref": "#/definitions/MixedTagged" }
+        "tagged": { "$ref": "#/definitions/MixedTagged" },
+        "composed": { "allOf": [{ "$ref": "#/definitions/MixedShape" }] },
+        "narrowed": { "type": "object", "$ref": "#/definitions/MixedShape" }
       }
     },
     "ObjectOrText": {
@@ -27,6 +37,42 @@
     "ObjectTagged": {
       "type": "object",
       "$ref": "#/definitions/MixedTagged"
+    },
+    "MixedSessionParams": {
+      "type": ["object", "string"],
+      "required": ["sessionId"],
+      "properties": { "sessionId": { "type": "string" }, "note": { "type": "string" } }
+    },
+    "ConditionalTag": {
+      "oneOf": [{
+        "type": "object",
+        "properties": { "note": { "type": "string" } },
+        "if": { "required": ["note"] },
+        "then": { "required": ["kind"], "properties": { "kind": { "const": "labelled" } } }
+      }]
+    },
+    "ConditionalContainer": {
+      "properties": {
+        "variant": {
+          "oneOf": [{
+            "type": "object",
+            "properties": { "note": { "type": "string" } },
+            "dependentSchemas": {
+              "note": { "required": ["kind"], "properties": { "kind": { "const": "labelled" } } }
+            }
+          }]
+        }
+      }
+    },
+    "NullablePrice": {
+      "x-type": "decimal",
+      "oneOf": [{ "type": "number" }, { "type": "null" }]
+    },
+    "PriceQuote": {
+      "properties": {
+        "price": { "$ref": "#/definitions/NullablePrice" },
+        "fee": { "x-type": "decimal", "anyOf": [{ "type": "number" }, { "const": null }] }
+      }
     },
     "Headers": { "type": "object", "additionalProperties": { "type": "string" } },
     "Provider": {
@@ -325,6 +371,16 @@
     "history.read": {
       "rpcMethod": "session.history.read", "description": "History", "stability": "experimental", "feature": "session.history",
       "params": { "$ref": "#/definitions/SessionHistoryReadParams" }, "result": { "type": "object" }
+    },
+    "mixed": {
+      "rpcMethod": "session.mixed", "description": "Mixed params", "stability": "experimental", "feature": "session",
+      "params": { "allOf": [{ "$ref": "#/definitions/MixedSessionParams" }] },
+      "result": { "type": "object" }
+    },
+    "narrowed": {
+      "rpcMethod": "session.narrowed", "description": "Object params", "stability": "experimental", "feature": "session",
+      "params": { "type": "object", "$ref": "#/definitions/MixedSessionParams", "additionalProperties": true },
+      "result": { "type": "object" }
     },
     "send": {
       "rpcMethod": "session.send", "description": "Send", "stability": "stable", "feature": "core",

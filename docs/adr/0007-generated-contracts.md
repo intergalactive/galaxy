@@ -61,6 +61,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,
   keep raw JSON instead of discarding enclosing declarations.
+  An explicit numeric arm keeps the enclosing choice's money annotation
+  and uses decimal; optional fields distinguish absent from null.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.
@@ -74,7 +76,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   A `oneOf` can sit alongside a `$ref` to shared fields; multiple
   kind-discriminated groups in one reference chain are rejected with SG024.
   Tags alone do not narrow mixed value alternatives to objects. A mixed
-  composition remains raw unless its types and composition require an object.
+  composition remains raw unless its types and composition require an object;
+  for example, `type: object` can narrow a referenced mixed type. Only
+  unconditional declarations through the selected variant's local shape,
+  references, and `allOf` supply its tag; conditional declarations remain DTO fields.
   Known flat variants write their generated tag without modifying the payload.
 - `ContractRouterTable.Lookup` excludes engine dispatch and records the
   declared scope, dotted implementation path, zero/one params arity, visibility
@@ -89,7 +94,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   comments; internal server/session calls have separate internal proxies.
 - `IContractRpcTransport` queues requests and notifications in call order.
   Session proxies copy parameters with the bound ID, including known
-  and unknown union variants. Explicitly nullable RPC results use a nullable
+  and unknown union variants. Raw parameter wrappers bind the ID on the
+  serialized object; a scalar cannot carry a bound ID and is rejected before
+  dispatch. Explicitly nullable RPC results use a nullable
   proxy return and callback result. Each pending request has
   a unique string ID and a scoped token registration sending `$/cancelRequest`
   only until response or connection close, never during result decoding.

@@ -115,7 +115,16 @@ func CheckMixedTypes() {
         let nested = "{\"inline\":$wire,\"alias\":$wire}"
         let value = JsonSerializer.Deserialize(nested, rpc.MixedContainer)
         Check(JsonSerializer.Serialize(value, rpc.MixedContainer) == nested, "heterogeneous field types")
+        let composed = JsonSerializer.Deserialize(wire, rpc.ComposedMixed)
+        Check(JsonSerializer.Serialize(composed, rpc.ComposedMixed) == wire, "heterogeneous type through root allOf")
+        let nestedComposed = "{\"composed\":$wire}"
+        Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nestedComposed, rpc.MixedContainer), rpc.MixedContainer) == nestedComposed,
+              "heterogeneous type through nested allOf")
     }
+    let narrowed = JsonSerializer.Deserialize("{\"value\":\"sample\",\"extra\":7}", rpc.NarrowedMixed)
+    Check(narrowed.Value == "sample" && narrowed.Extra == 7, "object sibling narrows composed type at root")
+    let narrowedField = JsonSerializer.Deserialize("{\"narrowed\":{\"value\":\"sample\"}}", rpc.MixedContainer)
+    Check(narrowedField.Narrowed!!.Value == "sample", "object sibling narrows mixed field")
     let nullField = "{\"inline\":null}"
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nullField, rpc.MixedContainer), rpc.MixedContainer) == nullField,
           "heterogeneous field preserves explicit null")
@@ -130,6 +139,36 @@ func CheckMixedTypes() {
     let objectOnly = JsonSerializer.Deserialize(tagged, rpc.ObjectTagged)
     Check(objectOnly is ObjectTaggedSample && JsonSerializer.Serialize(objectOnly, rpc.ObjectTagged) == tagged,
           "explicitly object-only composition keeps typed variants")
+}
+
+func CheckConditionalTags() {
+    let rpc = RpcJsonContext.Default
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", rpc.ConditionalTag), rpc.ConditionalTag) == "{}",
+          "conditional kind is not a mandatory root discriminator")
+    let wire = "{\"kind\":\"labelled\",\"note\":\"sample\"}"
+    let data = JsonSerializer.Deserialize(wire, rpc.ConditionalTag)
+    Check(data.Kind == "labelled" && data.Note == "sample" && JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
+          "conditional kind remains a projected field")
+    for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
+        let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
+        Check(value.Variant != nil && JsonSerializer.Serialize(value, rpc.ConditionalContainer) == nested,
+              "dependency-only kind is not a mandatory nested discriminator")
+    }
+}
+
+func CheckNullableMoney() {
+    let rpc = RpcJsonContext.Default
+    let price decimal = JsonSerializer.Deserialize("0.1", rpc.NullablePrice).Value
+    Check(price == 0.1m && JsonSerializer.Deserialize("null", rpc.NullablePrice) == nil,
+          "nullable price root uses decimal")
+    for wire in []string{"{}", "{\"price\":null,\"fee\":null}", "{\"price\":0.1,\"fee\":0.1}"} {
+        let quote = JsonSerializer.Deserialize(wire, rpc.PriceQuote)
+        let fee OptionalMoney = quote.Fee
+        let expected decimal? = if wire.Contains("0.1") { 0.1m } else { nil }
+        Check(quote.Price.Present == (wire != "{}") && quote.Price.Value == expected &&
+              fee.Present == quote.Price.Present && fee.Value == expected &&
+              JsonSerializer.Serialize(quote, rpc.PriceQuote) == wire, "nullable projected money round trip")
+    }
 }
 
 func CheckNullRequestId() {
@@ -420,6 +459,29 @@ func CheckSessionChoices() {
     }
 }
 
+func CheckComposedSessionBinding() {
+    let rpc = RpcJsonContext.Default
+    let transport = RecordingTransport()
+    let proxy = SessionRpcProxy(transport, "bound")
+    let wire = "{\"sessionId\":\"before\",\"note\":\"sample\",\"extra\":7}"
+    let raw = JsonSerializer.Deserialize(wire, rpc.SessionMixedParams)
+    let _ = proxy.MixedAsync(raw, CancellationToken.None).GetAwaiter().GetResult()
+    let bound = "{\"sessionId\":\"bound\",\"note\":\"sample\",\"extra\":7}"
+    Check(transport.Parameters.GetRawText() == bound && raw.Value.GetRawText() == wire,
+          "raw object params bind session without mutating caller data")
+    let typed = JsonSerializer.Deserialize(wire, rpc.SessionNarrowedParams)
+    let _ = proxy.NarrowedAsync(typed, CancellationToken.None).GetAwaiter().GetResult()
+    Check(transport.Parameters.GetRawText() == bound && typed.SessionId == "before", "narrowed params use typed binding")
+    try {
+        let scalar = JsonSerializer.Deserialize("\"text\"", rpc.SessionMixedParams)
+        let _ = proxy.MixedAsync(scalar, CancellationToken.None).GetAwaiter().GetResult()
+        Check(false, "non-object params must not reach session transport")
+    } catch (error JsonException) {
+        Check(error.Message.Contains("session parameter object") && transport.LastMethod == "session.narrowed",
+              "targeted session binding failure")
+    }
+}
+
 func CheckNullableResults() {
     let transport = RecordingTransport{ReplyJson: "null"}
     let proxy = ServerRpcProxy(transport)
@@ -494,6 +556,8 @@ func Main() {
     CheckNullableProjection()
     CheckScopedNulls()
     CheckMixedTypes()
+    CheckConditionalTags()
+    CheckNullableMoney()
     CheckNullRequestId()
     CheckObjectComposition()
     CheckRecursiveShapes()
@@ -502,6 +566,7 @@ func Main() {
     CheckTables()
     CheckSettledCancellation()
     CheckSessionChoices()
+    CheckComposedSessionBinding()
     CheckNullableResults()
     CheckTransport()
     Console.WriteLine("contract fixture passed")

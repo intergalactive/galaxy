@@ -137,14 +137,16 @@ internal class ObjectShape {
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
+    private let unconditionalOnly bool
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
-        selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil
+        selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
+        this.unconditionalOnly = unconditionalOnly
         Include(schema, anchor)
     }
 
@@ -164,6 +166,9 @@ internal class ObjectShape {
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
+            if unconditionalOnly && key != "allOf" {
+                continue
+            }
             if let choice = nullableChoice {
                 if key == choice.Keyword && choice.Site.Equals(schema) {
                     Collect(choice.Branch, anchor, required, true, conditional)
@@ -184,14 +189,16 @@ internal class ObjectShape {
                 }
             }
         }
-        for key in []string{"then", "else"} {
-            Collect(Field(schema, key), anchor, false, true, true)
-        }
-        for key in []string{"dependentSchemas", "dependencies"} {
-            let branches = Field(schema, key)
-            if branches.ValueKind == JsonValueKind.Object {
-                for branch in branches.EnumerateObject() {
-                    Collect(branch.Value, anchor, false, true, true)
+        if !unconditionalOnly {
+            for key in []string{"then", "else"} {
+                Collect(Field(schema, key), anchor, false, true, true)
+            }
+            for key in []string{"dependentSchemas", "dependencies"} {
+                let branches = Field(schema, key)
+                if branches.ValueKind == JsonValueKind.Object {
+                    for branch in branches.EnumerateObject() {
+                        Collect(branch.Value, anchor, false, true, true)
+                    }
                 }
             }
         }

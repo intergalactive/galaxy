@@ -237,7 +237,7 @@ internal partial class WireEmitter {
 internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
 
 func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
-    let shape = ObjectShape(references, branch, anchor)
+    let shape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
     if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
         return StringLiteral(ResolveSchema(references, field, shape.Anchors.GetValueOrDefault(name)))
     }

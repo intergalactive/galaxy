@@ -15,7 +15,7 @@ internal partial class WireEmitter {
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
-    private let unions HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
 
     internal init(context string, names HashSet[string], references ApiReferences) {
@@ -82,7 +82,7 @@ internal partial class WireEmitter {
         }
     }
 
-    internal func IsUnion(name string) bool -> unions.Contains(name)
+    internal func BindsSerializedSession(name string) bool -> bindSerialized.Contains(name)
 
     internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false, anchor JsonElement? = nil) {
         if allowDefinitionReuse && registered.Contains(name) && ReferenceName(root, node) == name {
@@ -97,12 +97,10 @@ internal partial class WireEmitter {
             throw InvalidDataException("Unable to allocate recursive generated type '$name'.")
         }
         try {
-            if MixedTypeArray(references, node, anchor) || MixedTypeArray(references, branch, branchAnchor) {
-                Scalar(name, schema, "JsonElement")
-                return
-            }
             if let choice = projection {
-                if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
+                if ProjectedMoney(references, node, anchor, branch, schema, name) {
+                    Scalar(name, schema, "decimal")
+                } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
                 } else {
                     Scalar(name, schema, "JsonElement")
@@ -114,7 +112,7 @@ internal partial class WireEmitter {
                 return
             }
             if KindUnion(root, name, branch, branchAnchor) {
-                let _ = unions.Add(name)
+                let _ = bindSerialized.Add(name)
                 return
             }
             let shape = ObjectShape(references, branch, branchAnchor)
@@ -202,10 +200,10 @@ internal partial class WireEmitter {
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
         let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
-        if MixedTypeArray(references, field, anchor) || MixedTypeArray(references, branch, branchAnchor) {
-            return "JsonElement"
-        }
         if let choice = projection {
+            if ProjectedMoney(references, field, anchor, branch, schema, wire) {
+                return "decimal"
+            }
             if ProjectNullableObject(field, anchor, branch, branchAnchor, schema, choice) == nil {
                 return "JsonElement"
             }
@@ -275,7 +273,7 @@ internal partial class WireEmitter {
     ) ObjectShape? {
         let kind = SchemaType(schema)
         if (kind != "" && kind != "object") || FindKindUnion(site, anchor) != nil || FindKindUnion(branch, branchAnchor) != nil ||
-           MixedAlternatives(references, branch, branchAnchor) || Primitive(ValueType(schema, "")) {
+           MixedAlternatives(references, site, anchor, choice) || Primitive(ValueType(schema, "")) {
             return nil
         }
         let shape = ObjectShape(references, site, anchor, nil, choice)
@@ -346,6 +344,7 @@ internal partial class WireEmitter {
 
     // A scalar definition is a named DTO, not a one-property wire object.
     private func Scalar(name string, schema JsonElement, kind string) {
+        let _ = bindSerialized.Add(name)
         Reserve(name + "Converter")
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public partial class $name {")
@@ -402,7 +401,7 @@ internal partial class WireEmitter {
 func HasShapeSiblings(schema JsonElement, except string = "") bool {
     for key in []string{"type", "properties", "required", "additionalProperties", "allOf", "oneOf", "anyOf",
                        "then", "else", "dependentSchemas", "dependencies",
-                       "items", "const", "enum", "format", "x-type", "x-extensible-enum"} {
+                       "items", "const", "enum", "format", "x-type", "x-extensible-enum", "x-money", "money"} {
         if key != except && Field(schema, key).ValueKind != JsonValueKind.Undefined {
             return true
         }
@@ -477,63 +476,64 @@ func ResolveSchema(references ApiReferences, node JsonElement, anchor JsonElemen
     return FollowSchema(references, node, anchor).Item1
 }
 
-func MixedTypeArray(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?) bool {
-    var schema = site
-    var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
-    let seen = HashSet[(JsonElement, JsonElement?)]()
-    while seen.Add((schema, anchor)) {
-        let types = Field(schema, "type")
-        if types.ValueKind == JsonValueKind.Array {
-            var count = 0
-            for kind in types.EnumerateArray() {
-                if kind.GetString() != "null" {
-                    count++
-                    if count > 1 {
-                        return true
-                    }
+func MixedTypeArray(schema JsonElement) bool {
+    let types = Field(schema, "type")
+    if types.ValueKind == JsonValueKind.Array {
+        var count = 0
+        for kind in types.EnumerateArray() {
+            if kind.GetString() != "null" {
+                count++
+                if count > 1 {
+                    return true
                 }
             }
         }
-        let keyword = ReferenceKeyword(schema)
-        if keyword == "" {
-            break
-        }
-        schema = Target(references, schema, keyword, anchor)
-        anchor = references.UpdateDynamicAnchor(schema, anchor)
     }
     return false
 }
 
-func MixedAlternatives(references ApiReferences, schema JsonElement, anchor JsonElement?) bool {
-    return !ExplicitObject(references, schema, anchor, HashSet[(JsonElement, JsonElement?)]()) &&
-        HasMixedAlternatives(references, schema, anchor, HashSet[(JsonElement, JsonElement?)]())
+func MixedAlternatives(references ApiReferences, schema JsonElement, anchor JsonElement?, choice NullableChoice? = nil) bool {
+    return !ExplicitObject(references, schema, anchor, HashSet[(JsonElement, JsonElement?)](), choice) &&
+        HasMixedAlternatives(references, schema, anchor, HashSet[(JsonElement, JsonElement?)](), choice)
 }
 
 func HasMixedAlternatives(
-    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
+    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?,
+    active HashSet[(JsonElement, JsonElement?)], choice NullableChoice?
 ) bool {
     let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     if schema.ValueKind != JsonValueKind.Object || !active.Add((schema, anchor)) {
         return false
     }
     try {
+        if MixedTypeArray(schema) {
+            return true
+        }
         let reference = ReferenceKeyword(schema)
-        if reference != "" && HasMixedAlternatives(references, Target(references, schema, reference, anchor), anchor, active) {
+        if reference != "" && HasMixedAlternatives(references, Target(references, schema, reference, anchor), anchor, active, choice) {
             return true
         }
         for keyword in []string{"allOf", "oneOf", "anyOf"} {
+            if let selected = choice {
+                if selected.Site.Equals(schema) && selected.Keyword == keyword {
+                    if HasMixedAlternatives(references, selected.Branch, anchor, active, choice) {
+                        return true
+                    }
+                    continue
+                }
+            }
             let alternatives = Field(schema, keyword)
             if alternatives.ValueKind == JsonValueKind.Array {
                 for branch in alternatives.EnumerateArray() {
-                    if ExplicitObject(references, branch, anchor, HashSet[(JsonElement, JsonElement?)]()) {
+                    if ExplicitObject(references, branch, anchor, HashSet[(JsonElement, JsonElement?)](), choice) {
                         continue
                     }
-                    if HasMixedAlternatives(references, branch, anchor, active) {
+                    if HasMixedAlternatives(references, branch, anchor, active, choice) {
                         return true
                     }
                     if keyword != "allOf" {
                         let resolved = ResolveSchema(references, branch, anchor)
-                        if SchemaType(resolved) != "" || MixedTypeArray(references, branch, anchor) ||
+                        if SchemaType(resolved) != "" ||
                            ObjectShape(references, branch, anchor).Fields.Count == 0 {
                             return true
                         }
@@ -550,7 +550,8 @@ func HasMixedAlternatives(
 // Prove object-only representation using the supported type/composition forms.
 // Properties and discriminator literals on properties alone are not proof.
 func ExplicitObject(
-    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
+    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?,
+    active HashSet[(JsonElement, JsonElement?)], choice NullableChoice?
 ) bool {
     let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     if schema.ValueKind != JsonValueKind.Object || !active.Add((schema, anchor)) {
@@ -563,17 +564,25 @@ func ExplicitObject(
             return true
         }
         let reference = ReferenceKeyword(schema)
-        if reference != "" && ExplicitObject(references, Target(references, schema, reference, anchor), anchor, active) {
+        if reference != "" && ExplicitObject(references, Target(references, schema, reference, anchor), anchor, active, choice) {
             return true
         }
         for keyword in []string{"allOf", "oneOf", "anyOf"} {
+            if let selected = choice {
+                if selected.Site.Equals(schema) && selected.Keyword == keyword {
+                    if ExplicitObject(references, selected.Branch, anchor, active, choice) {
+                        return true
+                    }
+                    continue
+                }
+            }
             let branches = Field(schema, keyword)
             if branches.ValueKind != JsonValueKind.Array || branches.GetArrayLength() == 0 {
                 continue
             }
             var all = true
             for branch in branches.EnumerateArray() {
-                let only = ExplicitObject(references, branch, anchor, active)
+                let only = ExplicitObject(references, branch, anchor, active, choice)
                 if keyword == "allOf" && only {
                     return true
                 }
@@ -709,6 +718,35 @@ func Money(schema JsonElement, wire string) bool {
     return wire == "costUsd" || wire == "maxSessionCostUsd" || Text(schema, "x-type") == "decimal" ||
         Text(schema, "x-type") == "money" || Text(schema, "format") == "decimal" || Text(schema, "format") == "money" ||
         Field(schema, "x-money").ValueKind == JsonValueKind.True || Field(schema, "money").ValueKind == JsonValueKind.True
+}
+
+func ProjectedMoney(
+    references ApiReferences, site JsonElement, inheritedAnchor JsonElement?,
+    branch JsonElement, target JsonElement, wire string
+) bool {
+    let kind = SchemaType(branch)
+    let resolved = SchemaType(target)
+    if kind != "number" && kind != "integer" && resolved != "number" && resolved != "integer" {
+        return false
+    }
+    if Money(branch, wire) || Money(target, wire) {
+        return true
+    }
+    var schema = site
+    var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+    let seen = HashSet[(JsonElement, JsonElement?)]()
+    while seen.Add((schema, anchor)) {
+        if Money(schema, wire) {
+            return true
+        }
+        let keyword = ReferenceKeyword(schema)
+        if keyword == "" {
+            break
+        }
+        schema = Target(references, schema, keyword, anchor)
+        anchor = references.UpdateDynamicAnchor(schema, anchor)
+    }
+    return false
 }
 
 func ValueType(schema JsonElement, wire string) string {

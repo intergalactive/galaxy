@@ -181,6 +181,13 @@ func CheckUnions() {
     Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
           "{\"text\":\"ok\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown fields")
 
+    let nullNote = prefix + "\"type\":\"session.note\",\"data\":null}"
+    let note = cast[SessionNoteEvent](JsonSerializer.Deserialize(nullNote, context.SessionEvent))
+    Check(note.Data == nil && JsonSerializer.Serialize(note, context.SessionEvent) == nullNote, "known nullable event data")
+    let typedNote = prefix + "\"type\":\"session.note\",\"data\":{\"reason\":\"sample\"}}"
+    let withData = cast[SessionNoteEvent](JsonSerializer.Deserialize(typedNote, context.SessionEvent))
+    Check(withData.Data!!.Reason == "sample" && JsonSerializer.Serialize(withData, context.SessionEvent) == typedNote, "known non-null event data")
+
     let rpc = RpcJsonContext.Default
     let decision = "{\"payload\":$raw,\"kind\":\"vNext\"}"
     let other = JsonSerializer.Deserialize(decision, rpc.Decision)

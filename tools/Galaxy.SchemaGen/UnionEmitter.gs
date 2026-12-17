@@ -73,6 +73,7 @@ internal partial class WireEmitter {
         ObjectDto(root, "SessionEventEnvelope", shape)
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        let dataAnchors = Dictionary[string, JsonElement?](StringComparer.Ordinal)
         let events = Field(root, "events")
         if events.ValueKind == JsonValueKind.Object {
             for item in events.EnumerateObject() {
@@ -85,22 +86,24 @@ internal partial class WireEmitter {
             if alternatives.ValueKind == JsonValueKind.Array {
                 for branch in alternatives.EnumerateArray() {
                     let tag = Discriminator(references, branch, "type")
-                    let fields = ObjectShape(references, branch).Fields
-                    if tag == "" || !fields.ContainsKey("data") {
+                    let branchShape = ObjectShape(references, branch)
+                    if tag == "" || !branchShape.Fields.TryGetValue("data", out let data) {
                         throw InvalidDataException("Session event branches require type.const and data.")
                     }
-                    AddCase(cases, tag, fields["data"])
+                    AddCase(cases, tag, data)
+                    dataAnchors.Add(tag, branchShape.Anchors.GetValueOrDefault("data"))
                 }
             }
         }
         Register("SessionEvent")
-        Union(root, "SessionEvent", cases, shape)
+        Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors)
     }
 
     private func Union(
         root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
         site JsonElement = default(JsonElement), siteAnchor JsonElement? = nil,
-        unionSchema JsonElement = default(JsonElement), caseAnchor JsonElement? = nil
+        unionSchema JsonElement = default(JsonElement), caseAnchor JsonElement? = nil,
+        dataAnchors Dictionary[string, JsonElement?]? = nil
     ) {
         Reserve("Unknown$name")
         Reserve(name + "Converter")
@@ -109,7 +112,12 @@ internal partial class WireEmitter {
         let arg = if events { "envelope SessionEventEnvelope" } else { "kind string" }
         let variants = SortedDictionary[string, string](StringComparer.Ordinal)
         let payloads = Dictionary[string, string](StringComparer.Ordinal)
+        let nullablePayloads = HashSet[string](StringComparer.Ordinal)
         for tag, schema in cases {
+            let anchor = if let anchors = dataAnchors { anchors.GetValueOrDefault(tag) } else { caseAnchor }
+            if events && AllowsNull(references, schema, anchor) {
+                let _ = nullablePayloads.Add(tag)
+            }
             let stem = Identifier(tag)
             let candidate = if events { stem + "Event" } else { name + stem }
             let variant = if names.Contains(candidate) || Field(Field(root, "definitions"), candidate).ValueKind != JsonValueKind.Undefined {
@@ -119,14 +127,14 @@ internal partial class WireEmitter {
             }
             let payload = if events { stem + "Data" } else { variant + "Payload" }
             let shared = ObjectShape(references, site, siteAnchor, unionSchema)
-            let reference = ReferenceName(root, schema, caseAnchor)
+            let reference = ReferenceName(root, schema, anchor)
             if shared.Fields.Count > 0 || shared.Required.Count > 0 || shared.Additional.ValueKind != JsonValueKind.Undefined {
-                shared.Include(schema, caseAnchor)
+                shared.Include(schema, anchor)
                 Register(payload)
                 ObjectDto(root, payload, shared)
                 payloads[tag] = payload
             } else if reference == "" {
-                Emit(root, payload, schema, false, caseAnchor)
+                Emit(root, payload, schema, false, anchor)
                 payloads[tag] = payload
             } else {
                 payloads[tag] = reference
@@ -147,11 +155,12 @@ internal partial class WireEmitter {
         source.Line("}\n")
         for tag, variant in variants {
             let payload = payloads[tag]
+            let dataType = if nullablePayloads.Contains(tag) { "$payload?" } else { payload }
             let prefix = if events { "$arg, " } else { "" }
             let value = if events { "envelope, ${Quote(tag)}" } else { Quote(tag) }
             source.Line("public class $variant : $name {")
-            source.Line("    public let Data $payload")
-            source.Line("    public init(${prefix}data $payload) : base($value) { Data = data }\n}\n")
+            source.Line("    public let Data $dataType")
+            source.Line("    public init(${prefix}data $dataType) : base($value) { Data = data }\n}\n")
         }
         source.Line("public class Unknown$name : $name {")
         source.Line("    public let RawData JsonElement")
@@ -177,7 +186,9 @@ internal partial class WireEmitter {
             source.Line("        return switch tag {")
             for tag, variant in variants {
                 let prefix = if events { "envelope, " } else { "" }
-                source.Line("            case ${Quote(tag)}: $variant(${prefix}ContractWire.Read(raw, $context.Default.${payloads[tag]}))")
+                let read = "ContractWire.Read(raw, $context.Default.${payloads[tag]})"
+                let data = if nullablePayloads.Contains(tag) { "if raw.ValueKind == JsonValueKind.Null { nil } else { $read }" } else { read }
+                source.Line("            case ${Quote(tag)}: $variant($prefix$data)")
             }
             source.Line("            default: Unknown$name($fallback, raw)\n        }")
         } else {
@@ -189,7 +200,12 @@ internal partial class WireEmitter {
             source.Line("        let envelope = value.Envelope")
             source.Line("        let data = switch value {")
             for tag, variant in variants {
-                source.Line("            case item is $variant: JsonSerializer.SerializeToElement(item.Data, $context.Default.${payloads[tag]})")
+                let data = if nullablePayloads.Contains(tag) {
+                    "if item.Data == nil { JsonElement.Parse(\"null\") } else { JsonSerializer.SerializeToElement(item.Data!!, $context.Default.${payloads[tag]}) }"
+                } else {
+                    "JsonSerializer.SerializeToElement(item.Data, $context.Default.${payloads[tag]})"
+                }
+                source.Line("            case item is $variant: $data")
             }
             source.Line("            case unknown is Unknown$name: unknown.RawData\n        }")
             let copy = List[string]()

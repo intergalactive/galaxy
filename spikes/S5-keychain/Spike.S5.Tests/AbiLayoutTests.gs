@@ -1,0 +1,122 @@
+package Galaxy.Spikes.S5.Tests
+
+import Galaxy.Spikes.S5.Keychain
+import Galaxy.Testing.Common
+import System
+import System.IO
+import System.Reflection
+import System.Runtime.CompilerServices
+import System.Runtime.InteropServices
+import System.Threading.Tasks
+import Xunit
+
+@Collection("SpikeS5Keychain")
+public class AbiLayoutTests {
+    private let fixture KeychainBinaryFixture
+
+    public init(fixture KeychainBinaryFixture) {
+        this.fixture = fixture
+    }
+
+    @Fact
+    public func Win32CredentialW_MatchesNativeAbiSizeAndFieldOffsets() {
+        let expectedSize = if IntPtr.Size == 8 { 80 } else { 52 }
+        Assert.Equal(expectedSize, Marshal.SizeOf[Win32CredentialW]())
+        Assert.Equal(expectedSize, Unsafe.SizeOf[Win32CredentialW]())
+        Assert.Equal(8, Marshal.SizeOf[Win32FileTime]())
+
+        if IntPtr.Size == 8 {
+            Assert.Equal(nint(0), Marshal.OffsetOf[Win32CredentialW]("Flags"))
+            Assert.Equal(nint(4), Marshal.OffsetOf[Win32CredentialW]("Type"))
+            Assert.Equal(nint(8), Marshal.OffsetOf[Win32CredentialW]("TargetName"))
+            Assert.Equal(nint(16), Marshal.OffsetOf[Win32CredentialW]("Comment"))
+            Assert.Equal(nint(24), Marshal.OffsetOf[Win32CredentialW]("LastWritten"))
+            Assert.Equal(nint(32), Marshal.OffsetOf[Win32CredentialW]("CredentialBlobSize"))
+            Assert.Equal(nint(40), Marshal.OffsetOf[Win32CredentialW]("CredentialBlob"))
+            Assert.Equal(nint(48), Marshal.OffsetOf[Win32CredentialW]("Persist"))
+            Assert.Equal(nint(52), Marshal.OffsetOf[Win32CredentialW]("AttributeCount"))
+            Assert.Equal(nint(56), Marshal.OffsetOf[Win32CredentialW]("Attributes"))
+            Assert.Equal(nint(64), Marshal.OffsetOf[Win32CredentialW]("TargetAlias"))
+            Assert.Equal(nint(72), Marshal.OffsetOf[Win32CredentialW]("UserName"))
+        } else {
+            Assert.Equal(nint(24), Marshal.OffsetOf[Win32CredentialW]("CredentialBlobSize"))
+            Assert.Equal(nint(28), Marshal.OffsetOf[Win32CredentialW]("CredentialBlob"))
+        }
+    }
+
+    @Fact
+    public func LibSecretSchemaAndGLibError_MatchNativeAbiSizesAndOffsets() {
+        let expectedAttrSize = if IntPtr.Size == 8 { 16 } else { 8 }
+        let expectedSchemaSize = if IntPtr.Size == 8 { 592 } else { 296 }
+        let expectedGErrorSize = if IntPtr.Size == 8 { 16 } else { 12 }
+
+        Assert.Equal(expectedAttrSize, Marshal.SizeOf[SecretSchemaAttribute]())
+        Assert.Equal(expectedAttrSize, Unsafe.SizeOf[SecretSchemaAttribute]())
+        Assert.Equal(expectedAttrSize * 32, Marshal.SizeOf[SecretSchemaAttributeArray32]())
+
+        Assert.Equal(expectedSchemaSize, Marshal.SizeOf[SecretSchema]())
+        Assert.Equal(expectedSchemaSize, Unsafe.SizeOf[SecretSchema]())
+
+        Assert.Equal(expectedGErrorSize, Marshal.SizeOf[GLibError]())
+        Assert.Equal(expectedGErrorSize, Unsafe.SizeOf[GLibError]())
+
+        Assert.Equal(nint(0), Marshal.OffsetOf[GLibError]("Domain"))
+        Assert.Equal(nint(4), Marshal.OffsetOf[GLibError]("Code"))
+        Assert.Equal(nint(8), Marshal.OffsetOf[GLibError]("Message"))
+
+        if IntPtr.Size == 8 {
+            Assert.Equal(nint(0), Marshal.OffsetOf[SecretSchemaAttribute]("Name"))
+            Assert.Equal(nint(8), Marshal.OffsetOf[SecretSchemaAttribute]("Type"))
+
+            Assert.Equal(nint(0), Marshal.OffsetOf[SecretSchema]("Name"))
+            Assert.Equal(nint(8), Marshal.OffsetOf[SecretSchema]("Flags"))
+            Assert.Equal(nint(16), Marshal.OffsetOf[SecretSchema]("Attributes"))
+            Assert.Equal(nint(528), Marshal.OffsetOf[SecretSchema]("Reserved"))
+            Assert.Equal(nint(536), Marshal.OffsetOf[SecretSchema]("Reserved1"))
+            Assert.Equal(nint(584), Marshal.OffsetOf[SecretSchema]("Reserved7"))
+        }
+    }
+
+    @Fact
+    public func WinCredTargetName_UsesAccountDotServiceFormat() {
+        Assert.Equal("alice.galaxy.test", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
+    }
+
+    @Fact
+    public async func SpikeS5Keychain_EnforcesProductAnalyzersAndPublishesNativeAotWithZeroWarnings() Task {
+        // 1. Assembly declares IsTrimmable=True and IsAotCompatible=True.
+        let asm = typeof(KeychainClient).Assembly
+        Assert.Equal("True", FindAssemblyMetadata(asm, "IsTrimmable"))
+        Assert.Equal("True", FindAssemblyMetadata(asm, "IsAotCompatible"))
+
+        // 2. MSBuild evaluates all product analyzer properties to expected values.
+        let propOptions = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        propOptions.WorkingDirectory = fixture.RepoRoot
+        propOptions.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        propOptions.Arguments.Add("msbuild")
+        propOptions.Arguments.Add(fixture.SpikeProjectPath)
+        propOptions.Arguments.Add("-nr:false")
+        propOptions.Arguments.Add("--nologo")
+        propOptions.Arguments.Add("-getProperty:IsAotCompatible,IsTrimmable,EnableTrimAnalyzer,EnableAotAnalyzer,EnableSingleFileAnalyzer,JsonSerializerIsReflectionEnabledByDefault")
+
+        let propResult = await ChildProcessRunner.RunAsync(propOptions)
+        Assert.True(propResult.ExitCode == 0, propResult.StdoutUtf8 + "\n" + propResult.StderrUtf8)
+        Assert.Contains("\"IsAotCompatible\": \"true\"", propResult.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("\"IsTrimmable\": \"true\"", propResult.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("\"JsonSerializerIsReflectionEnabledByDefault\": \"false\"", propResult.StdoutUtf8, StringComparison.Ordinal)
+
+        // 3. Shared fixture builds JIT + NativeAOT (PublishAot=true) and asserts 0 IL2xxx/IL3xxx warnings.
+        let binaries = await fixture.EnsureBuiltAsync()
+        Assert.True(File.Exists(binaries.JitDllPath))
+        Assert.True(File.Exists(binaries.NativeAotExePath))
+    }
+
+    private func FindAssemblyMetadata(assembly Assembly, key string) string? {
+        for attr in assembly.GetCustomAttributes[AssemblyMetadataAttribute]() {
+            if attr.Key == key {
+                return attr.Value
+            }
+        }
+        return nil
+    }
+}

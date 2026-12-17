@@ -1,0 +1,224 @@
+package Galaxy.Spikes.S5.Tests
+
+import Galaxy.Testing.Common
+import System
+import System.Text
+import System.Threading.Tasks
+import Xunit
+
+@Collection("SpikeS5Keychain")
+public class WindowsKeychainTests {
+    private let fixture KeychainBinaryFixture
+
+    public init(fixture KeychainBinaryFixture) {
+        this.fixture = fixture
+    }
+
+    @OsFact(TestOs.Windows, "Windows Credential Manager round-trip and 2560-byte blob-limit test runs only on Windows.")
+    public async func Windows_CredentialManager_RoundTripAnd4KiBBlobLimit_JitAndNativeAot() Task {
+        let binaries = await fixture.EnsureBuiltAsync()
+        let fourKiB = S5TestSecrets.BuildFourKiBSecret()
+
+        for useAot in []bool{false, true} {
+            let modeLabel = if useAot { "aot" } else { "jit" }
+            let runToken = Guid.NewGuid().ToString("N")
+            using let dataDir = TestTempDirectory("s5-win-data-$modeLabel")
+
+            // 1. Probe
+            let probeRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{"--mode", "os-keychain", "--data-dir", dataDir.Path, "--action", "probe"},
+                    nil
+                )
+            )
+            Assert.True(probeRes.ExitCode == 0, "Windows probe ($modeLabel) failed:\n${probeRes.StdoutUtf8}\n${probeRes.StderrUtf8}")
+            Assert.Contains("STATUS=available", probeRes.StdoutUtf8, StringComparison.Ordinal)
+
+            // 2. ASCII + non-ASCII UTF-8 round-trip, overwrite, and delete -> miss
+            await VerifySingleRoundTripAsync(binaries, useAot, dataDir.Path, "galaxy.s5.$modeLabel.ascii.$runToken", "acct-ascii", S5TestSecrets.AsciiSecret)
+            await VerifySingleRoundTripAsync(binaries, useAot, dataDir.Path, "galaxy.s5.$modeLabel.utf8.$runToken", "acct-utf8", S5TestSecrets.Utf8Secret)
+
+            // 3. Exact 2560-byte UTF-16LE max boundary (1280 ASCII chars = 2560 bytes) succeeds
+            let maxBoundarySecret = String('K', 1280)
+            await VerifySingleRoundTripAsync(binaries, useAot, dataDir.Path, "galaxy.s5.$modeLabel.max2560.$runToken", "acct-max", maxBoundarySecret)
+
+            // 4. 4 KiB secret (8192 bytes UTF-16LE) exceeds WinCred's 2560-byte CRED_MAX_CREDENTIAL_BLOB_SIZE
+            //    and surfaces ERROR_BAD_ARGUMENTS (160) cleanly without writing fallback files.
+            let largeService = "galaxy.s5.$modeLabel.4k.$runToken"
+            let largeAccount = "acct-4k"
+            try {
+                let putLargeRes = await ChildProcessRunner.RunAsync(
+                    fixture.CreateInvocationOptions(
+                        binaries,
+                        useAot,
+                        []string{
+                            "--mode", "os-keychain",
+                            "--data-dir", dataDir.Path,
+                            "--action", "put",
+                            "--service", largeService,
+                            "--account", largeAccount,
+                            "--secret-stdin"
+                        },
+                        fourKiB
+                    )
+                )
+                Assert.Equal(5, putLargeRes.ExitCode)
+                Assert.Contains("STATUS=secret_too_large", putLargeRes.StderrUtf8, StringComparison.Ordinal)
+                Assert.Contains("CODE=160", putLargeRes.StderrUtf8, StringComparison.Ordinal)
+                Assert.Contains("ERROR_BAD_ARGUMENTS", putLargeRes.StderrUtf8, StringComparison.Ordinal)
+                Assert.Contains("2560", putLargeRes.StderrUtf8, StringComparison.Ordinal)
+            } finally {
+                let _ = await ChildProcessRunner.RunAsync(
+                    fixture.CreateInvocationOptions(
+                        binaries,
+                        useAot,
+                        []string{
+                            "--mode", "os-keychain",
+                            "--data-dir", dataDir.Path,
+                            "--action", "delete",
+                            "--service", largeService,
+                            "--account", largeAccount
+                        },
+                        nil
+                    )
+                )
+            }
+
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+        }
+    }
+
+    private async func VerifySingleRoundTripAsync(
+        binaries BuiltKeychainBinaries,
+        useAot bool,
+        dataDir string,
+        service string,
+        account string,
+        secret string
+    ) Task {
+        try {
+            let putRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "put",
+                        "--service", service,
+                        "--account", account,
+                        "--secret-stdin"
+                    },
+                    secret
+                )
+            )
+            Assert.True(putRes.ExitCode == 0, "WinCred put failed:\n${putRes.StdoutUtf8}\n${putRes.StderrUtf8}")
+            Assert.Contains("STATUS=ok", putRes.StdoutUtf8, StringComparison.Ordinal)
+
+            let getRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "get",
+                        "--service", service,
+                        "--account", account
+                    },
+                    nil
+                )
+            )
+            Assert.True(getRes.ExitCode == 0, "WinCred get failed:\n${getRes.StderrUtf8}")
+            Assert.Equal(secret, getRes.StdoutUtf8)
+
+            // Overwrite existing credential and confirm updated value
+            let updated = "updated-$account"
+            let overwriteRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "put",
+                        "--service", service,
+                        "--account", account,
+                        "--secret-stdin"
+                    },
+                    updated
+                )
+            )
+            Assert.True(overwriteRes.ExitCode == 0, "WinCred overwrite failed:\n${overwriteRes.StderrUtf8}")
+
+            let getUpdatedRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "get",
+                        "--service", service,
+                        "--account", account
+                    },
+                    nil
+                )
+            )
+            Assert.True(getUpdatedRes.ExitCode == 0)
+            Assert.Equal(updated, getUpdatedRes.StdoutUtf8)
+
+            // Delete -> subsequent get is a miss
+            let delRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "delete",
+                        "--service", service,
+                        "--account", account
+                    },
+                    nil
+                )
+            )
+            Assert.True(delRes.ExitCode == 0, "WinCred delete failed:\n${delRes.StderrUtf8}")
+            Assert.Contains("STATUS=deleted", delRes.StdoutUtf8, StringComparison.Ordinal)
+
+            let missRes = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "get",
+                        "--service", service,
+                        "--account", account
+                    },
+                    nil
+                )
+            )
+            Assert.Equal(6, missRes.ExitCode)
+            Assert.Contains("STATUS=not_found", missRes.StderrUtf8, StringComparison.Ordinal)
+        } finally {
+            let _ = await ChildProcessRunner.RunAsync(
+                fixture.CreateInvocationOptions(
+                    binaries,
+                    useAot,
+                    []string{
+                        "--mode", "os-keychain",
+                        "--data-dir", dataDir,
+                        "--action", "delete",
+                        "--service", service,
+                        "--account", account
+                    },
+                    nil
+                )
+            )
+        }
+    }
+}

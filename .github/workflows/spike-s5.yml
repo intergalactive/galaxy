@@ -1,0 +1,172 @@
+name: Spike S5 — OS Keychain Round-Trip and No-Fallback
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "spikes/S5-keychain/**"
+      - ".github/workflows/spike-s5.yml"
+      - ".github/workflows/spike.yml"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  MSBUILDDISABLENODEREUSE: "1"
+
+jobs:
+  # Standard 8-RID reusable spike matrix emitting validated spike result JSON artifacts.
+  spike-matrix:
+    name: S5 Reusable Spike Matrix
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S5
+      project_path: spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj
+      run_mode: test
+
+  # Keyring-provisioned 8-RID verification installing OS keyring daemons and CLI interop tools:
+  # - Linux glibc (ubuntu-24.04 / ubuntu-24.04-arm): dbus-x11 + gnome-keyring + libsecret-1-0 + libsecret-tools
+  # - Linux musl (alpine:3.21 x64 / arm64): dbus + gnome-keyring + libsecret (provides libsecret-1.so.0 + secret-tool) + glib
+  # - macOS (macos-15-intel / macos-15): temporary unlocked keychain created and torn down by Spike.S5.Tests
+  # - Windows (windows-2025 / windows-11-arm): native Windows Credential Manager (advapi32.dll)
+  spike:
+    name: S5 Keyring-Provisioned / ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os_family: linux
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-arm64
+            os_family: linux
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-musl-x64
+            os_family: linux-musl
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: linux-musl-arm64
+            os_family: linux-musl
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: osx-x64
+            os_family: macos
+            runner: macos-15-intel
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: osx-arm64
+            os_family: macos
+            runner: macos-15
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-x64
+            os_family: windows
+            runner: windows-2025
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-arm64
+            os_family: windows
+            runner: windows-11-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        if: ${{ !matrix.alpine }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Install Linux glibc NativeAOT and Secret Service keyring prerequisites
+        if: ${{ matrix.os_family == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            zlib1g-dev \
+            dbus-x11 \
+            gnome-keyring \
+            libsecret-1-0 \
+            libsecret-tools \
+            libglib2.0-bin
+
+      - name: Run S5 keyring-provisioned tests (Linux glibc)
+        if: ${{ matrix.os_family == 'linux' }}
+        shell: bash
+        env:
+          GALAXY_S5_REQUIRE_KEYRING_DAEMON: "1"
+          GALAXY_S5_REQUIRE_SECRET_TOOL: "1"
+        run: |
+          set -euo pipefail
+          dotnet test spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj -c Release \
+            --logger "console;verbosity=normal" \
+            --nologo
+
+      - name: Run S5 keyring-provisioned tests (Alpine musl container)
+        if: ${{ matrix.alpine }}
+        shell: bash
+        env:
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
+        run: |
+          set -euo pipefail
+          docker run -i --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e CI=true \
+            -e GITHUB_ACTIONS=true \
+            -e GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 \
+            -e GALAXY_S5_REQUIRE_SECRET_TOOL=1 \
+            "$CONTAINER_IMAGE" sh -eux <<'CONTAINER_EOF'
+          apk add --no-cache \
+            bash curl git clang lld build-base zlib-dev openssl-dev \
+            icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib \
+            dbus gnome-keyring libsecret glib
+          dbus-uuidgen --ensure
+          curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+          export DOTNET_ROOT=/usr/local/dotnet
+          export PATH="/usr/local/dotnet:$PATH"
+          dotnet test spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj -c Release \
+            --logger "console;verbosity=normal" \
+            --nologo
+          CONTAINER_EOF
+
+      - name: Run S5 keyring-provisioned tests (macOS temporary unlocked keychain)
+        if: ${{ matrix.os_family == 'macos' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj -c Release \
+            --logger "console;verbosity=normal" \
+            --nologo
+
+      - name: Run S5 keyring-provisioned tests (Windows Credential Manager)
+        if: ${{ matrix.os_family == 'windows' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet test spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj -c Release `
+            --logger "console;verbosity=normal" `
+            --nologo

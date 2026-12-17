@@ -12,6 +12,7 @@ import System.Collections.Generic
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
     internal let Registries ScopeSlots = ScopeSlots()
+    internal let HostEvents HostEventBus = HostEventBus()
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
     private let hosts IdTable[EngineScope] = IdTable[EngineScope]()
@@ -27,10 +28,10 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngine(launch ILaunchConfiguration) EngineScope {
+    internal func OpenEngine(launch ILaunchConfiguration, clock TimeProvider? = nil, captureHostLogs bool = false) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         lock gate {
-            return EngineScope(this, launch, servers, hosts)
+            return EngineScope(this, launch, servers, hosts, clock ?? TimeProvider.System, captureHostLogs)
         }
     }
 
@@ -101,17 +102,21 @@ public class ProcessScope {
         }
     }
 
-    // Use the weak index rather than letting a session retain its connections.
-    internal func DetachSession(session SessionScope) {
+    internal func SnapshotConnections(engine EngineScope) List[ConnectionScope] {
         let live = List[ConnectionScope]()
         lock gate {
             for weak in connections.Values {
-                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) {
+                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, engine) {
                     live.Add(connection)
                 }
             }
         }
-        for connection in live {
+        return live
+    }
+
+    // Use the weak index rather than letting a session retain its connections.
+    internal func DetachSession(session SessionScope) {
+        for connection in SnapshotConnections(session.Engine) {
             connection.DetachSession(session)
         }
     }
@@ -124,6 +129,7 @@ public class ProcessScope {
                 return
             }
             let _ = servers.Release(engine.ServerId)
+            HostEvents.Detach(engine.HostEvents)
             let _ = hosts.Release(engine.HostId)
             for entry in connections {
                 if !entry.Value.TryGetTarget(out let connection) {

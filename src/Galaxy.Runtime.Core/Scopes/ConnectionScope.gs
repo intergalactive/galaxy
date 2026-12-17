@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 
@@ -25,6 +26,7 @@ internal class ConnectionScope : IDisposable {
     internal let Tasks OwnedTaskScope = OwnedTaskScope()
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private var closed bool = false
+    private var writer OutboundFrameWriter? = nil
 
     internal init(engine EngineScope, id uint32) {
         if id == 0U {
@@ -59,6 +61,24 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 let _ = attachments.Remove(session)
+            }
+        }
+    }
+
+    internal func StartWriter(encoder IFrameEncoder, sink IOutboundFrameSink, onFatal Action[Exception]) OutboundFrameWriter {
+        lock Engine.SessionGate {
+            if closed { throw ObjectDisposedException("ConnectionScope") }
+            if writer != nil { throw InvalidOperationException("The connection already has a writer.") }
+            let created = OutboundFrameWriter(Tasks, encoder, sink, onFatal)
+            writer = created
+            return created
+        }
+    }
+
+    internal func EnqueueHostEvent(session SessionScope?, body ReadOnlyMemory[uint8]) {
+        lock Engine.SessionGate {
+            if !closed && (session == nil || (!session.Tasks.IsShuttingDown && attachments.ContainsKey(session))) {
+                let _ = writer?.TryEnqueue(body)
             }
         }
     }

@@ -5,7 +5,77 @@
   "server": {},
   "session": {},
   "clientSession": {},
-  "clientGlobal": {},
+  "clientGlobal": {
+    "host.event": {
+      "rpcMethod": "host.event",
+      "description": "A host event addressed to the connections in its scope. Log records are in-process only.",
+      "stability": "experimental",
+      "feature": "host",
+      "notification": true,
+      "handling": "engine",
+      "params": {
+        "type": "object",
+        "required": ["scope", "kind", "payload"],
+        "additionalProperties": false,
+        "properties": {
+          "scope": { "$ref": "#/definitions/HostEventScope" },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "log", "feature_flag_changed", "task_transition", "file_watch", "exec_cancel_registered",
+              "env_set", "env_remove", "secrets_invalidated", "ahp_state", "ahp_projected", "rpc_closed",
+              "oauth_flow_status", "oauth_authorization_url", "callback_progress", "callback_partial",
+              "callback_result", "callback_error", "callback_flush", "content_exclusion_log",
+              "plugin_operation_log", "skill_log", "otel_projection", "plugin_caches_invalidated",
+              "remote_pairing_request", "ahp_pairing_request", "pairing_offer_closed"
+            ]
+          },
+          "payload": {}
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "enum": ["remote_pairing_request", "ahp_pairing_request"] } } },
+            "then": {
+              "properties": {
+                "scope": { "$ref": "#/definitions/HostEventConnectionScope" },
+                "payload": {
+                  "type": "object",
+                  "required": ["pairingId", "requestId", "clientName", "remoteAddress"],
+                  "properties": {
+                    "pairingId": { "type": "string" },
+                    "requestId": { "type": "string" },
+                    "clientName": { "type": "string" },
+                    "clientInfo": { "type": "object" },
+                    "remoteAddress": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "remote_pairing_request" } } },
+            "then": { "properties": { "payload": { "required": ["clientInfo"] } } }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "pairing_offer_closed" } } },
+            "then": {
+              "properties": {
+                "scope": { "$ref": "#/definitions/HostEventConnectionScope" },
+                "payload": {
+                  "type": "object",
+                  "required": ["pairingId", "state"],
+                  "properties": {
+                    "pairingId": { "type": "string" },
+                    "state": { "const": "cancelled" }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
   "definitions": {
     "JsonRpcError": {
       "type": "object",
@@ -18,6 +88,37 @@
     },
     "SessionId": { "type": "string", "minLength": 1 },
     "RequestId": { "type": ["string", "number", "null"] },
-    "Uuid": { "type": "string", "format": "uuid" }
+    "Uuid": { "type": "string", "format": "uuid" },
+    "HostEventScope": {
+      "oneOf": [
+        { "$ref": "#/definitions/HostEventGlobalScope" },
+        { "$ref": "#/definitions/HostEventSessionScope" },
+        { "$ref": "#/definitions/HostEventConnectionScope" }
+      ]
+    },
+    "HostEventGlobalScope": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "global" } }
+    },
+    "HostEventSessionScope": {
+      "type": "object",
+      "required": ["type", "sessionId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "session" },
+        "sessionId": { "$ref": "#/definitions/SessionId" }
+      }
+    },
+    "HostEventConnectionScope": {
+      "type": "object",
+      "required": ["type", "connectionId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "connection" },
+        "connectionId": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+      }
+    }
   }
 }

@@ -27,6 +27,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let ServerId uint32
     internal let HostId uint32
     internal let LaunchConfiguration ILaunchConfiguration
+    internal let Clock TimeProvider
+    internal let HostEvents EngineHostEvents
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
@@ -34,9 +36,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private var closed bool = false
 
     // Called under the process gate; neither id is observable until both are ready.
-    internal init(process ProcessScope, launch ILaunchConfiguration, servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
+    internal init(process ProcessScope, launch ILaunchConfiguration, servers IdTable[EngineScope], hosts IdTable[EngineScope],
+                  clock TimeProvider, captureHostLogs bool) {
         Process = process
         LaunchConfiguration = launch
+        Clock = clock
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
@@ -44,16 +48,23 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let _ = hosts.Release(HostId)
             rethrow
         }
+        try {
+            HostEvents = process.HostEvents.Attach(this, clock, captureHostLogs)
+        } catch (Exception) {
+            let _ = servers.Release(ServerId)
+            let _ = hosts.Release(HostId)
+            rethrow
+        }
     }
 
     internal func OpenConnection() ConnectionScope -> Process.OpenConnection(this)
 
-    internal func OpenSession(caller CancellationToken) SessionScope {
+    internal func OpenSession(caller CancellationToken, publicId string? = nil) SessionScope {
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            let session = SessionScope(this, caller)
+            let session = SessionScope(this, caller, publicId ?? Guid.NewGuid().ToString())
             let _ = sessions.Add(session)
             return session
         }
@@ -99,6 +110,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         for session in BeginClose() {
             drains.Add(session.DisposeAsync().AsTask())
         }
+        drains.Add(HostEvents.WaitForShutdownAsync())
         await Task.WhenAll(drains).ConfigureAwait(false)
     }
 }

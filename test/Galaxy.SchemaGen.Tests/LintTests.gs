@@ -38,6 +38,10 @@ public class LintTests {
     @InlineData("definitions")
     public func RequiredApiGroups(group string) {
         using let fixture = SchemaFixture()
+        if group == "definitions" {
+            // Removing the group also dangles real production references; isolate the missing-group rule.
+            let _ = fixture.Api["clientGlobal"]!!.AsObject().Remove("host.event")
+        }
         let _ = fixture.Api.Remove(group)
         fixture.Reject("SG005", "api.schema.json#/$group")
     }

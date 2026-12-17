@@ -1,0 +1,260 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Protocol
+import System
+import System.Collections.Generic
+import System.Threading
+
+internal enum HostEventAcknowledgement { Pending, Accepted, Acknowledged, Disconnected }
+
+internal class HostEventAcknowledgementState {
+    private let gate object = Object()
+    private var state HostEventAcknowledgement = HostEventAcknowledgement.Pending
+
+    internal prop Current HostEventAcknowledgement {
+        get { lock gate { return state } }
+    }
+
+    internal func TryTransition(next HostEventAcknowledgement) bool {
+        lock gate {
+            if (state == HostEventAcknowledgement.Pending &&
+                (next == HostEventAcknowledgement.Accepted || next == HostEventAcknowledgement.Acknowledged ||
+                 next == HostEventAcknowledgement.Disconnected)) ||
+                (state == HostEventAcknowledgement.Accepted && next == HostEventAcknowledgement.Acknowledged) {
+                state = next
+                return true
+            }
+            return false
+        }
+    }
+}
+
+internal class SessionHostRegistration : IDisposable {
+    private let owner SessionHostEvents
+    internal let Accept Action[SessionHostDelivery]
+    internal var Timer ITimer? = nil
+    internal var Failed bool = false
+
+    internal init(owner SessionHostEvents, accept Action[SessionHostDelivery]) {
+        this.owner = owner
+        Accept = accept
+    }
+
+    internal prop HasFailed bool -> owner.HasFailed(this)
+    public func Dispose() -> owner.Unregister(this)
+}
+
+internal class SessionHostDelivery {
+    private let owner SessionHostEvents
+    internal let Host SessionHostRegistration
+    internal let Event HostEvent
+    private let acknowledgement HostEventAcknowledgementState
+
+    internal init(owner SessionHostEvents, host SessionHostRegistration, event HostEvent,
+                  acknowledgement HostEventAcknowledgementState) {
+        this.owner = owner
+        Host = host
+        Event = event
+        this.acknowledgement = acknowledgement
+    }
+
+    internal func TryAccept() bool -> owner.TryAccept(this)
+    internal func TryHandoff() bool -> owner.TryHandoff(this)
+    internal prop State HostEventAcknowledgement -> acknowledgement.Current
+}
+
+internal class SessionHostEvents : IDisposable {
+    private let gate object = Object()
+    private let subscriber EngineHostEvents
+    private let clock TimeProvider
+    private let pending Queue[(HostEvent, int64)] = Queue[(HostEvent, int64)]()
+    private var registration SessionHostRegistration? = nil
+    private var offered DeliveryAttempt? = nil
+    private var registrationStart int64 = 0L
+    private var offerScheduled bool = false
+    private var closed bool = false
+
+    private class DeliveryAttempt {
+        internal let State HostEventAcknowledgementState = HostEventAcknowledgementState()
+        internal let Delivery SessionHostDelivery
+
+        internal init(owner SessionHostEvents, host SessionHostRegistration, event HostEvent) {
+            Delivery = SessionHostDelivery(owner, host, event, State)
+        }
+    }
+
+    internal init(subscriber EngineHostEvents, clock TimeProvider) {
+        this.subscriber = subscriber
+        this.clock = clock
+    }
+
+    internal func TryEnqueue(event HostEvent) bool {
+        lock gate {
+            if closed { return false }
+            pending.Enqueue((event, clock.GetTimestamp()))
+            if pending.Count == 1 {
+                ScheduleLocked()
+            }
+            return true
+        }
+    }
+
+    internal func Register(boundDelivery bool, accept Action[SessionHostDelivery]) SessionHostRegistration {
+        ArgumentNullException.ThrowIfNull(accept)
+        lock gate {
+            if closed { throw ObjectDisposedException("SessionHostEvents") }
+            if let current = registration {
+                if !current.Failed { throw InvalidOperationException("The session already has a live host.") }
+                DisconnectLocked(current)
+            }
+
+            let host = SessionHostRegistration(this, accept)
+            if boundDelivery {
+                host.Timer = clock.CreateTimer(_ -> CheckDeadline(host), nil, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
+            }
+            registrationStart = clock.GetTimestamp()
+            registration = host
+            ScheduleLocked()
+            return host
+        }
+    }
+
+    internal func Register(boundDelivery bool) SessionHostRegistration ->
+        Register(boundDelivery, delivery -> { let _ = delivery.TryHandoff() })
+
+    internal prop CanReportIdle bool {
+        get {
+            lock gate {
+                if let host = registration {
+                    return !host.Failed && pending.Count == 0
+                }
+                return false
+            }
+        }
+    }
+
+    internal func HasFailed(host SessionHostRegistration) bool {
+        lock gate {
+            if Object.ReferenceEquals(registration, host) { let _ = UpdateDeadlineLocked(host) }
+            return host.Failed
+        }
+    }
+
+    internal func Unregister(host SessionHostRegistration) {
+        lock gate {
+            if Object.ReferenceEquals(registration, host) { DisconnectLocked(host) }
+        }
+    }
+
+    private func DisconnectLocked(host SessionHostRegistration) {
+        if let delivery = offered {
+            let _ = delivery.State.TryTransition(HostEventAcknowledgement.Disconnected)
+        }
+        offered = nil
+        registration = nil
+        host.Timer?.Dispose()
+    }
+
+    private func FailLocked(host SessionHostRegistration) {
+        host.Failed = true
+        host.Timer?.Dispose()
+        if let delivery = offered {
+            let _ = delivery.State.TryTransition(HostEventAcknowledgement.Disconnected)
+        }
+    }
+
+    private func CheckDeadline(host SessionHostRegistration) {
+        lock gate {
+            if Object.ReferenceEquals(registration, host) { let _ = UpdateDeadlineLocked(host) }
+        }
+    }
+
+    private func UpdateDeadlineLocked(host SessionHostRegistration) bool {
+        if host.Failed { return false }
+        if let timer = host.Timer {
+            if pending.TryPeek(out let entry) {
+                let elapsed = clock.GetElapsedTime(Math.Max(entry.Item2, registrationStart))
+                let remaining = Limits.SessionHostEventDeliveryDeadline - elapsed
+                if remaining <= TimeSpan.Zero {
+                    FailLocked(host)
+                    return false
+                }
+                let _ = timer.Change(remaining, Timeout.InfiniteTimeSpan)
+            } else {
+                let _ = timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
+            }
+        }
+        return true
+    }
+
+    private func ScheduleLocked() {
+        if let host = registration {
+            if UpdateDeadlineLocked(host) && !offerScheduled && offered == nil && pending.Count > 0 {
+                offerScheduled = subscriber.TryPost(Offer)
+            }
+        }
+    }
+
+    private func Offer() {
+        var delivery SessionHostDelivery? = nil
+        lock gate {
+            offerScheduled = false
+            if let host = registration {
+                if offered == nil && pending.TryPeek(out let entry) && UpdateDeadlineLocked(host) {
+                    let attempt = DeliveryAttempt(this, host, entry.Item1)
+                    offered = attempt
+                    delivery = attempt.Delivery
+                }
+            }
+        }
+        if let current = delivery {
+            try {
+                current.Host.Accept(current)
+            } catch (Exception) {
+                lock gate {
+                    if Object.ReferenceEquals(offered?.Delivery, current) {
+                        FailLocked(current.Host)
+                    }
+                }
+            }
+        }
+    }
+
+    internal func TryAccept(delivery SessionHostDelivery) bool {
+        lock gate {
+            if let attempt = offered {
+                return Object.ReferenceEquals(attempt.Delivery, delivery) && UpdateDeadlineLocked(delivery.Host) &&
+                    attempt.State.TryTransition(HostEventAcknowledgement.Accepted)
+            }
+            return false
+        }
+    }
+
+    internal func TryHandoff(delivery SessionHostDelivery) bool {
+        lock gate {
+            if !Object.ReferenceEquals(offered?.Delivery, delivery) || !UpdateDeadlineLocked(delivery.Host) { return false }
+        }
+        // Serialization does not hold up the producer or consume the handoff decision.
+        let body = subscriber.Prepare(delivery.Event)
+        lock gate {
+            let attempt = offered
+            if attempt == nil || !Object.ReferenceEquals(attempt.Delivery, delivery) || !UpdateDeadlineLocked(delivery.Host) {
+                return false
+            }
+            subscriber.Handoff(delivery.Event, body)
+            let _ = attempt.State.TryTransition(HostEventAcknowledgement.Acknowledged)
+            let _ = pending.Dequeue()
+            offered = nil
+            ScheduleLocked()
+            return true
+        }
+    }
+
+    public func Dispose() {
+        lock gate {
+            closed = true
+            if let host = registration { DisconnectLocked(host) }
+            pending.Clear()
+        }
+    }
+}

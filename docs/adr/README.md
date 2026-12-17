@@ -34,6 +34,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
+| [0026](0026-host-event-delivery.md) | Host Event Isolation and Delivery Acknowledgement | Accepted | 2026-12-17 |
 
 ## Template
 

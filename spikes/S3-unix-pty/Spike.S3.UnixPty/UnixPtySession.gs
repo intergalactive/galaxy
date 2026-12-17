@@ -65,6 +65,8 @@ public data class PosixSpawnProbeResult(
 internal shared class LinuxSubreaperLease {
     private let gate object = Object()
     private var activeCount int32 = 0
+    private var priorSubreaperEnabled bool = false
+    private var shouldRestoreOnFinalRelease bool = false
 
     internal func Acquire() IDisposable {
         if !OperatingSystem.IsLinux() {
@@ -72,7 +74,14 @@ internal shared class LinuxSubreaperLease {
         }
         lock gate {
             if activeCount == 0 {
-                let _ = UnixPtyNative.TrySetLinuxChildSubreaper(true)
+                let gotPrior = UnixPtyNative.TryGetLinuxChildSubreaper(out let previous)
+                priorSubreaperEnabled = previous
+                if !gotPrior || !previous {
+                    let setOk = UnixPtyNative.TrySetLinuxChildSubreaper(true)
+                    shouldRestoreOnFinalRelease = setOk && gotPrior
+                } else {
+                    shouldRestoreOnFinalRelease = false
+                }
             }
             activeCount += 1
         }
@@ -83,8 +92,9 @@ internal shared class LinuxSubreaperLease {
         lock gate {
             if activeCount > 0 {
                 activeCount -= 1
-                if activeCount == 0 {
-                    let _ = UnixPtyNative.TrySetLinuxChildSubreaper(false)
+                if activeCount == 0 && shouldRestoreOnFinalRelease {
+                    let _ = UnixPtyNative.TrySetLinuxChildSubreaper(priorSubreaperEnabled)
+                    shouldRestoreOnFinalRelease = false
                 }
             }
         }
@@ -107,15 +117,22 @@ internal shared class LinuxSubreaperLease {
 
 public class UnixPtySession : IDisposable {
     private let signalLock object = Object()
+    private let descendantsLock object = Object()
+    private let masterFdLock object = Object()
     private let outputLock object = Object()
+    private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
     private let outputBuffer MemoryStream = MemoryStream()
     private let timeProvider TimeProvider
     private let onOutputChunk Action[string]?
     private let onExit Action[PtyExitStatus]?
+    private let sessionId int32?
+    private let subreaperLease IDisposable
     private let exitTcs TaskCompletionSource[PtyExitStatus] = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
     private var masterFd int32
+    private var masterFdClosing bool = false
+    private var masterFdInFlight int32 = 0
     private var keepAliveSlaveFd int32
     private var reaped bool = false
     private var exitReported int32 = 0
@@ -134,22 +151,26 @@ public class UnixPtySession : IDisposable {
 
     private init(
         pid int32,
+        acquireControllingTerminal bool,
         slavePath string,
         masterFd int32,
         keepAliveSlaveFd int32,
         parentOomScoreAdj int32?,
         targetChildOomScoreAdj int32?,
+        subreaperLease IDisposable,
         timeProvider TimeProvider,
         onOutputChunk Action[string]?,
         onExit Action[PtyExitStatus]?
     ) {
         ProcessId = pid
         ProcessGroupId = pid
+        sessionId = if acquireControllingTerminal { pid } else { nil }
         SlavePath = slavePath
         this.masterFd = masterFd
         this.keepAliveSlaveFd = keepAliveSlaveFd
         ParentOomScoreAdj = parentOomScoreAdj
         TargetChildOomScoreAdj = targetChildOomScoreAdj
+        this.subreaperLease = subreaperLease
         this.timeProvider = timeProvider
         this.onOutputChunk = onOutputChunk
         this.onExit = onExit
@@ -168,49 +189,88 @@ public class UnixPtySession : IDisposable {
         )
     }
 
+    private func TryAcquireMasterFd() int32 {
+        lock masterFdLock {
+            if masterFdClosing || masterFd < 0 {
+                return -1
+            }
+            masterFdInFlight += 1
+            return masterFd
+        }
+    }
+
+    private func ReleaseMasterFd() {
+        lock masterFdLock {
+            masterFdInFlight -= 1
+            if masterFdInFlight == 0 && masterFdClosing {
+                Monitor.PulseAll(masterFdLock)
+            }
+        }
+    }
+
+    private func BeginClosingMasterFd() {
+        lock masterFdLock {
+            masterFdClosing = true
+        }
+    }
+
+    private func CloseMasterFdSynchronized() {
+        var fdToClose = -1
+        lock masterFdLock {
+            masterFdClosing = true
+            while masterFdInFlight > 0 {
+                let _ = Monitor.Wait(masterFdLock)
+            }
+            fdToClose = masterFd
+            masterFd = -1
+        }
+        CloseFdDirect(fdToClose)
+    }
+
     public func WriteToMaster(data []uint8) {
         ArgumentNullException.ThrowIfNull(data)
         if data.Length == 0 {
             return
-        }
-        let fd = Volatile.Read(in masterFd)
-        if fd < 0 {
-            throw ObjectDisposedException("UnixPtySession")
         }
         let nativeBuf = Marshal.AllocHGlobal(data.Length)
         try {
             Marshal.Copy(data, 0, nativeBuf, data.Length)
             var offset = 0
             while offset < data.Length {
-                if Volatile.Read(in disposed) != 0 {
+                let fd = TryAcquireMasterFd()
+                if fd < 0 {
                     throw ObjectDisposedException("UnixPtySession")
                 }
-                let written = UnixPtyNative.Write(fd, nativeBuf + offset, nuint(data.Length - offset))
-                if written > nint(0) {
-                    offset += int32(written)
-                    continue
-                }
-                if written < nint(0) {
-                    let err = Marshal.GetLastPInvokeError()
-                    if err == UnixPtyNative.EIntr {
+                try {
+                    let written = UnixPtyNative.Write(fd, nativeBuf + offset, nuint(data.Length - offset))
+                    if written > nint(0) {
+                        offset += int32(written)
                         continue
                     }
-                    if err == UnixPtyNative.GetEAgain() {
-                        var pfd = default(UnixPollFd)
-                        pfd.Fd = fd
-                        pfd.Events = UnixPtyNative.PollOut
-                        let rc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
-                        if rc == 0 || (rc > 0 && (int32(pfd.Revents) & int32(UnixPtyNative.PollOut)) != 0) {
+                    if written < nint(0) {
+                        let err = Marshal.GetLastPInvokeError()
+                        if err == UnixPtyNative.EIntr {
                             continue
                         }
-                        if rc < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
-                            continue
+                        if err == UnixPtyNative.GetEAgain() {
+                            var pfd = default(UnixPollFd)
+                            pfd.Fd = fd
+                            pfd.Events = UnixPtyNative.PollOut
+                            let rc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
+                            if rc == 0 || (rc > 0 && (int32(pfd.Revents) & int32(UnixPtyNative.PollOut)) != 0) {
+                                continue
+                            }
+                            if rc < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                                continue
+                            }
+                            throw IOException("PTY master $fd is no longer writable.")
                         }
-                        throw IOException("PTY master $fd is no longer writable.")
+                        throw IOException("write(masterFd=$fd) failed with errno $err.")
                     }
-                    throw IOException("write(masterFd=$fd) failed with errno $err.")
+                    throw IOException("write(masterFd=$fd) returned 0 bytes.")
+                } finally {
+                    ReleaseMasterFd()
                 }
-                throw IOException("write(masterFd=$fd) returned 0 bytes.")
             }
         } finally {
             Marshal.FreeHGlobal(nativeBuf)
@@ -272,11 +332,12 @@ public class UnixPtySession : IDisposable {
 
         using let _ = LinuxSubreaperLease.Acquire()
 
-        // Capture initial descendant tree (with immutable start-time identities) while root is alive.
-        let initialDescendants = CaptureRootDescendants()
-        let mergedDescendants = Dictionary[int32, DescendantEntry]()
-        for d in initialDescendants {
-            mergedDescendants[d.Pid] = d
+        // Capture initial descendant tree (with immutable start-time identities) from both
+        // the live root (if not yet reaped) and any descendants preserved across root exit.
+        let initialDescendants = RefreshTrackedDescendants()
+        let sigTermSent = HashSet[string](StringComparer.Ordinal)
+        for entry in initialDescendants {
+            let _ = sigTermSent.Add(DescendantIdentityKey(entry))
         }
 
         // Graceful phase: SIGTERM to identity-verified descendants deepest-first, then process group and root last.
@@ -291,39 +352,32 @@ public class UnixPtySession : IDisposable {
             Timeout.InfiniteTimeSpan
         )
 
-        let allTerminatedTask = WaitForRootAndDescendantsTerminatedAsync(initialDescendants, graceElapsedTcs.Task)
+        let allTerminatedTask = WaitForRootAndDescendantsTerminatedAsync(sigTermSent, graceElapsedTcs.Task)
         let _ = await Task.WhenAny(allTerminatedTask, graceElapsedTcs.Task)
         var forcedKillSent = false
 
+        // Refresh before deciding graceful vs forced so children spawned during SIGTERM handling
+        // or by surviving descendants are never missed.
+        let snapshotAfterGrace = RefreshTrackedDescendants()
         let rootStillAlive = !exitTcs.Task.IsCompleted
-        let anyDescendantStillAlive = HasAnyLiveMatchingDescendant(initialDescendants)
+        let anyDescendantStillAlive = HasAnyLiveMatchingDescendant(snapshotAfterGrace)
 
         if rootStillAlive || anyDescendantStillAlive {
-            if rootStillAlive {
-                // Re-capture descendants while root is still alive so late children are included too.
-                let latestDescendants = CaptureRootDescendants()
-                MergeDescendants(mergedDescendants, latestDescendants, 0)
-            }
-
-            // Also capture any sub-descendants of surviving captured descendants (in case root already exited).
-            let snapshotBeforeSubScan = BuildDeepestFirstList(mergedDescendants)
-            for entry in snapshotBeforeSubScan {
-                if ProcessTreeScanner.IsMatchingProcessLive(entry) {
-                    let subDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(entry.Pid)
-                    MergeDescendants(mergedDescendants, subDescendants, entry.Depth)
-                }
-            }
-
-            let orderedAll = BuildDeepestFirstList(mergedDescendants)
             forcedKillSent = true
 
             // Forced phase: signal identity-verified descendants deepest-first, then process group and root last.
-            SignalDescendantsDeepestFirst(orderedAll, UnixPtyNative.SigKill)
+            SignalDescendantsDeepestFirst(snapshotAfterGrace, UnixPtyNative.SigKill)
             SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
         }
 
         let exitStatus = await exitTcs.Task
-        let finalDescendants = BuildDeepestFirstList(mergedDescendants)
+
+        // Re-check once after root exit completes in case a child was spawned immediately prior to exit.
+        let finalDescendants = RefreshTrackedDescendants()
+        if HasAnyLiveMatchingDescendant(finalDescendants) {
+            forcedKillSent = true
+            SignalDescendantsDeepestFirst(finalDescendants, UnixPtyNative.SigKill)
+        }
 
         // On Linux under PR_SET_CHILD_SUBREAPER, reap any killed descendants reparented to us so
         // zero zombies remain even inside containers where PID 1 does not reap orphans.
@@ -342,29 +396,80 @@ public class UnixPtySession : IDisposable {
     }
 
     private async func WaitForRootAndDescendantsTerminatedAsync(
-        descendants []DescendantEntry,
+        sigTermSent HashSet[string],
         graceElapsedTask Task[bool]
     ) Task {
         let rootWait = await Task.WhenAny(exitTcs.Task, graceElapsedTask)
         if !Object.ReferenceEquals(rootWait, exitTcs.Task) {
             return
         }
-        while !graceElapsedTask.IsCompleted && HasAnyLiveMatchingDescendant(descendants) {
+        while !graceElapsedTask.IsCompleted {
+            let current = RefreshTrackedDescendants()
+            let newlyDiscovered = List[DescendantEntry]()
+            for entry in current {
+                let key = DescendantIdentityKey(entry)
+                if !sigTermSent.Contains(key) {
+                    let _ = sigTermSent.Add(key)
+                    newlyDiscovered.Add(entry)
+                }
+            }
+            if newlyDiscovered.Count > 0 {
+                SignalDescendantsDeepestFirst(newlyDiscovered.ToArray(), UnixPtyNative.SigTerm)
+            }
+            if !HasAnyLiveMatchingDescendant(current) {
+                return
+            }
             let _ = await Task.WhenAny(Task.Delay(20), graceElapsedTask)
         }
     }
 
+    private func DescendantIdentityKey(entry DescendantEntry) string -> "${entry.Pid}:${entry.StartTimeToken}"
+
+    private func RefreshTrackedDescendants() []DescendantEntry {
+        let fromRoot = CaptureRootDescendants()
+        var snapshotBeforeSubScan = Array.Empty[DescendantEntry]()
+        lock descendantsLock {
+            MergeDescendants(trackedDescendants, fromRoot, 0)
+            snapshotBeforeSubScan = BuildDeepestFirstList(trackedDescendants)
+        }
+
+        let verifiedSubBatches = List[([]DescendantEntry, int32)]()
+        for entry in snapshotBeforeSubScan {
+            if ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(entry, out let subDescendants) && subDescendants.Length > 0 {
+                verifiedSubBatches.Add((subDescendants, entry.Depth))
+            }
+        }
+
+        lock descendantsLock {
+            for (batch, depthOffset) in verifiedSubBatches {
+                MergeDescendants(trackedDescendants, batch, depthOffset)
+            }
+            return BuildDeepestFirstList(trackedDescendants)
+        }
+    }
+
+    private func MergeTrackedDescendants(incoming []DescendantEntry) {
+        if incoming.Length == 0 {
+            return
+        }
+        lock descendantsLock {
+            MergeDescendants(trackedDescendants, incoming, 0)
+        }
+    }
+
     private func MergeDescendants(
-        target Dictionary[int32, DescendantEntry],
+        target Dictionary[string, DescendantEntry],
         incoming []DescendantEntry,
         depthOffset int32
     ) {
         for d in incoming {
+            if d.Pid <= 1 || d.Pid == ProcessId || string.IsNullOrEmpty(d.StartTimeToken) {
+                continue
+            }
             let adjusted = DescendantEntry(d.Pid, d.Depth + depthOffset, d.StartTimeToken)
-            if !target.TryGetValue(adjusted.Pid, out let existing) {
-                target[adjusted.Pid] = adjusted
-            } else if existing.StartTimeToken == adjusted.StartTimeToken && adjusted.Depth > existing.Depth {
-                target[adjusted.Pid] = adjusted
+            let key = DescendantIdentityKey(adjusted)
+            if !target.TryGetValue(key, out let existing) || adjusted.Depth > existing.Depth {
+                target[key] = adjusted
             }
         }
     }
@@ -378,7 +483,7 @@ public class UnixPtySession : IDisposable {
         return false
     }
 
-    private func BuildDeepestFirstList(entries Dictionary[int32, DescendantEntry]) []DescendantEntry {
+    private func BuildDeepestFirstList(entries Dictionary[string, DescendantEntry]) []DescendantEntry {
         let list = List[DescendantEntry](entries.Count)
         for kv in entries {
             list.Add(kv.Value)
@@ -401,11 +506,15 @@ public class UnixPtySession : IDisposable {
         }
     }
 
+    private func CaptureSessionDescendantsLocked() []DescendantEntry {
+        return ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(ProcessId, ProcessGroupId, sessionId)
+    }
+
     private func CaptureRootDescendants() []DescendantEntry {
-        // Keep waitpid from releasing the root PID for reuse during the entire scan.
+        // Keep waitpid from releasing the root PID/PGID/SID for reuse during the entire scan.
         lock signalLock {
             if !reaped {
-                return ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+                return CaptureSessionDescendantsLocked()
             }
             return Array.Empty[DescendantEntry]()
         }
@@ -494,8 +603,12 @@ public class UnixPtySession : IDisposable {
 
             var rawStatus = 0
             var reapedPid = -1
+            var preReapDescendants = Array.Empty[DescendantEntry]()
             lock signalLock {
                 if !reaped {
+                    // Snapshot owned descendants/group/session members while the zombie root
+                    // still reserves ProcessId, ProcessGroupId, and sessionId in the kernel.
+                    preReapDescendants = CaptureSessionDescendantsLocked()
                     reaped = true
                     for {
                         reapedPid = UnixPtyNative.WaitPid(ProcessId, out rawStatus, 0)
@@ -512,6 +625,8 @@ public class UnixPtySession : IDisposable {
                     }
                 }
             }
+
+            MergeTrackedDescendants(preReapDescendants)
 
             // Descendants may still hold the slave open after the root exits.
             CloseFdAtomic(ref keepAliveSlaveFd)
@@ -552,55 +667,71 @@ public class UnixPtySession : IDisposable {
                 if readerStopCts.IsCancellationRequested {
                     break
                 }
-                let fd = Volatile.Read(in masterFd)
+                let fd = TryAcquireMasterFd()
                 if fd < 0 {
                     break
                 }
 
-                var pfd = default(UnixPollFd)
-                pfd.Fd = fd
-                pfd.Events = UnixPtyNative.PollIn
-                pfd.Revents = int16(0)
+                var readCount = 0
+                var reachedEof = false
+                var sleepAfterHup = false
+                try {
+                    var pfd = default(UnixPollFd)
+                    pfd.Fd = fd
+                    pfd.Events = UnixPtyNative.PollIn
+                    pfd.Revents = int16(0)
 
-                let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
-                if pollRc < 0 {
-                    let err = Marshal.GetLastPInvokeError()
-                    if err == UnixPtyNative.EIntr {
-                        continue
+                    let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
+                    if pollRc < 0 {
+                        let err = Marshal.GetLastPInvokeError()
+                        if err == UnixPtyNative.EIntr {
+                            continue
+                        }
+                        throw IOException("poll(masterFd=$fd) failed with errno $err.")
                     }
-                    throw IOException("poll(masterFd=$fd) failed with errno $err.")
+                    if readerStopCts.IsCancellationRequested {
+                        reachedEof = true
+                    } else {
+                        // Probe even after a timeout: Darwin may not report POLLHUP on slave close.
+                        // Nonblocking reads distinguish an idle slave (EAGAIN) from EOF.
+                        let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
+                        if n > nint(0) {
+                            readCount = int32(n)
+                            Marshal.Copy(nativeBuf, managedBuf, 0, readCount)
+                        } else if n == nint(0) {
+                            reachedEof = true
+                        } else {
+                            let err = Marshal.GetLastPInvokeError()
+                            if err == UnixPtyNative.EIntr {
+                                continue
+                            }
+                            if err == eAgain {
+                                if (int32(pfd.Revents) & int32(UnixPtyNative.PollHup)) != 0 {
+                                    sleepAfterHup = true
+                                }
+                            } else if err == UnixPtyNative.EIo {
+                                reachedEof = true
+                            } else {
+                                throw IOException("read(masterFd=$fd) failed with errno $err.")
+                            }
+                        }
+                    }
+                } finally {
+                    ReleaseMasterFd()
                 }
-                if readerStopCts.IsCancellationRequested {
+
+                if reachedEof {
                     break
                 }
-                // Probe even after a timeout: Darwin may not report POLLHUP on slave close.
-                // Nonblocking reads distinguish an idle slave (EAGAIN) from EOF.
-                let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
-                if n > nint(0) {
-                    let count = int32(n)
-                    Marshal.Copy(nativeBuf, managedBuf, 0, count)
-                    let charsDecoded = utf8Decoder.GetChars(managedBuf, 0, count, charBuf, 0, false)
+                if readCount > 0 {
+                    let charsDecoded = utf8Decoder.GetChars(managedBuf, 0, readCount, charBuf, 0, false)
                     let chunkText = if charsDecoded > 0 { String(charBuf, 0, charsDecoded) } else { "" }
-                    AppendOutputBytes(managedBuf, count, chunkText)
+                    AppendOutputBytes(managedBuf, readCount, chunkText)
                     continue
                 }
-                if n == nint(0) {
-                    break
+                if sleepAfterHup {
+                    Thread.Sleep(10)
                 }
-                let err = Marshal.GetLastPInvokeError()
-                if err == UnixPtyNative.EIntr {
-                    continue
-                }
-                if err == eAgain {
-                    if (int32(pfd.Revents) & int32(UnixPtyNative.PollHup)) != 0 {
-                        Thread.Sleep(10)
-                    }
-                    continue
-                }
-                if err == UnixPtyNative.EIo {
-                    break
-                }
-                throw IOException("read(masterFd=$fd) failed with errno $err.")
             }
         } finally {
             // Flush any trailing partial UTF-8 state on EOF.
@@ -680,26 +811,40 @@ public class UnixPtySession : IDisposable {
         }
 
         if !HasExited {
+            let _ = RefreshTrackedDescendants()
             SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
             try {
                 let _ = exitTcs.Task.Wait(2000)
             } catch (Exception) { }
         }
 
+        let surviving = RefreshTrackedDescendants()
+        if HasAnyLiveMatchingDescendant(surviving) {
+            SignalDescendantsDeepestFirst(surviving, UnixPtyNative.SigKill)
+            if OperatingSystem.IsLinux() {
+                ReapReparentedDescendantsLinux(surviving)
+            }
+            WaitForProcessesGoneBestEffort(surviving)
+        }
+
         try {
             readerStopCts.Cancel()
         } catch (ObjectDisposedException) { }
 
+        BeginClosingMasterFd()
         CloseFdAtomic(ref keepAliveSlaveFd)
 
         try {
             let _ = readerTask.Wait(2000)
         } catch (Exception) { }
-        CloseFdAtomic(ref masterFd)
+        CloseMasterFdSynchronized()
         try {
             let _ = reaperTask.Wait(2000)
         } catch (Exception) { }
 
+        try {
+            subreaperLease.Dispose()
+        } catch (Exception) { }
         try {
             readerStopCts.Dispose()
         } catch (Exception) { }
@@ -737,6 +882,7 @@ public class UnixPtySession : IDisposable {
             }
 
             var keepAliveSlaveFd = -1
+            var subreaperLease IDisposable? = nil
             let allocatedUtf8 = List[nint]()
             var execBuf = IntPtr.Zero
             var cwdBuf = IntPtr.Zero
@@ -809,6 +955,8 @@ public class UnixPtySession : IDisposable {
                 argvPtrs = AllocNativeStringArray(argvList, allocatedUtf8)
                 envpPtrs = AllocNativeStringArray(envList, allocatedUtf8)
 
+                subreaperLease = LinuxSubreaperLease.Acquire()
+
                 let spawnRc = UnixPtyNative.SpawnInPty(
                     execBuf,
                     argvPtrs,
@@ -828,21 +976,26 @@ public class UnixPtySession : IDisposable {
 
                 let handedMaster = masterFd
                 let handedSlave = keepAliveSlaveFd
+                let handedLease = subreaperLease
                 masterFd = -1
                 keepAliveSlaveFd = -1
+                subreaperLease = nil
 
                 return UnixPtySession(
                     childPid,
+                    options.AcquireControllingTerminal,
                     slavePath,
                     handedMaster,
                     handedSlave,
                     parentOom,
                     targetChildOom,
+                    handedLease,
                     options.TimeProvider ?? TimeProvider.System,
                     options.OnOutputChunk,
                     options.OnExit
                 )
             } catch (Exception) {
+                subreaperLease?.Dispose()
                 CloseFdDirect(keepAliveSlaveFd)
                 CloseFdDirect(masterFd)
                 rethrow

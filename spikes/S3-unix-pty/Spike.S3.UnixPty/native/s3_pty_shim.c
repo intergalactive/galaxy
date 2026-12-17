@@ -195,6 +195,92 @@ S3_EXPORT int32_t s3_pty_set_nonblocking(int32_t fd) {
     return 0;
 }
 
+S3_EXPORT int32_t s3_pty_darwin_proc_info(
+    int32_t pid,
+    int32_t *out_ppid,
+    int32_t *out_pgid,
+    int32_t *out_sid,
+    int32_t *out_is_zombie,
+    uint64_t *out_start_sec,
+    uint64_t *out_start_usec
+) {
+#ifdef __APPLE__
+    if (pid <= 1 || out_ppid == NULL || out_pgid == NULL || out_sid == NULL ||
+        out_is_zombie == NULL || out_start_sec == NULL || out_start_usec == NULL) {
+        return -1;
+    }
+    struct proc_bsdinfo bsd;
+    memset(&bsd, 0, sizeof(bsd));
+    int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+    if (bytes < (int)sizeof(bsd)) {
+        return -1;
+    }
+    *out_ppid = (int32_t)bsd.pbi_ppid;
+    *out_pgid = (int32_t)bsd.pbi_pgid;
+    pid_t sid = getsid((pid_t)pid);
+    *out_sid = sid >= 0 ? (int32_t)sid : -1;
+    /* SZOMB == 5 in XNU <sys/proc.h>. */
+    *out_is_zombie = (bsd.pbi_status == 5U) ? 1 : 0;
+    *out_start_sec = bsd.pbi_start_tvsec;
+    *out_start_usec = bsd.pbi_start_tvusec;
+    return 0;
+#else
+    (void)pid;
+    (void)out_ppid;
+    (void)out_pgid;
+    (void)out_sid;
+    (void)out_is_zombie;
+    (void)out_start_sec;
+    (void)out_start_usec;
+    return -1;
+#endif
+}
+
+S3_EXPORT int32_t s3_pty_darwin_list_pids(
+    int32_t mode,
+    int32_t filter_id,
+    int32_t *out_pids,
+    int32_t capacity
+) {
+#ifdef __APPLE__
+    _Static_assert(sizeof(int) == sizeof(int32_t), "Expected 32-bit int for proc_listpids.");
+    /* mode: 0 = PROC_ALL_PIDS, 1 = PROC_PPID_ONLY, 2 = PROC_PGRP_ONLY */
+    uint32_t type = PROC_ALL_PIDS;
+    uint32_t typeinfo = 0U;
+    if (mode == 1) {
+        type = PROC_PPID_ONLY;
+        typeinfo = (uint32_t)filter_id;
+    } else if (mode == 2) {
+        type = PROC_PGRP_ONLY;
+        typeinfo = (uint32_t)filter_id;
+    } else if (mode != 0) {
+        return -1;
+    }
+    if (out_pids == NULL || capacity <= 0) {
+        int needed_bytes = proc_listpids(type, typeinfo, NULL, 0);
+        if (needed_bytes <= 0) {
+            return 0;
+        }
+        return (int32_t)(needed_bytes / (int)sizeof(int));
+    }
+    if (capacity > INT32_MAX / (int32_t)sizeof(int)) {
+        return -1;
+    }
+    int byte_cap = (int)(capacity * (int32_t)sizeof(int));
+    int bytes = proc_listpids(type, typeinfo, out_pids, byte_cap);
+    if (bytes <= 0) {
+        return 0;
+    }
+    return (int32_t)(bytes / (int)sizeof(int));
+#else
+    (void)mode;
+    (void)filter_id;
+    (void)out_pids;
+    (void)capacity;
+    return 0;
+#endif
+}
+
 /*
  * Async-signal-safe PTY child spawner:
  * - Parent prepares all arguments and strings before fork().

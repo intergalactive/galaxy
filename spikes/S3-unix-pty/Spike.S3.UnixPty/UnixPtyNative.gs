@@ -59,6 +59,7 @@ public shared class UnixPtyNative {
     public const PollNval int16 = int16(0x0020)
 
     public const LinuxPrSetChildSubreaper int32 = 36
+    public const LinuxPrGetChildSubreaper int32 = 37
 
     public const LinuxPosixSpawnSetSid int16 = int16(0x0080)
     public const DarwinPosixSpawnSetSid int16 = int16(0x0400)
@@ -262,12 +263,94 @@ public shared class UnixPtyNative {
         return LinuxPtyNative.WaitId(idType, id, info, options)
     }
 
+    public func TryGetLinuxChildSubreaper(out enabled bool) bool {
+        enabled = false
+        if !OperatingSystem.IsLinux() {
+            return false
+        }
+        let buf = Marshal.AllocHGlobal(4)
+        try {
+            Marshal.WriteInt32(buf, 0)
+            let rc = LinuxPtyNative.Prctl(LinuxPrGetChildSubreaper, nuint(buf), nuint(0), nuint(0), nuint(0))
+            if rc != 0 {
+                return false
+            }
+            enabled = Marshal.ReadInt32(buf) != 0
+            return true
+        } finally {
+            Marshal.FreeHGlobal(buf)
+        }
+    }
+
     public func TrySetLinuxChildSubreaper(enable bool) bool {
         if !OperatingSystem.IsLinux() {
             return false
         }
         let arg = if enable { nuint(1) } else { nuint(0) }
         return LinuxPtyNative.Prctl(LinuxPrSetChildSubreaper, arg, nuint(0), nuint(0), nuint(0)) == 0
+    }
+
+    public func TryGetDarwinProcInfo(
+        pid int32,
+        out ppid int32,
+        out pgid int32,
+        out sid int32,
+        out isZombie bool,
+        out startSec uint64,
+        out startUsec uint64
+    ) bool {
+        ppid = -1
+        pgid = -1
+        sid = -1
+        isZombie = false
+        startSec = uint64(0)
+        startUsec = uint64(0)
+        if !OperatingSystem.IsMacOS() || pid <= 1 {
+            return false
+        }
+        let rc = S3PtyShimNative.DarwinProcInfo(
+            pid,
+            out ppid,
+            out pgid,
+            out sid,
+            out let z,
+            out startSec,
+            out startUsec
+        )
+        if rc != 0 {
+            return false
+        }
+        isZombie = z != 0
+        return true
+    }
+
+    public func ListDarwinPids(mode int32, filterId int32) []int32 {
+        if !OperatingSystem.IsMacOS() {
+            return Array.Empty[int32]()
+        }
+        let estimated = S3PtyShimNative.DarwinListPids(mode, filterId, IntPtr.Zero, 0)
+        var capacity = Math.Max(64, estimated + 64)
+        let maxCapacity = 131072
+        while capacity <= maxCapacity {
+            let buf = Marshal.AllocHGlobal(capacity * 4)
+            try {
+                let count = S3PtyShimNative.DarwinListPids(mode, filterId, buf, capacity)
+                if count <= 0 {
+                    return Array.Empty[int32]()
+                }
+                if count < capacity || capacity >= maxCapacity {
+                    let pids = [count]int32
+                    for i in 0 ... count {
+                        pids[i] = Marshal.ReadInt32(buf, i * 4)
+                    }
+                    return pids
+                }
+            } finally {
+                Marshal.FreeHGlobal(buf)
+            }
+            capacity = Math.Min(maxCapacity, capacity * 2)
+        }
+        return Array.Empty[int32]()
     }
 
     public func ResolveRealPath(path string) string {
@@ -331,6 +414,25 @@ public shared class UnixPtyNative {
 internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_set_nonblocking")
     internal func SetNonBlocking(fd int32) int32;
+
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_proc_info")
+    internal func DarwinProcInfo(
+        pid int32,
+        out ppid int32,
+        out pgid int32,
+        out sid int32,
+        out isZombie int32,
+        out startSec uint64,
+        out startUsec uint64
+    ) int32;
+
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_list_pids")
+    internal func DarwinListPids(
+        mode int32,
+        filterId int32,
+        outPids nint,
+        capacity int32
+    ) int32;
 
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_spawn")
     internal func Spawn(

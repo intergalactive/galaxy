@@ -398,6 +398,173 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    // Regression check: root has zero initial descendants, its SIGTERM trap spawns a TERM/HUP-ignoring
+    // child and exits immediately. Teardown must catch the late child, refuse to report GracefulExit,
+    // wait out the grace period, SIGKILL it, and reap it with zero zombies.
+    public async func VerifyRootSigtermHandlerSpawnsSurvivingChildAsync(workingDir string) Task {
+        let sh = ResolveExecutable([]string{"/bin/sh"})
+        let clock = ManualTimeProvider()
+
+        let options = UnixPtyOptions(sh, workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap 'trap \"\" TERM HUP; sleep 600 </dev/null >/dev/null 2>&1 & echo LATE_PID=$!; echo LATE_DONE; exit 0' TERM; " +
+            "echo ROOT_READY; read dummy"
+        )
+
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+
+        let teardownTask = session.TeardownAsync(TimeSpan.FromSeconds(5))
+
+        using let rootExitCts = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let _ = await session.WaitForExitAsync(rootExitCts.Token)
+        let output = await session.WaitForOutputAsync("LATE_DONE", TimeSpan.FromSeconds(5))
+        let latePid = ParseTaggedPid(output, "LATE_PID=")
+        let lateToken = ProcessTreeScanner.TryReadProcessStartTimeToken(latePid)
+        if string.IsNullOrWhiteSpace(lateToken) {
+            throw InvalidOperationException("Expected late child pid $latePid to be alive before grace elapsed.")
+        }
+        let lateEntry = DescendantEntry(latePid, 1, lateToken)
+
+        // Advance clock by 4 seconds (< 5 s grace): teardown must remain pending while late child lives.
+        clock.Advance(TimeSpan.FromSeconds(4))
+        await Task.Delay(100)
+        if teardownTask.IsCompleted {
+            throw InvalidOperationException(
+                "Teardown reported early completion while child $latePid spawned in SIGTERM handler was still alive."
+            )
+        }
+
+        // Advance remaining 1 second (total 5 s): SIGKILL must fire on the late child.
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let result = await teardownTask.WaitAsync(finishCts.Token)
+        if !result.ForcedKillSent || result.GracefulExit {
+            throw InvalidOperationException(
+                "Expected ForcedKillSent=true and GracefulExit=false when SIGTERM handler spawned surviving child $latePid."
+            )
+        }
+
+        if ProcessTreeScanner.MatchesCapturedIdentity(lateEntry) {
+            let isZ = ProcessTreeScanner.IsZombie(latePid)
+            throw InvalidOperationException(
+                "Late child pid $latePid spawned by SIGTERM handler remained after forced teardown (isZombie=$isZ)."
+            )
+        }
+    }
+
+    // Regression check: root backgrounds a TERM/HUP-ignoring child and exits BEFORE TeardownAsync starts.
+    // Teardown must retain ownership of that descendant across root exit, escalate to SIGKILL after grace,
+    // and reap it without targeting recycled PIDs.
+    public async func VerifyTeardownAfterRootExitAsync(workingDir string) Task {
+        let sh = ResolveExecutable([]string{"/bin/sh"})
+        let clock = ManualTimeProvider()
+
+        let options = UnixPtyOptions(sh, workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add("trap '' TERM HUP; sleep 600 </dev/null >/dev/null 2>&1 & echo CHILD_PID=$!; echo CHILD_DONE; exit 0")
+
+        using let session = UnixPtySession.Start(options)
+
+        using let rootExitCts = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let rootStatus = await session.WaitForExitAsync(rootExitCts.Token)
+        if rootStatus.ExitCode != 0 {
+            throw InvalidOperationException("Expected root to exit with code 0 before teardown, got $rootStatus.")
+        }
+
+        let output = await session.WaitForOutputAsync("CHILD_DONE", TimeSpan.FromSeconds(5))
+        let childPid = ParseTaggedPid(output, "CHILD_PID=")
+        let childToken = ProcessTreeScanner.TryReadProcessStartTimeToken(childPid)
+        if string.IsNullOrWhiteSpace(childToken) {
+            throw InvalidOperationException("Expected background child pid $childPid to still be alive after root exit.")
+        }
+        let childEntry = DescendantEntry(childPid, 1, childToken)
+
+        let teardownTask = session.TeardownAsync(TimeSpan.FromSeconds(5))
+
+        clock.Advance(TimeSpan.FromSeconds(4))
+        await Task.Delay(100)
+        if teardownTask.IsCompleted {
+            throw InvalidOperationException(
+                "Post-exit teardown reported early completion while surviving child $childPid was still alive."
+            )
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let result = await teardownTask.WaitAsync(finishCts.Token)
+        if !result.ForcedKillSent || result.GracefulExit {
+            throw InvalidOperationException(
+                "Expected ForcedKillSent=true and GracefulExit=false when post-exit teardown had to SIGKILL child $childPid."
+            )
+        }
+
+        if ProcessTreeScanner.MatchesCapturedIdentity(childEntry) {
+            let isZ = ProcessTreeScanner.IsZombie(childPid)
+            throw InvalidOperationException(
+                "Surviving child pid $childPid remained after post-exit teardown (isZombie=$isZ)."
+            )
+        }
+    }
+
+    public func VerifyLinuxSubreaperLeaseRestoresPriorSetting() {
+        if !OperatingSystem.IsLinux() {
+            throw PlatformNotSupportedException("Linux-only subreaper check.")
+        }
+        if !UnixPtyNative.TryGetLinuxChildSubreaper(out let original) {
+            throw InvalidOperationException("PR_GET_CHILD_SUBREAPER failed unexpectedly on Linux.")
+        }
+        try {
+            // Case 1: host already had child-subreaper enabled -> releasing lease must preserve true.
+            if !UnixPtyNative.TrySetLinuxChildSubreaper(true) {
+                throw InvalidOperationException("Failed to pre-enable child subreaper.")
+            }
+            {
+                using let _ = LinuxSubreaperLease.Acquire()
+                if !UnixPtyNative.TryGetLinuxChildSubreaper(out let during) || !during {
+                    throw InvalidOperationException("Expected child subreaper to remain enabled while lease held.")
+                }
+            }
+            if !UnixPtyNative.TryGetLinuxChildSubreaper(out let afterTrue) || !afterTrue {
+                throw InvalidOperationException("Expected child subreaper to remain true when host pre-enabled it.")
+            }
+
+            // Case 2: host had child-subreaper disabled -> lease enables it, then restores false on release.
+            if !UnixPtyNative.TrySetLinuxChildSubreaper(false) {
+                throw InvalidOperationException("Failed to disable child subreaper.")
+            }
+            {
+                using let _ = LinuxSubreaperLease.Acquire()
+                if !UnixPtyNative.TryGetLinuxChildSubreaper(out let during) || !during {
+                    throw InvalidOperationException("Expected child subreaper to be enabled while lease held.")
+                }
+            }
+            if !UnixPtyNative.TryGetLinuxChildSubreaper(out let afterFalse) || afterFalse {
+                throw InvalidOperationException("Expected child subreaper to be restored to false after lease release.")
+            }
+        } finally {
+            let _ = UnixPtyNative.TrySetLinuxChildSubreaper(original)
+        }
+    }
+
+    private func ParseTaggedPid(output string, prefix string) int32 {
+        for line in NormalizePtyLines(output) {
+            let idx = line.IndexOf(prefix, StringComparison.Ordinal)
+            if idx >= 0 {
+                let raw = line.Substring(idx + prefix.Length).Trim()
+                if int32.TryParse(raw, out let pid) && pid > 1 {
+                    return pid
+                }
+            }
+        }
+        throw InvalidOperationException("Could not parse '$prefix<pid>' from PTY output:\n$output")
+    }
+
     // Acceptance Test 6: Child exit status reported ONCE with .NET runtime's SIGCHLD handling active.
     public async func VerifySingleExitReportWithDotNetSigchldActiveAsync(workingDir string) Task {
         let sh = ResolveExecutable([]string{"/bin/sh"})
@@ -550,6 +717,16 @@ func Main(args []string) int32 {
             case "--verify-surviving-descendant" {
                 SpikeS3AcceptanceChecks.VerifySurvivingDescendantKilledWhenRootExitsOnSigtermAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:surviving-descendant")
+                return 0
+            }
+            case "--verify-sigterm-spawn" {
+                SpikeS3AcceptanceChecks.VerifyRootSigtermHandlerSpawnsSurvivingChildAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:sigterm-spawn")
+                return 0
+            }
+            case "--verify-post-exit-teardown" {
+                SpikeS3AcceptanceChecks.VerifyTeardownAfterRootExitAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:post-exit-teardown")
                 return 0
             }
             case "--verify-sigchld-once" {

@@ -139,6 +139,89 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:surviving-descendant", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Unix PTY SIGTERM-handler child spawn teardown check requires Linux or macOS.")
+    public async func Jit_RootSigtermHandlerSpawnsSurvivingChild_TeardownKillsAndReportsForced() Task {
+        using let temp = TestTempDirectory("s3-jit-sigterm-spawn")
+        await SpikeS3AcceptanceChecks.VerifyRootSigtermHandlerSpawnsSurvivingChildAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY SIGTERM-handler child spawn teardown check requires Linux or macOS.")
+    public async func Aot_RootSigtermHandlerSpawnsSurvivingChild_TeardownKillsAndReportsForced() Task {
+        using let temp = TestTempDirectory("s3-aot-sigterm-spawn")
+        let result = await aotFixture.RunAotCommandAsync("--verify-sigterm-spawn", temp.Path)
+        Assert.Contains("PASS:sigterm-spawn", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY post-exit teardown check requires Linux or macOS.")
+    public async func Jit_RootExitsBeforeTeardown_SurvivingDescendantIsKilledAndReaped() Task {
+        using let temp = TestTempDirectory("s3-jit-post-exit")
+        await SpikeS3AcceptanceChecks.VerifyTeardownAfterRootExitAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY post-exit teardown check requires Linux or macOS.")
+    public async func Aot_RootExitsBeforeTeardown_SurvivingDescendantIsKilledAndReaped() Task {
+        using let temp = TestTempDirectory("s3-aot-post-exit")
+        let result = await aotFixture.RunAotCommandAsync("--verify-post-exit-teardown", temp.Path)
+        Assert.Contains("PASS:post-exit-teardown", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Linux PR_GET_CHILD_SUBREAPER restoration check is Linux-only.")
+    public func LinuxSubreaperLease_RestoresPriorHostSubreaperSetting() {
+        SpikeS3AcceptanceChecks.VerifyLinuxSubreaperLeaseRestoresPriorSetting()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DiscardsSubtreeWhenScanRootIdentityChangesDuringTraversal() {
+        let scanRoot = DescendantEntry(4242, 1, "start-token-original")
+        let unrelatedChild = DescendantEntry(5252, 1, "fresh-unrelated-child-token")
+
+        var scanCalled = false
+        let acceptedAfterReuse = ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(
+            scanRoot,
+            (_ DescendantEntry) -> true,
+            (_ int32) -> {
+                scanCalled = true
+                return []DescendantEntry{unrelatedChild}
+            },
+            (_ DescendantEntry) -> false,
+            out let discardedResults
+        )
+        Assert.True(scanCalled)
+        Assert.False(acceptedAfterReuse)
+        Assert.Empty(discardedResults)
+
+        let acceptedWhenUnchanged = ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(
+            scanRoot,
+            (_ DescendantEntry) -> true,
+            (_ int32) -> []DescendantEntry{unrelatedChild},
+            (_ DescendantEntry) -> true,
+            out let keptResults
+        )
+        Assert.True(acceptedWhenUnchanged)
+        let kept = Assert.Single(keptResults)
+        Assert.Equal(unrelatedChild, kept)
+    }
+
+    @Fact
+    public func ProcessTreeScanner_SameSecondSubsecondTokensAreDistinct() {
+        let t1 = ProcessTreeScanner.FormatDarwinStartTimeToken(uint64(1765993840), uint64(42))
+        let t2 = ProcessTreeScanner.FormatDarwinStartTimeToken(uint64(1765993840), uint64(43))
+        Assert.Equal("1765993840.000042", t1)
+        Assert.Equal("1765993840.000043", t2)
+        Assert.NotEqual(t1, t2)
+
+        if OperatingSystem.IsMacOS() {
+            let selfPid = Environment.ProcessId
+            let token = ProcessTreeScanner.TryReadProcessStartTimeToken(selfPid)
+            Assert.False(string.IsNullOrWhiteSpace(token))
+            let parts = token!!.Split('.')
+            Assert.Equal(2, parts.Length)
+            Assert.Equal(6, parts[1].Length)
+            let mutatedUsec = if parts[1] == "999999" { "000000" } else { "999999" }
+            Assert.False(ProcessTreeScanner.MatchesCapturedIdentity(DescendantEntry(selfPid, 1, parts[0] + "." + mutatedUsec)))
+        }
+    }
+
     @OsFact(TestOs.Unix, "Unix process identity verification requires Linux or macOS.")
     public func ProcessTreeScanner_RejectsMismatchedStartTimeIdentity() {
         let selfPid = Environment.ProcessId

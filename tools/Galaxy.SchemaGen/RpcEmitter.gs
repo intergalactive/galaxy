@@ -27,6 +27,8 @@ internal class RpcEmitter {
 
     internal func Tables() string {
         let output = Source()
+        let shared = methods.GroupBy(leaf -> leaf.Method, StringComparer.Ordinal)
+            .Where(group -> group.Count() > 1).Select(group -> Quote(group.Key)).ToArray()
         output.Line("import System")
         output.Line("import System.Collections.Generic\n")
         for table in []string{"Router", "Metadata", "ExperimentalFields"} {
@@ -35,16 +37,25 @@ internal class RpcEmitter {
                 case "Metadata": "ContractMetadata"
                 default: "IReadOnlyList[string]"
             }
-            let dictionary = "Dictionary[string, $kind]"
+            let dictionary = "Dictionary[(string, bool), $kind]"
             let name = "Contract${table}Table"
             Declare(name)
             output.Line("public shared class $name {")
             output.Line("    private let entries $dictionary = Create()")
-            output.Line("    public func Lookup(method string) $kind? -> entries.GetValueOrDefault(method)")
+            output.Line("    public func Lookup(method string) $kind? {")
+            if shared.Length > 0 {
+                output.Line("        if method is ${string.Join(" or ", shared)} { return nil }")
+            }
+            output.Line("        return LookupIncoming(method) ?? LookupOutgoing(method)")
+            output.Line("    }")
+            output.Line("    public func LookupIncoming(method string) $kind? -> entries.GetValueOrDefault((method, true))")
+            output.Line("    public func LookupOutgoing(method string) $kind? -> entries.GetValueOrDefault((method, false))")
             output.Line("    private func Create() $dictionary {")
-            output.Line("        let result = $dictionary(StringComparer.Ordinal)")
+            output.Line("        let result = $dictionary()")
             for leaf in methods {
-                let key = Quote(leaf.Method)
+                let incoming = leaf.Direction == RpcDirection.Incoming
+                let direction = if incoming { "true" } else { "false" }
+                let key = "(${Quote(leaf.Method)}, $direction)"
                 let access = Field(leaf.Schema, "access")
                 let flags = "ContractAccess(${Flag(access, "localAuthority")}, ${Flag(access, "noExtension")}, ${Flag(access, "ownerOnly")})"
                 let visibility = Quote(leaf.Visibility)
@@ -56,7 +67,7 @@ internal class RpcEmitter {
                     let stability = Quote(Text(leaf.Schema, "stability"))
                     let feature = Quote(Text(leaf.Schema, "feature"))
                     output.Line("        result.Add($key, ContractMetadata($stability, $feature, $visibility, $flags, ${Quote(leaf.Handling)}))")
-                } else if table == "ExperimentalFields" && PartialSurface(leaf.Method) {
+                } else if table == "ExperimentalFields" && incoming && PartialSurface(leaf.Method) {
                     let fields = ExperimentalFields(leaf)
                     output.Line("        result.Add($key, Array.AsReadOnly([]string{${string.Join(", ", fields)}}))")
                 }

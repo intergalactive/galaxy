@@ -26,7 +26,7 @@ internal class ApiRules {
             if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
                 errors.Add("SG005 $rootPath/$group: required API group must be an object.")
             } else if group != "definitions" {
-                let direction = if group == "server" || group == "session" { RpcDirection.Incoming } else { RpcDirection.Outgoing }
+                let direction = ProtocolV1.Direction(group)
                 Walk(node, "$rootPath/$group", group, "", direction)
             }
         }

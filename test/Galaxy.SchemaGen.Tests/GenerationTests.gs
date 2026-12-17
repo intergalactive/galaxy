@@ -42,6 +42,40 @@ public class GenerationTests {
         Assert.Equal(json, JsonSerializer.Serialize[SessionEvent](unknown, events.SessionEvent))
     }
 
+    @Fact
+    public func SameDirectionWireDuplicatesRemainInvalid() {
+        using let schema = SchemaFixture()
+        let _ = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        let session = schema.Leaf("session", "choose", "session.choose", "experimental", "session")
+        session["params"] = JsonNode.Parse("{\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG005", error, StringComparison.Ordinal)
+        Assert.Contains("duplicate wire method 'session.choose' in this direction", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func SharedWireNameKeepsScopeAndDeclarationsInBothDirections() {
+        using let schema = SchemaFixture()
+        let incoming = schema.Leaf("server", "settings.read", "settings.read", "experimental", "settings")
+        let outgoing = schema.Leaf("clientGlobal", "settings.read", "settings.read", "experimental", "settings")
+        incoming["params"] = JsonNode.Parse("{\"properties\":{\"key\":{\"type\":\"string\"}}}")
+        outgoing["params"] = JsonNode.Parse("{\"properties\":{\"index\":{\"type\":\"integer\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let tables = File.ReadAllText(Path.Combine(output, "ContractTables.g.gs"))
+        Assert.Contains("(\"settings.read\", true), ContractRoute(\"server\",", tables, StringComparison.Ordinal)
+        Assert.Contains("(\"settings.read\", false), ContractRoute(\"clientGlobal\",", tables, StringComparison.Ordinal)
+        let declarations = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public partial class SettingsReadParams {", declarations, StringComparison.Ordinal)
+        Assert.Contains("public partial class OutgoingSettingsReadParams {", declarations, StringComparison.Ordinal)
+        Assert.Contains("public partial class SettingsReadResult {", declarations, StringComparison.Ordinal)
+        Assert.Contains("public partial class OutgoingSettingsReadResult {", declarations, StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData("my-group.one", "my_group.two", "IMyGroupHandler")
     @InlineData("probe", "probe.probe", "IProbeHandler.ProbeAsync")

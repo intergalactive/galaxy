@@ -244,10 +244,12 @@ internal class ObjectShape {
 internal class RpcLeaf {
     internal let Schema JsonElement
     internal let Scope string
+    internal prop Direction RpcDirection -> ProtocolV1.Direction(Scope)
     internal let Path string
     internal let Method string
-    internal let ParamsName string
-    internal let ResultName string
+    internal var TypeStem string
+    internal prop ParamsName string -> TypeStem + "Params"
+    internal prop ResultName string -> TypeStem + "Result"
     internal let HasParams bool
     internal let Notification bool
     internal let NullableResult bool
@@ -260,8 +262,7 @@ internal class RpcLeaf {
         Scope = group
         Method = Text(schema, "rpcMethod")
         Path = if group == "session" { Method.Substring("session.".Length) } else { Method }
-        ParamsName = Identifier(Method) + "Params"
-        ResultName = Identifier(Method) + "Result"
+        TypeStem = Identifier(Method)
         HasParams = Field(schema, "params").ValueKind != JsonValueKind.Undefined
         Notification = Field(schema, "notification").ValueKind == JsonValueKind.True
         NullableResult = AllowsNull(references, Field(schema, "result"), nil)
@@ -272,23 +273,27 @@ internal class RpcLeaf {
 }
 
 func RpcMethods(api JsonElement, references ApiReferences) []RpcLeaf {
-    let methods = SortedDictionary[string, RpcLeaf](StringComparer.Ordinal)
+    let methods = Dictionary[(RpcDirection, string), RpcLeaf]()
     for group in []string{"server", "session", "clientSession", "clientGlobal"} {
         CollectMethods(group, Field(api, group), methods, references)
     }
-    return methods.Values.ToArray()
+    for leaf in methods.Values {
+        if leaf.Direction == RpcDirection.Outgoing && methods.ContainsKey((RpcDirection.Incoming, leaf.Method)) {
+            leaf.TypeStem = "Outgoing" + leaf.TypeStem
+        }
+    }
+    return methods.Values.OrderBy(leaf -> leaf.Method, StringComparer.Ordinal).ThenBy(leaf -> leaf.Direction).ToArray()
 }
 
-func CollectMethods(group string, node JsonElement, methods SortedDictionary[string, RpcLeaf], references ApiReferences) {
+func CollectMethods(group string, node JsonElement, methods Dictionary[(RpcDirection, string), RpcLeaf], references ApiReferences) {
     for item in node.EnumerateObject() {
         if Text(item.Value, "rpcMethod") == "" {
             CollectMethods(group, item.Value, methods, references)
         } else {
             let leaf = RpcLeaf(group, item.Value, references)
-            if methods.ContainsKey(leaf.Method) {
-                throw InvalidDataException("Ambiguous method '${leaf.Method}' across scopes.")
+            if !methods.TryAdd((leaf.Direction, leaf.Method), leaf) {
+                throw InvalidDataException("Duplicate wire method '${leaf.Method}' in the same direction.")
             }
-            methods.Add(leaf.Method, leaf)
         }
     }
 }

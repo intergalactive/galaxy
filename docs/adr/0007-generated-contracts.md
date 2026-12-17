@@ -84,6 +84,11 @@ generated metadata holder. No reflection-based serializer fallback is needed.
 - `ContractRouterTable.Lookup` excludes engine dispatch and records the
   declared scope, dotted implementation path, zero/one params arity, visibility
   and access. `ContractMetadataTable.Lookup` also covers engine methods.
+  RPC identity is wire name plus direction; scopes distinguish server/session
+  from client callbacks. Shared wire names keep both leaves. The inbound
+  declaration keeps its usual name, and the outbound DTOs use an `Outgoing`
+  prefix. Use `LookupIncoming` or `LookupOutgoing` for a shared name; a
+  method-only lookup returns no entry rather than choosing a direction.
   `ContractExperimentalFieldsTable.Lookup` lists experimental options and
   callbacks for `connect`, `session.create`, `session.resume` and `session.send`.
   It recognizes stability markers inherited through references and composition.

@@ -3,6 +3,10 @@
   "definitions": {
     "Currency": { "type": "string", "x-extensible-enum": ["usd", "credit"] },
     "RequestId": { "type": ["string", "number", "null"] },
+    "CancelRequestParams": {
+      "type": "object", "required": ["id"],
+      "properties": { "id": { "$ref": "#/definitions/RequestId" } }
+    },
     "MixedShape": {
       "type": ["object", "string"],
       "properties": { "value": { "type": "string" } }
@@ -279,6 +283,10 @@
     }
   },
   "server": {
+    "$/cancelRequest": {
+      "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the server", "stability": "stable", "feature": "core",
+      "params": { "$ref": "#/definitions/CancelRequestParams" }, "notification": true, "handling": "engine"
+    },
     "connect": {
       "rpcMethod": "connect", "description": "Handshake", "stability": "stable", "feature": "core",
       "params": { "properties": { "purpose": {
@@ -415,6 +423,10 @@
     }
   },
   "clientGlobal": {
+    "$/cancelRequest": {
+      "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the client", "stability": "stable", "feature": "core",
+      "params": { "$ref": "#/definitions/CancelRequestParams" }, "notification": true, "handling": "engine"
+    },
     "session.lifecycle": {
       "rpcMethod": "session.lifecycle", "description": "Lifecycle", "stability": "stable", "feature": "core",
       "params": { "properties": { "state": { "type": "string" } } }, "notification": true

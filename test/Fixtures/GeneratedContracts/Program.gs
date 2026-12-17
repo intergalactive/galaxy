@@ -341,6 +341,37 @@ func CheckTables() {
     Check(!typeof(SessionRpcProxy).GetMethod("SendAsync")!!.IsDefined(typeof(ExperimentalAttribute), false), "stable method")
 }
 
+func CheckCancellationDirections() {
+    let method = "$/cancelRequest"
+    let incoming = ContractMetadataTable.LookupIncoming(method)
+    let outgoing = ContractMetadataTable.LookupOutgoing(method)
+    Check(incoming?.Handling == "engine" && incoming?.Feature == "core" &&
+          outgoing?.Handling == "engine" && outgoing?.Feature == "core", "separate engine cancellation metadata")
+    Check(ContractMetadataTable.Lookup(method) == nil &&
+          ContractRouterTable.LookupIncoming(method) == nil && ContractRouterTable.LookupOutgoing(method) == nil,
+          "shared name is ambiguous and not routed")
+    let transport = RecordingTransport()
+    let context = RpcJsonContext.Default
+    let parameters = JsonSerializer.Deserialize("{\"id\":\"caller\"}", context.CancelRequestParams)
+    ServerRpcProxy(transport).CancelRequestAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
+    Check(transport.Notification == method && transport.CancelId == "caller", "typed inbound cancellation")
+    let handler = CancellationRecorder()
+    ClientRpcHandlers.RegisterCancelRequest(transport, handler)
+    Check(transport.Registered == method && transport.Session == nil, "global cancellation callback registration")
+    let reply = transport.Callback!!.Invoke(JsonElement.Parse("{\"id\":9007199254740993}"), CancellationToken.None).GetAwaiter().GetResult()
+    Check(reply.ValueKind == JsonValueKind.Undefined && handler.Id.GetInt64() == 9007199254740993,
+          "typed outbound cancellation preserves the inherited numeric ID without a result")
+}
+
+class CancellationRecorder : ICancelRequestHandler {
+    public var Id JsonElement = default(JsonElement)
+
+    public func CancelRequestAsync(parameters OutgoingCancelRequestParams, token CancellationToken) Task {
+        Id = parameters.Id
+        return Task.CompletedTask
+    }
+}
+
 class RecordingTransport : IContractRpcTransport {
     public var LastMethod string = ""
     public var Id string = ""
@@ -573,6 +604,7 @@ func Main() {
     CheckUnions()
     CheckReferenceSiteUnions()
     CheckTables()
+    CheckCancellationDirections()
     CheckSettledCancellation()
     CheckSessionChoices()
     CheckComposedSessionBinding()

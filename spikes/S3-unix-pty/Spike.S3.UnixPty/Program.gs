@@ -512,6 +512,80 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    private func StartGatedDescendant(workingDir string, spawnGrandchild bool) UnixPtySession {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.AcquireControllingTerminal = !OperatingSystem.IsMacOS()
+        options.Arguments.Add("-c")
+        let fork = if spawnGrandchild { "sleep 30 & echo $! > grandchild; " } else { "" }
+        options.Arguments.Add(
+            "trap '' TERM HUP; (while [ ! -f release ]; do sleep 0.02; done; " + fork +
+            "exit 0) </dev/null >/dev/null 2>&1 & echo CHILD_PID=$!; echo CHILD_DONE; exit 7"
+        )
+        return UnixPtySession.Start(options)
+    }
+
+    private async func ReleaseAfterRootExitAsync(session UnixPtySession, workingDir string) Task[DescendantEntry] {
+        let root = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let output = await session.WaitForOutputAsync("CHILD_DONE", TimeSpan.FromSeconds(5))
+        let pid = ParseTaggedPid(output, "CHILD_PID=")
+        let token = ProcessTreeScanner.TryReadProcessStartTimeToken(pid)
+        if root.ExitCode != 7 || token == nil {
+            throw InvalidOperationException("Expected root exit 7 and a live gated child, got $root and PID $pid.")
+        }
+        let child = DescendantEntry(pid, 1, token)
+        File.WriteAllText(Path.Combine(workingDir, "release"), "")
+        let timer = Stopwatch.StartNew()
+        while ProcessTreeScanner.IsMatchingProcessLive(child) && timer.ElapsedMilliseconds < 5000L {
+            await Task.Delay(10)
+        }
+        if ProcessTreeScanner.IsMatchingProcessLive(child) {
+            throw TimeoutException("The intermediate child $pid did not exit before teardown.")
+        }
+        if OperatingSystem.IsLinux() &&
+            (!ProcessTreeScanner.TryReadLinuxProcStat(pid, out let state, out let ppid, out _) ||
+                state != 'Z' || ppid != Environment.ProcessId) {
+            throw InvalidOperationException("Expected adopted zombie $pid before cleanup.")
+        }
+        return child
+    }
+
+    public async func VerifyReparentedGrandchildAsync(workingDir string) Task {
+        using let session = StartGatedDescendant(workingDir, true)
+        let child = await ReleaseAfterRootExitAsync(session, workingDir)
+        let pid = int32.Parse(File.ReadAllText(Path.Combine(workingDir, "grandchild")).Trim())
+        let token = ProcessTreeScanner.TryReadProcessStartTimeToken(pid)
+        if token == nil {
+            throw InvalidOperationException("Grandchild $pid was not alive before teardown.")
+        }
+        let grandchild = DescendantEntry(pid, 1, token)
+        if OperatingSystem.IsLinux() &&
+            (!ProcessTreeScanner.TryReadLinuxProcStatFull(pid, out _, out let ppid, out let pgid, out let sid, out _) ||
+                ppid != Environment.ProcessId || sid != session.ProcessId || pgid != session.ProcessGroupId) {
+            throw InvalidOperationException("Grandchild $pid was not adopted in the original session.")
+        }
+
+        let otherOptions = UnixPtyOptions("/bin/sh", workingDir)
+        otherOptions.Arguments.Add("-c")
+        otherOptions.Arguments.Add("exec sleep 30")
+        using let unrelated = UnixPtySession.Start(otherOptions)
+        let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
+        if result.GracefulExit || !result.ForcedKillSent ||
+            !result.CapturedDescendants.Any(e -> e.Pid == pid && e.StartTimeToken == token) ||
+            ProcessTreeScanner.MatchesCapturedIdentity(child) || ProcessTreeScanner.MatchesCapturedIdentity(grandchild) ||
+            ProcessTreeScanner.IsProcessPresent(session.ProcessId) || unrelated.HasExited {
+            throw InvalidOperationException("Expected only the owned tree to be force-killed and reaped, got $result.")
+        }
+    }
+
+    public async func VerifyDisposeReapsZombieAsync(workingDir string) Task {
+        using let session = StartGatedDescendant(workingDir, false)
+        let zombie = await ReleaseAfterRootExitAsync(session, workingDir)
+        session.Dispose()
+        if ProcessTreeScanner.MatchesCapturedIdentity(zombie) || ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+            throw InvalidOperationException("Dispose left an adopted zombie or its reserved root unreaped.")
+        }
+    }
+
     public func VerifyLinuxSubreaperLeaseRestoresPriorSetting() {
         if !OperatingSystem.IsLinux() {
             throw PlatformNotSupportedException("Linux-only subreaper check.")
@@ -727,6 +801,16 @@ func Main(args []string) int32 {
             case "--verify-post-exit-teardown" {
                 SpikeS3AcceptanceChecks.VerifyTeardownAfterRootExitAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:post-exit-teardown")
+                return 0
+            }
+            case "--verify-grandchild" {
+                SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:grandchild")
+                return 0
+            }
+            case "--verify-dispose-zombie" {
+                SpikeS3AcceptanceChecks.VerifyDisposeReapsZombieAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:dispose-zombie")
                 return 0
             }
             case "--verify-sigchld-once" {

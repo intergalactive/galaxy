@@ -415,6 +415,9 @@ internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_set_nonblocking")
     internal func SetNonBlocking(fd int32) int32;
 
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_wait_status")
+    internal func WaitStatus(info nint, pid int32, out status int32) int32;
+
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_proc_info")
     internal func DarwinProcInfo(
         pid int32,

@@ -165,6 +165,32 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:post-exit-teardown", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
+    public async func Jit_TeardownFindsGrandchildBornAfterRootExitAndReparentedBeforeTeardown() Task {
+        using let temp = TestTempDirectory("s3-jit-grandchild")
+        await SpikeS3AcceptanceChecks.VerifyReparentedGrandchildAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY session ownership requires Linux or macOS.")
+    public async func Aot_TeardownFindsGrandchildBornAfterRootExitAndReparentedBeforeTeardown() Task {
+        using let temp = TestTempDirectory("s3-aot-grandchild")
+        let result = await aotFixture.RunAotCommandAsync("--verify-grandchild", temp.Path)
+        Assert.Contains("PASS:grandchild", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
+    public async func Jit_DisposeReapsAdoptedZombieWithoutLiveDescendants() Task {
+        using let temp = TestTempDirectory("s3-jit-zombie")
+        await SpikeS3AcceptanceChecks.VerifyDisposeReapsZombieAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
+    public async func Aot_DisposeReapsAdoptedZombieWithoutLiveDescendants() Task {
+        using let temp = TestTempDirectory("s3-aot-zombie")
+        let result = await aotFixture.RunAotCommandAsync("--verify-dispose-zombie", temp.Path)
+        Assert.Contains("PASS:dispose-zombie", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Linux, "Linux PR_GET_CHILD_SUBREAPER restoration check is Linux-only.")
     public func LinuxSubreaperLease_RestoresPriorHostSubreaperSetting() {
         SpikeS3AcceptanceChecks.VerifyLinuxSubreaperLeaseRestoresPriorSetting()
@@ -172,34 +198,83 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
 
     @Fact
     public func ProcessTreeScanner_DiscardsSubtreeWhenScanRootIdentityChangesDuringTraversal() {
-        let scanRoot = DescendantEntry(4242, 1, "start-token-original")
-        let unrelatedChild = DescendantEntry(5252, 1, "fresh-unrelated-child-token")
+        let tracked = []DescendantEntry{DescendantEntry(4242, 1, "99")}
+        let table = []ProcessSnapshotEntry{
+            ProcessSnapshotEntry(4242, 1, 42, 42, "99"),
+            ProcessSnapshotEntry(5252, 4242, 42, 42, "100")
+        }
+        var checks = 0
+        let discarded = ProcessTreeScanner.CaptureVerifiedDescendants(
+            -1, -1, nil, nil, tracked, () -> table,
+            (_ DescendantEntry) -> {
+                checks += 1
+                return checks == 1
+            }
+        )
+        Assert.Equal(2, checks)
+        Assert.Empty(discarded)
+        let kept = ProcessTreeScanner.CaptureVerifiedDescendants(
+            -1, -1, nil, nil, tracked, () -> table, (_ DescendantEntry) -> true
+        )
+        Assert.Equal(DescendantEntry(5252, 2, "100"), Assert.Single(kept))
+    }
 
-        var scanCalled = false
-        let acceptedAfterReuse = ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(
-            scanRoot,
-            (_ DescendantEntry) -> true,
-            (_ int32) -> {
-                scanCalled = true
-                return []DescendantEntry{unrelatedChild}
+    @Fact
+    public func ProcessTreeScanner_RejectsReusedIntermediateAndChildOlderThanParent() {
+        let table = []ProcessSnapshotEntry{
+            ProcessSnapshotEntry(10, 1, 10, 10, "9"),
+            ProcessSnapshotEntry(20, 10, 20, 20, "10"),
+            ProcessSnapshotEntry(30, 20, 30, 30, "11"),
+            ProcessSnapshotEntry(40, 10, 40, 40, "12"),
+            ProcessSnapshotEntry(50, 40, 50, 50, "11"),
+            ProcessSnapshotEntry(60, 40, 60, 60, "12")
+        }
+        var intermediateChecks = 0
+        let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
+            10, -1, nil, nil, Array.Empty[DescendantEntry](), () -> table,
+            (entry DescendantEntry) -> {
+                if entry.Pid == 20 {
+                    intermediateChecks += 1
+                    return intermediateChecks == 1
+                }
+                return true
+            }
+        )
+        Assert.Equal(2, intermediateChecks)
+        Assert.DoesNotContain(captured, e -> e.Pid == 30 || e.Pid == 50)
+        Assert.Equal(DescendantEntry(60, 2, "12"), captured[0])
+    }
+
+    @Fact
+    public func ProcessTreeScanner_UsesOneSnapshotForTrackedRootsAndOnlySeedsOwnedOrphans() {
+        let tracked = []DescendantEntry{
+            DescendantEntry(20, 2, "20"), DescendantEntry(30, 1, "30"), DescendantEntry(40, 1, "40")
+        }
+        var snapshots = 0
+        let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
+            10, 10, 10, "10", tracked,
+            () -> {
+                snapshots += 1
+                return []ProcessSnapshotEntry{
+                    ProcessSnapshotEntry(20, 1, 20, 10, "20"),
+                    ProcessSnapshotEntry(21, 20, 20, 10, "21"),
+                    ProcessSnapshotEntry(30, 1, 30, 30, "30"),
+                    ProcessSnapshotEntry(31, 30, 30, 30, "31"),
+                    ProcessSnapshotEntry(40, 1, 40, 40, "40"),
+                    ProcessSnapshotEntry(50, 2, 50, 10, "50"),
+                    ProcessSnapshotEntry(51, 2, 10, -1, "51"),
+                    ProcessSnapshotEntry(52, 2, 10, 10, "9"),
+                    ProcessSnapshotEntry(53, 2, 2, 2, "53")
+                }
             },
-            (_ DescendantEntry) -> false,
-            out let discardedResults
+            (_ DescendantEntry) -> true
         )
-        Assert.True(scanCalled)
-        Assert.False(acceptedAfterReuse)
-        Assert.Empty(discardedResults)
-
-        let acceptedWhenUnchanged = ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(
-            scanRoot,
-            (_ DescendantEntry) -> true,
-            (_ int32) -> []DescendantEntry{unrelatedChild},
-            (_ DescendantEntry) -> true,
-            out let keptResults
-        )
-        Assert.True(acceptedWhenUnchanged)
-        let kept = Assert.Single(keptResults)
-        Assert.Equal(unrelatedChild, kept)
+        Assert.Equal(1, snapshots)
+        Assert.Equal(4, captured.Length)
+        Assert.Equal(DescendantEntry(21, 3, "21"), captured[0])
+        Assert.Equal(DescendantEntry(31, 2, "31"), captured[1])
+        Assert.Contains(captured, e -> e.Pid == 50)
+        Assert.Contains(captured, e -> e.Pid == 51)
     }
 
     @Fact

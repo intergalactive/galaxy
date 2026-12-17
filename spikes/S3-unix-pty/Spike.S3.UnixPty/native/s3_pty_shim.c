@@ -195,6 +195,25 @@ S3_EXPORT int32_t s3_pty_set_nonblocking(int32_t fd) {
     return 0;
 }
 
+/* siginfo_t has different layouts on Linux and Darwin. Report a waitpid-style
+ * status while WNOWAIT still reserves the root's PID for session discovery. */
+S3_EXPORT int32_t s3_pty_wait_status(const siginfo_t *info, int32_t pid, int32_t *status) {
+    if (info->si_pid != pid) {
+        return ECHILD;
+    }
+    switch (info->si_code) {
+        case CLD_EXITED:
+            *status = (info->si_status & 0xff) << 8;
+            return 0;
+        case CLD_KILLED:
+        case CLD_DUMPED:
+            *status = (info->si_status & 0x7f) | (info->si_code == CLD_DUMPED ? 0x80 : 0);
+            return 0;
+        default:
+            return EINVAL;
+    }
+}
+
 S3_EXPORT int32_t s3_pty_darwin_proc_info(
     int32_t pid,
     int32_t *out_ppid,

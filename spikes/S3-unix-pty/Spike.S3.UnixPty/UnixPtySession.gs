@@ -117,7 +117,6 @@ internal shared class LinuxSubreaperLease {
 
 public class UnixPtySession : IDisposable {
     private let signalLock object = Object()
-    private let descendantsLock object = Object()
     private let masterFdLock object = Object()
     private let outputLock object = Object()
     private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
@@ -127,6 +126,7 @@ public class UnixPtySession : IDisposable {
     private let onOutputChunk Action[string]?
     private let onExit Action[PtyExitStatus]?
     private let sessionId int32?
+    private let sessionStart string?
     private let subreaperLease IDisposable
     private let exitTcs TaskCompletionSource[PtyExitStatus] = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
@@ -134,6 +134,8 @@ public class UnixPtySession : IDisposable {
     private var masterFdClosing bool = false
     private var masterFdInFlight int32 = 0
     private var keepAliveSlaveFd int32
+    private var rootExitObserved bool = false
+    private var releaseRequested bool = false
     private var reaped bool = false
     private var exitReported int32 = 0
     private var exitReportCount int32 = 0
@@ -151,6 +153,7 @@ public class UnixPtySession : IDisposable {
 
     private init(
         pid int32,
+        launchTime string?,
         acquireControllingTerminal bool,
         slavePath string,
         masterFd int32,
@@ -165,6 +168,7 @@ public class UnixPtySession : IDisposable {
         ProcessId = pid
         ProcessGroupId = pid
         sessionId = if acquireControllingTerminal { pid } else { nil }
+        sessionStart = ProcessTreeScanner.TryReadProcessStartTimeToken(pid) ?? launchTime
         SlavePath = slavePath
         this.masterFd = masterFd
         this.keepAliveSlaveFd = keepAliveSlaveFd
@@ -385,6 +389,7 @@ public class UnixPtySession : IDisposable {
             ReapReparentedDescendantsLinux(finalDescendants)
         }
 
+        ReleaseRootReservation()
         WaitForProcessesGoneBestEffort(finalDescendants)
 
         return PtyTeardownResult(
@@ -426,51 +431,23 @@ public class UnixPtySession : IDisposable {
     private func DescendantIdentityKey(entry DescendantEntry) string -> "${entry.Pid}:${entry.StartTimeToken}"
 
     private func RefreshTrackedDescendants() []DescendantEntry {
-        let fromRoot = CaptureRootDescendants()
-        var snapshotBeforeSubScan = Array.Empty[DescendantEntry]()
-        lock descendantsLock {
-            MergeDescendants(trackedDescendants, fromRoot, 0)
-            snapshotBeforeSubScan = BuildDeepestFirstList(trackedDescendants)
-        }
-
-        let verifiedSubBatches = List[([]DescendantEntry, int32)]()
-        for entry in snapshotBeforeSubScan {
-            if ProcessTreeScanner.TryCaptureDescendantsForVerifiedRoot(entry, out let subDescendants) && subDescendants.Length > 0 {
-                verifiedSubBatches.Add((subDescendants, entry.Depth))
-            }
-        }
-
-        lock descendantsLock {
-            for (batch, depthOffset) in verifiedSubBatches {
-                MergeDescendants(trackedDescendants, batch, depthOffset)
+        // The waitpid lock protects both the kernel reservation and the tracked set.
+        lock signalLock {
+            let captured = ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(
+                if reaped { -1 } else { ProcessId },
+                ProcessGroupId, sessionId, sessionStart,
+                List[DescendantEntry](trackedDescendants.Values).ToArray()
+            )
+            for entry in captured {
+                if entry.Pid <= 1 || entry.Pid == ProcessId || string.IsNullOrEmpty(entry.StartTimeToken) {
+                    continue
+                }
+                let key = DescendantIdentityKey(entry)
+                if !trackedDescendants.TryGetValue(key, out let existing) || entry.Depth > existing.Depth {
+                    trackedDescendants[key] = entry
+                }
             }
             return BuildDeepestFirstList(trackedDescendants)
-        }
-    }
-
-    private func MergeTrackedDescendants(incoming []DescendantEntry) {
-        if incoming.Length == 0 {
-            return
-        }
-        lock descendantsLock {
-            MergeDescendants(trackedDescendants, incoming, 0)
-        }
-    }
-
-    private func MergeDescendants(
-        target Dictionary[string, DescendantEntry],
-        incoming []DescendantEntry,
-        depthOffset int32
-    ) {
-        for d in incoming {
-            if d.Pid <= 1 || d.Pid == ProcessId || string.IsNullOrEmpty(d.StartTimeToken) {
-                continue
-            }
-            let adjusted = DescendantEntry(d.Pid, d.Depth + depthOffset, d.StartTimeToken)
-            let key = DescendantIdentityKey(adjusted)
-            if !target.TryGetValue(key, out let existing) || adjusted.Depth > existing.Depth {
-                target[key] = adjusted
-            }
         }
     }
 
@@ -506,23 +483,9 @@ public class UnixPtySession : IDisposable {
         }
     }
 
-    private func CaptureSessionDescendantsLocked() []DescendantEntry {
-        return ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(ProcessId, ProcessGroupId, sessionId)
-    }
-
-    private func CaptureRootDescendants() []DescendantEntry {
-        // Keep waitpid from releasing the root PID/PGID/SID for reuse during the entire scan.
-        lock signalLock {
-            if !reaped {
-                return CaptureSessionDescendantsLocked()
-            }
-            return Array.Empty[DescendantEntry]()
-        }
-    }
-
     private func SignalGroupAndRootIfAlive(sig int32) {
         lock signalLock {
-            if reaped {
+            if rootExitObserved || reaped {
                 return
             }
             let _ = UnixPtyNative.Kill(-ProcessGroupId, sig)
@@ -542,21 +505,19 @@ public class UnixPtySession : IDisposable {
         while remaining.Count > 0 && deadline.ElapsedMilliseconds < 2000L {
             let nextRemaining = List[DescendantEntry]()
             for entry in remaining {
-                if !ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                if !ProcessTreeScanner.TryReadLinuxProcStat(entry.Pid, out _, out let ppid, out let startTime) ||
+                    startTime != entry.StartTimeToken {
                     continue
                 }
-                var st = 0
-                let rc = UnixPtyNative.WaitPid(entry.Pid, out st, UnixPtyNative.WNoHang)
-                if rc == entry.Pid {
+                // A killed ancestor may not have released its children yet. Never
+                // use waitpid(-1): other PTY sessions and managed children coexist.
+                if ppid != Environment.ProcessId {
+                    nextRemaining.Add(entry)
                     continue
                 }
-                if rc < 0 {
-                    let err = Marshal.GetLastPInvokeError()
-                    if err == UnixPtyNative.EChild && !ProcessTreeScanner.MatchesCapturedIdentity(entry) {
-                        continue
-                    }
+                if UnixPtyNative.WaitPid(entry.Pid, out _, UnixPtyNative.WNoHang) != entry.Pid {
+                    nextRemaining.Add(entry)
                 }
-                nextRemaining.Add(entry)
             }
             remaining.Clear()
             remaining.AddRange(nextRemaining)
@@ -589,9 +550,11 @@ public class UnixPtySession : IDisposable {
         let sigInfoBuf = AllocZeroed(256)
         try {
             let waitIdFlags = UnixPtyNative.WExited | UnixPtyNative.GetWNoWait()
+            var observed = false
             for {
                 let res = UnixPtyNative.WaitId(UnixPtyNative.PPid, uint32(ProcessId), sigInfoBuf, waitIdFlags)
                 if res == 0 {
+                    observed = true
                     break
                 }
                 let err = Marshal.GetLastPInvokeError()
@@ -602,36 +565,20 @@ public class UnixPtySession : IDisposable {
             }
 
             var rawStatus = 0
-            var reapedPid = -1
-            var preReapDescendants = Array.Empty[DescendantEntry]()
+            var haveStatus = observed && S3PtyShimNative.WaitStatus(sigInfoBuf, ProcessId, out rawStatus) == 0
             lock signalLock {
-                if !reaped {
-                    // Snapshot owned descendants/group/session members while the zombie root
-                    // still reserves ProcessId, ProcessGroupId, and sessionId in the kernel.
-                    preReapDescendants = CaptureSessionDescendantsLocked()
-                    reaped = true
-                    for {
-                        reapedPid = UnixPtyNative.WaitPid(ProcessId, out rawStatus, 0)
-                        if reapedPid == ProcessId {
-                            break
-                        }
-                        if reapedPid < 0 {
-                            let err = Marshal.GetLastPInvokeError()
-                            if err == UnixPtyNative.EIntr {
-                                continue
-                            }
-                        }
-                        break
-                    }
+                rootExitObserved = true
+                // A surviving member can fork and exit after this snapshot. Keep
+                // the root waitable to reserve its PID/PGID/SID until final cleanup.
+                if !haveStatus || releaseRequested || RefreshTrackedDescendants().Length == 0 {
+                    haveStatus = ReapRootLocked(out rawStatus)
                 }
             }
-
-            MergeTrackedDescendants(preReapDescendants)
 
             // Descendants may still hold the slave open after the root exits.
             CloseFdAtomic(ref keepAliveSlaveFd)
 
-            let status = if reapedPid == ProcessId {
+            let status = if haveStatus {
                 DecodeWaitStatus(rawStatus)
             } else {
                 PtyExitStatus(rawStatus, -1, false, 0)
@@ -640,6 +587,26 @@ public class UnixPtySession : IDisposable {
             ReportExitOnce(status)
         } finally {
             Marshal.FreeHGlobal(sigInfoBuf)
+        }
+    }
+
+    private func ReapRootLocked(out rawStatus int32) bool {
+        reaped = true
+        for {
+            let rc = UnixPtyNative.WaitPid(ProcessId, out rawStatus, 0)
+            if rc < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                continue
+            }
+            return rc == ProcessId
+        }
+    }
+
+    private func ReleaseRootReservation() {
+        lock signalLock {
+            releaseRequested = true
+            if rootExitObserved && !reaped {
+                let _ = ReapRootLocked(out _)
+            }
         }
     }
 
@@ -821,9 +788,12 @@ public class UnixPtySession : IDisposable {
         let surviving = RefreshTrackedDescendants()
         if HasAnyLiveMatchingDescendant(surviving) {
             SignalDescendantsDeepestFirst(surviving, UnixPtyNative.SigKill)
-            if OperatingSystem.IsLinux() {
-                ReapReparentedDescendantsLinux(surviving)
-            }
+        }
+        if OperatingSystem.IsLinux() {
+            ReapReparentedDescendantsLinux(surviving)
+        }
+        ReleaseRootReservation()
+        if surviving.Length > 0 {
             WaitForProcessesGoneBestEffort(surviving)
         }
 
@@ -957,6 +927,11 @@ public class UnixPtySession : IDisposable {
 
                 subreaperLease = LinuxSubreaperLease.Acquire()
 
+                // Darwin's libproc can omit an already exited root. Capture a
+                // lower bound in the same wall-clock domain before fork.
+                let launchTime = if OperatingSystem.IsMacOS() {
+                    ProcessTreeScanner.FormatDarwinStartTimeToken(uint64(DateTimeOffset.UtcNow.ToUnixTimeSeconds()), uint64(0))
+                } else { nil }
                 let spawnRc = UnixPtyNative.SpawnInPty(
                     execBuf,
                     argvPtrs,
@@ -983,6 +958,7 @@ public class UnixPtySession : IDisposable {
 
                 return UnixPtySession(
                     childPid,
+                    launchTime,
                     options.AcquireControllingTerminal,
                     slavePath,
                     handedMaster,

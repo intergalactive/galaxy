@@ -12,7 +12,7 @@ public data class DescendantEntry(
     StartTimeToken string
 )
 
-internal data class ProcessSnapshotEntry(
+public data class ProcessSnapshotEntry(
     Pid int32,
     ParentPid int32,
     ProcessGroupId int32,
@@ -25,70 +25,34 @@ public shared class ProcessTreeScanner {
     // On Linux: reads ONLY /proc/<pid>/stat (never /proc/<pid>/cmdline).
     // On macOS: queries XNU libproc (proc_listpids + PROC_PIDTBSDINFO) with microsecond start-time identity.
     public func CaptureDescendantsDeepestFirst(rootPid int32) []DescendantEntry {
-        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil)
+        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, nil, Array.Empty[DescendantEntry]())
     }
 
     // Captures descendants reachable from rootPid as well as any surviving members of processGroupId
     // or sessionId (and their subtrees) from a single process-table snapshot. Caller must hold the
     // root's reap lock so rootPid/processGroupId/sessionId cannot be recycled during the scan.
-    public func CaptureSessionDescendantsDeepestFirst(
+    internal func CaptureSessionDescendantsDeepestFirst(
         rootPid int32,
         processGroupId int32,
-        sessionId int32?
+        sessionId int32?,
+        sessionStart string?,
+        tracked []DescendantEntry
     ) []DescendantEntry {
-        if rootPid <= 1 {
-            return Array.Empty[DescendantEntry]()
-        }
-        let snapshot = if OperatingSystem.IsLinux() {
-            ReadProcessSnapshotLinux()
-        } else if OperatingSystem.IsMacOS() {
-            ReadProcessSnapshotMacOS()
-        } else {
-            Array.Empty[ProcessSnapshotEntry]()
-        }
-        return BuildDescendantTreeFromSnapshot(snapshot, rootPid, processGroupId, sessionId)
-    }
-
-    // Scans descendants of a previously captured non-root process, validating its identity
-    // BOTH before and after traversal so PID reuse during the scan cannot inject an
-    // unrelated process's children.
-    public func TryCaptureDescendantsForVerifiedRoot(
-        scanRoot DescendantEntry,
-        out descendants []DescendantEntry
-    ) bool {
-        return TryCaptureDescendantsForVerifiedRoot(
-            scanRoot,
-            (entry DescendantEntry) -> IsMatchingProcessLive(entry),
-            (pid int32) -> CaptureDescendantsDeepestFirst(pid),
-            (entry DescendantEntry) -> MatchesCapturedIdentity(entry),
-            out descendants
+        return CaptureVerifiedDescendants(
+            rootPid, processGroupId, sessionId, sessionStart, tracked,
+            () -> ReadProcessSnapshot(),
+            (entry DescendantEntry) -> MatchesCapturedIdentity(entry)
         )
     }
 
-    public func TryCaptureDescendantsForVerifiedRoot(
-        scanRoot DescendantEntry,
-        isRootLive Func[DescendantEntry, bool],
-        scanChildren Func[int32, []DescendantEntry],
-        matchesRootIdentity Func[DescendantEntry, bool],
-        out descendants []DescendantEntry
-    ) bool {
-        ArgumentNullException.ThrowIfNull(isRootLive)
-        ArgumentNullException.ThrowIfNull(scanChildren)
-        ArgumentNullException.ThrowIfNull(matchesRootIdentity)
-
-        descendants = Array.Empty[DescendantEntry]()
-        if scanRoot.Pid <= 1 || string.IsNullOrEmpty(scanRoot.StartTimeToken) {
-            return false
+    private func ReadProcessSnapshot() []ProcessSnapshotEntry {
+        if OperatingSystem.IsLinux() {
+            return ReadProcessSnapshotLinux()
         }
-        if !isRootLive(scanRoot) {
-            return false
+        if OperatingSystem.IsMacOS() {
+            return ReadProcessSnapshotMacOS()
         }
-        let captured = scanChildren(scanRoot.Pid)
-        if !matchesRootIdentity(scanRoot) {
-            return false
-        }
-        descendants = captured
-        return true
+        return Array.Empty[ProcessSnapshotEntry]()
     }
 
     public func FormatDarwinStartTimeToken(startSec uint64, startUsec uint64) string {
@@ -251,16 +215,32 @@ public shared class ProcessTreeScanner {
         return entries.ToArray()
     }
 
-    private func BuildDescendantTreeFromSnapshot(
-        snapshot []ProcessSnapshotEntry,
+    private func StartedNoEarlierThan(child string, parent string) bool {
+        // Linux uses integer boot ticks; Darwin uses seconds with six fractional digits.
+        return Decimal.TryParse(child, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out let childTime) &&
+            Decimal.TryParse(parent, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out let parentTime) &&
+            childTime >= parentTime
+    }
+
+    public func CaptureVerifiedDescendants(
         rootPid int32,
         processGroupId int32,
-        sessionId int32?
+        sessionId int32?,
+        sessionStart string?,
+        tracked []DescendantEntry,
+        readSnapshot Func[[]ProcessSnapshotEntry],
+        matchesIdentity Func[DescendantEntry, bool]
     ) []DescendantEntry {
+        if rootPid <= 1 && tracked.Length == 0 {
+            return Array.Empty[DescendantEntry]()
+        }
+        let snapshot = readSnapshot()
         let childrenByParent = Dictionary[int32, List[ProcessSnapshotEntry]]()
         let sessionMembers = Dictionary[int32, ProcessSnapshotEntry]()
+        let byPid = Dictionary[int32, ProcessSnapshotEntry]()
 
         for proc in snapshot {
+            byPid[proc.Pid] = proc
             if !childrenByParent.TryGetValue(proc.ParentPid, out let list) {
                 let created = List[ProcessSnapshotEntry]()
                 childrenByParent[proc.ParentPid] = created
@@ -269,10 +249,11 @@ public shared class ProcessTreeScanner {
                 list.Add(proc)
             }
 
-            if proc.Pid != rootPid {
+            if rootPid > 1 && proc.Pid != rootPid && sessionStart != nil {
                 let matchesPgrp = processGroupId > 1 && proc.ProcessGroupId == processGroupId
                 let matchesSid = sessionId != nil && sessionId.Value > 1 && proc.SessionId == sessionId.Value
-                if matchesPgrp || matchesSid {
+                // Adoption by our Linux subreaper alone is not evidence of ownership.
+                if (matchesPgrp || matchesSid) && StartedNoEarlierThan(proc.StartTimeToken, sessionStart) {
                     sessionMembers[proc.Pid] = proc
                 }
             }
@@ -284,11 +265,23 @@ public shared class ProcessTreeScanner {
         let descendants = List[DescendantEntry]()
 
         // Phase 1: walk direct parent->child links starting from rootPid.
-        queue.Enqueue(DescendantEntry(rootPid, 0, ""))
-        DrainBfsQueue(queue, childrenByParent, visited, descendants)
+        if byPid.TryGetValue(rootPid, out let root) {
+            queue.Enqueue(DescendantEntry(rootPid, 0, root.StartTimeToken))
+        }
+        DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
 
-        // Phase 2: seed surviving session/group members whose parent is no longer in the session
-        // (e.g. reparented to PID 1 or subreaper after root exit) so relative subtree depths hold.
+        // Traverse tracked roots before assigning orphan seeds depth 1. A reparented
+        // ancestor retains its old depth, so its new children must sort ahead of it.
+        for entry in tracked {
+            if byPid.TryGetValue(entry.Pid, out let current) &&
+                current.StartTimeToken == entry.StartTimeToken && visited.Add(entry.Pid) {
+                queue.Enqueue(entry)
+            }
+        }
+        DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
+
+        // Seed surviving session/group members whose parent is no longer in the session
+        // (e.g. reparented to PID 1 or a subreaper after root exit).
         for kv in sessionMembers {
             let member = kv.Value
             if !visited.Contains(member.Pid) && !sessionMembers.ContainsKey(member.ParentPid) {
@@ -299,9 +292,9 @@ public shared class ProcessTreeScanner {
                 }
             }
         }
-        DrainBfsQueue(queue, childrenByParent, visited, descendants)
+        DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
 
-        // Phase 3: catch any remaining unvisited session/group members.
+        // Catch any remaining independently owned session/group members.
         for kv in sessionMembers {
             let member = kv.Value
             if visited.Add(member.Pid) {
@@ -310,7 +303,7 @@ public shared class ProcessTreeScanner {
                 queue.Enqueue(seed)
             }
         }
-        DrainBfsQueue(queue, childrenByParent, visited, descendants)
+        DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
 
         SortDeepestFirst(descendants)
         return descendants.ToArray()
@@ -320,17 +313,29 @@ public shared class ProcessTreeScanner {
         queue Queue[DescendantEntry],
         childrenByParent Dictionary[int32, List[ProcessSnapshotEntry]],
         visited HashSet[int32],
-        descendants List[DescendantEntry]
+        descendants List[DescendantEntry],
+        matchesIdentity Func[DescendantEntry, bool]
     ) {
         while queue.Count > 0 {
             let current = queue.Dequeue()
-            if childrenByParent.TryGetValue(current.Pid, out let children) {
-                for child in children {
-                    if visited.Add(child.Pid) {
-                        let next = DescendantEntry(child.Pid, current.Depth + 1, child.StartTimeToken)
-                        descendants.Add(next)
-                        queue.Enqueue(next)
-                    }
+            if !childrenByParent.TryGetValue(current.Pid, out let children) || !matchesIdentity(current) {
+                continue
+            }
+            // Collection is not atomic: validate each parent around its own edges
+            // before publishing any of them to the traversal or the signal list.
+            let candidates = List[DescendantEntry]()
+            for child in children {
+                if !visited.Contains(child.Pid) && StartedNoEarlierThan(child.StartTimeToken, current.StartTimeToken) {
+                    candidates.Add(DescendantEntry(child.Pid, current.Depth + 1, child.StartTimeToken))
+                }
+            }
+            if !matchesIdentity(current) {
+                continue
+            }
+            for next in candidates {
+                if visited.Add(next.Pid) {
+                    descendants.Add(next)
+                    queue.Enqueue(next)
                 }
             }
         }

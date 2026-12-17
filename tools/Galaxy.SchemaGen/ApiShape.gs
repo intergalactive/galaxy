@@ -4,7 +4,7 @@ import System
 import System.Collections.Generic
 import System.Text.Json
 
-internal enum SessionDeclaration { Missing, Declared, Unresolved }
+internal enum SessionDeclaration { Missing, Declared, Unresolved, Visiting }
 
 internal class ApiPosition {
     internal let Path string
@@ -97,14 +97,14 @@ internal class ApiShape {
     private let api ApiReferences
     private let errors List[string]
     private let method string
-    private let part string
+    private let stableMembers HashSet[string]?
     private let references Dictionary[JsonElement, SessionDeclaration] = Dictionary[JsonElement, SessionDeclaration]()
 
-    internal init(api ApiReferences, errors List[string], method string, part string) {
+    internal init(api ApiReferences, errors List[string], method string, stableMembers HashSet[string]?) {
         this.api = api
         this.errors = errors
         this.method = method
-        this.part = part
+        this.stableMembers = stableMembers
     }
 
     internal func Check(schema JsonElement, path string, sessionScoped bool) {
@@ -121,8 +121,9 @@ internal class ApiShape {
         var declared = false
         if schema.TryGetProperty("properties", out let fields) && fields.ValueKind == JsonValueKind.Object {
             declared = fields.TryGetProperty("sessionId", out _)
-            for field in fields.EnumerateObject() {
-                if let stable = ProtocolV1.StableMember(method, part, field.Name) {
+            if let members = stableMembers {
+                for field in fields.EnumerateObject() {
+                    let stable = members.Contains(field.Name)
                     let experimental = field.Value.ValueKind == JsonValueKind.Object &&
                         field.Value.TryGetProperty("x-stability", out let marker) &&
                         marker.ValueKind == JsonValueKind.String && marker.GetString() == "experimental"
@@ -189,14 +190,26 @@ internal class ApiShape {
     private func InspectReference(schema JsonElement, reference JsonElement, path string) SessionDeclaration {
         if let target = api.Resolve(schema, reference) {
             if references.TryGetValue(target, out let status) {
+                if status == SessionDeclaration.Visiting {
+                    if stableMembers != nil {
+                        errors.Add("SG023 $path/$$ref: cyclic reference prevents checking '$method' members.")
+                    }
+                    return SessionDeclaration.Unresolved
+                }
                 return status
             }
             // Track the resolved schema, since identical fragments can refer to different resources.
-            references[target] = SessionDeclaration.Unresolved
+            references[target] = SessionDeclaration.Visiting
             references[target] = Inspect(target, "$path -> ${reference.GetString()}")
             return references[target]
-        } else {
-            return SessionDeclaration.Unresolved
         }
+        // CheckLocalTargets already reports missing fragments; SG003 covers invalid URIs.
+        if stableMembers != nil && reference.ValueKind == JsonValueKind.String {
+            let text = reference.GetString()!!
+            if !text.StartsWith('#') && UriReference.IsValid(text) {
+                errors.Add("SG023 $path/$$ref: cannot resolve '$text' to check '$method' members.")
+            }
+        }
+        return SessionDeclaration.Unresolved
     }
 }

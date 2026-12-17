@@ -37,11 +37,12 @@ runtime instances. Diagnostics include the source file and location:
 Nested names and dotted keys map to the same wire path. A leaf cannot also
 be a namespace; use a separate dotted key for a nested method. Wire names
 must be unique across `server` and `session`, and independently across
-`clientSession` and `clientGlobal`. Only `session` adds a `session.` prefix;
-`server`, `clientSession` and `clientGlobal` use
-the path unchanged, including the literal `$/cancelRequest`. The
-[v1 table](../../tools/Galaxy.SchemaGen/ProtocolV1.gs) assigns a fixed
-feature to each stable surface. Other leaves are experimental. Their feature
+`clientSession` and `clientGlobal`. Only `session` adds a `session.` prefix.
+The [v1 table](../../tools/Galaxy.SchemaGen/ProtocolV1.gs) looks up stability,
+feature and member rules by direction and wire name. For example, incoming
+`server.connect` is stable, but outgoing `clientGlobal.connect` is experimental.
+The literal `$/cancelRequest` is a stable `core` notification in both directions.
+Other unlisted leaves are experimental. Their feature
 is the first namespace (`session.<first>` for session leaves), or `server` /
 `session` for unqualified server / session methods. Client callbacks use the
 first segment. Feature annotations may reference the v1 catalog (including
@@ -63,10 +64,12 @@ An `allOf` component can supply the declaration;
 already declares it. Neither nested objects nor conditional branches can
 supply an unconditional `sessionId`.
 
-For `connect`, `session.create`, `session.resume` and `session.send`, the v1
+For incoming `connect`, `session.create`, `session.resume` and `session.send`, the v1
 member table distinguishes stable top-level params and result properties from
 experimental additions, including members declared in `then`, `else` or
-`dependentSchemas`. Only additions must carry `x-stability: "experimental"`.
+`dependentSchemas`. References composing these objects must resolve locally
+without cycles so SG023 can check the members. Only additions must carry
+`x-stability: "experimental"`.
 The stable `connect` parameters are `token`, `clientInfo`, `supportedTaskKinds`,
 `encodings` and `experimental`. `purpose` and new parameters need the marker.
 Experimental leaves cannot declare stable members, even in nested schemas.

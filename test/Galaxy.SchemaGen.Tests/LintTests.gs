@@ -58,6 +58,31 @@ public class LintTests {
         fixture.Reject("SG005", "clientGlobal/userInput.request")
     }
 
+    @Fact
+    public func ExperimentalCallbackCanShareAnIncomingStableName() {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        let callback = fixture.Leaf("clientGlobal", "connect", "connect", "experimental", "connect")
+        callback["params"] = JsonNode.Parse("{\"properties\":{\"token\":{\"x-stability\":\"experimental\"}}}")
+        callback["result"] = JsonNode.Parse("{\"properties\":{\"preview\":{}}}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        callback["result"] = JsonNode.Parse("{\"properties\":{\"ok\":{\"x-stability\":\"stable\"}}}")
+        fixture.Reject("SG023", "clientGlobal/connect/result/properties/ok")
+    }
+
+    @Fact
+    public func RequestAndNotificationRulesDoNotCrossDirections() {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("server", "session.event", "session.event", "experimental", "session")
+        let callback = fixture.Leaf("clientSession", "connect", "connect", "experimental", "connect")
+        callback["notification"] = JsonNode.Parse("true")
+        let _ = callback.Remove("result")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
     @Theory
     @InlineData("bar")
     @InlineData("params")
@@ -161,6 +186,17 @@ public class LintTests {
         let leaf = fixture.Leaf(group, name, method, "stable", feature)
         leaf[part] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Missing\"}")
         fixture.Reject("SG023", "$group/$name/$part/$$ref")
+    }
+
+    @Theory
+    @InlineData("params", "other.json#/definitions/Options")
+    @InlineData("result", "#/definitions/Loop")
+    public func PartialSurfacesMustResolveMemberSchemas(part string, reference string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        fixture.Api["definitions"]!!.AsObject()["Loop"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Loop\"}")
+        leaf[part] = JsonNode.Parse("{\"allOf\":[{\"$$ref\":\"$reference\"}]}")
+        fixture.Reject("SG023", "server/connect/$part/allOf/0")
     }
 
     @Fact

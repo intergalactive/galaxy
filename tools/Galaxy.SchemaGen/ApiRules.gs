@@ -10,6 +10,7 @@ internal class ApiRules {
     private let schemas SchemaRules
     private let document ApiPosition
     private let pending List[Action] = List[Action]()
+    private let seen HashSet[(RpcDirection, string)] = HashSet[(RpcDirection, string)]()
 
     internal init(api JsonElement, errors List[string], schemas SchemaRules, rootPath string) {
         this.api = api
@@ -21,14 +22,12 @@ internal class ApiRules {
     internal func Check() {
         let rootPath = document.Path
         schemas.Check(api, rootPath, document)
-        let incoming = HashSet[string](StringComparer.Ordinal)
-        let outgoing = HashSet[string](StringComparer.Ordinal)
         for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
             if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
                 errors.Add("SG005 $rootPath/$group: required API group must be an object.")
             } else if group != "definitions" {
-                let seen = if group == "server" || group == "session" { incoming } else { outgoing }
-                Walk(node, "$rootPath/$group", group, "", seen)
+                let direction = if group == "server" || group == "session" { RpcDirection.Incoming } else { RpcDirection.Outgoing }
+                Walk(node, "$rootPath/$group", group, "", direction)
             }
         }
         // Resolve only after all schema positions, including later API leaves, are indexed.
@@ -38,7 +37,7 @@ internal class ApiRules {
         }
     }
 
-    private func Walk(node JsonElement, path string, group string, prefix string, seen HashSet[string]) {
+    private func Walk(node JsonElement, path string, group string, prefix string, direction RpcDirection) {
         for entry in node.EnumerateObject() {
             let name = entry.Name
             let here = "$path/${SchemaRules.Escape(name)}"
@@ -50,14 +49,15 @@ internal class ApiRules {
             }
             let dotted = prefix + name
             if !IsLeaf(child) {
-                Walk(child, here, group, "$dotted.", seen)
+                Walk(child, here, group, "$dotted.", direction)
                 continue
             }
             let method = if group == "session" { "session.$dotted" } else { dotted }
-            if !seen.Add(method) {
+            let key = (direction, method)
+            if !seen.Add(key) {
                 errors.Add("SG005 $here: duplicate wire method '$method' in this direction.")
             }
-            CheckLeaf(child, here, group, dotted, method)
+            CheckLeaf(child, here, group, dotted, key)
         }
     }
 
@@ -81,7 +81,8 @@ internal class ApiRules {
         return ""
     }
 
-    private func CheckLeaf(leaf JsonElement, path string, group string, dotted string, method string) {
+    private func CheckLeaf(leaf JsonElement, path string, group string, dotted string, key (RpcDirection, string)) {
+        let (_, method) = key
         for field in leaf.EnumerateObject() {
             let known = switch field.Name {
                 case "rpcMethod" or "description" or "params" or "result" or "stability" or "feature" or
@@ -103,8 +104,8 @@ internal class ApiRules {
             errors.Add("SG008 $path/description: required non-empty string.")
         }
 
-        let stable = ProtocolV1.StableFeatures.TryGetValue(method, out let stableFeature)
-        let expected = if stable { stableFeature } else { ProtocolV1.Namespace(group, dotted) }
+        let stable = ProtocolV1.StableSurfaces.TryGetValue(key, out let surface)
+        let expected = if stable { surface.Feature } else { ProtocolV1.Namespace(group, dotted) }
         let _ = schemas.KnownFeatures.Add(expected)
         let stability = Text(leaf, "stability")
         if stability != "stable" && stability != "experimental" {
@@ -125,21 +126,22 @@ internal class ApiRules {
         if leaf.TryGetProperty("params", out let parameters) {
             CheckSchema(parameters, "$path/params", experimental)
         }
-        if sessionScoped || stable {
-            pending.Add(() -> ApiShape(schemas.Api, errors, method, "params").Check(parameters, "$path/params", sessionScoped))
+        let paramMembers = surface?.Parameters
+        if sessionScoped || paramMembers != nil {
+            pending.Add(() -> ApiShape(schemas.Api, errors, method, paramMembers).Check(parameters, "$path/params", sessionScoped))
         }
         let hasResult = leaf.TryGetProperty("result", out let result)
         if hasResult {
             CheckSchema(result, "$path/result", experimental)
-            if stable {
-                pending.Add(() -> ApiShape(schemas.Api, errors, method, "result").Check(result, "$path/result", false))
+            if let resultMembers = surface?.Result {
+                pending.Add(() -> ApiShape(schemas.Api, errors, method, resultMembers).Check(result, "$path/result", false))
             }
         }
         let hasFlag = leaf.TryGetProperty("notification", out let flag)
         let notification = flag.ValueKind == JsonValueKind.True
         if (hasFlag && !SchemaRules.IsBoolean(flag)) ||
-           (notification && (hasResult || ProtocolV1.IsKnownRequest(method))) ||
-           (!notification && (ProtocolV1.Notifications.Contains(method) || !hasResult)) {
+           (notification && (hasResult || ProtocolV1.IsKnownRequest(key))) ||
+           (!notification && (ProtocolV1.Notifications.Contains(key) || !hasResult)) {
             errors.Add("SG012 $path: notifications require 'notification: true' and no result; requests require a result.")
         }
 
@@ -150,7 +152,7 @@ internal class ApiRules {
             }
         }
         if leaf.TryGetProperty("handling", out _) &&
-           (Text(leaf, "handling") != "engine" || !ProtocolV1.AllowsEngine(group, method)) {
+           (Text(leaf, "handling") != "engine" || !ProtocolV1.AllowsEngine(group, key)) {
             errors.Add("SG014 $path/handling: only 'engine' on an engine-handled surface is allowed.")
         }
         if leaf.TryGetProperty("access", out let access) {

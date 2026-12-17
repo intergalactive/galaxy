@@ -101,6 +101,21 @@ public class ProcessScope {
         }
     }
 
+    // Use the weak index rather than letting a session retain its connections.
+    internal func DetachSession(session SessionScope) {
+        let live = List[ConnectionScope]()
+        lock gate {
+            for weak in connections.Values {
+                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) {
+                    live.Add(connection)
+                }
+            }
+        }
+        for connection in live {
+            connection.DetachSession(session)
+        }
+    }
+
     @ProcessGlobalMutator
     internal func CloseEngine(engine EngineScope) {
         let closing = List[ConnectionScope]()

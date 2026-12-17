@@ -25,11 +25,19 @@ public class SchedulerRoot {
         public func RunAsync(caller CancellationToken, work Func[SchedulerRoot, Task]) Task ->
             RunAsync(caller, work, TimeSpan.FromSeconds(30), TimeProvider.System)
 
-        public async func RunAsync(
+        public func RunAsync(
             caller CancellationToken,
             work Func[SchedulerRoot, Task],
             cleanupBudget TimeSpan,
             clock TimeProvider
+        ) Task -> RunAsync(caller, work, cleanupBudget, clock, nil)
+
+        public async func RunAsync(
+            caller CancellationToken,
+            work Func[SchedulerRoot, Task],
+            cleanupBudget TimeSpan,
+            clock TimeProvider,
+            onOverBudget Action[BoundedTeardownReport]?
         ) Task {
             ArgumentNullException.ThrowIfNull(work, "work")
             ArgumentNullException.ThrowIfNull(clock, "clock")
@@ -51,25 +59,24 @@ public class SchedulerRoot {
                 fault = ExceptionDispatchInfo.Capture(ex)
             }
 
-            let report = await BoundedTeardown.DrainAsync(
-                "scheduler root", cleanupBudget, clock, owner.DisposeAsync().AsTask()
-            ).ConfigureAwait(false)
-            if let original = fault {
-                if !(original.SourceException is OperationCanceledException) {
-                    original.Throw()
-                }
+            // P10 is a watchdog, not permission to abandon a structured child.
+            // Even a failing reporter cannot bypass the join or mask a child fault.
+            let join = owner.DisposeAsync().AsTask()
+            var watchdogFault ExceptionDispatchInfo? = nil
+            try {
+                let _ = await BoundedTeardown.DrainAsync(
+                    "scheduler root", cleanupBudget, clock, join, onOverBudget, CancellationToken.None
+                ).ConfigureAwait(false)
+            } catch (ex Exception) {
+                watchdogFault = ExceptionDispatchInfo.Capture(ex)
             }
-            if report.TimedOut {
-                throw TimeoutException(report.FormatSummary())
-            }
-            if report.FaultedSteps.Count != 0 {
-                ExceptionDispatchInfo.Capture(report.FaultedSteps[0].Fault!!).Throw()
-            }
+            await join.ConfigureAwait(false)
             let failures = owner.GetFaults()
             if failures.Count != 0 {
                 ExceptionDispatchInfo.Capture(failures[0]).Throw()
             }
             fault?.Throw()
+            watchdogFault?.Throw()
             caller.ThrowIfCancellationRequested()
         }
     }

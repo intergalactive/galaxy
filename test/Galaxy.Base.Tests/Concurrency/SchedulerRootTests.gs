@@ -193,25 +193,50 @@ public class SchedulerRootTests {
     }
 
     @Fact
-    public async func OverrunningOwnedChildIsReportedAtTheExplicitTeardownBudget() Task {
-        let clock = ManualTimeProvider()
+    public async func WatchdogReportsWithoutAbandoningCleanupOrMaskingItsFault() Task {
+        using let caller = CancellationTokenSource()
         let started = Signal()
+        let cleaning = Signal()
         let release = Signal()
-        let child = TaskCompletionSource[OwnedTaskHandle](TaskCreationOptions.RunContinuationsAsynchronously)
-        let task = SchedulerRoot.RunAsync(CancellationToken.None, (root) -> {
-            child.SetResult(root.Spawn(async (_) -> {
-                started.SetResult()
-                await release.Task
-            }))
-            return Task.CompletedTask
-        }, TimeSpan.Zero, clock)
+        let overrun = TaskCompletionSource[BoundedTeardownReport](TaskCreationOptions.RunContinuationsAsynchronously)
+        let events = List[string]()
+        let original = ChildFault(Object())
+        let parent = Task.Run(async () -> {
+            try {
+                await SchedulerRoot.RunAsync(caller.Token, async (root) -> {
+                    let child = root.Spawn(async (token) -> {
+                        started.SetResult()
+                        try {
+                            await Task.Delay(Timeout.InfiniteTimeSpan, token)
+                        } finally {
+                            cleaning.SetResult()
+                            await release.Task
+                            events.Add("child cleaned")
+                            throw original
+                        }
+                    })
+                    await cleaning.Task
+                    root.Token.ThrowIfCancellationRequested()
+                }, TimeSpan.Zero, ManualTimeProvider(), report -> {
+                    overrun.SetResult(report)
+                    throw InvalidOperationException("reporter failed")
+                })
+            } finally {
+                events.Add("parent unwound")
+            }
+        })
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        caller.Cancel()
         try {
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> task.WaitAsync(TimeSpan.FromSeconds(5)))
+            let report = await overrun.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.True(report.TimedOut)
+            Assert.False(parent.IsCompleted)
         } finally {
             release.SetResult()
         }
-        let handle = await child.Task
-        await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        let caught = await Assert.ThrowsAsync[ChildFault](() -> parent.WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Same(original, caught)
+        Assert.Same(original.Payload, caught.Payload)
+        Assert.Equal([]string{"child cleaned", "parent unwound"}, events.ToArray())
     }
 }

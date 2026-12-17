@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
@@ -73,6 +74,7 @@ public class RuntimeScopeTests {
     @MethodImpl(MethodImplOptions.NoInlining)
     private func AbandonConnection(engine EngineScope) (uint32, WeakReference) {
         let connection = engine.OpenConnection()
+        let _ = connection.AttachSession(engine.OpenSession(CancellationToken.None))
         let id = connection.ConnectionId
         Assert.Same(engine, engine.Process.FindConnectionEngine(id))
         return (id, WeakReference(connection))
@@ -94,24 +96,17 @@ public class RuntimeScopeTests {
     }
 
     @Fact
-    public async func SessionDisposalDrainsOwnedWorkAndParentDisposalCancelsOnlyItsDescendants() Task {
+    public async func SessionDisposalDrainsOwnedWorkAndRemovesAttachments() Task {
         let process = NewProcess()
-        let engine = process.OpenEngine(Launch("/a"))
-        using let other = process.OpenEngine(Launch("/b"))
-        let connection = engine.OpenConnection()
-        let sibling = engine.OpenConnection()
-        using let unrelated = other.OpenConnection()
-        Assert.NotEqual(0U, connection.ConnectionId)
-        Assert.NotEqual(connection.ConnectionId, sibling.ConnectionId)
-        Assert.NotEqual(connection.ConnectionId, unrelated.ConnectionId)
-        Assert.Same(engine, process.FindConnectionEngine(connection.ConnectionId))
-        Assert.Same(other, process.FindConnectionEngine(unrelated.ConnectionId))
+        await using let engine = process.OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection()
+        using let sibling = engine.OpenConnection()
         using let caller = CancellationTokenSource()
-        let first = connection.OpenSession(caller.Token)
-        await using let second = connection.OpenSession(CancellationToken.None)
-        await using let third = sibling.OpenSession(CancellationToken.None)
+        let first = engine.OpenSession(caller.Token)
+        await using let second = engine.OpenSession(CancellationToken.None)
+        let attachment = connection.AttachSession(first)
+        let otherAttachment = sibling.AttachSession(first)
         Assert.Same(engine, first.Engine)
-        Assert.Same(connection, first.Connection)
         let key = ScopeKey[string]()
         first.State.Get(key).SetOrThrow("private")
         connection.State.Get(key).SetOrThrow("connection")
@@ -137,13 +132,94 @@ public class RuntimeScopeTests {
         cleanup.SetResult()
         await disposing.WaitAsync(TimeSpan.FromSeconds(5))
         Assert.True(handle.IsCanceled)
+        Assert.False(attachment.IsAttached)
+        Assert.False(otherAttachment.IsAttached)
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = connection.AttachSession(first) })
+    }
+
+    @Fact
+    public async func CallerCancellationCannotBlockSessionDisposalBeforeItsBudgetStarts() Task {
+        using let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let caller = CancellationTokenSource()
+        let session = engine.OpenSession(caller.Token)
+        let clock = ManualTimeProvider()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        using let held = session.Tasks.Token.Register(() -> {
+            entered.SetResult()
+            release.Wait()
+        })
+        let cancelling = Task.Run(() -> caller.Cancel())
+        try {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let returned = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+            let invoking = Task.Run(() -> {
+                returned.SetResult(session.DisposeAsync(TimeSpan.FromSeconds(3), clock).AsTask())
+            })
+            let disposal = await returned.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await invoking
+            await cancelling.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(disposal.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(3))
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> disposal).WaitAsync(TimeSpan.FromSeconds(5))
+        } finally {
+            release.Set()
+        }
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func ClosingConnectionCancelsRequestsButOnlyEngineShutdownDrainsSharedSession() Task {
+        let process = NewProcess()
+        let engine = process.OpenEngine(Launch("/a"))
+        using let other = process.OpenEngine(Launch("/b"))
+        let connection = engine.OpenConnection()
+        let sibling = engine.OpenConnection()
+        using let unrelated = other.OpenConnection()
+        Assert.NotEqual(0U, connection.ConnectionId)
+        Assert.NotEqual(connection.ConnectionId, sibling.ConnectionId)
+        Assert.NotEqual(connection.ConnectionId, unrelated.ConnectionId)
+        Assert.Same(engine, process.FindConnectionEngine(connection.ConnectionId))
+        Assert.Same(other, process.FindConnectionEngine(unrelated.ConnectionId))
+        let session = engine.OpenSession(CancellationToken.None)
+        let origin = connection.AttachSession(session)
+        let peer = sibling.AttachSession(session)
+        let _ = Assert.Throws[ArgumentException](() -> { let _ = unrelated.AttachSession(session) })
+        let request = connection.Tasks.Spawn((token) -> Task.Delay(Timeout.InfiniteTimeSpan, token))
         connection.Dispose()
-        Assert.True(second.Tasks.Token.IsCancellationRequested)
-        Assert.False(third.Tasks.Token.IsCancellationRequested)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> request.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
         Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
-        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = connection.OpenSession(CancellationToken.None) })
-        engine.Dispose()
-        Assert.True(third.Tasks.Token.IsCancellationRequested)
+        Assert.False(origin.IsAttached)
+        Assert.True(peer.IsAttached)
+        Assert.False(session.Tasks.Token.IsCancellationRequested)
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = connection.AttachSession(session) })
+
+        peer.Dispose()
+        Assert.False(peer.IsAttached)
+        Assert.False(session.Tasks.Token.IsCancellationRequested)
+        let reattached = sibling.AttachSession(session)
+        peer.Dispose()
+        Assert.True(reattached.IsAttached)
+
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let handle = reattached.Session.Tasks.Spawn(async (token) -> {
+            started.SetResult()
+            try {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            } finally {
+                await cleanup.Task
+            }
+        })
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        let disposing = engine.DisposeAsync().AsTask()
+        Assert.True(session.Tasks.Token.IsCancellationRequested)
+        Assert.False(reattached.IsAttached)
+        Assert.False(disposing.IsCompleted)
+        cleanup.SetResult()
+        await disposing.WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(handle.IsCanceled)
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = engine.OpenSession(CancellationToken.None) })
         Assert.Null(process.FindConnectionEngine(sibling.ConnectionId))
         Assert.Same(other, process.FindConnectionEngine(unrelated.ConnectionId))
     }

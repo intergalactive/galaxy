@@ -7,30 +7,42 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
-    internal let Connection ConnectionScope
-    internal prop Engine EngineScope -> Connection.Engine
+    internal let Engine EngineScope
     internal let State ScopeSlots = ScopeSlots()
-    internal let Tasks OwnedTaskScope
+    internal let Tasks OwnedTaskScope = OwnedTaskScope()
+    private let registration CancellationTokenRegistration
 
-    internal init(connection ConnectionScope, caller CancellationToken) {
-        Connection = connection
-        Tasks = OwnedTaskScope(caller)
+    internal init(engine EngineScope, caller CancellationToken) {
+        Engine = engine
+        // A linked CTS can wait for a running parent callback during disposal.
+        // RequestShutdown dispatches callbacks asynchronously on our own source.
+        registration = caller.Register(() -> Tasks.RequestShutdown())
     }
 
     public func Dispose() {
+        let _ = registration.Unregister()
         Tasks.Dispose()
-        Connection.Detach(this)
+        Engine.RemoveSession(this)
     }
 
-    public async func DisposeAsync() ValueTask {
+    public func DisposeAsync() ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), TimeProvider.System)
+
+    internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
+        ArgumentNullException.ThrowIfNull(clock)
+        if budget < TimeSpan.Zero {
+            throw ArgumentOutOfRangeException("budget")
+        }
         let completion = Tasks.DisposeAsync().AsTask()
+        if Tasks.IsShuttingDown {
+            let _ = registration.Unregister()
+        }
         let report = await BoundedTeardown.DrainAsync(
-            "session tasks", TimeSpan.FromSeconds(30), TimeProvider.System, completion
+            "session tasks", budget, clock, completion
         ).ConfigureAwait(false)
         if report.FaultedSteps.Count != 0 {
             ExceptionDispatchInfo.Capture(report.FaultedSteps[0].Fault!!).Throw()
         }
-        Connection.Detach(this)
+        Engine.RemoveSession(this)
         if report.TimedOut {
             throw TimeoutException(report.FormatSummary())
         }

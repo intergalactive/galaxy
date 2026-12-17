@@ -28,12 +28,22 @@ without waiting for cleanup lets that work race its parent's teardown.
   frozen hooks, not registry mutation or engine authority. Only the test
   assembly receives friend access.
 - **State.** A typed key selects one P7 `SetOnce` cell per owner. Engines own
-  the launch configuration and a write-once snapshot of a supplied environment
-  map. Snapshot capture from the operating system and launch validation remain
-  separate concerns. Each connection belongs to one engine; each session owns
-  its own task scope linked to its caller. Synchronous close removes registrations
-  and requests cancellation outside registry locks. Asynchronous session
-  disposal also waits for its tasks.
+  the launch configuration, a write-once snapshot of a supplied environment
+  map, and the session registry. Snapshot capture from the operating system and
+  launch validation remain separate concerns.
+- **Attachments are not ownership.** An [engine](../../src/Galaxy.Runtime.Core/Scopes/EngineScope.gs)
+  creates sessions independently of connections. A connection owns its requests
+  and revocable attachment handles. Closing it cancels its requests and drops
+  its attachments, not the sessions. Even the last detach permits later
+  reattachment; daemon retention policy belongs to a separate layer. A stale
+  handle cannot revoke a newer attachment. Explicit session shutdown removes
+  all attachments using the weak index. Engine shutdown closes connections
+  and cancels all remaining sessions; async shutdown awaits their bounded drains.
+- **Session cancellation.** A [session](../../src/Galaxy.Runtime.Core/Scopes/SessionScope.gs)
+  owns an independent task scope. Its lifetime caller (not an attachment)
+  requests asynchronous shutdown through a tracked registration. Nonblocking
+  `Unregister()` avoids waiting on an in-progress cancellation callback before
+  the session's 30-second teardown budget starts.
 - **Cancellation.** [SchedulerRoot](../../src/Galaxy.Base/Concurrency/SchedulerRoot.gs)
   dispatches and awaits a fresh task. A scoped caller registration requests
   shutdown on an independent [owned task scope](0008-executors-owned-tasks-and-async-discipline.md).
@@ -41,9 +51,11 @@ without waiting for cleanup lets that work race its parent's teardown.
   tasks receive distinct linked tokens. The parent's await is not raced against
   cancellation: the delegate finishes its `finally`, then the owner joins
   children and cancellation callbacks before propagating cancellation.
-  [P10](0015-concurrency-patterns-p6-to-p10.md) bounds the drain (30 seconds
-  by default); an overrun is a timeout, not successful cleanup. Faults are
-  rethrown with `ExceptionDispatchInfo`, preserving their type and payload.
+  [P10](0015-concurrency-patterns-p6-to-p10.md) acts as a watchdog (30 seconds
+  by default) for this structured join. An overrun can notify a reporter but
+  cannot release the parent, even if the reporter throws. A child cleanup fault
+  takes precedence over cancellation and is rethrown with `ExceptionDispatchInfo`,
+  preserving its type and payload.
 - **Context.** Four independent `AsyncLocal` slots carry the host-event
   isolation ID, permission pre-approval, client request, and program call.
   Immutable frames flow with `ExecutionContext`; disposing a guard restores the

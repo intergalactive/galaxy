@@ -1,14 +1,29 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
-import System.Threading
+
+internal class SessionAttachment : IDisposable {
+    private let connection ConnectionScope
+    internal let Session SessionScope
+
+    internal init(connection ConnectionScope, session SessionScope) {
+        this.connection = connection
+        Session = session
+    }
+
+    internal prop IsAttached bool -> connection.IsAttached(this)
+
+    public func Dispose() -> connection.DetachSession(Session, this)
+}
 
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
     internal let State ScopeSlots = ScopeSlots()
-    private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
+    internal let Tasks OwnedTaskScope = OwnedTaskScope()
+    private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private var closed bool = false
 
     internal init(engine EngineScope, id uint32) {
@@ -19,36 +34,44 @@ internal class ConnectionScope : IDisposable {
         ConnectionId = id
     }
 
-    internal func OpenSession(caller CancellationToken) SessionScope {
-        lock sessions {
+    internal func AttachSession(session SessionScope) SessionAttachment {
+        ArgumentNullException.ThrowIfNull(session)
+        lock Engine.SessionGate {
             if closed {
                 throw ObjectDisposedException("ConnectionScope")
             }
-            let session = SessionScope(this, caller)
-            let _ = sessions.Add(session)
-            return session
+            Engine.RequireSessionLocked(session)
+            let handle = SessionAttachment(this, session)
+            if !attachments.TryAdd(session, handle) {
+                throw InvalidOperationException("Session is already attached.")
+            }
+            return handle
         }
     }
 
-    internal func Detach(session SessionScope) {
-        lock sessions {
-            let _ = sessions.Remove(session)
+    internal func IsAttached(handle SessionAttachment) bool {
+        lock Engine.SessionGate {
+            return attachments.TryGetValue(handle.Session, out let current) && Object.ReferenceEquals(current, handle)
+        }
+    }
+
+    internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
+        lock Engine.SessionGate {
+            if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
+                let _ = attachments.Remove(session)
+            }
         }
     }
 
     public func Dispose() {
-        let closing = List[SessionScope]()
-        lock sessions {
+        lock Engine.SessionGate {
             if closed {
                 return
             }
             closed = true
-            closing.AddRange(sessions)
-            sessions.Clear()
+            attachments.Clear()
         }
+        Tasks.Dispose()
         Engine.Process.CloseConnection(this)
-        for session in closing {
-            session.Dispose()
-        }
     }
 }

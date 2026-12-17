@@ -174,10 +174,14 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         let _ = hiddenBase.CreateType()
 
         let derived = module.DefineType("Fixture.HiddenDerived", TypeAttributes.NotPublic, hiddenBase)
-        DefineMutator(derived, "Apply", MethodAttributes.Family | MethodAttributes.Virtual)
+        let _ = DefineMutator(derived, "Apply", MethodAttributes.Family | MethodAttributes.Virtual)
         let _ = derived.CreateType()
+        let renamed = module.DefineType("Fixture.HiddenRenamed", TypeAttributes.NotPublic, hiddenBase)
+        let redirect = DefineMutator(renamed, "Redirect", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot)
+        renamed.DefineMethodOverride(redirect, body)
+        let _ = renamed.CreateType()
         let shadow = module.DefineType("Fixture.HiddenShadow", TypeAttributes.NotPublic, hiddenBase)
-        DefineMutator(shadow, "Apply", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot)
+        let _ = DefineMutator(shadow, "Apply", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot)
         let _ = shadow.CreateType()
         builder.Save(path)
 
@@ -185,7 +189,79 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         let exposure = CoreExposure(assembly)
         let errors = exposure.Check(exposure.Entries.ToArray())
         Assert.Contains("ProcessGlobalMutator: method Family Fixture.HiddenDerived::Apply():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Family Fixture.HiddenRenamed::Redirect():Void", errors)
         Assert.DoesNotContain("ProcessGlobalMutator: method Family Fixture.HiddenShadow::Apply():Void", errors)
+    }
+
+    @Fact
+    public func InheritedImplicitInterfaceSlotExposesRenamedOverrideOnlyOnImplementingBranch() {
+        using let temp = TestTempDirectory("methodimpl-implicit")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let newSlot = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot
+        let hidden = module.DefineType("Fixture.Hidden", TypeAttributes.NotPublic)
+        let dispose = hidden.DefineMethod("Dispose", newSlot, typeof(Void), Type.EmptyTypes)
+        dispose.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = hidden.CreateType()
+        let implementation = module.DefineType("Fixture.Implementation", TypeAttributes.NotPublic, hidden)
+        implementation.AddInterfaceImplementation(typeof(IDisposable))
+        let _ = implementation.CreateType()
+
+        let derived = module.DefineType("Fixture.Derived", TypeAttributes.NotPublic, implementation)
+        derived.DefineMethodOverride(DefineMutator(derived, "Release", newSlot), dispose)
+        let _ = derived.CreateType()
+        let sibling = module.DefineType("Fixture.Sibling", TypeAttributes.NotPublic, hidden)
+        sibling.DefineMethodOverride(DefineMutator(sibling, "Release", newSlot), dispose)
+        let _ = sibling.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.Derived::Release():Void", errors)
+        Assert.DoesNotContain("ProcessGlobalMutator: method Public Fixture.Sibling::Release():Void", errors)
+    }
+
+    @Fact
+    public func HiddenBaseMethodImplExposesImplicitAndRenamedOverridesOfItsNewSlot() {
+        using let temp = TestTempDirectory("methodimpl-inherited-base")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let newSlot = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot
+        let visible = module.DefineType("Fixture.Visible", TypeAttributes.Public)
+        let act = visible.DefineMethod("Act", newSlot, typeof(Void), Type.EmptyTypes)
+        act.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = visible.CreateType()
+
+        let hidden = module.DefineType("Fixture.Hidden`1", TypeAttributes.NotPublic, visible)
+        let _ = hidden.DefineGenericParameters("T")
+        let mapped = hidden.DefineMethod("Apply", newSlot, typeof(Void), Type.EmptyTypes)
+        mapped.GetILGenerator().Emit(OpCodes.Ret)
+        hidden.DefineMethodOverride(mapped, act)
+        let _ = hidden.CreateType()
+
+        let closed = hidden.MakeGenericType(typeof(int32))
+        let derived = module.DefineType("Fixture.Derived", TypeAttributes.NotPublic, closed)
+        let _ = DefineMutator(derived, "Apply", MethodAttributes.Public | MethodAttributes.Virtual)
+        let _ = derived.CreateType()
+        let renamed = module.DefineType("Fixture.Renamed", TypeAttributes.NotPublic, closed)
+        let redirect = DefineMutator(renamed, "Redirect", newSlot)
+        // A declaration on Hidden<int> is encoded as a MemberRef, not a MethodDef.
+        renamed.DefineMethodOverride(redirect, TypeBuilder.GetMethod(closed, mapped))
+        let _ = renamed.CreateType()
+        let leaf = module.DefineType("Fixture.Leaf", TypeAttributes.NotPublic, renamed)
+        let _ = DefineMutator(leaf, "Redirect", MethodAttributes.Public | MethodAttributes.Virtual)
+        let _ = leaf.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.Derived::Apply():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.Renamed::Redirect():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.Leaf::Redirect():Void", errors)
     }
 
     @Fact
@@ -201,7 +277,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
 
         let hidden = module.DefineType("Fixture.Hidden", TypeAttributes.NotPublic)
         hidden.AddInterfaceImplementation(contract)
-        DefineMutator(hidden, "Helper", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot)
+        let _ = DefineMutator(hidden, "Helper", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot)
         let _ = hidden.CreateType()
         builder.Save(path)
 
@@ -210,11 +286,12 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.Empty(exposure.Check(exposure.Entries.ToArray()))
     }
 
-    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes) {
+    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes) MethodBuilder {
         let method = owner.DefineMethod(name, attributes, typeof(Void), Type.EmptyTypes)
         let ctor = typeof(ProcessGlobalMutatorAttribute).GetConstructor(Type.EmptyTypes)!!
         method.SetCustomAttribute(CustomAttributeBuilder(ctor, Array.Empty[object?]()))
         method.GetILGenerator().Emit(OpCodes.Ret)
+        return method
     }
 
     @Fact

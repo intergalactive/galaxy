@@ -60,6 +60,7 @@ public data class PtyTeardownResult(
     ExitStatus PtyExitStatus,
     GracefulExit bool,
     ForcedKillSent bool,
+    SupervisorKillRequestQueued bool,
     CapturedDescendants []DescendantEntry
 )
 
@@ -353,7 +354,7 @@ public class UnixPtySession : IDisposable {
         if let captured = graceful {
             let status = await exitTcs.Task
             WaitForProcessesGoneBestEffort(captured)
-            return PtyTeardownResult(status, true, false, captured)
+            return PtyTeardownResult(status, true, false, false, captured)
         }
 
         let exitWithinBudget = exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(2), timeProvider)
@@ -385,7 +386,8 @@ public class UnixPtySession : IDisposable {
             throw TimeoutException("PTY root $rootPid did not report exit before the forced cleanup deadline ($dispatch).", ex)
         }
         let finalDescendants = FinishCleanup(
-            false, out let forcedAfterExit, out let sentAfterExit, out let surviving, out let cleanupConfirmed
+            false, out let forcedAfterExit, out let sentAfterExit, out let queuedAfterExit,
+            out let surviving, out let cleanupConfirmed
         )
         lock signalLock {
             if supervisorLost {
@@ -396,13 +398,13 @@ public class UnixPtySession : IDisposable {
             throw BuildCleanupException(exitStatus, surviving, finalDescendants)
         }
 
-        let forcedKillSent = sent || sentAfterExit || (queued && exitStatus.Signal == UnixPtyNative.SigKill)
         WaitForProcessesGoneBestEffort(finalDescendants)
 
         return PtyTeardownResult(
             exitStatus,
             !force && !forcedAfterExit,
-            forcedKillSent,
+            sent || sentAfterExit,
+            queued || queuedAfterExit,
             finalDescendants
         )
     }
@@ -523,11 +525,18 @@ public class UnixPtySession : IDisposable {
         return false
     }
 
-    private func GetLiveMatchingDescendants(descendants []DescendantEntry) []DescendantEntry {
+    private func GetLiveMatchingDescendants(descendants []DescendantEntry, out allObserved bool) []DescendantEntry {
+        allObserved = true
         let live = List[DescendantEntry]()
         for entry in descendants {
-            if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.IsMatchingProcessLive(entry) {
+            if entry.Pid <= 1 || entry.Pid == ProcessId {
+                continue
+            }
+            let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
+            if state == CapturedProcessState.Live {
                 live.Add(entry)
+            } else if state == CapturedProcessState.Unknown {
+                allObserved = false
             }
         }
         return live.ToArray()
@@ -559,9 +568,7 @@ public class UnixPtySession : IDisposable {
             return false
         }
         try {
-            if !ProcessTreeScanner.TryReadLinuxProcStatFull(
-                entry.Pid, out let state, out _, out _, out _, out let startTime
-            ) || startTime != entry.StartTimeToken || state == 'Z' {
+            if ProcessTreeScanner.ObserveCapturedProcess(entry) != CapturedProcessState.Live {
                 return false
             }
             return S3PtyShimNative.PidFdSendSignal(pidfd, sig) == 0
@@ -648,12 +655,14 @@ public class UnixPtySession : IDisposable {
         releaseReservationOnSurviving bool,
         out forcedAfterExit bool,
         out sentAfterExit bool,
+        out queuedAfterExit bool,
         out surviving []DescendantEntry,
         out cleanupConfirmed bool
     ) []DescendantEntry {
         lock signalLock {
             forcedAfterExit = false
             sentAfterExit = false
+            queuedAfterExit = false
             var confirmed = cleanupPreviouslyConfirmed
             let deadline = Stopwatch.StartNew()
             var scanComplete = false
@@ -662,7 +671,8 @@ public class UnixPtySession : IDisposable {
                 let pending = HasAnyLiveMatchingDescendant(descendants) || !CanConfirmReservedGroupEmptyLocked()
                 if pending {
                     forcedAfterExit = true
-                    let (_, sent) = KillOwnedProcesses(descendants)
+                    let (queued, sent) = KillOwnedProcesses(descendants)
+                    queuedAfterExit = queuedAfterExit || queued
                     sentAfterExit = sentAfterExit || sent
                 }
                 // A survivor can fork and exit during a scan. Confirm the tracked
@@ -679,8 +689,8 @@ public class UnixPtySession : IDisposable {
                 }
                 Thread.Sleep(10)
             }
-            surviving = GetLiveMatchingDescendants(descendants)
-            cleanupConfirmed = confirmed && surviving.Length == 0
+            surviving = GetLiveMatchingDescendants(descendants, out let allObserved)
+            cleanupConfirmed = confirmed && allObserved && surviving.Length == 0
             if cleanupConfirmed || releaseReservationOnSurviving {
                 ReleaseRootReservation()
                 cleanupPreviouslyConfirmed = cleanupConfirmed && !supervisorLost
@@ -1080,7 +1090,7 @@ public class UnixPtySession : IDisposable {
             } catch (Exception) { }
         }
 
-        let descendants = FinishCleanup(true, out _, out _, out let liveSurvivors, out _)
+        let descendants = FinishCleanup(true, out _, out _, out _, out let liveSurvivors, out _)
         if liveSurvivors.Length == 0 && descendants.Length > 0 {
             WaitForProcessesGoneBestEffort(descendants)
         }

@@ -27,6 +27,13 @@ internal enum ProcessReadState {
     Failed
 }
 
+internal enum CapturedProcessState {
+    Gone,
+    Zombie,
+    Unknown,
+    Live
+}
+
 internal data class ProcessSnapshot(Entries []ProcessSnapshotEntry, Complete bool)
 
 public shared class ProcessTreeScanner {
@@ -149,10 +156,7 @@ public shared class ProcessTreeScanner {
     }
 
     public func IsMatchingProcessLive(entry DescendantEntry) bool {
-        if !MatchesCapturedIdentity(entry) {
-            return false
-        }
-        return !IsZombie(entry.Pid)
+        return ObserveCapturedProcess(entry) == CapturedProcessState.Live
     }
 
     public func IsProcessPresent(pid int32) bool {
@@ -297,18 +301,18 @@ public shared class ProcessTreeScanner {
         if !UnixPtyNative.TryListDarwinPids(0, 0, out let pids) || !pids.Contains(Environment.ProcessId) {
             return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
         }
-        return CollectSnapshot(pids, (pid int32) -> ReadSnapshotEntry(pid, out _))
+        return CollectSnapshot(pids, (pid int32) -> ReadSnapshotEntry(pid, out _, true))
     }
 
-    private func ReadSnapshotEntry(pid int32, out zombie bool) (ProcessReadState, ProcessSnapshotEntry?) {
+    private func ReadSnapshotEntry(pid int32, out zombie bool, includeSession bool = false) (ProcessReadState, ProcessSnapshotEntry?) {
         zombie = false
         if OperatingSystem.IsLinux() {
             let result = ReadLinuxProcStat(pid, out let state, out let parent, out let group, out let sid, out let start)
-            zombie = state == 'Z'
+            zombie = state == 'Z' || state == 'X' || state == 'x'
             return (result, if result == ProcessReadState.Present { ProcessSnapshotEntry(pid, parent, group, sid, start) } else { nil })
         }
         let error = S3PtyShimNative.DarwinProcInfo(
-            pid, out let ppid, out let pgid, out let sid, out let dead, out let sec, out let usec
+            pid, if includeSession { 1 } else { 0 }, out let ppid, out let pgid, out let sid, out let dead, out let sec, out let usec
         )
         if error != 0 {
             return (if error == UnixPtyNative.Esrch || error == UnixPtyNative.ENoEnt {
@@ -319,11 +323,36 @@ public shared class ProcessTreeScanner {
         return (ProcessReadState.Present, ProcessSnapshotEntry(pid, ppid, pgid, sid, FormatDarwinStartTimeToken(sec, usec)))
     }
 
+    internal func ObserveCapturedProcess(entry DescendantEntry) CapturedProcessState {
+        if entry.Pid <= 1 || string.IsNullOrEmpty(entry.StartTimeToken) {
+            return CapturedProcessState.Unknown
+        }
+        let (state, observed) = ReadSnapshotEntry(entry.Pid, out let zombie)
+        return ClassifyCapturedProcess(entry, state, observed, zombie)
+    }
+
+    internal func ClassifyCapturedProcess(
+        entry DescendantEntry,
+        state ProcessReadState,
+        observed ProcessSnapshotEntry?,
+        zombie bool
+    ) CapturedProcessState {
+        if state == ProcessReadState.Disappeared {
+            return CapturedProcessState.Gone
+        }
+        if state == ProcessReadState.Failed || observed == nil {
+            return CapturedProcessState.Unknown
+        }
+        if observed.Pid != entry.Pid || observed.StartTimeToken != entry.StartTimeToken {
+            return CapturedProcessState.Gone
+        }
+        return if zombie { CapturedProcessState.Zombie } else { CapturedProcessState.Live }
+    }
+
     internal func CanConfirmNoLiveDescendants(descendants []DescendantEntry) bool {
         for entry in descendants {
-            let (state, observed) = ReadSnapshotEntry(entry.Pid, out let zombie)
-            if state == ProcessReadState.Failed ||
-                (observed != nil && observed.StartTimeToken == entry.StartTimeToken && !zombie) {
+            let state = ObserveCapturedProcess(entry)
+            if state == CapturedProcessState.Unknown || state == CapturedProcessState.Live {
                 return false
             }
         }

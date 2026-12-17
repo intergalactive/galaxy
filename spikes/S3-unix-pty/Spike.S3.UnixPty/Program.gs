@@ -686,6 +686,20 @@ public shared class SpikeS3AcceptanceChecks {
         if !churn.Complete || partial.Complete || partial.Entries.Length != 1 || partial.Entries[0].Pid != owned.Pid {
             throw InvalidOperationException("The scan did not distinguish disappearance from a failed read while retaining verified entries.")
         }
+        let captured = DescendantEntry(owned.Pid, 1, owned.StartTimeToken)
+        let replacement = ProcessSnapshotEntry(owned.Pid, 2, 42, 42, "51")
+        for (state, row, zombie, expected) in []
+            (ProcessReadState, ProcessSnapshotEntry?, bool, CapturedProcessState){
+                (ProcessReadState.Present, owned, false, CapturedProcessState.Live),
+                (ProcessReadState.Present, owned, true, CapturedProcessState.Zombie),
+                (ProcessReadState.Present, replacement, false, CapturedProcessState.Gone),
+                (ProcessReadState.Disappeared, nil, false, CapturedProcessState.Gone),
+                (ProcessReadState.Failed, nil, false, CapturedProcessState.Unknown)
+            } {
+            if ProcessTreeScanner.ClassifyCapturedProcess(captured, state, row, zombie) != expected {
+                throw InvalidOperationException("Expected $expected for the captured process observation.")
+            }
+        }
     }
 
     public async func VerifyUnconfirmedTeardownKeepsReservationAsync(workingDir string) Task {
@@ -731,6 +745,26 @@ public shared class SpikeS3AcceptanceChecks {
             ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
             throw InvalidOperationException("Confirmed cleanup did not release the reserved root and preserve its exit status.")
         }
+
+        if !OperatingSystem.IsLinux() {
+            return
+        }
+        let queuedOptions = UnixPtyOptions("/bin/sh", workingDir)
+        queuedOptions.DisableLinuxPidFd = true
+        queuedOptions.Arguments.Add("-c")
+        queuedOptions.Arguments.Add("trap '' TERM; echo ROOT_READY; read stop; kill -9 " + "$" + "$")
+        var ownedRoot UnixPtySession? = nil
+        queuedOptions.SimulateQueuedForceRequest = () -> ownedRoot?.WriteToMaster(Encoding.UTF8.GetBytes("stop\n"))
+        using let selfTerminating = UnixPtySession.Start(queuedOptions)
+        ownedRoot = selfTerminating
+        let _ = await selfTerminating.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        let queuedResult = await selfTerminating.TeardownAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(5))
+        if queuedResult.GracefulExit || !queuedResult.SupervisorKillRequestQueued || queuedResult.ForcedKillSent ||
+            queuedResult.ExitStatus.Signal != UnixPtyNative.SigKill {
+            throw InvalidOperationException(
+                "Expected only a queued request and independently observed SIGKILL status, got $queuedResult."
+            )
+        }
     }
 
     // Use exec so the root is signaled directly, not a shell returning its child's exit code.
@@ -774,8 +808,8 @@ public shared class SpikeS3AcceptanceChecks {
         using let timeoutCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
         let result = await teardownTask.WaitAsync(timeoutCts.Token)
 
-        if !result.ForcedKillSent {
-            throw InvalidOperationException("Expected ForcedKillSent=true after 5 s grace expiry.")
+        if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) {
+            throw InvalidOperationException("Expected forced cleanup after 5 s grace expiry.")
         }
         if !result.ExitStatus.TerminatedBySignal || result.ExitStatus.Signal != UnixPtyNative.SigKill {
             throw InvalidOperationException(
@@ -1299,7 +1333,7 @@ public shared class SpikeS3AcceptanceChecks {
                     session.Dispose()
                 } else {
                     let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(5))
-                    if !result.ForcedKillSent {
+                    if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) {
                         throw InvalidOperationException("Expected to escalate to SIGKILL for the stdio-only root.")
                     }
                 }

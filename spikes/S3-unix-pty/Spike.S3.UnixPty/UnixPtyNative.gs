@@ -326,6 +326,7 @@ public shared class UnixPtyNative {
         }
         let rc = S3PtyShimNative.DarwinProcInfo(
             pid,
+            0,
             out ppid,
             out pgid,
             out sid,
@@ -466,6 +467,7 @@ internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_proc_info")
     internal func DarwinProcInfo(
         pid int32,
+        includeSid int32,
         out ppid int32,
         out pgid int32,
         out sid int32,

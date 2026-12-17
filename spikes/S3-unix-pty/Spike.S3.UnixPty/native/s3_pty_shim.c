@@ -468,6 +468,7 @@ static _Noreturn void supervise_command(pid_t pid, int channel) {
 
 S3_EXPORT int32_t s3_pty_darwin_proc_info(
     int32_t pid,
+    int32_t include_sid,
     int32_t *out_ppid,
     int32_t *out_pgid,
     int32_t *out_sid,
@@ -483,15 +484,15 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     struct proc_bsdinfo bsd;
     memset(&bsd, 0, sizeof(bsd));
     errno = 0;
-    int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+    int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, include_sid ? 0 : 1, &bsd, (int)sizeof(bsd));
     if (bytes < (int)sizeof(bsd)) {
         return bytes <= 0 && errno != 0 ? errno : EIO;
     }
     *out_ppid = (int32_t)bsd.pbi_ppid;
     *out_pgid = (int32_t)bsd.pbi_pgid;
-    pid_t sid = getsid((pid_t)pid);
+    pid_t sid = include_sid ? getsid((pid_t)pid) : (pid_t)-1;
     /* A zombie has no live subtree to discover through its session membership. */
-    if (sid < 0 && bsd.pbi_status != 5U) {
+    if (include_sid && sid < 0 && bsd.pbi_status != 5U) {
         return errno != 0 ? errno : EIO;
     }
     *out_sid = sid >= 0 ? (int32_t)sid : -1;
@@ -502,6 +503,7 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     return 0;
 #else
     (void)pid;
+    (void)include_sid;
     (void)out_ppid;
     (void)out_pgid;
     (void)out_sid;

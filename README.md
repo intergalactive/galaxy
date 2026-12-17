@@ -14,7 +14,7 @@ Galaxy Agent Runtime.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Contract schemas.
 - `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
-- `bench/` — Performance benchmarks.
+- [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
 

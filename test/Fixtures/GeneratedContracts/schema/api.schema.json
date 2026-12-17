@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "definitions": {
+    "Currency": { "type": "string", "x-extensible-enum": ["usd", "credit"] },
+    "RequestId": { "type": ["string", "integer"] },
+    "Headers": { "type": "object", "additionalProperties": { "type": "string" } },
+    "Provider": {
+      "type": "object",
+      "properties": {
+        "headers": { "$ref": "#/definitions/Headers" },
+        "parameters": { "type": "object" },
+        "extensions": { "type": "object", "additionalProperties": true }
+      },
+      "additionalProperties": true
+    },
+    "NullableOptions": {
+      "type": "object",
+      "properties": {
+        "currency": { "anyOf": [{ "$ref": "#/definitions/Currency" }, { "type": "null" }] },
+        "decision": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/Decision" }] },
+        "filter": { "oneOf": [{ "const": "*" }, { "type": "array", "items": { "type": "string" } }] },
+        "numbers": { "type": ["array", "null"], "items": { "type": ["integer", "null"] } },
+        "tag": { "allOf": [{ "type": "string" }, { "maxLength": 3 }] },
+        "marker": { "const": "included" }
+      }
+    },
+    "Invoice": {
+      "type": "object",
+      "required": ["signed", "costUsd", "unsigned", "currency", "secret"],
+      "properties": {
+        "signed": { "type": "integer", "format": "int64" },
+        "costUsd": { "type": "number" },
+        "unsigned": { "type": "integer", "x-type": "uint64" },
+        "currency": { "$ref": "#/definitions/Currency" },
+        "maxSessionCostUsd": { "type": "number" },
+        "charge": { "type": "number", "x-type": "decimal" },
+        "refund": { "type": "number", "x-money": true },
+        "limit": { "type": ["number", "null"], "x-type": "decimal" },
+        "note": { "type": ["string", "null"] },
+        "raw": {},
+        "secret": { "type": "string", "x-secret": true }
+      }
+    },
+    "Decision": {
+      "oneOf": [
+        {
+          "required": ["kind", "reason"],
+          "properties": { "kind": { "enum": ["deny"] }, "reason": { "type": "string" } }
+        },
+        { "required": ["kind"], "properties": { "kind": { "const": "allow" } } }
+      ]
+    },
+    "SessionParams": {
+      "required": ["sessionId"],
+      "properties": { "sessionId": { "type": "string" } }
+    },
+    "SessionHistoryReadParams": {
+      "$ref": "#/definitions/SessionParams"
+    }
+  },
+  "server": {
+    "connect": {
+      "rpcMethod": "connect", "description": "Handshake", "stability": "stable", "feature": "core",
+      "params": { "properties": { "purpose": { "type": "string", "x-stability": "experimental" } } },
+      "result": { "properties": { "ok": { "type": "boolean" } } }
+    },
+    "status": {
+      "get": {
+        "rpcMethod": "status.get", "description": "Status", "stability": "stable", "feature": "core",
+        "handling": "engine", "result": { "type": "object" }
+      }
+    },
+    "session.create": {
+      "rpcMethod": "session.create", "description": "Create", "stability": "stable", "feature": "core",
+      "params": {
+        "properties": {
+          "model": { "type": "string" },
+          "preview": { "type": "boolean", "x-stability": "experimental" },
+          "callbacks": {
+            "x-stability": "experimental",
+            "properties": { "onPlan": { "type": "boolean", "x-stability": "experimental" } }
+          }
+        }
+      },
+      "result": { "properties": { "sessionId": { "type": "string" } } }
+    },
+    "session.resume": {
+      "rpcMethod": "session.resume", "description": "Resume", "stability": "stable", "feature": "core",
+      "params": {
+        "$ref": "#/definitions/SessionParams",
+        "callbacks": { "onTask": { "x-stability": "experimental" } }
+      },
+      "result": { "type": "object" }
+    },
+    "preview": {
+      "rpcMethod": "preview", "description": "Preview", "stability": "experimental", "feature": "server",
+      "result": { "properties": { "decision": { "$ref": "#/definitions/Decision" } } }
+    },
+    "hidden": {
+      "rpcMethod": "hidden", "description": "Private", "stability": "experimental", "feature": "server",
+      "visibility": "internal", "result": { "type": "object" }
+    }
+  },
+  "session": {
+    "history.read": {
+      "rpcMethod": "session.history.read", "description": "History", "stability": "experimental", "feature": "session.history",
+      "params": { "$ref": "#/definitions/SessionHistoryReadParams" }, "result": { "type": "object" }
+    },
+    "send": {
+      "rpcMethod": "session.send", "description": "Send", "stability": "stable", "feature": "core",
+      "access": { "ownerOnly": true, "localAuthority": true, "noExtension": true },
+      "params": {
+        "additionalProperties": true,
+        "allOf": [
+          { "$ref": "#/definitions/SessionParams" },
+          { "properties": { "prompt": { "type": "string" }, "extra": { "x-stability": "experimental" } } }
+        ]
+      },
+      "result": { "properties": { "messageId": { "type": "string" } } }
+    },
+    "hidden": {
+      "rpcMethod": "session.hidden", "description": "Private", "stability": "experimental", "feature": "session",
+      "visibility": "internal", "params": { "$ref": "#/definitions/SessionParams" }, "result": { "type": "object" }
+    }
+  },
+  "clientSession": {
+    "session.event": {
+      "rpcMethod": "session.event", "description": "Event", "stability": "stable", "feature": "core",
+      "params": { "$ref": "#/definitions/SessionParams" }, "notification": true
+    },
+    "providerToken.inspect": {
+      "rpcMethod": "providerToken.inspect", "description": "Internal callback", "stability": "experimental", "feature": "providerToken",
+      "visibility": "internal", "params": { "$ref": "#/definitions/SessionParams" }, "notification": true
+    },
+    "providerToken.acquire": {
+      "rpcMethod": "providerToken.acquire", "description": "Acquire", "stability": "experimental", "feature": "providerToken",
+      "params": { "$ref": "#/definitions/SessionParams" },
+      "result": { "properties": { "token": { "type": "string", "x-secret": true } } }
+    }
+  },
+  "clientGlobal": {
+    "session.lifecycle": {
+      "rpcMethod": "session.lifecycle", "description": "Lifecycle", "stability": "stable", "feature": "core",
+      "params": { "properties": { "state": { "type": "string" } } }, "notification": true
+    },
+    "host.event": {
+      "rpcMethod": "host.event", "description": "Event", "stability": "experimental", "feature": "host",
+      "params": { "properties": { "message": { "type": "string" } } }, "notification": true
+    }
+  }
+}

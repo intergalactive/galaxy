@@ -4,6 +4,7 @@ import Galaxy.Testing.Common
 import Galaxy.Tools.OsCoverage
 import System
 import System.IO
+import System.Runtime.InteropServices
 import System.Threading.Tasks
 import Xunit
 
@@ -349,11 +350,19 @@ public class OsCoverageTests {
 
         let baseTestsDll = await ResolveOrBuildBaseTestsAssemblyAsync(root, temp)
 
+        let arch = switch RuntimeInformation.ProcessArchitecture {
+            case Architecture.Arm64: "arm64"
+            case Architecture.X64: "x64"
+            default: RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        }
+
         let testOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         testOpts.WorkingDirectory = root
         testOpts.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
         testOpts.Arguments.Add("test")
         testOpts.Arguments.Add(baseTestsDll)
+        testOpts.Arguments.Add("--arch")
+        testOpts.Arguments.Add(arch)
         testOpts.Arguments.Add("--filter")
         testOpts.Arguments.Add("FullyQualifiedName=$fqn")
         testOpts.Arguments.Add("--results-directory")

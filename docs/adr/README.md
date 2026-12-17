@@ -27,6 +27,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0003](0003-build-identity-and-ci-matrix.md) | Central Version Source, Compile-Time Build Identity, OS-Matrix CI, and Spike Governance | Accepted | 2026-12-16 |
 | [0005](0005-layering-exposure-and-seam-registry.md) | Layering, Core Exposure, and the Registration Seam Registry | Accepted | 2026-12-17 |
 | [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
+| [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 
 ## Template
 

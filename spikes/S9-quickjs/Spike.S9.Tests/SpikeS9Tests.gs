@@ -34,6 +34,23 @@ public class SpikeS9Tests : IClassFixture[S9BuildFixture] {
     @Theory
     @InlineData("jit")
     @InlineData("aot")
+    public async func HostRejectionsDefineOwnNonEnumerableMessageWithoutCallingInheritedSetter(form string) Task {
+        let reject =
+            "try { await host.call('missing', {}); } catch (e) {" +
+            " return [e instanceof Error, e.message, Object.keys(e).length, setterCalled]; }"
+        let result = await fixture.Run(form, []string{
+            "eval",
+            "let setterCalled = false; Object.freeze(Error.prototype);" + reject,
+            "let setterCalled = false; Object.defineProperty(Error.prototype, 'message'," +
+            " { set(value) { setterCalled = true; } });" + reject
+        })
+        let expected = "OK [true,\"Unknown host call: missing\",0,false]"
+        Assert.Equal("$expected\n$expected", result.StdoutUtf8.Replace("\r\n", "\n").Trim())
+    }
+
+    @Theory
+    @InlineData("jit")
+    @InlineData("aot")
     public async func BusyLoopIsInterruptedPastOneSecondOfActiveTime(form string) Task {
         let result = await fixture.Run(form, []string{
             "--manual", "400", "0", "eval", "while (true) {}", "await Promise.resolve(); while (true) {}"

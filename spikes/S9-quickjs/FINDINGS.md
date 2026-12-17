@@ -1,7 +1,7 @@
 # S9 — Embedded QuickJS under NativeAOT
 
-**Local result for S7, 2026-12-17:** Linux x64 passed **18/18** xUnit 2 cases:
-nine against the JIT executable and nine against the statically linked
+**Local result for S7, 2026-12-17:** Linux x64 passed **20/20** xUnit 2 cases:
+ten against the JIT executable and ten against the statically linked
 NativeAOT executable. Both Release builds completed without warnings, including
 IL2xxx/IL3xxx. The other seven [native RIDs](../../ci/runners.md) are unverified;
 these are not CI verdicts.
@@ -19,6 +19,11 @@ and `ar` (Linux/macOS) or [MSVC](native/build-windows.cmd) (Windows). Use a
 matching native SDK host, not a cross-publish. No CMake or prebuilt engine.
 The [upstream notice](native/UPSTREAM.md) ships as `QuickJS-NOTICE.md`.
 
+The Windows script selects Visual Studio by target toolset, prefers the native
+ARM64 compiler host when installed and otherwise uses the x64 host. It keeps
+the intermediate directory as the working directory and uses `/MT` objects
+for both the NativeAOT archive and the JIT DLL.
+
 JIT loads `libs9_quickjs.so`, `libs9_quickjs.dylib`, or `s9_quickjs.dll`.
 NativeAOT uses `DirectPInvoke` and `NativeLibrary` with `libs9_quickjs.a` or
 `s9_quickjs.lib`. Linux `readelf -d` showed only `libm.so.6`, `libc.so.6` and
@@ -27,7 +32,7 @@ QuickJS sidecar. This is static **engine** linkage, not a static libc build.
 
 | Linux x64 Release NativeAOT | Executable (bytes) | Engine sidecar (bytes) | Combined code (bytes) | Entire publish directory (bytes) |
 | --- | ---: | ---: | ---: | ---: |
-| Default, static engine | 3,082,440 | 0 | 3,082,440 | 7,192,173 |
+| Default, static engine | 3,082,440 | 0 | 3,082,440 | 7,192,181 |
 | Same host, `S9DynamicAot=true` control | 1,972,760 | 1,214,112 | 3,186,872 | 7,121,157 |
 
 **S7 delta:** static linkage added 1,109,680 bytes to the executable but
@@ -49,6 +54,10 @@ those totals for executable-size budgeting.
   in FIFO order, not concurrently. It caps outstanding calls at 32, names at
   256 UTF-8 bytes and each JSON request at 1 MiB. A pending root with neither
   jobs nor host requests fails rather than hanging.
+- Host rejection defines a non-enumerable own `message` property, matching
+  [QuickJS's Error constructor](https://github.com/quickjs-ng/quickjs/blob/d7215b0ad3fc2c562e8317fd9bca058fd4863804/quickjs.c#L42865-L42870).
+  Both hosts preserved the exact message with a frozen `Error.prototype`
+  and bypassed an inherited `message` setter.
 - The general preset sets a 64 MiB JS heap, 1 MiB JS stack and 1 s active
   budget. [The driver](Spike.S9.QuickJs/Program.gs) defaults to system time.
   `--manual POLL_MS WAIT_MS` injects `Galaxy.Base.Time.ManualTimeProvider`

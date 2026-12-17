@@ -186,7 +186,9 @@ S9_API int32_t s9_reply(interpreter *q, int32_t reject, const char *payload) {
         if (JS_IsException(value))
             return exception(q);
         JSValue message = JS_NewString(ctx, payload);
-        if (JS_IsException(message) || JS_SetPropertyStr(ctx, value, "message", message) < 0) {
+        if (JS_IsException(message) ||
+            JS_DefinePropertyValueStr(ctx, value, "message", message,
+                                      JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
             JS_FreeValue(ctx, value);
             return exception(q);
         }

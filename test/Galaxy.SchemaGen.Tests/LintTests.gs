@@ -165,6 +165,19 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("session", "abort", "session.abort", "SG011", "session/abort/params/properties")
+    @InlineData("server", "session.resume", "session.resume", "SG023", "cyclic reference")
+    public func ParamsRejectCyclesThroughReferencedAllOfChildren(group string, name string, method string, rule string, expected string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf(group, name, method, "stable", "core")
+        leaf["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Params/allOf/0\"}")
+        fixture.Api["definitions"]!!.AsObject()["Params"] = JsonNode.Parse(
+            "{\"properties\":{\"sessionId\":{}},\"allOf\":[{\"$$ref\":\"#/definitions/Params\"}]}"
+        )
+        fixture.Reject(rule, expected)
+    }
+
+    @Theory
     @InlineData("#/definitions/Unknown")
     @InlineData("#/examples/0")
     @InlineData("#/title")
@@ -467,6 +480,21 @@ public class LintTests {
         fixture.Reject("SG023", "connect/params/properties/purpose")
     }
 
+    @Fact
+    public func ExperimentalMemberRejectsCycleThroughReferencedAllOfChild() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        leaf["params"] = JsonNode.Parse("{\"properties\":{\"purpose\":{\"$$ref\":\"#/definitions/Purpose/allOf/0\"}}}")
+        fixture.Api["definitions"]!!.AsObject()["Purpose"] = JsonNode.Parse(
+            "{\"allOf\":[{\"$$ref\":\"#/definitions/Purpose\"}]}"
+        )
+        fixture.Save()
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.Single(errors)
+        Assert.StartsWith("SG023 api.schema.json#/server/connect/params/properties/purpose", errors[0], StringComparison.Ordinal)
+        Assert.Contains("cyclic reference", errors[0], StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData("{\"$$recursiveRef\":\"#/definitions/Options\"}", "properties/preview")
     @InlineData("{\"$$recursiveRef\":\"other.json#\"}", "connect/params/$$recursiveRef")
@@ -507,6 +535,17 @@ public class LintTests {
             "\"$$defs\":{\"Self\":{\"$$recursiveRef\":\"#\"}}}"
         )
         fixture.Reject("SG023", "server/preview/result")
+    }
+
+    @Fact
+    public func ExperimentalLeafRejectsUnverifiableNonFragmentRef() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf["result"] = JsonNode.Parse("{\"$$ref\":\"urn:shared\"}")
+        fixture.Api["definitions"]!!.AsObject()["Shared"] = JsonNode.Parse(
+            "{\"$$id\":\"urn:shared\",\"x-stability\":\"stable\"}"
+        )
+        fixture.Reject("SG023", "server/preview/result/$$ref")
     }
 
     @Fact

@@ -172,7 +172,7 @@ internal class ApiReferences {
             }
             if let resolved = target {
                 CheckExperimental(resolved, "$path -> ${reference.GetString()}", errors, anchor, seen, reported)
-            } else if keyword == "$$recursiveRef" && reference.ValueKind == JsonValueKind.String {
+            } else if reference.ValueKind == JsonValueKind.String {
                 let text = reference.GetString()!!
                 if UriReference.IsValid(text) && (!IsLocalReference(text) || Resolve(node, reference) != nil) &&
                    reported.Add("$nodePath/$keyword") {
@@ -220,6 +220,12 @@ internal class ApiShape {
         let anchor = api.UpdateDynamicAnchor(schema, dynamicAnchor)
         let key = (api.PathOf(schema), api.AnchorPath(anchor))
         if references.TryGetValue(key, out let existing) {
+            if existing == SessionDeclaration.Visiting {
+                if stableMembers != nil {
+                    errors.Add("SG023 $path: cyclic reference prevents checking '$method' members.")
+                }
+                return SessionDeclaration.Unresolved
+            }
             return existing
         }
         references[key] = SessionDeclaration.Visiting
@@ -364,7 +370,11 @@ internal class ApiShape {
         let anchor = api.UpdateDynamicAnchor(schema, dynamicAnchor)
         let key = (api.PathOf(schema), api.AnchorPath(anchor))
         if states.TryGetValue(key, out let cached) {
-            return cached ?? MemberStability(false, false, false, true)
+            if cached == nil {
+                errors.Add("SG023 $path: cyclic reference prevents checking '$method' member.")
+                return MemberStability(false, false, false, true)
+            }
+            return cached
         }
         states[key] = nil
 

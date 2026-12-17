@@ -4,6 +4,7 @@ import Galaxy.Conformance
 import Galaxy.Conformance.Dotnet
 import Galaxy.Conformance.Peer
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json
@@ -28,25 +29,72 @@ async func InvokeHandlerAsync(driver DriverShell, args JsonElement, token Cancel
     return result.Value
 }
 
-// A single-connection client for selftest-001 only. No raw RPC paths or
-// fixture registrations are linked into the SDK driver executable.
+// Only the fixture host links this raw client. A stop owns the instance it
+// detaches, even when the next start runs before that instance has exited.
 internal class FixtureClient : IDisposable {
+    private let gate Object = Object()
     private var connection WireConnection? = nil
-    private var child Process? = nil
-    private var drain Task = Task.CompletedTask
-    private var reader ContentLengthReader? = nil
-    private var writer ContentLengthWriter? = nil
-    private var nextId int32 = 0
-    private let calls SemaphoreSlim = SemaphoreSlim(1, 1)
+    private var current PeerInstance? = nil
+    private var disposed bool = false
 
     internal func Configure(options JsonElement) Task[JsonElement] {
-        connection = WireConnection(options)
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            connection = WireConnection(options)
+        }
         return Task.FromResult(JsonElement())
     }
 
     internal func Start() Task[JsonElement] {
-        guard let options = connection else { throw InvalidOperationException("client.new required") }
-        if child != nil { throw InvalidOperationException("already started") }
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            guard let options = connection else { throw InvalidOperationException("client.new required") }
+            if current != nil { throw InvalidOperationException("already started") }
+            current = PeerInstance(options)
+        }
+        return Task.FromResult(JsonElement())
+    }
+
+    internal func CallAsync(request JsonElement, token CancellationToken) Task[JsonElement] {
+        lock gate {
+            guard let peer = current else { throw InvalidOperationException("client.start required") }
+            return peer.CallAsync(request, token)
+        }
+    }
+
+    internal async func StopAsync() Task[JsonElement] {
+        var instance PeerInstance? = nil
+        lock gate {
+            instance = current
+            current = nil
+        }
+        if let peer = instance { await peer.StopAsync() }
+        return SuiteJson.Parse("[]")
+    }
+
+    public func Dispose() {
+        lock gate { disposed = true }
+        let _ = StopAsync().GetAwaiter().GetResult()
+    }
+}
+
+internal class PeerCall {
+    internal let Reply TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal var CancelWrite Task = Task.CompletedTask
+}
+
+internal class PeerInstance {
+    private let process Process
+    private let drain Task
+    private let reader ContentLengthReader
+    private let writer ContentLengthWriter
+    private let pump Task
+    private let calls Dictionary[int32, PeerCall] = Dictionary[int32, PeerCall]()
+    private let cancelled HashSet[int32] = HashSet[int32]()
+    private var nextId int32 = 0
+    private var closed Exception? = nil
+
+    internal init(options WireConnection) {
         let start = ProcessStartInfo{
             FileName: options.Path, UseShellExecute: false, CreateNoWindow: true,
             RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
@@ -54,68 +102,114 @@ internal class FixtureClient : IDisposable {
         for arg in options.Args {
             start.ArgumentList.Add(arg)
         }
-        let process = Process.Start(start) ?? throw IOException("peer did not start")
-        child = process
+        process = Process.Start(start) ?? throw IOException("peer did not start")
         drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null)
         reader = ContentLengthReader(process.StandardOutput.BaseStream)
         writer = ContentLengthWriter(process.StandardInput.BaseStream)
-        return Task.FromResult(JsonElement())
+        pump = ReadRepliesAsync()
     }
 
     internal async func CallAsync(request JsonElement, token CancellationToken) Task[JsonElement] {
-        await calls.WaitAsync(token)
+        token.ThrowIfCancellationRequested()
+        let id = Interlocked.Increment(ref nextId)
+        let frame = Request(id, request)
+        let call = PeerCall()
+        lock calls {
+            if let error = closed { throw error }
+            calls.Add(id, call)
+        }
         try {
-            guard let input = reader, let output = writer else { throw InvalidOperationException("client.start required") }
-            nextId++
-            using let stream = MemoryStream()
-            using let json = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: SuiteJson.MaxDepth})
-            json.WriteStartObject()
-            json.WriteString("jsonrpc", "2.0")
-            json.WriteNumber("id", nextId)
-            json.WriteString("method", SuiteJson.Text(request, "method"))
-            json.WritePropertyName("params")
-            request.GetProperty("params").WriteTo(json)
-            json.WriteEndObject()
-            json.Flush()
-            await output.WriteFrameAsync(PeerJson.ParseBytes(stream.ToArray()), token)
-            let response = await input.ReadFrameAsync(token)
-            if response.ValueKind != JsonValueKind.Object || SuiteJson.Text(response, "jsonrpc") != "2.0" ||
-               response.GetProperty("id").GetInt32() != nextId {
-                throw InvalidDataException("unexpected peer response")
-            }
+            // Never interrupt a partial frame or the shared reader. Enqueue
+            // cancellation behind this request on the same serialized writer.
+            let write = writer.WriteFrameAsync(frame, CancellationToken.None)
+            using let registration = token.Register(() -> Cancel(id, token))
+            await write
+            let response = await call.Reply.Task
             return response.GetProperty("result")
         } finally {
-            let _ = calls.Release()
+            lock calls { let _ = calls.Remove(id) }
+            await call.CancelWrite
         }
     }
 
-    internal async func StopAsync() Task[JsonElement] {
-        if let process = child {
-            child = nil
-            reader = nil
-            writer = nil
-            using let owned = process
-            try {
-                process.StandardInput.Close()
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2))
-            } catch (TimeoutException) {
-                // An incomplete script must not leave a peer behind at EOF.
-            } finally {
-                if !process.HasExited {
-                    try {
-                        process.Kill(true)
-                    } catch (InvalidOperationException) {
-                        // The peer exited between the check and the kill.
-                    }
-                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(1))
+    private func Request(id int32, request JsonElement) JsonElement {
+        using let stream = MemoryStream()
+        using let json = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: SuiteJson.MaxDepth})
+        json.WriteStartObject()
+        json.WriteString("jsonrpc", "2.0")
+        json.WriteNumber("id", id)
+        json.WriteString("method", SuiteJson.Text(request, "method"))
+        json.WritePropertyName("params")
+        request.GetProperty("params").WriteTo(json)
+        json.WriteEndObject()
+        json.Flush()
+        return PeerJson.ParseBytes(stream.ToArray())
+    }
+
+    private func Cancel(id int32, token CancellationToken) {
+        lock calls {
+            if !calls.Remove(id, out let call) { return }
+            let _ = cancelled.Add(id)
+            let frame = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"method\":\"$$/cancelRequest\",\"params\":{\"id\":$id}}")
+            call.CancelWrite = writer.WriteFrameAsync(frame, CancellationToken.None)
+            let _ = call.Reply.TrySetCanceled(token)
+        }
+    }
+
+    private async func ReadRepliesAsync() Task {
+        try {
+            while true {
+                let response = await reader.ReadFrameAsync(CancellationToken.None)
+                if response.ValueKind == JsonValueKind.Undefined {
+                    throw EndOfStreamException("peer closed its output")
                 }
-                await drain.WaitAsync(TimeSpan.FromSeconds(1))
+                if response.ValueKind != JsonValueKind.Object || SuiteJson.Text(response, "jsonrpc") != "2.0" {
+                    throw InvalidDataException("unexpected peer response")
+                }
+                let id = response.GetProperty("id").GetInt32()
+                lock calls {
+                    if calls.Remove(id, out let call) {
+                        let _ = call.Reply.TrySetResult(response)
+                    } else if !cancelled.Remove(id) {
+                        throw InvalidDataException("unexpected peer response id $id")
+                    }
+                }
             }
+        } catch (e Exception) {
+            CloseCalls(e)
         }
-        return SuiteJson.Parse("[]")
     }
 
-    public func Dispose() {
-        let _ = StopAsync().GetAwaiter().GetResult()
+    private func CloseCalls(error Exception) {
+        lock calls {
+            if closed != nil { return }
+            closed = error
+            for call in calls.Values {
+                let _ = call.Reply.TrySetException(error)
+            }
+            calls.Clear()
+            cancelled.Clear()
+        }
+    }
+
+    internal async func StopAsync() Task {
+        using let owned = process
+        CloseCalls(IOException("client stopped"))
+        try {
+            process.StandardInput.Close()
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2))
+        } catch (TimeoutException) {
+            // An incomplete script must not leave a peer behind at EOF.
+        } finally {
+            if !process.HasExited {
+                try {
+                    process.Kill(true)
+                } catch (InvalidOperationException) {
+                    // The peer exited between the check and the kill.
+                }
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(1))
+            }
+            await Task.WhenAll(drain, pump).WaitAsync(TimeSpan.FromSeconds(1))
+        }
     }
 }

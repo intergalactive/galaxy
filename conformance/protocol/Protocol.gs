@@ -45,8 +45,10 @@ public class NdjsonCodec {
         output.NewLine = "\n"
     }
 
+    public func ReadLineAsync(token CancellationToken) Task[string?] -> input.ReadLineAsync(token).AsTask()
+
     public async func ReadAsync(token CancellationToken) Task[JsonElement] {
-        let line = await input.ReadLineAsync(token)
+        let line = await ReadLineAsync(token)
         return if let text = line { SuiteJson.Parse(text) } else { JsonElement() }
     }
 

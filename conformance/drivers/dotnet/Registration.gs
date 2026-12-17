@@ -59,7 +59,7 @@ public class ErrorDetails {
 }
 
 public class ErrorKindMapper {
-    private let rules List[Func[Exception, ErrorDetails?]] = List[Func[Exception, ErrorDetails?]]()
+    private let rules Dictionary[Type, Func[Exception, ErrorDetails]] = Dictionary[Type, Func[Exception, ErrorDetails]]()
 
     public init() {
         Register[OperationCanceledException]("cancelled")
@@ -74,19 +74,20 @@ public class ErrorKindMapper {
         if !ErrorKinds.IsMatchable(kind) {
             throw ArgumentException("unknown error kind '$kind'")
         }
-        rules.Insert(0, e -> {
-            if e is T typed {
-                return ErrorDetails(kind, code?.Invoke(typed), problems?.Invoke(typed))
-            }
-            return nil
-        })
+        if !typeof(Exception).IsAssignableFrom(typeof(T)) {
+            throw ArgumentException("expected an exception type")
+        }
+        rules[typeof(T)] = e -> {
+            let typed = cast[T](cast[object](e))
+            return ErrorDetails(kind, code?.Invoke(typed), problems?.Invoke(typed))
+        }
     }
 
     public func Map(error Exception) ErrorDetails {
-        for rule in rules {
-            if let match = rule(error) {
-                return match
-            }
+        var current Type? = error.GetType()
+        while let candidate = current {
+            if rules.TryGetValue(candidate, out let rule) { return rule(error) }
+            current = candidate.BaseType
         }
         return ErrorDetails("other", nil, nil)
     }

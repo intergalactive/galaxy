@@ -1,0 +1,18 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Testing.Common</AssemblyName>
+    <RootNamespace>Galaxy.Testing.Common</RootNamespace>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+</Project>

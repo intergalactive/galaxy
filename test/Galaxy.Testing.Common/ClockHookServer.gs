@@ -1,0 +1,173 @@
+package Galaxy.Testing.Common
+
+import Galaxy.Base.Time
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.Net
+import System.Net.Sockets
+import System.Text
+import System.Threading
+
+public class ClockHookServer : IDisposable {
+    private let clock ManualTimeProvider
+    private let token string
+    private let listener TcpListener
+    private let gate object = Object()
+    private let sessions List[ClientSession] = List[ClientSession]()
+    private let connectedSignal ManualResetEventSlim = ManualResetEventSlim(false)
+    private let subscription IDisposable
+    private let acceptThread Thread
+    private var disposed int32 = 0
+
+    public prop EndpointSpec string
+
+    public init(clock ManualTimeProvider) {
+        ArgumentNullException.ThrowIfNull(clock)
+        this.clock = clock
+        token = Guid.NewGuid().ToString("N")
+        listener = TcpListener(IPAddress.Loopback, 0)
+        listener.Start()
+
+        let endpoint = cast[IPEndPoint](listener.LocalEndpoint)
+        EndpointSpec = "127.0.0.1:${endpoint.Port};$token"
+
+        subscription = clock.SubscribeAdvance((ticks int64) -> BroadcastAdvance(ticks))
+        acceptThread = Thread(() -> AcceptLoop())
+        acceptThread.IsBackground = true
+        acceptThread.Name = "Galaxy.ClockHookServer"
+        acceptThread.Start()
+    }
+
+    public func WaitForClientConnected(timeout TimeSpan) bool {
+        return connectedSignal.Wait(timeout)
+    }
+
+    private func AcceptLoop() {
+        while Volatile.Read(in disposed) == 0 {
+            try {
+                let tcp = listener.AcceptTcpClient()
+                tcp.NoDelay = true
+                HandleClientHandshake(tcp)
+            } catch (SocketException) {
+                if Volatile.Read(in disposed) != 0 {
+                    break
+                }
+            } catch (ObjectDisposedException) {
+                break
+            }
+        }
+    }
+
+    private func HandleClientHandshake(tcp TcpClient) {
+        try {
+            tcp.ReceiveTimeout = 10000
+            tcp.SendTimeout = 10000
+            let stream = tcp.GetStream()
+            let utf8 = UTF8Encoding(false)
+            let reader = StreamReader(stream, utf8, false, 1024, true)
+            let writer = StreamWriter(stream, utf8, 1024, true)
+            writer.NewLine = "\n"
+
+            let hello = reader.ReadLine()
+            if hello == nil || !string.Equals(hello.Trim(), "HELLO $token", StringComparison.Ordinal) {
+                tcp.Dispose()
+                return
+            }
+
+            let session = ClientSession(tcp, reader, writer)
+            lock gate {
+                if Volatile.Read(in disposed) != 0 {
+                    session.Dispose()
+                    return
+                }
+                let initTicks = clock.GetUtcNow().UtcTicks
+                writer.WriteLine("INIT $initTicks")
+                writer.Flush()
+
+                let ready = reader.ReadLine()
+                if ready == nil || !string.Equals(ready.Trim(), "READY", StringComparison.Ordinal) {
+                    session.Dispose()
+                    return
+                }
+                sessions.Add(session)
+                connectedSignal.Set()
+            }
+        } catch (Exception) {
+            try {
+                tcp.Dispose()
+            } catch (Exception) { }
+        }
+    }
+
+    private func BroadcastAdvance(targetTicks int64) {
+        lock gate {
+            var i = sessions.Count - 1
+            while i >= 0 {
+                let session = sessions[i]
+                if !session.TrySetTicks(targetTicks) {
+                    session.Dispose()
+                    sessions.RemoveAt(i)
+                }
+                i -= 1
+            }
+        }
+    }
+
+    public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) != 0 {
+            return
+        }
+        subscription.Dispose()
+        try {
+            listener.Stop()
+        } catch (Exception) { }
+        lock gate {
+            for session in sessions {
+                session.Dispose()
+            }
+            sessions.Clear()
+        }
+        connectedSignal.Dispose()
+    }
+
+    private class ClientSession : IDisposable {
+        private let tcp TcpClient
+        private let reader StreamReader
+        private let writer StreamWriter
+
+        public init(tcp TcpClient, reader StreamReader, writer StreamWriter) {
+            this.tcp = tcp
+            this.reader = reader
+            this.writer = writer
+        }
+
+        public func TrySetTicks(targetTicks int64) bool {
+            try {
+                writer.WriteLine("SET ${targetTicks.ToString(CultureInfo.InvariantCulture)}")
+                writer.Flush()
+                let ack = reader.ReadLine()
+                return ack != nil && ack.StartsWith("ACK ", StringComparison.Ordinal)
+            } catch (Exception) {
+                return false
+            }
+        }
+
+        public func Dispose() {
+            try {
+                writer.WriteLine("CLOSE")
+                writer.Flush()
+            } catch (Exception) { }
+            try {
+                tcp.Dispose()
+            } catch (Exception) { }
+            try {
+                reader.Dispose()
+            } catch (Exception) { }
+            try {
+                writer.Dispose()
+            } catch (Exception) { }
+        }
+    }
+}

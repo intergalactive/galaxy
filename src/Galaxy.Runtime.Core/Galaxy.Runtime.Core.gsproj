@@ -1,0 +1,13 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Runtime.Core</AssemblyName>
+    <RootNamespace>Galaxy.Runtime.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+</Project>

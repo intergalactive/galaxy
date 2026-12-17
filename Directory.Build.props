@@ -1,0 +1,43 @@
+<Project>
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <DebugType>portable</DebugType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ILLinkWarningLevel>5</ILLinkWarningLevel>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <IlcSingleWarn>false</IlcSingleWarn>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+
+    <!-- Test-build-only clock hook. Compiled out in Release builds and off by default. -->
+    <GalaxyTestHooks Condition="'$(GalaxyTestHooks)' == ''">false</GalaxyTestHooks>
+    <_GalaxyTestHooksEffective Condition="'$(GalaxyTestHooks)' == 'true' and '$(Configuration)' != 'Release'">true</_GalaxyTestHooksEffective>
+    <_GalaxyTestHooksEffective Condition="'$(_GalaxyTestHooksEffective)' == ''">false</_GalaxyTestHooksEffective>
+
+    <!-- Normalized project path for directory-scoped build rules. -->
+    <_GalaxyNormalizedProjectDir>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\', '/'))/</_GalaxyNormalizedProjectDir>
+    <_GalaxyIsProductProject Condition="$(_GalaxyNormalizedProjectDir.Contains('/src/'))">true</_GalaxyIsProductProject>
+    <_GalaxyIsTestTreeProject Condition="$(_GalaxyNormalizedProjectDir.Contains('/test/'))">true</_GalaxyIsTestTreeProject>
+  </PropertyGroup>
+
+  <!-- Every project under src/ builds with trim and AOT analyzers on and reflection JSON off. -->
+  <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+
+  <!-- Test projects inherit the repository runsettings (enforcing TreatNoTestsAsError=true). -->
+  <PropertyGroup Condition="'$(_GalaxyIsTestTreeProject)' == 'true'">
+    <IsPackable>false</IsPackable>
+    <RunSettingsFilePath Condition="'$(RunSettingsFilePath)' == ''">$(MSBuildThisFileDirectory)test.runsettings</RunSettingsFilePath>
+  </PropertyGroup>
+
+</Project>

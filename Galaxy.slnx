@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Solution>
+  <Folder Name="/Build/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="test.runsettings" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Runtime/Galaxy.Runtime.gsproj" Type="C#" />
+    <Project Path="src/galaxy-runtime/galaxy-runtime.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Cli/Galaxy.Cli.gsproj" Type="C#" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
+  </Folder>
+</Solution>

@@ -3,6 +3,7 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.Globalization
 import System.IO
@@ -301,9 +302,126 @@ public class ChildProcessRunnerTests {
     }
 
     @Fact
-    public func Win32JobObjectExtendedLimitInfo_HasExactAbiStructSize() {
-        let expected = if IntPtr.Size == 8 { 144 } else { 112 }
-        Assert.Equal(expected, ChildProcessRunner.GetWin32JobObjectExtendedLimitInfoSize())
+    public async func PostExitOrphanStderrCallbackThrows_PropagatesExceptionAndKillsOrphan() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-post-exit-stderr-fault")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let readyFile = temp.ChildPath("orphan-stderr.ready")
+        let triggerFile = temp.ChildPath("orphan-stderr.go")
+
+        let orphanReady = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("spawn-orphan-stderr")
+        options.Arguments.Add(readyFile)
+        options.Arguments.Add(triggerFile)
+        options.OnStdoutLine = (line string) -> {
+            if line.StartsWith("ORPHAN_PID=", StringComparison.Ordinal) {
+                let text = line.Substring("ORPHAN_PID=".Length).Trim()
+                if int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out let pid) {
+                    let _ = orphanReady.TrySetResult(pid)
+                }
+            }
+        }
+        options.OnStderrLine = (line string) -> {
+            if line == "ORPHAN_STDERR_LINE" {
+                throw InvalidOperationException("post-exit orphan stderr callback failure")
+            }
+        }
+
+        var orphanPid = 0
+        try {
+            using let running = ChildProcessRunner.Start(options)
+            let rootPid = running.ProcessId
+            orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+
+            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            Assert.True(rootExited, "Expected root child $rootPid to exit before orphan emits stderr.")
+            Assert.True(IsProcessRunning(orphanPid), "Expected orphan $orphanPid to remain alive holding stdout/stderr.")
+
+            // Trigger orphan stderr output AFTER root has already exited.
+            File.WriteAllText(triggerFile, "go")
+
+            let ex = await Assert.ThrowsAsync[InvalidOperationException](() ->
+                running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            )
+            Assert.Equal("post-exit orphan stderr callback failure", ex.Message)
+
+            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed after post-exit callback fault.")
+        } finally {
+            if orphanPid > 0 {
+                try {
+                    using let proc = Process.GetProcessById(orphanPid)
+                    if !proc.HasExited {
+                        proc.Kill(true)
+                    }
+                } catch (Exception) { }
+            }
+        }
+    }
+
+    @Fact
+    public async func StartFollowedImmediatelyByDispose_RepeatedlyCompletesCleanlyWithoutStallOrErrors() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-immediate-dispose")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        for _ in 0 ... 15 {
+            let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+            options.WorkingDirectory = root
+            options.Arguments.Add(fixtureDll)
+            options.Arguments.Add("raw-bytes")
+            options.StdinBytes = []uint8{1, 2, 3, 4}
+
+            let running = ChildProcessRunner.Start(options)
+            running.Dispose()
+            let _ = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        }
+    }
+
+    @Fact
+    public func Win32Structs_HaveExactAbiSizes() {
+        let is64 = IntPtr.Size == 8
+        Assert.Equal(if is64 { 24 } else { 12 }, ChildProcessRunner.GetWin32SecurityAttributesSize())
+        Assert.Equal(if is64 { 104 } else { 68 }, ChildProcessRunner.GetWin32StartupInfoWSize())
+        Assert.Equal(if is64 { 24 } else { 16 }, ChildProcessRunner.GetWin32ProcessInformationSize())
+        Assert.Equal(if is64 { 144 } else { 112 }, ChildProcessRunner.GetWin32JobObjectExtendedLimitInfoSize())
+    }
+
+    @Fact
+    public func WindowsCommandLine_QuotesArgumentsAndBuildsSortedUnicodeEnvironmentBlock() {
+        let args = List[string]{
+            "plain",
+            "",
+            "has space",
+            "quote\"inside",
+            "trailing\\slash\\",
+            "slash-before-quote\\\"end",
+            "a\\b c\\"
+        }
+        let cmdLine = WindowsCommandLine.BuildCommandLine("C:\\Program Files\\dotnet\\dotnet.exe", args)
+        let expected =
+            "\"C:\\Program Files\\dotnet\\dotnet.exe\" " +
+            "plain " +
+            "\"\" " +
+            "\"has space\" " +
+            "\"quote\\\"inside\" " +
+            "trailing\\slash\\ " +
+            "\"slash-before-quote\\\\\\\"end\" " +
+            "\"a\\b c\\\\\""
+        Assert.Equal(expected, cmdLine)
+
+        let env = Dictionary[string, string](StringComparer.OrdinalIgnoreCase)
+        env["Z_KEY"] = "last"
+        env["a_key"] = "first"
+        env["M_KEY"] = "middle=value"
+        let block = WindowsCommandLine.BuildUnicodeEnvironmentBlock(env)
+        Assert.Equal("a_key=first\0M_KEY=middle=value\0Z_KEY=last\0\0", block)
+
+        let emptyBlock = WindowsCommandLine.BuildUnicodeEnvironmentBlock(Dictionary[string, string]())
+        Assert.Equal("\0\0", emptyBlock)
     }
 
     @Fact

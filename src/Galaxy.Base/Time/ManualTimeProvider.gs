@@ -111,65 +111,63 @@ public class ManualTimeProvider : TimeProvider {
         }
         drainDepth += 1
 
-        var activeDrainHeld = false
         lock gate {
             activeDrains += 1
-            activeDrainHeld = true
         }
+        var activeDrainHeld = true
 
         try {
-            for {
-                var dueCallback TimerCallback? = nil
-                var dueState object? = nil
-                var done = false
+            DrainTimersLocked(targetTicks)
 
-                lock gate {
-                    let effectiveTarget = if targetTicks > utcNowTicks {
-                        targetTicks
-                    } else {
-                        utcNowTicks
-                    }
-
-                    var earliest ManualTimer? = nil
-                    for timer in timers {
-                        if timer.Disposed || !timer.Scheduled {
-                            continue
-                        }
-                        if timer.DueTicks <= effectiveTarget {
-                            if earliest == nil ||
-                               timer.DueTicks < earliest.DueTicks ||
-                               (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
-                                earliest = timer
+            if drainDepth == 1 && !notifyingListeners {
+                notifyingListeners = true
+                try {
+                    for {
+                        if notifyPending {
+                            notifyPending = false
+                            var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
+                            var currentTicks int64 = 0L
+                            lock gate {
+                                currentTicks = utcNowTicks
+                                if advanceListeners.Count > 0 {
+                                    snapshot = advanceListeners.ToArray()
+                                }
+                            }
+                            if currentTicks >= lastNotifiedTicks {
+                                lastNotifiedTicks = currentTicks
+                                for listener in snapshot {
+                                    listener(currentTicks)
+                                }
                             }
                         }
-                    }
 
-                    if earliest == nil {
-                        if targetTicks > utcNowTicks {
-                            utcNowTicks = targetTicks
+                        var hasDueTimers = false
+                        var nowTicks int64 = 0L
+                        lock gate {
+                            nowTicks = utcNowTicks
+                            for timer in timers {
+                                if !timer.Disposed && timer.Scheduled && timer.DueTicks <= nowTicks {
+                                    hasDueTimers = true
+                                    break
+                                }
+                            }
+                            if !hasDueTimers && !notifyPending {
+                                activeDrains -= 1
+                                activeDrainHeld = false
+                            }
                         }
-                        activeDrains -= 1
-                        activeDrainHeld = false
-                        done = true
-                    } else {
-                        let firing = earliest
-                        if firing.DueTicks > utcNowTicks {
-                            utcNowTicks = firing.DueTicks
-                        }
-                        if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                            firing.DueTicks = utcNowTicks + firing.PeriodTicks
-                        } else {
-                            firing.Scheduled = false
-                        }
-                        dueCallback = firing.Callback
-                        dueState = firing.State
-                    }
-                }
 
-                if done {
-                    break
+                        if hasDueTimers {
+                            DrainTimersLocked(nowTicks)
+                            continue
+                        }
+                        if !notifyPending {
+                            break
+                        }
+                    }
+                } finally {
+                    notifyingListeners = false
                 }
-                dueCallback!!(dueState)
             }
         } finally {
             if activeDrainHeld {
@@ -180,30 +178,59 @@ public class ManualTimeProvider : TimeProvider {
             }
             drainDepth -= 1
         }
+    }
 
-        if drainDepth == 0 && notifyPending && !notifyingListeners {
-            notifyingListeners = true
-            try {
-                while notifyPending {
-                    notifyPending = false
-                    var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
-                    var currentTicks int64 = 0L
-                    lock gate {
-                        currentTicks = utcNowTicks
-                        if advanceListeners.Count > 0 {
-                            snapshot = advanceListeners.ToArray()
-                        }
+    private func DrainTimersLocked(targetTicks int64) {
+        for {
+            var dueCallback TimerCallback? = nil
+            var dueState object? = nil
+            var done = false
+
+            lock gate {
+                let effectiveTarget = if targetTicks > utcNowTicks {
+                    targetTicks
+                } else {
+                    utcNowTicks
+                }
+
+                var earliest ManualTimer? = nil
+                for timer in timers {
+                    if timer.Disposed || !timer.Scheduled {
+                        continue
                     }
-                    if currentTicks >= lastNotifiedTicks {
-                        lastNotifiedTicks = currentTicks
-                        for listener in snapshot {
-                            listener(currentTicks)
+                    if timer.DueTicks <= effectiveTarget {
+                        if earliest == nil ||
+                           timer.DueTicks < earliest.DueTicks ||
+                           (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
+                            earliest = timer
                         }
                     }
                 }
-            } finally {
-                notifyingListeners = false
+
+                if earliest == nil {
+                    if targetTicks > utcNowTicks {
+                        utcNowTicks = targetTicks
+                    }
+                    done = true
+                } else {
+                    let firing = earliest
+                    if firing.DueTicks > utcNowTicks {
+                        utcNowTicks = firing.DueTicks
+                    }
+                    if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                        firing.DueTicks = utcNowTicks + firing.PeriodTicks
+                    } else {
+                        firing.Scheduled = false
+                    }
+                    dueCallback = firing.Callback
+                    dueState = firing.State
+                }
             }
+
+            if done {
+                break
+            }
+            dueCallback!!(dueState)
         }
     }
 

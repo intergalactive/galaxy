@@ -37,4 +37,41 @@ public class TestTempDirectoryTests {
         }
         Assert.False(Directory.Exists(dirPath))
     }
+
+    @OsFact(TestOs.Unix, "Directory symlink cleanup without following reparse points is tested on Unix where unprivileged symlinks are always permitted.")
+    public func Dispose_DoesNotFollowDirectorySymlinkOrModifyExternalReadOnlyTarget() {
+        using let external = TestTempDirectory("external-target")
+        let externalFile = external.ChildPath("protected.txt")
+        File.WriteAllText(externalFile, "do-not-touch")
+        File.SetAttributes(externalFile, File.GetAttributes(externalFile) | FileAttributes.ReadOnly)
+
+        var innerPath = ""
+        {
+            using let inner = TestTempDirectory("symlink-owner")
+            innerPath = inner.Path
+            let linkPath = inner.ChildPath("link-to-external")
+            let _ = Directory.CreateSymbolicLink(linkPath, external.Path)
+            Assert.True(Directory.Exists(linkPath))
+        }
+
+        Assert.False(Directory.Exists(innerPath))
+        Assert.True(Directory.Exists(external.Path))
+        Assert.True(File.Exists(externalFile))
+        Assert.Equal("do-not-touch", File.ReadAllText(externalFile))
+        Assert.True((File.GetAttributes(externalFile) & FileAttributes.ReadOnly) != FileAttributes.None)
+    }
+
+    @OsFact(TestOs.Unix, "Symlink cycle cleanup is tested on Unix where unprivileged symlinks are always permitted.")
+    public func Dispose_WithSymlinkCycle_CompletesPromptlyAndDeletesTempDirectory() {
+        var dirPath = ""
+        {
+            using let temp = TestTempDirectory("symlink-cycle")
+            dirPath = temp.Path
+            let nested = temp.ChildPath("nested")
+            let _ = Directory.CreateDirectory(nested)
+            let cycleLink = Path.Combine(nested, "back-to-root")
+            let _ = Directory.CreateSymbolicLink(cycleLink, dirPath)
+        }
+        Assert.False(Directory.Exists(dirPath))
+    }
 }

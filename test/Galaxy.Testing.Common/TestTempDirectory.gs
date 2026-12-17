@@ -1,6 +1,7 @@
 package Galaxy.Testing.Common
 
 import System
+import System.Collections.Generic
 import System.IO
 import System.Threading
 
@@ -51,8 +52,7 @@ public class TestTempDirectory : IDisposable {
         }
         for attempt in 0 ... 5 {
             try {
-                ClearReadOnlyAttributes(dirPath)
-                Directory.Delete(dirPath, true)
+                DeleteTreeWithoutFollowingLinks(dirPath)
                 return
             } catch (IOException) {
                 if attempt == 4 {
@@ -68,17 +68,64 @@ public class TestTempDirectory : IDisposable {
         }
     }
 
-    private func ClearReadOnlyAttributes(dirPath string) {
-        try {
-            let dirInfo = DirectoryInfo(dirPath)
-            if (dirInfo.Attributes & FileAttributes.ReadOnly) != FileAttributes.None {
-                dirInfo.Attributes = dirInfo.Attributes & ~FileAttributes.ReadOnly
-            }
-            for entry in dirInfo.EnumerateFileSystemInfos("*", SearchOption.AllDirectories) {
-                if (entry.Attributes & FileAttributes.ReadOnly) != FileAttributes.None {
-                    entry.Attributes = entry.Attributes & ~FileAttributes.ReadOnly
+    private func DeleteTreeWithoutFollowingLinks(rootPath string) {
+        if !Directory.Exists(rootPath) {
+            return
+        }
+        let rootInfo = DirectoryInfo(rootPath)
+        if IsReparsePoint(rootInfo) {
+            DeleteLinkOnly(rootInfo)
+            return
+        }
+
+        let toVisit = Stack[DirectoryInfo]()
+        let dirsBottomUp = Stack[DirectoryInfo]()
+        toVisit.Push(rootInfo)
+
+        while toVisit.Count > 0 {
+            let current = toVisit.Pop()
+            ClearReadOnlyIfNeeded(current)
+            dirsBottomUp.Push(current)
+
+            for entry in current.EnumerateFileSystemInfos() {
+                if IsReparsePoint(entry) {
+                    // Never follow symlinks/junctions or mutate attributes on external targets.
+                    DeleteLinkOnly(entry)
+                } else if entry is DirectoryInfo subDir {
+                    toVisit.Push(subDir)
+                } else {
+                    ClearReadOnlyIfNeeded(entry)
+                    File.Delete(entry.FullName)
                 }
             }
-        } catch (Exception) { }
+        }
+
+        while dirsBottomUp.Count > 0 {
+            let dir = dirsBottomUp.Pop()
+            ClearReadOnlyIfNeeded(dir)
+            Directory.Delete(dir.FullName, false)
+        }
+    }
+
+    private func DeleteLinkOnly(entry FileSystemInfo) {
+        if OperatingSystem.IsWindows() {
+            if entry is DirectoryInfo {
+                Directory.Delete(entry.FullName, false)
+            } else {
+                File.Delete(entry.FullName)
+            }
+        } else {
+            File.Delete(entry.FullName)
+        }
+    }
+
+    private func IsReparsePoint(entry FileSystemInfo) bool {
+        return (entry.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None || entry.LinkTarget != nil
+    }
+
+    private func ClearReadOnlyIfNeeded(entry FileSystemInfo) {
+        if (entry.Attributes & FileAttributes.ReadOnly) != FileAttributes.None {
+            entry.Attributes = entry.Attributes & ~FileAttributes.ReadOnly
+        }
     }
 }

@@ -256,6 +256,37 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public func CrossThreadZeroDueTimerCreatedDuringAdvanceListener_DoesNotDeadlockAndFiresBeforeAdvanceReturns() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        var fired = 0
+        var zeroTimer ITimer? = nil
+        var created = false
+
+        using let sub = clock.SubscribeAdvance((_) -> {
+            if !created {
+                created = true
+                let creator = Task.Run(() -> {
+                    zeroTimer = clock.CreateTimer(
+                        (_) -> {
+                            let _ = Interlocked.Increment(ref fired)
+                        },
+                        nil,
+                        TimeSpan.Zero,
+                        Timeout.InfiniteTimeSpan
+                    )
+                })
+                Assert.True(creator.Wait(2000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during listener dispatch.")
+            }
+        })
+
+        clock.Advance(TimeSpan.FromSeconds(10))
+        zeroTimer?.Dispose()
+
+        Assert.Equal(1, Volatile.Read(in fired))
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

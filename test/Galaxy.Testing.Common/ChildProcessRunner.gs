@@ -1,8 +1,11 @@
 package Galaxy.Testing.Common
 
 import Galaxy.Base.Time
+import Microsoft.Win32.SafeHandles
 import System
+import System.Collections
 import System.Collections.Generic
+import System.ComponentModel
 import System.Diagnostics
 import System.IO
 import System.Runtime.ExceptionServices
@@ -67,6 +70,7 @@ public class RunningChildProcess : IDisposable {
     private let stdinStream Stream?
     private let stdinCts CancellationTokenSource
     private let outputDrainCts CancellationTokenSource
+    private let disposeCts CancellationTokenSource
     private let stdoutTask Task[[]uint8]
     private let stderrTask Task[[]uint8]
     private let stdinTask Task
@@ -90,6 +94,7 @@ public class RunningChildProcess : IDisposable {
         stdinStream Stream?,
         stdinCts CancellationTokenSource,
         outputDrainCts CancellationTokenSource,
+        disposeCts CancellationTokenSource,
         stdoutTask Task[[]uint8],
         stderrTask Task[[]uint8],
         stdinBytes ([]uint8)?,
@@ -106,6 +111,7 @@ public class RunningChildProcess : IDisposable {
         this.stdinStream = stdinStream
         this.stdinCts = stdinCts
         this.outputDrainCts = outputDrainCts
+        this.disposeCts = disposeCts
         this.stdoutTask = stdoutTask
         this.stderrTask = stderrTask
         this.clockServer = clockServer
@@ -118,13 +124,16 @@ public class RunningChildProcess : IDisposable {
                 timeoutTimer = tp.CreateTimer((_) -> OnTimeout(), nil, timeout.Value, Timeout.InfiniteTimeSpan)
             }
 
-            if let bytes = stdinBytes, let writer = stdinWriter, let stream = stdinStream {
-                stdinTask = Task.Run(() -> PumpStdinAsync(writer, stream, bytes, stdinCts.Token))
+            if let bytes = stdinBytes, let stream = stdinStream {
+                let stdinToken = stdinCts.Token
+                let capturedWriter = stdinWriter
+                stdinTask = Task.Run(() -> PumpStdinAsync(capturedWriter, stream, bytes, stdinToken))
             } else {
                 stdinTask = Task.CompletedTask
             }
 
-            completionTask = MonitorCompletionAsync()
+            let exitToken = disposeCts.Token
+            completionTask = MonitorCompletionAsync(exitToken)
         } catch (Exception) {
             try {
                 timeoutTimer?.Dispose()
@@ -134,7 +143,7 @@ public class RunningChildProcess : IDisposable {
     }
 
     private async func PumpStdinAsync(
-        writer StreamWriter,
+        writer StreamWriter?,
         stream Stream,
         bytes []uint8,
         cancellationToken CancellationToken
@@ -148,45 +157,66 @@ public class RunningChildProcess : IDisposable {
         } catch (InvalidOperationException) {
         } finally {
             try {
-                writer.Close()
+                if let w = writer {
+                    w.Close()
+                } else {
+                    stream.Dispose()
+                }
             } catch (Exception) { }
         }
     }
 
-    private async func MonitorCompletionAsync() Task[ChildProcessResult] {
-        let exitTask = process.WaitForExitAsync()
-        var drainFault Exception? = nil
+    private async func WaitForProcessExitSafeAsync(exitToken CancellationToken) Task {
+        try {
+            await process.WaitForExitAsync(exitToken)
+        } catch (OperationCanceledException) {
+        } catch (ObjectDisposedException) {
+        } catch (InvalidOperationException) {
+        } catch (Exception) { }
+    }
 
-        // Observe drain callback faults concurrently with process exit so a failing
-        // OnStdoutLine/OnStderrLine callback never deadlocks a child blocked on pipe writes.
+    private async func MonitorCompletionAsync(exitToken CancellationToken) Task[ChildProcessResult] {
+        let exitTask = WaitForProcessExitSafeAsync(exitToken)
+        var exitPending = true
         var stdoutPending = true
         var stderrPending = true
-        while !exitTask.IsCompleted && (stdoutPending || stderrPending) {
-            var winner Task
-            if stdoutPending && stderrPending {
-                winner = await Task.WhenAny(exitTask, stdoutTask, stderrTask)
-            } else if stdoutPending {
-                winner = await Task.WhenAny(exitTask, stdoutTask)
-            } else {
-                winner = await Task.WhenAny(exitTask, stderrTask)
+        var stdinPending = !stdinTask.IsCompleted
+        var drainFault Exception? = nil
+
+        // Observe drain callback faults both BEFORE and AFTER root process exit so a failing
+        // OnStdoutLine/OnStderrLine callback never hangs while the other stream, stdin, or an orphan stays open.
+        while exitPending || stdoutPending || stderrPending || stdinPending {
+            let pending = List[Task]()
+            if exitPending {
+                pending.Add(exitTask)
+            }
+            if stdoutPending {
+                pending.Add(stdoutTask)
+            }
+            if stderrPending {
+                pending.Add(stderrTask)
+            }
+            if stdinPending {
+                pending.Add(stdinTask)
             }
 
+            let winner = await Task.WhenAny(pending)
             if Object.ReferenceEquals(winner, exitTask) {
-                break
-            }
-            if Object.ReferenceEquals(winner, stdoutTask) {
+                exitPending = false
+            } else if Object.ReferenceEquals(winner, stdoutTask) {
                 stdoutPending = false
                 if stdoutTask.IsFaulted {
                     drainFault = stdoutTask.Exception?.GetBaseException()
                     break
                 }
-            }
-            if Object.ReferenceEquals(winner, stderrTask) {
+            } else if Object.ReferenceEquals(winner, stderrTask) {
                 stderrPending = false
                 if stderrTask.IsFaulted {
                     drainFault = stderrTask.Exception?.GetBaseException()
                     break
                 }
+            } else if Object.ReferenceEquals(winner, stdinTask) {
+                stdinPending = false
             }
         }
 
@@ -195,23 +225,8 @@ public class RunningChildProcess : IDisposable {
             ExceptionDispatchInfo.Capture(fault).Throw()
         }
 
-        try {
-            await exitTask
-        } catch (Exception) { }
-
-        try {
-            await stdinTask
-        } catch (Exception) { }
-
-        var stdoutBytes = []uint8{}
-        var stderrBytes = []uint8{}
-        try {
-            stdoutBytes = await stdoutTask
-            stderrBytes = await stderrTask
-        } catch (ex Exception) {
-            await CleanupAfterDrainFaultAsync(exitTask)
-            ExceptionDispatchInfo.Capture(ex).Throw()
-        }
+        let stdoutBytes = await stdoutTask
+        let stderrBytes = await stderrTask
 
         let previous = Interlocked.CompareExchange(ref state, StateCompleted, StateRunning)
         timeoutTimer?.Dispose()
@@ -260,6 +275,10 @@ public class RunningChildProcess : IDisposable {
         if !Object.ReferenceEquals(completed, bothOutputs) {
             CancelAndCloseOutputStreams()
         }
+        // Always observe bothOutputs so any faulted drain task never raises UnobservedTaskException.
+        try {
+            let _ = await bothOutputs
+        } catch (Exception) { }
     }
 
     private func CancelAndCloseStdin() {
@@ -304,6 +323,9 @@ public class RunningChildProcess : IDisposable {
             return
         }
         timeoutTimer?.Dispose()
+        try {
+            disposeCts.Cancel()
+        } catch (ObjectDisposedException) { }
         KillProcessTree()
         CancelAndCloseStdin()
         CancelAndCloseOutputStreams()
@@ -317,6 +339,9 @@ public class RunningChildProcess : IDisposable {
         } catch (Exception) { }
         try {
             outputDrainCts.Dispose()
+        } catch (Exception) { }
+        try {
+            disposeCts.Dispose()
         } catch (Exception) { }
     }
 }
@@ -348,6 +373,17 @@ public shared class ChildProcessRunner {
         }
 
         let runId = Guid.NewGuid().ToString("N")
+        if OperatingSystem.IsWindows() {
+            return StartWindowsInJob(options, clockServer, runId)
+        }
+        return StartUnix(options, clockServer, runId)
+    }
+
+    private func StartUnix(
+        options ChildProcessOptions,
+        clockServer ClockHookServer?,
+        runId string
+    ) RunningChildProcess {
         let psi = ProcessStartInfo(options.FileName)
         psi.UseShellExecute = false
         psi.CreateNoWindow = true
@@ -380,21 +416,21 @@ public shared class ChildProcessRunner {
         var started = false
         var stdinCts CancellationTokenSource? = nil
         var outputDrainCts CancellationTokenSource? = nil
-        var windowsJob WindowsJobObject? = nil
+        var disposeCts CancellationTokenSource? = nil
         try {
             if !process.Start() {
                 throw InvalidOperationException("Failed to start child process '${options.FileName}'.")
             }
             started = true
 
-            if OperatingSystem.IsWindows() {
-                windowsJob = WindowsJobObject.TryCreateAndAssign(process)
-            }
-
             let localStdinCts = CancellationTokenSource()
             stdinCts = localStdinCts
             let localOutputDrainCts = CancellationTokenSource()
             outputDrainCts = localOutputDrainCts
+            let localDisposeCts = CancellationTokenSource()
+            disposeCts = localDisposeCts
+
+            let outputToken = localOutputDrainCts.Token
             let stdoutStream = process.StandardOutput.BaseStream
             let stderrStream = process.StandardError.BaseStream
             var stdinWriter StreamWriter? = nil
@@ -403,8 +439,8 @@ public shared class ChildProcessRunner {
                 stdinWriter = process.StandardInput
                 stdinStream = process.StandardInput.BaseStream
             }
-            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(stdoutStream, options.OnStdoutLine, localOutputDrainCts.Token))
-            let stderrTask = Task.Run(() -> ReadAllBytesAsync(stderrStream, options.OnStderrLine, localOutputDrainCts.Token))
+            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(stdoutStream, options.OnStdoutLine, outputToken))
+            let stderrTask = Task.Run(() -> ReadAllBytesAsync(stderrStream, options.OnStderrLine, outputToken))
 
             return RunningChildProcess(
                 process,
@@ -414,18 +450,18 @@ public shared class ChildProcessRunner {
                 stdinStream,
                 localStdinCts,
                 localOutputDrainCts,
+                localDisposeCts,
                 stdoutTask,
                 stderrTask,
                 options.StdinBytes,
                 clockServer,
-                windowsJob,
+                nil,
                 runId,
                 options.Timeout,
                 options.TimeProvider
             )
         } catch (Exception) {
             if started {
-                windowsJob?.TerminateAndClose()
                 try {
                     if !process.HasExited {
                         process.Kill(true)
@@ -433,19 +469,9 @@ public shared class ChildProcessRunner {
                 } catch (Exception) { }
                 KillTaggedDescendants(runId)
             }
-            windowsJob?.Dispose()
-            try {
-                stdinCts?.Cancel()
-            } catch (Exception) { }
-            try {
-                stdinCts?.Dispose()
-            } catch (Exception) { }
-            try {
-                outputDrainCts?.Cancel()
-            } catch (Exception) { }
-            try {
-                outputDrainCts?.Dispose()
-            } catch (Exception) { }
+            DisposeCtsBestEffort(stdinCts)
+            DisposeCtsBestEffort(outputDrainCts)
+            DisposeCtsBestEffort(disposeCts)
             try {
                 clockServer?.Dispose()
             } catch (Exception) { }
@@ -456,11 +482,277 @@ public shared class ChildProcessRunner {
         }
     }
 
+    private func StartWindowsInJob(
+        options ChildProcessOptions,
+        clockServer ClockHookServer?,
+        runId string
+    ) RunningChildProcess {
+        let env = Dictionary[string, string](StringComparer.OrdinalIgnoreCase)
+        let currentEnv = Environment.GetEnvironmentVariables()
+        for entryObj in currentEnv {
+            let entry = cast[DictionaryEntry](entryObj)
+            if entry.Key is string key && entry.Value is string val {
+                env[key] = val
+            }
+        }
+        for kv in options.EnvironmentVariables {
+            if let value = kv.Value {
+                env[kv.Key] = value
+            } else {
+                let _ = env.Remove(kv.Key)
+            }
+        }
+        env[RunIdEnvironmentVariable] = runId
+        if let server = clockServer {
+            env[RuntimeClock.HookEnvironmentVariable] = server.EndpointSpec
+        }
+
+        let cmdLine = WindowsCommandLine.BuildCommandLine(options.FileName, options.Arguments)
+        let envBlock = WindowsCommandLine.BuildUnicodeEnvironmentBlock(env)
+
+        var windowsJob WindowsJobObject? = nil
+        var stdoutRead = IntPtr.Zero
+        var stdoutWrite = IntPtr.Zero
+        var stderrRead = IntPtr.Zero
+        var stderrWrite = IntPtr.Zero
+        var stdinRead = IntPtr.Zero
+        var stdinWrite = IntPtr.Zero
+        var hProcess = IntPtr.Zero
+        var hThread = IntPtr.Zero
+        var cmdBuf = IntPtr.Zero
+        var envBuf = IntPtr.Zero
+        var cwdBuf = IntPtr.Zero
+        var process Process? = nil
+        var stdoutStream Stream? = nil
+        var stderrStream Stream? = nil
+        var stdinStream Stream? = nil
+        var stdinCts CancellationTokenSource? = nil
+        var outputDrainCts CancellationTokenSource? = nil
+        var disposeCts CancellationTokenSource? = nil
+
+        try {
+            windowsJob = WindowsJobObject.CreateOrThrow()
+
+            var sa = default(Win32SecurityAttributes)
+            sa.Length = uint32(Marshal.SizeOf[Win32SecurityAttributes]())
+            sa.InheritHandle = 1
+
+            if WindowsJobNative.CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0U) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+            if WindowsJobNative.SetHandleInformation(stdoutRead, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+
+            if WindowsJobNative.CreatePipe(out stderrRead, out stderrWrite, ref sa, 0U) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+            if WindowsJobNative.SetHandleInformation(stderrRead, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+
+            if options.StdinBytes != nil {
+                if WindowsJobNative.CreatePipe(out stdinRead, out stdinWrite, ref sa, 0U) == 0 {
+                    throw Win32Exception(Marshal.GetLastWin32Error())
+                }
+                if WindowsJobNative.SetHandleInformation(stdinWrite, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
+                    throw Win32Exception(Marshal.GetLastWin32Error())
+                }
+            } else {
+                let nulBuf = Marshal.StringToHGlobalUni("NUL")
+                try {
+                    stdinRead = WindowsJobNative.CreateFileW(
+                        nulBuf,
+                        WindowsJobNative.GenericRead,
+                        WindowsJobNative.FileShareRead | WindowsJobNative.FileShareWrite,
+                        ref sa,
+                        WindowsJobNative.OpenExisting,
+                        0U,
+                        IntPtr.Zero
+                    )
+                } finally {
+                    Marshal.FreeHGlobal(nulBuf)
+                }
+                if stdinRead == IntPtr.Zero || stdinRead == IntPtr(-1) {
+                    stdinRead = IntPtr.Zero
+                    throw Win32Exception(Marshal.GetLastWin32Error())
+                }
+            }
+
+            var si = default(Win32StartupInfoW)
+            si.Cb = uint32(Marshal.SizeOf[Win32StartupInfoW]())
+            si.Flags = WindowsJobNative.StartfUseStdHandles
+            si.StdInput = stdinRead
+            si.StdOutput = stdoutWrite
+            si.StdError = stderrWrite
+
+            cmdBuf = Marshal.StringToHGlobalUni(cmdLine)
+            envBuf = Marshal.StringToHGlobalUni(envBlock)
+            if let wd = options.WorkingDirectory {
+                cwdBuf = Marshal.StringToHGlobalUni(wd)
+            }
+
+            var pi = default(Win32ProcessInformation)
+            let creationFlags = WindowsJobNative.CreateSuspended |
+                                WindowsJobNative.CreateUnicodeEnvironment |
+                                WindowsJobNative.CreateNoWindow
+            if WindowsJobNative.CreateProcessW(
+                IntPtr.Zero,
+                cmdBuf,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                1,
+                creationFlags,
+                envBuf,
+                cwdBuf,
+                ref si,
+                out pi
+            ) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+
+            hProcess = pi.ProcessHandle
+            hThread = pi.ThreadHandle
+
+            // Close child-side pipe ends immediately in parent so EOF works cleanly.
+            CloseHandleReset(ref stdoutWrite)
+            CloseHandleReset(ref stderrWrite)
+            CloseHandleReset(ref stdinRead)
+
+            // Assign suspended child to the Job Object BEFORE any child instruction executes.
+            windowsJob.AssignProcessOrThrow(hProcess)
+
+            // Attach managed Process while the child is still suspended so PID reuse is impossible.
+            let managedProcess = Process.GetProcessById(int32(pi.ProcessId))
+            process = managedProcess
+
+            if WindowsJobNative.ResumeThread(hThread) == 0xFFFFFFFFU {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+
+            CloseHandleReset(ref hThread)
+            CloseHandleReset(ref hProcess)
+
+            let localStdoutStream = FileStream(SafeFileHandle(stdoutRead, true), FileAccess.Read, 4096, false)
+            stdoutRead = IntPtr.Zero
+            stdoutStream = localStdoutStream
+
+            let localStderrStream = FileStream(SafeFileHandle(stderrRead, true), FileAccess.Read, 4096, false)
+            stderrRead = IntPtr.Zero
+            stderrStream = localStderrStream
+
+            var localStdinStream Stream? = nil
+            if options.StdinBytes != nil {
+                localStdinStream = FileStream(SafeFileHandle(stdinWrite, true), FileAccess.Write, 4096, false)
+                stdinWrite = IntPtr.Zero
+                stdinStream = localStdinStream
+            }
+
+            let localStdinCts = CancellationTokenSource()
+            stdinCts = localStdinCts
+            let localOutputDrainCts = CancellationTokenSource()
+            outputDrainCts = localOutputDrainCts
+            let localDisposeCts = CancellationTokenSource()
+            disposeCts = localDisposeCts
+
+            let outputToken = localOutputDrainCts.Token
+            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(localStdoutStream, options.OnStdoutLine, outputToken))
+            let stderrTask = Task.Run(() -> ReadAllBytesAsync(localStderrStream, options.OnStderrLine, outputToken))
+
+            return RunningChildProcess(
+                managedProcess,
+                localStdoutStream,
+                localStderrStream,
+                nil,
+                localStdinStream,
+                localStdinCts,
+                localOutputDrainCts,
+                localDisposeCts,
+                stdoutTask,
+                stderrTask,
+                options.StdinBytes,
+                clockServer,
+                windowsJob,
+                runId,
+                options.Timeout,
+                options.TimeProvider
+            )
+        } catch (Exception) {
+            if hProcess != IntPtr.Zero {
+                try {
+                    let _ = WindowsJobNative.TerminateProcess(hProcess, 1U)
+                } catch (Exception) { }
+            }
+            windowsJob?.TerminateAndClose()
+            windowsJob?.Dispose()
+            CloseHandleReset(ref hThread)
+            CloseHandleReset(ref hProcess)
+            CloseHandleReset(ref stdoutWrite)
+            CloseHandleReset(ref stderrWrite)
+            CloseHandleReset(ref stdinRead)
+            CloseHandleReset(ref stdoutRead)
+            CloseHandleReset(ref stderrRead)
+            CloseHandleReset(ref stdinWrite)
+            DisposeCtsBestEffort(stdinCts)
+            DisposeCtsBestEffort(outputDrainCts)
+            DisposeCtsBestEffort(disposeCts)
+            try {
+                stdoutStream?.Dispose()
+            } catch (Exception) { }
+            try {
+                stderrStream?.Dispose()
+            } catch (Exception) { }
+            try {
+                stdinStream?.Dispose()
+            } catch (Exception) { }
+            try {
+                process?.Dispose()
+            } catch (Exception) { }
+            try {
+                clockServer?.Dispose()
+            } catch (Exception) { }
+            rethrow
+        } finally {
+            if cmdBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(cmdBuf)
+            }
+            if envBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(envBuf)
+            }
+            if cwdBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(cwdBuf)
+            }
+        }
+    }
+
+    private func CloseHandleReset(ref h nint) {
+        if h != IntPtr.Zero && h != IntPtr(-1) {
+            try {
+                let _ = WindowsJobNative.CloseHandle(h)
+            } catch (Exception) { }
+        }
+        h = IntPtr.Zero
+    }
+
+    private func DisposeCtsBestEffort(cts CancellationTokenSource?) {
+        if let c = cts {
+            try {
+                c.Cancel()
+            } catch (Exception) { }
+            try {
+                c.Dispose()
+            } catch (Exception) { }
+        }
+    }
+
     public async func RunAsync(options ChildProcessOptions) Task[ChildProcessResult] {
         using let running = Start(options)
         return await running.WaitForExitAsync()
     }
 
+    public func GetWin32SecurityAttributesSize() int32 -> Marshal.SizeOf[Win32SecurityAttributes]()
+    public func GetWin32StartupInfoWSize() int32 -> Marshal.SizeOf[Win32StartupInfoW]()
+    public func GetWin32ProcessInformationSize() int32 -> Marshal.SizeOf[Win32ProcessInformation]()
     public func GetWin32JobObjectExtendedLimitInfoSize() int32 -> Marshal.SizeOf[Win32JobObjectExtendedLimitInformation]()
 
     internal func KillTaggedDescendants(runId string) {
@@ -646,6 +938,130 @@ public shared class ChildProcessRunner {
     }
 }
 
+public shared class WindowsCommandLine {
+    public func BuildCommandLine(fileName string, arguments IReadOnlyList[string]) string {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName, "fileName")
+        ArgumentNullException.ThrowIfNull(arguments)
+
+        let sb = StringBuilder()
+        AppendQuotedArgument(sb, fileName)
+        for arg in arguments {
+            let _ = sb.Append(' ')
+            AppendQuotedArgument(sb, arg)
+        }
+        return sb.ToString()
+    }
+
+    public func QuoteArgument(argument string) string {
+        ArgumentNullException.ThrowIfNull(argument)
+        let sb = StringBuilder()
+        AppendQuotedArgument(sb, argument)
+        return sb.ToString()
+    }
+
+    private func AppendQuotedArgument(sb StringBuilder, arg string) {
+        if arg.Length == 0 {
+            let _ = sb.Append("\"\"")
+            return
+        }
+        var needsQuotes = false
+        for i in 0 ... arg.Length {
+            let ch = arg[i]
+            if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '"' {
+                needsQuotes = true
+                break
+            }
+        }
+        if !needsQuotes {
+            let _ = sb.Append(arg)
+            return
+        }
+
+        let _ = sb.Append('"')
+        var backslashes = 0
+        for i in 0 ... arg.Length {
+            let ch = arg[i]
+            if ch == '\\' {
+                backslashes += 1
+            } else if ch == '"' {
+                let _ = sb.Append('\\', backslashes * 2 + 1)
+                let _ = sb.Append('"')
+                backslashes = 0
+            } else {
+                if backslashes > 0 {
+                    let _ = sb.Append('\\', backslashes)
+                    backslashes = 0
+                }
+                let _ = sb.Append(ch)
+            }
+        }
+        if backslashes > 0 {
+            let _ = sb.Append('\\', backslashes * 2)
+        }
+        let _ = sb.Append('"')
+    }
+
+    public func BuildUnicodeEnvironmentBlock(environment IDictionary[string, string]) string {
+        ArgumentNullException.ThrowIfNull(environment)
+        let keys = List[string]()
+        for key in environment.Keys {
+            keys.Add(key)
+        }
+        keys.Sort(StringComparer.OrdinalIgnoreCase)
+
+        let sb = StringBuilder()
+        for key in keys {
+            let value = environment[key]
+            let _ = sb.Append(key)
+            let _ = sb.Append('=')
+            let _ = sb.Append(value)
+            let _ = sb.Append('\0')
+        }
+        if sb.Length == 0 {
+            let _ = sb.Append('\0')
+        }
+        let _ = sb.Append('\0')
+        return sb.ToString()
+    }
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct Win32SecurityAttributes {
+    public var Length uint32
+    public var SecurityDescriptor nint
+    public var InheritHandle int32
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct Win32StartupInfoW {
+    public var Cb uint32
+    public var Reserved nint
+    public var Desktop nint
+    public var Title nint
+    public var X uint32
+    public var Y uint32
+    public var XSize uint32
+    public var YSize uint32
+    public var XCountChars uint32
+    public var YCountChars uint32
+    public var FillAttribute uint32
+    public var Flags uint32
+    public var ShowWindow uint16
+    public var CbReserved2 uint16
+    public var LpReserved2 nint
+    public var StdInput nint
+    public var StdOutput nint
+    public var StdError nint
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct Win32ProcessInformation {
+    public var ProcessHandle nint
+    public var ThreadHandle nint
+    public var ProcessId uint32
+    public var ThreadId uint32
+}
+
 @StructLayout(LayoutKind.Sequential)
 internal struct Win32JobObjectBasicLimitInformation {
     public var PerProcessUserTimeLimit int64
@@ -679,70 +1095,108 @@ internal struct Win32JobObjectExtendedLimitInformation {
     public var PeakJobMemoryUsed nuint
 }
 
+internal class SafeJobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid {
+    public init() : base(true) { }
+
+    public init(existingHandle nint) : base(true) {
+        SetHandle(existingHandle)
+    }
+
+    protected override func ReleaseHandle() bool {
+        return WindowsJobNative.CloseHandle(handle) != 0
+    }
+}
+
 internal class WindowsJobObject : IDisposable {
     private const JobObjectExtendedLimitInformationClass int32 = 9
     private const JobObjectLimitKillOnJobClose uint32 = 0x00002000U
 
-    private var handle nint
+    private let jobHandle SafeJobObjectHandle
+    private var terminated int32 = 0
 
-    private init(handle nint) {
-        this.handle = handle
+    private init(jobHandle SafeJobObjectHandle) {
+        this.jobHandle = jobHandle
+    }
+
+    public func AssignProcessOrThrow(processHandle nint) {
+        if jobHandle.IsInvalid || jobHandle.IsClosed {
+            throw ObjectDisposedException("WindowsJobObject")
+        }
+        var addedRef = false
+        try {
+            jobHandle.DangerousAddRef(ref addedRef)
+            if WindowsJobNative.AssignProcessToJobObject(jobHandle.DangerousGetHandle(), processHandle) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+        } finally {
+            if addedRef {
+                jobHandle.DangerousRelease()
+            }
+        }
     }
 
     public func TerminateAndClose() {
-        let h = Interlocked.Exchange(ref handle, IntPtr.Zero)
-        if h == IntPtr.Zero {
+        if Interlocked.Exchange(ref terminated, 1) != 0 {
             return
         }
-        try {
-            let _ = WindowsJobNative.TerminateJobObject(h, 1U)
-        } catch (Exception) { }
-        try {
-            let _ = WindowsJobNative.CloseHandle(h)
-        } catch (Exception) { }
+        if !jobHandle.IsInvalid && !jobHandle.IsClosed {
+            var addedRef = false
+            try {
+                jobHandle.DangerousAddRef(ref addedRef)
+                let _ = WindowsJobNative.TerminateJobObject(jobHandle.DangerousGetHandle(), 1U)
+            } catch (Exception) {
+            } finally {
+                if addedRef {
+                    jobHandle.DangerousRelease()
+                }
+            }
+        }
+        jobHandle.Dispose()
     }
 
     public func Dispose() {
-        let h = Interlocked.Exchange(ref handle, IntPtr.Zero)
-        if h == IntPtr.Zero {
-            return
-        }
-        try {
-            let _ = WindowsJobNative.CloseHandle(h)
-        } catch (Exception) { }
+        jobHandle.Dispose()
     }
 
     shared {
-        public func TryCreateAndAssign(process Process) WindowsJobObject? {
-            if !OperatingSystem.IsWindows() {
-                return nil
+        public func CreateOrThrow() WindowsJobObject {
+            let raw = WindowsJobNative.CreateJobObjectW(IntPtr.Zero, IntPtr.Zero)
+            if raw == IntPtr.Zero || raw == IntPtr(-1) {
+                throw Win32Exception(Marshal.GetLastWin32Error())
             }
-            let h = WindowsJobNative.CreateJobObjectW(IntPtr.Zero, IntPtr.Zero)
-            if h == IntPtr.Zero {
-                return nil
-            }
+            let safeHandle = SafeJobObjectHandle(raw)
             try {
                 var info = default(Win32JobObjectExtendedLimitInformation)
                 info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose
                 let size = uint32(Marshal.SizeOf[Win32JobObjectExtendedLimitInformation]())
-                if WindowsJobNative.SetInformationJobObject(h, JobObjectExtendedLimitInformationClass, ref info, size) == 0 {
-                    let _ = WindowsJobNative.CloseHandle(h)
-                    return nil
+                if WindowsJobNative.SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformationClass,
+                    ref info,
+                    size
+                ) == 0 {
+                    throw Win32Exception(Marshal.GetLastWin32Error())
                 }
-                if WindowsJobNative.AssignProcessToJobObject(h, process.Handle) == 0 {
-                    let _ = WindowsJobNative.CloseHandle(h)
-                    return nil
-                }
-                return WindowsJobObject(h)
+                return WindowsJobObject(safeHandle)
             } catch (Exception) {
-                let _ = WindowsJobNative.CloseHandle(h)
-                return nil
+                safeHandle.Dispose()
+                rethrow
             }
         }
     }
 }
 
 internal shared class WindowsJobNative {
+    internal const HandleFlagInherit uint32 = 0x00000001U
+    internal const StartfUseStdHandles uint32 = 0x00000100U
+    internal const CreateSuspended uint32 = 0x00000004U
+    internal const CreateUnicodeEnvironment uint32 = 0x00000400U
+    internal const CreateNoWindow uint32 = 0x08000000U
+    internal const GenericRead uint32 = 0x80000000U
+    internal const FileShareRead uint32 = 0x00000001U
+    internal const FileShareWrite uint32 = 0x00000002U
+    internal const OpenExisting uint32 = 3U
+
     @DllImport("kernel32.dll", EntryPoint: "CreateJobObjectW", SetLastError: true)
     internal func CreateJobObjectW(jobAttributes nint, name nint) nint;
 
@@ -759,6 +1213,48 @@ internal shared class WindowsJobNative {
 
     @DllImport("kernel32.dll", EntryPoint: "TerminateJobObject", SetLastError: true)
     internal func TerminateJobObject(jobHandle nint, exitCode uint32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "CreatePipe", SetLastError: true)
+    internal func CreatePipe(
+        out readPipe nint,
+        out writePipe nint,
+        ref pipeAttributes Win32SecurityAttributes,
+        size uint32
+    ) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "SetHandleInformation", SetLastError: true)
+    internal func SetHandleInformation(handle nint, mask uint32, flags uint32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
+    internal func CreateFileW(
+        fileName nint,
+        desiredAccess uint32,
+        shareMode uint32,
+        ref securityAttributes Win32SecurityAttributes,
+        creationDisposition uint32,
+        flagsAndAttributes uint32,
+        templateFile nint
+    ) nint;
+
+    @DllImport("kernel32.dll", EntryPoint: "CreateProcessW", SetLastError: true)
+    internal func CreateProcessW(
+        applicationName nint,
+        commandLine nint,
+        processAttributes nint,
+        threadAttributes nint,
+        inheritHandles int32,
+        creationFlags uint32,
+        environment nint,
+        currentDirectory nint,
+        ref startupInfo Win32StartupInfoW,
+        out processInformation Win32ProcessInformation
+    ) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "ResumeThread", SetLastError: true)
+    internal func ResumeThread(threadHandle nint) uint32;
+
+    @DllImport("kernel32.dll", EntryPoint: "TerminateProcess", SetLastError: true)
+    internal func TerminateProcess(processHandle nint, exitCode uint32) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "CloseHandle", SetLastError: true)
     internal func CloseHandle(handle nint) int32;

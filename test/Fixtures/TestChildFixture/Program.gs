@@ -44,6 +44,13 @@ func Main(args[]string) int32 {
         }
         return RunSpawnOrphanPipe(args[1])
     }
+    if mode == "spawn-orphan-stderr" {
+        if args.Length < 3 {
+            Console.Error.WriteLine("spawn-orphan-stderr requires ready-file and trigger-file paths.")
+            return 1
+        }
+        return RunSpawnOrphanStderr(args[1], args[2])
+    }
     if mode == "hang" {
         return RunHang()
     }
@@ -53,6 +60,13 @@ func Main(args[]string) int32 {
             return 1
         }
         return RunHangQuiet(args[1])
+    }
+    if mode == "hang-stderr" {
+        if args.Length < 3 {
+            Console.Error.WriteLine("hang-stderr requires ready-file and trigger-file paths.")
+            return 1
+        }
+        return RunHangStderr(args[1], args[2])
     }
 
     Console.Error.WriteLine("Unknown mode '$mode'.")
@@ -210,6 +224,62 @@ func RunSpawnOrphanPipe(readyFile string) int32 {
 
 func RunHangQuiet(readyFile string) int32 {
     File.WriteAllText(readyFile, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
+    using let waitForever = ManualResetEventSlim(false)
+    waitForever.Wait()
+    return 0
+}
+
+func RunSpawnOrphanStderr(readyFile string, triggerFile string) int32 {
+    let exePath = Environment.ProcessPath ?? "dotnet"
+    let assemblyPath = typeof(RunSpawnGrandchildMarker).Assembly.Location
+    let psi = ProcessStartInfo()
+    psi.UseShellExecute = false
+    psi.CreateNoWindow = true
+    psi.RedirectStandardOutput = false
+    psi.RedirectStandardError = false
+
+    let exeName = Path.GetFileNameWithoutExtension(exePath)
+    if string.Equals(exeName, "dotnet", StringComparison.OrdinalIgnoreCase) {
+        psi.FileName = exePath
+        psi.ArgumentList.Add(assemblyPath)
+    } else {
+        psi.FileName = exePath
+    }
+    psi.ArgumentList.Add("hang-stderr")
+    psi.ArgumentList.Add(readyFile)
+    psi.ArgumentList.Add(triggerFile)
+
+    let child = Process.Start(psi)
+    if child == nil {
+        Console.Error.WriteLine("Failed to spawn orphan stderr descendant.")
+        return 1
+    }
+
+    let deadline = Stopwatch.StartNew()
+    while !File.Exists(readyFile) && deadline.Elapsed < TimeSpan.FromSeconds(15) {
+        Thread.Sleep(15)
+    }
+    if !File.Exists(readyFile) {
+        try {
+            child.Kill(true)
+        } catch (Exception) { }
+        Console.Error.WriteLine("Orphan stderr descendant did not signal readiness.")
+        return 1
+    }
+
+    Console.Out.Write("ORPHAN_PID=${child.Id}\n")
+    Console.Out.Flush()
+    return 0
+}
+
+func RunHangStderr(readyFile string, triggerFile string) int32 {
+    File.WriteAllText(readyFile, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
+    let deadline = Stopwatch.StartNew()
+    while !File.Exists(triggerFile) && deadline.Elapsed < TimeSpan.FromSeconds(30) {
+        Thread.Sleep(15)
+    }
+    Console.Error.Write("ORPHAN_STDERR_LINE\n")
+    Console.Error.Flush()
     using let waitForever = ManualResetEventSlim(false)
     waitForever.Wait()
     return 0

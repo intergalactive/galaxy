@@ -33,23 +33,31 @@ any lookup, in all build configurations.
 | `TMPDIR` | — | Unset | Raw optional path |
 
 Both proxy readers try the lowercase spelling first, consult uppercase only
-when the first value is absent or blank, and prefix scheme-less values with
-`http://`. An explicit scheme is preserved. The underlying OS may treat
+when the first value is absent or blank, and trim the selected value before
+preserving an explicit scheme or prefixing `http://`. The underlying OS may treat
 environment names case-insensitively. The registry does not choose routes or
 interpret `ALL_PROXY`. Variables classified `CLI → option`, `CLI`, and `Set`
 are not runtime startup knobs and are not registered or read.
 
 The test seam injects an environment source and a `TimeProvider` into a
-registry instance without modifying the parent process environment. Each
-actual lookup records the exact spelling, presence (even for an empty value),
-sequence, UTC timestamp, and a fixed registry accessor tag. For a proxy pair,
-an attempted fallback produces its own entry; skipped fallbacks produce none.
-An immutable snapshot of the in-memory audit trail contains no values, even
-for tokens or credential-bearing proxy URLs, and is not emitted to logs.
-Access and audit insertion are serialized. Token consumption is atomic
-relative to registry reads and other consumers; take the token before starting
-concurrent runtime work or spawning children. The lock cannot coordinate
-external/native code that independently mutates the process environment.
+registry instance without modifying the parent process environment. An
+audit record contains the exact spelling, presence (even for an empty value),
+sequence, UTC timestamp, and a fixed accessor tag. Attempted proxy fallbacks
+count as separate lookups. The registry retains the first 4,096 entries by
+default; `SnapshotReads()` returns that immutable startup prefix together with
+`Overflowed` and `DroppedCount`. A lazy-startup check must reject an overflowed
+snapshot as incomplete. The trail contains no values, even for tokens or
+credential-bearing proxy URLs, and is not emitted to logs.
+
+Token consumption is serialized with other registry reads. On Unix it copies
+the native value from `getenv` and calls `unsetenv` (libc on Linux, libSystem
+on macOS) before the first managed environment call in the take operation.
+This keeps a newly initialized .NET cache from copying the token. If the
+native token was absent, the registry checks the managed cache for a value;
+it always clears that cache too. On Windows the managed API clears the
+native process environment directly. A failed native scrub aborts the take.
+Consume the token before starting concurrent runtime work or spawning
+children; the lock cannot coordinate independent native environment access.
 
 ### Reconciliation with ADR-0020 and ADR-0002
 
@@ -69,10 +77,15 @@ compiled out and setting the hook is still rejected in Release builds.
 ### Enforcement
 
 [ExplicitConfigurationGuard](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
-continues scanning compiled IL for every runtime product assembly, including
-async state machines and closure bodies. Only the exact private source methods
+scans compiled IL from every runtime project discovered under `src/`, not
+just projects listed in the solution. A separate inventory check rejects built
+runtime assemblies missing from that scan, using the test output and `bin/`
+directories of current source projects. This includes runtime leaves built
+through project references. The scan covers async state machines and closure
+bodies. Only the exact private source methods
 in `Galaxy.Base` may make the single-name `Environment.GetEnvironmentVariable`
-call and remove the launch token via `Environment.SetEnvironmentVariable`.
+call and remove the launch token via `Environment.SetEnvironmentVariable` or
+native `getenv` and `unsetenv` imports.
 Bulk reads, expansion, OS special folders, and both `ProcessStartInfo`
 environment getters are forbidden throughout the runtime. Calls, method
 pointers (including delegate captures), and method tokens are checked.
@@ -90,5 +103,3 @@ spoofed accessor. No Core exposure or async-discipline exceptions are needed.
 
 Startup can retrieve operational settings without inheriting launcher policy.
 Later consumers register only their own names and use the same audit path.
-The trail retains one small record per lookup for the registry's lifetime;
-callers should not repeatedly read startup settings on hot paths.

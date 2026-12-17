@@ -65,6 +65,11 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
             StringComparison.Ordinal
         )
         Assert.Contains(
+            "ReadNativeEnvironment imports libc::getenv",
+            report,
+            StringComparison.Ordinal
+        )
+        Assert.Contains(
             "ExplicitConfiguration: ExplicitConfigViolations|Fixture.ExplicitConfig.ExplicitConfigViolationsFixture|ExpandPath():String accesses System.Environment::ExpandEnvironmentVariables(String):String",
             report,
             StringComparison.Ordinal
@@ -102,7 +107,7 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
 
         Assert.DoesNotContain("ReadAllowedKnob", report, StringComparison.Ordinal)
         Assert.DoesNotContain("ReadThreadId", report, StringComparison.Ordinal)
-        Assert.Equal(12, violations.Length)
+        Assert.Equal(13, violations.Length)
     }
 
     @Fact

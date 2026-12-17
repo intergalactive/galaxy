@@ -4,9 +4,15 @@ import Galaxy.Base.Configuration
 import System
 import System.Collections
 import System.Diagnostics
+import System.Runtime.InteropServices
 import System.Threading.Tasks
 
 public class ExplicitConfigViolationsFixture {
+    shared {
+        @DllImport("libc", EntryPoint: "getenv")
+        private func ReadNativeEnvironment(name nint) nint;
+    }
+
     public func ReadGalaxyHome() string? {
         return Environment.GetEnvironmentVariable("GALAXY_HOME")
     }

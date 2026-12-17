@@ -227,6 +227,7 @@ public class LaunchConfigurationTests {
         Assert.True(injected.ExitCode == 0, injected.StderrUtf8)
         Assert.Contains("/explicit-data|Memory|Ambient|False|False", injected.StdoutUtf8, StringComparison.Ordinal)
         Assert.Contains("READS=0", injected.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("OVERFLOWED=False", injected.StdoutUtf8, StringComparison.Ordinal)
         Assert.Equal(clean.StdoutUtf8, injected.StdoutUtf8)
     }
 }

@@ -54,6 +54,7 @@ internal class ExplicitConfigurationGuard {
             )
             for methodHandle in typeDef.GetMethods() {
                 let methodDef = reader.GetMethodDefinition(methodHandle)
+                CheckNativeImport(rawTypeName, methodDef, violations)
                 let body = ILDecoder.Decode(assembly, methodDef)
                 if body == nil {
                     continue
@@ -83,6 +84,26 @@ internal class ExplicitConfigurationGuard {
         return violations.ToArray()
     }
 
+    private func CheckNativeImport(typeName string, method MethodDefinition, violations List[string]) {
+        let nativeImport = method.GetImport()
+        if nativeImport.Name.IsNil {
+            return
+        }
+        let entry = reader.GetString(nativeImport.Name)
+        if entry != "getenv" && entry != "unsetenv" {
+            return
+        }
+        let module = reader.GetString(reader.GetModuleReference(nativeImport.Module).Name)
+        let methodName = reader.GetString(method.Name)
+        let suffix = if entry == "getenv" { "GetEnv" } else { "UnsetEnv" }
+        let isApprovedMethod =
+            (module == "libc" && methodName == "Linux$suffix") ||
+            (module == "/usr/lib/libSystem.B.dylib" && methodName == "Mac$suffix")
+        if !(assembly.Name == "Galaxy.Base" && typeName == AllowedSourceType && isApprovedMethod) {
+            violations.Add("ExplicitConfiguration: ${assembly.Name}|$typeName|$methodName imports $module::$entry")
+        }
+    }
+
     private func IsForbiddenTarget(rawTypeName string, site MethodOrigin, opCode ILOpCode, target CallTarget) bool {
         if target.DeclaringType == "System.Environment" {
             let isDirectSourceCall = assembly.Name == "Galaxy.Base" && rawTypeName == AllowedSourceType &&
@@ -92,7 +113,7 @@ internal class ExplicitConfigurationGuard {
                          target.Signature == "(String):String")
             }
             if target.MethodName == "SetEnvironmentVariable" {
-                return !(isDirectSourceCall && site.MethodKey() == "RemoveConnectionToken():Void" &&
+                return !(isDirectSourceCall && site.MethodKey() == "TakeConnectionToken():String" &&
                          target.Signature == "(String, String):Void")
             }
             return target.MethodName == "GetEnvironmentVariables" ||

@@ -39,7 +39,9 @@ func Main(args[]string) int32 {
             .Build()
         let flags = FeatureFlagResolver.Resolve()
         Console.WriteLine("${config.DataDirectory}|${config.SecretStore}|${config.ProxyMode}|${flags.IsEnabled("TOOL_SEARCH")}|${flags.IsEnabled("MCP_APPS")}")
-        Console.WriteLine("READS=${EnvironmentKnobRegistry.Process.SnapshotReads().Length}")
+        let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
+        Console.WriteLine("READS=${audit.Reads.Length}")
+        Console.WriteLine("OVERFLOWED=${audit.Overflowed}")
         return 0
     }
     if mode == "sleep-clock" {

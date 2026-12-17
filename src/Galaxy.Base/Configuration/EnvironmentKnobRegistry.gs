@@ -4,6 +4,7 @@ import Galaxy.Base.Time
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Runtime.InteropServices
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 
@@ -57,9 +58,20 @@ public class EnvironmentKnobRead {
     }
 }
 
+public class EnvironmentKnobAuditSnapshot {
+    public let Reads ImmutableArray[EnvironmentKnobRead]
+    public let DroppedCount int64
+    public prop Overflowed bool -> DroppedCount > 0L
+
+    internal init(reads ImmutableArray[EnvironmentKnobRead], droppedCount int64) {
+        Reads = reads
+        DroppedCount = droppedCount
+    }
+}
+
 internal interface IEnvironmentKnobSource {
     func Read(name string) string?;
-    func RemoveConnectionToken();
+    func TakeConnectionToken() string?;
 }
 
 public class EnvironmentKnobRegistry {
@@ -130,15 +142,19 @@ public class EnvironmentKnobRegistry {
     private let reads List[EnvironmentKnobRead] = List[EnvironmentKnobRead]()
     private let source IEnvironmentKnobSource
     private let clock TimeProvider
+    private let auditCapacity int32
+    private var droppedCount int64 = 0L
 
-    internal init(source IEnvironmentKnobSource, clock TimeProvider) {
+    internal init(source IEnvironmentKnobSource, clock TimeProvider, auditCapacity int32 = 4096) {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(auditCapacity, "auditCapacity")
         this.source = source
         this.clock = clock
+        this.auditCapacity = auditCapacity
     }
 
-    public func SnapshotReads() ImmutableArray[EnvironmentKnobRead] {
+    public func SnapshotReads() EnvironmentKnobAuditSnapshot {
         lock gate {
-            return ImmutableArray.CreateRange(reads)
+            return EnvironmentKnobAuditSnapshot(ImmutableArray.CreateRange(reads), droppedCount)
         }
     }
 
@@ -148,10 +164,8 @@ public class EnvironmentKnobRegistry {
 
     public func TakeConnectionToken() string? {
         lock gate {
-            let value = ReadLocked(connectionToken.Name, "TakeConnectionToken")
-            if value != nil {
-                source.RemoveConnectionToken()
-            }
+            let value = source.TakeConnectionToken()
+            RecordReadLocked(connectionToken.Name, value != nil, "TakeConnectionToken")
             return TokenOrNone(value)
         }
     }
@@ -185,8 +199,16 @@ public class EnvironmentKnobRegistry {
     private func ReadLocked(name string, callerTag string) string? {
         let _ = GetDefinition(name)
         let value = source.Read(name)
-        reads.Add(EnvironmentKnobRead(name, value != nil, reads.Count + 1, clock.GetUtcNow(), callerTag))
+        RecordReadLocked(name, value != nil, callerTag)
         return value
+    }
+
+    private func RecordReadLocked(name string, present bool, callerTag string) {
+        if reads.Count == auditCapacity {
+            droppedCount += 1L
+            return
+        }
+        reads.Add(EnvironmentKnobRead(name, present, reads.Count + 1, clock.GetUtcNow(), callerTag))
     }
 
     private func ReadProxy(definition EnvironmentKnobDefinition, callerTag string) string? {
@@ -200,12 +222,13 @@ public class EnvironmentKnobRegistry {
             if value == nil || string.IsNullOrWhiteSpace(value) {
                 return nil
             }
+            let proxy = value.Trim()
             // A host:port is not a scheme, even if Uri parses its host as one.
-            let separator = value.IndexOf("://", StringComparison.Ordinal)
-            if separator > 0 && Uri.CheckSchemeName(value.Substring(0, separator)) {
-                return value
+            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
+            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
+                return proxy
             }
-            return "http://$value"
+            return "http://$proxy"
         }
     }
 
@@ -214,10 +237,38 @@ public class EnvironmentKnobRegistry {
     private func TokenOrNone(value string?) string? -> if string.IsNullOrEmpty(value) { nil } else { value }
 
     private class ProcessEnvironmentSource : IEnvironmentKnobSource {
+        shared {
+            @DllImport("libc", EntryPoint: "getenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+            private func LinuxGetEnv(name string) nint;
+
+            @DllImport("libc", EntryPoint: "unsetenv", CharSet: CharSet.Ansi, ExactSpelling: true, SetLastError: true)
+            private func LinuxUnsetEnv(name string) int32;
+
+            @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+            private func MacGetEnv(name string) nint;
+
+            @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "unsetenv", CharSet: CharSet.Ansi, ExactSpelling: true, SetLastError: true)
+            private func MacUnsetEnv(name string) int32;
+        }
+
         public func Read(name string) string? -> Environment.GetEnvironmentVariable(name)
 
-        public func RemoveConnectionToken() {
-            Environment.SetEnvironmentVariable(connectionToken.Name, nil)
+        public func TakeConnectionToken() string? {
+            let name = connectionToken.Name
+            var value string? = nil
+            if !OperatingSystem.IsWindows() {
+                let mac = OperatingSystem.IsMacOS()
+                let pointer = if mac { MacGetEnv(name) } else { LinuxGetEnv(name) }
+                value = Marshal.PtrToStringUTF8(pointer)
+                // Clear native storage before a .NET call can initialize its environment cache.
+                let result = if mac { MacUnsetEnv(name) } else { LinuxUnsetEnv(name) }
+                if result != 0 {
+                    throw InvalidOperationException("Failed to remove '$name' from the native environment (errno ${Marshal.GetLastPInvokeError()}).")
+                }
+            }
+            let token = value ?? Read(name)
+            Environment.SetEnvironmentVariable(name, nil)
+            return token
         }
     }
 }

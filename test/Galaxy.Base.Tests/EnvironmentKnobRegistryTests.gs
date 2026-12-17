@@ -3,9 +3,11 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Configuration
 import Galaxy.Base.FeatureFlags
 import Galaxy.Base.Time
+import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Text.Json
 import System.Threading.Tasks
@@ -21,8 +23,10 @@ public class EnvironmentKnobRegistryTests {
             return if Values.TryGetValue(name, out let value) { value } else { nil }
         }
 
-        public func RemoveConnectionToken() {
+        public func TakeConnectionToken() string? {
+            let value = Read("GALAXY_CONNECTION_TOKEN")
             let _ = Values.Remove("GALAXY_CONNECTION_TOKEN")
+            return value
         }
     }
 
@@ -75,7 +79,7 @@ public class EnvironmentKnobRegistryTests {
             }
         }
         Assert.Empty(source.Reads)
-        Assert.Empty(registry.SnapshotReads())
+        Assert.Empty(registry.SnapshotReads().Reads)
     }
 
     @Theory
@@ -119,6 +123,17 @@ public class EnvironmentKnobRegistryTests {
     }
 
     @Fact
+    public func ProxyReaderTrimsBeforeDetectingSchemeWithoutLookingUpTheFallback() {
+        let source = TestEnvironment()
+        source.Values["https_proxy"] = " https://proxy.example:8443 "
+        source.Values["HTTPS_PROXY"] = "https://ignored.invalid"
+        let registry = EnvironmentKnobRegistry(source, TimeProvider.System)
+
+        Assert.Equal("https://proxy.example:8443", registry.ReadHttpsProxy())
+        Assert.Equal([]string{"https_proxy"}, source.Reads)
+    }
+
+    @Fact
     public func ProxiesAndRawPathsAreUnsetByDefaultAndAllProxyIsIgnored() {
         let source = TestEnvironment()
         source.Values["ALL_PROXY"] = "http://ignored.invalid"
@@ -149,9 +164,10 @@ public class EnvironmentKnobRegistryTests {
         let first = registry.SnapshotReads()
         clock.Advance(TimeSpan.FromSeconds(1))
         Assert.Equal("http://proxy-user:proxy-password@proxy.invalid:8080", registry.ReadHttpsProxy())
-        let audit = registry.SnapshotReads()
+        let audit = registry.SnapshotReads().Reads
 
-        Assert.Single(first)
+        Assert.Single(first.Reads)
+        Assert.False(first.Overflowed)
         Assert.Equal([]string{"GALAXY_CONNECTION_TOKEN", "https_proxy", "HTTPS_PROXY"}, audit.Select(read -> read.Name))
         Assert.Equal([]bool{true, false, true}, audit.Select(read -> read.Present))
         Assert.Equal([]int32{1, 2, 3}, audit.Select(read -> read.Sequence))
@@ -164,6 +180,28 @@ public class EnvironmentKnobRegistryTests {
         Assert.DoesNotContain("token-value-not-for-audit", serialized, StringComparison.Ordinal)
         Assert.DoesNotContain("proxy-user", serialized, StringComparison.Ordinal)
         Assert.DoesNotContain("proxy-password", serialized, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func AuditCapacityKeepsTheStartupPrefixAndCountsEveryDroppedLookup() {
+        let source = TestEnvironment()
+        let registry = EnvironmentKnobRegistry(source, TimeProvider.System, 2)
+
+        Assert.Null(registry.ReadTmpDir())
+        Assert.False(registry.ReadDebug())
+        let full = registry.SnapshotReads()
+        Assert.False(full.Overflowed)
+        Assert.Equal(0L, full.DroppedCount)
+
+        Assert.Null(registry.ReadHttpsProxy())
+        source.Values["TMPDIR"] = "/sandbox/tmp"
+        Assert.Equal("/sandbox/tmp", registry.ReadTmpDir())
+
+        let overflow = registry.SnapshotReads()
+        Assert.True(overflow.Overflowed)
+        Assert.Equal(3L, overflow.DroppedCount)
+        Assert.Equal([]string{"TMPDIR", "DEBUG"}, overflow.Reads.Select(read -> read.Name))
+        Assert.False(full.Overflowed)
     }
 
     @Fact
@@ -181,7 +219,7 @@ public class EnvironmentKnobRegistryTests {
         Assert.Equal("consumable-token", Assert.Single(tokens))
         Assert.False(source.Values.ContainsKey("GALAXY_CONNECTION_TOKEN"))
         Assert.Null(registry.ReadConnectionToken())
-        let audit = registry.SnapshotReads()
+        let audit = registry.SnapshotReads().Reads
         Assert.Equal(17, audit.Length)
         Assert.True(audit[0].Present)
         Assert.Equal("TakeConnectionToken", audit[0].CallerTag)
@@ -197,6 +235,32 @@ public class EnvironmentKnobRegistryTests {
         source.Values["GALAXY_CONNECTION_TOKEN"] = ""
         Assert.Null(registry.TakeConnectionToken())
         Assert.False(source.Values.ContainsKey("GALAXY_CONNECTION_TOKEN"))
-        Assert.True(registry.SnapshotReads()[1].Present)
+        Assert.True(registry.SnapshotReads().Reads[1].Present)
+    }
+
+    @OsFact(TestOs.Unix, "Native getenv and shell inheritance are Unix-specific.")
+    public async func UnixTokenTakeScrubsNativeManagedAndGrandchildEnvironments() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("connection-token-probe")
+        let artifacts = temp.ChildPath("artifacts")
+        let project = Path.Combine(root, "test", "Fixtures", "ConnectionTokenProbe", "ConnectionTokenProbe.gsproj")
+        let dotnetPath = RepoPaths.ResolveDotnetPath()
+        let build = ChildProcessOptions(dotnetPath)
+        build.WorkingDirectory = root
+        build.Arguments.AddRange([]string{"build", project, "-c", "Release", "-nr:false",
+            "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=$artifacts"})
+        let built = await ChildProcessRunner.RunAsync(build)
+        Assert.True(built.ExitCode == 0, built.StdoutUtf8 + built.StderrUtf8)
+
+        let dll = Path.Combine(artifacts, "bin", "ConnectionTokenProbe", "release", "ConnectionTokenProbe.dll")
+        for mode in []string{"cold", "warm"} {
+            let options = ChildProcessOptions(dotnetPath)
+            options.Arguments.AddRange([]string{dll, mode})
+            options.EnvironmentVariables["GALAXY_CONNECTION_TOKEN"] = "synthetic-connection-token"
+            options.Timeout = TimeSpan.FromSeconds(30)
+            let result = await ChildProcessRunner.RunAsync(options)
+            Assert.False(result.TimedOut)
+            Assert.True(result.ExitCode == 0, "$mode: ${result.StderrUtf8}")
+        }
     }
 }

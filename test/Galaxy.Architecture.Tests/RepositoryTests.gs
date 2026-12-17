@@ -5,6 +5,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
+import System.Reflection
 import System.Text.RegularExpressions
 import System.Xml.Linq
 import Xunit
@@ -91,17 +92,18 @@ public class RepositoryTests {
     }
 
     @Fact
-    public func SolutionRuntimeAssembliesRespectExplicitConfigurationGuard() {
-        let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
+    public func SourceRuntimeAssembliesRespectExplicitConfigurationGuard() {
+        let products = Directory.GetFiles(Path.Combine(root, "src"), "*.gsproj", SearchOption.AllDirectories)
+        let builtPaths = List[string](Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
         let assemblies = List[ManagedAssembly]()
         let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase)
         try {
-            for project in solution.Descendants("Project") {
-                let path = project.Attribute("Path")!!.Value.Replace('\\', '/')
-                if !path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) {
-                    continue
+            for path in products {
+                let bin = Path.Combine(Path.GetDirectoryName(path)!!, "bin")
+                if Directory.Exists(bin) {
+                    builtPaths.AddRange(Directory.EnumerateFiles(bin, "*.dll", SearchOption.AllDirectories))
                 }
-                let doc = XDocument.Load(Path.Combine(root, path))
+                let doc = XDocument.Load(path)
                 var name = Path.GetFileNameWithoutExtension(path)
                 for element in doc.Descendants("AssemblyName") {
                     name = element.Value
@@ -111,12 +113,15 @@ public class RepositoryTests {
                 }
                 let assembly = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "$name.dll"))
                 assemblies.Add(assembly)
+                Assert.Equal(name, assembly.Name)
                 Assert.True(scanned.Add(name), "Duplicate runtime product: $name")
             }
             for required in []string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime"} {
                 Assert.Contains(required, scanned)
             }
             Assert.DoesNotContain("galaxy", scanned)
+            let omitted = FindUnscannedRuntimeAssemblies(scanned, builtPaths)
+            Assert.True(omitted.Length == 0, "Runtime assemblies missing from environment guard scan: ${string.Join(", ", omitted)}")
             let violations = ExplicitConfigurationGuard.CheckAssemblies(assemblies.ToArray())
             Assert.True(violations.Length == 0, string.Join("\n", violations))
         } finally {
@@ -124,6 +129,35 @@ public class RepositoryTests {
                 assembly.Dispose()
             }
         }
+    }
+
+    @Fact
+    public func InventoryCheckReportsABuiltRuntimeAssemblyOmittedFromTheScan() {
+        let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase){"Galaxy.Runtime.Core"}
+        let paths = []string{
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"),
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.dll"),
+            Path.Combine(AppContext.BaseDirectory, "galaxy.dll")
+        }
+        Assert.Equal([]string{"Galaxy.Runtime"}, FindUnscannedRuntimeAssemblies(scanned, paths))
+        let _ = scanned.Add("Galaxy.Runtime")
+        Assert.Empty(FindUnscannedRuntimeAssemblies(scanned, paths))
+    }
+
+    private func FindUnscannedRuntimeAssemblies(scanned HashSet[string], builtPaths IEnumerable[string]) []string {
+        let omitted = SortedSet[string](StringComparer.OrdinalIgnoreCase)
+        for path in builtPaths {
+            try {
+                if let name = AssemblyName.GetAssemblyName(path).Name {
+                    if ExplicitConfigurationGuard.IsRuntimeAssembly(name) && !scanned.Contains(name) {
+                        let _ = omitted.Add(name)
+                    }
+                }
+            } catch (BadImageFormatException) {
+                // Native DLLs can be present in publish output.
+            }
+        }
+        return List[string](omitted).ToArray()
     }
 
     @Fact

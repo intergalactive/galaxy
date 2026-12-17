@@ -50,8 +50,9 @@ public class LoneSurrogateSafeStringConverter : JsonConverter[string] {
 }
 
 // AOT-safe JsonElement converter that handles explicit JSON null (HandleNull = true)
-// and writes opaque JsonElement payloads safely even when values or property names
-// contain lone UTF-16 surrogate escapes (\uD800..\uDFFF) or 64-bit integer bounds.
+// and emits already-validated raw JSON verbatim so opaque JsonElement payloads
+// (unknown-event data and tool arguments) retain whitespace, escape spellings,
+// lone UTF-16 surrogate escapes (\uD800..\uDFFF), and 64-bit integer literals.
 public class LoneSurrogateSafeJsonElementConverter : JsonConverter[JsonElement] {
     public override prop HandleNull bool -> true
 
@@ -68,6 +69,10 @@ public class LoneSurrogateSafeJsonElementConverter : JsonConverter[JsonElement] 
         value JsonElement,
         options JsonSerializerOptions
     ) {
-        JsonFidelityCodec.WriteJsonElement(writer, value)
+        if value.ValueKind == JsonValueKind.Undefined {
+            value.WriteTo(writer)
+            return
+        }
+        writer.WriteRawValue(value.GetRawText(), true)
     }
 }

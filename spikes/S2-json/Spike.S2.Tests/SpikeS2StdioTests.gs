@@ -3,6 +3,7 @@ package Spike.S2.Tests
 import Galaxy.Testing.Common
 import Spike.S2.Json
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
@@ -163,6 +164,45 @@ public class SpikeS2StdioTests {
         let actualJson = result.GetProperty("event").GetRawText()
         Assert.Equal(inputJson, actualJson)
         GoldenAssert.MatchesFile(expectedPath, actualJson + "\n")
+
+        let exit = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exit.ExitCode)
+        Assert.Equal("", exit.StderrText)
+    }
+
+    @Theory
+    @InlineData(JsonRuntimeMode.Jit)
+    @InlineData(JsonRuntimeMode.NativeAot)
+    public async func OpaqueJsonElement_NoncanonicalPayload_PreservedVerbatim(mode JsonRuntimeMode) Task {
+        let inputPath = fixture.InputPath("events", "unknown.noncanonical.json")
+        let expectedPath = fixture.ExpectedGoldenPath("events", "unknown.noncanonical.expected.json")
+        let inputJson = File.ReadAllText(inputPath, UTF8Encoding(false)).Trim()
+
+        let assistantWithNoncanonicalArgs = "{\"id\":\"evt-010\",\"timestamp\":\"2026-12-17T00:00:09Z\",\"parentId\":\"evt-009\",\"type\":\"assistant.message\",\"data\":{\"messageId\":\"m-nc\",\"content\":\"tool call\",\"toolRequests\":[{\"toolCallId\":\"tc-nc\",\"name\":\"probe\",\"arguments\":{ \"s\":\"\\u0061\", \"count\": 1.00 }}]}}"
+
+        using let session = JsonProcessSession.Start(fixture.GetInvocation(mode), fixture.RepoRoot)
+
+        // 1. Unknown event opaque data preserves whitespace, \u0061 escape spellings, numeric token formatting, and lone surrogates verbatim.
+        let r1 = await session.SendRpcRequestAsync(1, "event.roundtrip", inputJson, defaultTimeout)
+        using let d1 = JsonDocument.Parse(ReadOnlyMemory[uint8](r1))
+        let res1 = d1.RootElement.GetProperty("result")
+        Assert.Equal("UnknownSessionEvent", res1.GetProperty("runtimeType").GetString())
+        Assert.Equal("custom.noncanonical.v1", res1.GetProperty("eventType").GetString())
+        Assert.True(res1.GetProperty("isUnknown").GetBoolean())
+
+        let actualUnknown = res1.GetProperty("event").GetRawText()
+        Assert.Equal(inputJson, actualUnknown)
+        Assert.Contains("{ \"s\":\"\\u0061\"", actualUnknown, StringComparison.Ordinal)
+        GoldenAssert.MatchesFile(expectedPath, actualUnknown + "\n")
+
+        // 2. Assistant message tool request opaque arguments also preserve whitespace and escape spellings verbatim.
+        let r2 = await session.SendRpcRequestAsync(2, "event.roundtrip", assistantWithNoncanonicalArgs, defaultTimeout)
+        using let d2 = JsonDocument.Parse(ReadOnlyMemory[uint8](r2))
+        let res2 = d2.RootElement.GetProperty("result")
+        Assert.Equal("AssistantMessageEvent", res2.GetProperty("runtimeType").GetString())
+        let actualAssistant = res2.GetProperty("event").GetRawText()
+        Assert.Equal(assistantWithNoncanonicalArgs, actualAssistant)
+        Assert.Contains("\"arguments\":{ \"s\":\"\\u0061\", \"count\": 1.00 }", actualAssistant, StringComparison.Ordinal)
 
         let exit = await session.WaitForCleanExitAsync(defaultTimeout)
         Assert.Equal(0, exit.ExitCode)
@@ -559,7 +599,21 @@ public class SpikeS2StdioTests {
         Assert.Equal(6, dBadInspect.RootElement.GetProperty("id").GetInt32())
         Assert.Equal(JsonRpcServer.InvalidParamsCode, dBadInspect.RootElement.GetProperty("error").GetProperty("code").GetInt32())
 
-        // 9. Valid JSON-RPC 2.0 notification produces no reply; subsequent ping replies cleanly with id=7.
+        // 9. Explicit "id": null is permitted by JSON-RPC 2.0 and must return a normal result with "id": null.
+        let rNullId = await session.SendRawPayloadAsync("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", defaultTimeout)
+        using let dNullId = JsonDocument.Parse(ReadOnlyMemory[uint8](rNullId))
+        Assert.False(dNullId.RootElement.TryGetProperty("error", out _), "Explicit null request id must not return an error: ${dNullId.RootElement.GetRawText()}")
+        Assert.Equal(JsonValueKind.Null, dNullId.RootElement.GetProperty("id").ValueKind)
+        Assert.True(dNullId.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+
+        // 10. Non-string/number/null "id" (e.g. boolean) -> -32600 Invalid Request with "id": null.
+        let rBoolId = await session.SendRawPayloadAsync("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}", defaultTimeout)
+        using let dBoolId = JsonDocument.Parse(ReadOnlyMemory[uint8](rBoolId))
+        Assert.Equal(JsonValueKind.Null, dBoolId.RootElement.GetProperty("id").ValueKind)
+        Assert.Equal(JsonRpcServer.InvalidRequestCode, dBoolId.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Contains("string, number, or null", dBoolId.RootElement.GetProperty("error").GetProperty("message").GetString() ?? "", StringComparison.Ordinal)
+
+        // 11. Valid JSON-RPC 2.0 notification (omitted "id") produces no reply; subsequent ping replies cleanly with id=7.
         await session.SendRawNotificationAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notify.noop\"}", defaultTimeout)
         let rPing = await session.SendRpcRequestAsync(7, "ping", nil, defaultTimeout)
         using let dPing = JsonDocument.Parse(ReadOnlyMemory[uint8](rPing))
@@ -606,6 +660,105 @@ public class SpikeS2StdioTests {
         let exit = await session.WaitForCleanExitAsync(defaultTimeout)
         Assert.Equal(0, exit.ExitCode)
         Assert.Equal("", exit.StderrText)
+    }
+
+    @Theory
+    @InlineData(JsonRuntimeMode.Jit)
+    @InlineData(JsonRuntimeMode.NativeAot)
+    public async func OutboundFrameBodySizeCap_HugeStringIdNear16MiB_ReturnsBoundedErrorAndKeepsConnectionAlive(mode JsonRuntimeMode) Task {
+        // Construct a valid inbound ping request near 16 MiB whose string id alone exceeds the admitted error budget.
+        let prefix = "{\"jsonrpc\":\"2.0\",\"id\":\""
+        let suffix = "\",\"method\":\"ping\"}"
+        let hugeIdLen = ContentLengthFramer.MaxBodyBytes - prefix.Length - suffix.Length - 16
+        let hugeIdPing = prefix + String('x', hugeIdLen) + suffix
+        Assert.True(
+            Encoding.UTF8.GetByteCount(hugeIdPing) <= ContentLengthFramer.MaxBodyBytes,
+            "Inbound huge-id ping must fit within MaxBodyBytes."
+        )
+
+        using let session = JsonProcessSession.Start(fixture.GetInvocation(mode), fixture.RepoRoot)
+        let reply = await session.SendRawPayloadAsync(hugeIdPing, TimeSpan.FromSeconds(60))
+
+        Assert.True(reply.Length <= ContentLengthFramer.MaxBodyBytes)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+        let root = doc.RootElement
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("id").ValueKind)
+        Assert.False(root.TryGetProperty("result", out _))
+        Assert.Equal(JsonRpcServer.InvalidRequestCode, root.GetProperty("error").GetProperty("code").GetInt32())
+
+        // Connection must stay alive (must not throw in EncodeFrame and terminate).
+        let pingReply = await session.SendRpcRequestAsync(101, "ping", nil, defaultTimeout)
+        using let pingDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](pingReply))
+        Assert.Equal(101, pingDoc.RootElement.GetProperty("id").GetInt32())
+        Assert.True(pingDoc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+
+        let exit = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exit.ExitCode)
+        Assert.Equal("", exit.StderrText)
+    }
+
+    @Fact
+    public async func SmallMaxOutboundBodyBytes_HugeStringIdAndOversizedReplies_StayBoundedWithoutTerminating() Task {
+        let cap int32 = 256
+        using let dummyIn = MemoryStream()
+        using let dummyOut = MemoryStream()
+        let _ = Assert.Throws[ArgumentOutOfRangeException](() -> {
+            let _ = JsonRpcServer(dummyIn, dummyOut, JsonRpcServer.MinOutboundBodyBytes - 1)
+        })
+
+        let hugeId = String('i', 400)
+        let hugeMethod = String('m', 400)
+        let hugePayload = String('p', 400)
+        let frames = [][]uint8{
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$hugeId\",\"method\":\"ping\"}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"id-fit-1\",\"method\":\"fidelity.roundtrip\",\"params\":{\"blob\":\"$hugePayload\"}}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"$hugeMethod\"}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"ping\"}"))
+        }
+
+        using let inputMs = MemoryStream()
+        for f in frames {
+            inputMs.Write(f, 0, f.Length)
+        }
+        inputMs.Position = 0L
+
+        using let outputMs = MemoryStream()
+        let server = JsonRpcServer(inputMs, outputMs, cap)
+        let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal(0, exitCode)
+
+        let replies = List[[]uint8]()
+        var seq = ReadOnlySequence[uint8](outputMs.ToArray())
+        while seq.Length > 0L {
+            let outcome = ContentLengthFramer.TryReadFrame(seq)
+            Assert.Equal(FrameReadStatus.FrameReady, outcome.Status)
+            let body = outcome.Payload!!
+            Assert.True(body.Length <= cap, "Every outbound reply (${body.Length} bytes) must respect configured maxOutboundBodyBytes ($cap).")
+            replies.Add(body)
+            seq = outcome.Remaining
+        }
+
+        Assert.Equal(4, replies.Count)
+
+        // 1. Huge string id rejected with bounded -32600 and id: null.
+        using let d0 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[0]))
+        Assert.Equal(JsonValueKind.Null, d0.RootElement.GetProperty("id").ValueKind)
+        Assert.Equal(JsonRpcServer.InvalidRequestCode, d0.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 2. Oversized result with admitted id falls back to bounded -32603 preserving id.
+        using let d1 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[1]))
+        Assert.Equal("id-fit-1", d1.RootElement.GetProperty("id").GetString())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, d1.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 3. Oversized error reply (huge method name) falls back to bounded -32603 preserving id.
+        using let d2 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[2]))
+        Assert.Equal(5, d2.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, d2.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 4. Subsequent normal ping succeeds on the same connection.
+        using let d3 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[3]))
+        Assert.Equal(42, d3.RootElement.GetProperty("id").GetInt32())
+        Assert.True(d3.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
     }
 
     @Fact
@@ -808,6 +961,7 @@ public class SpikeS2StdioTests {
             "assistant.message.json",
             "tool.execution_complete.json",
             "unknown.event.json",
+            "unknown.noncanonical.json",
             "unknown.nested-fields.json",
             "out-of-order.known.json",
             "out-of-order.unknown.json"

@@ -1,0 +1,16 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>InvalidOsAttributeFixture</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,13 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-runtime</AssemblyName>
+    <RootNamespace>Galaxy.Runtime.Host</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
+  </ItemGroup>
+
+</Project>

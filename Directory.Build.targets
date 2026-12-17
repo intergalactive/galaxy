@@ -1,0 +1,9 @@
+<Project>
+
+  <Target Name="_RejectGalaxyTestHooksInRelease"
+          BeforeTargets="CoreCompile"
+          Condition="'$(Configuration)' == 'Release' and '$(GalaxyTestHooks)' == 'true'">
+    <Error Text="GalaxyTestHooks cannot be enabled in Release builds." />
+  </Target>
+
+</Project>

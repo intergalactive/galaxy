@@ -1,0 +1,17 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Base</AssemblyName>
+    <RootNamespace>Galaxy.Base</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
+    <Compile Remove="Time\TestClockHook.Disabled.gs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
+    <Compile Remove="Time\TestClockHook.Enabled.gs" />
+  </ItemGroup>
+
+</Project>

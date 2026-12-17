@@ -6,6 +6,10 @@
     <RootNamespace>Galaxy.Base</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Galaxy.Framing\Galaxy.Framing.gsproj" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
     <Compile Remove="Time\TestClockHook.Disabled.gs" />
   </ItemGroup>

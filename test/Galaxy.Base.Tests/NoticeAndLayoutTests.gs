@@ -92,7 +92,10 @@ public class NoticeAndLayoutTests {
         let root = RepoPaths.FindRepoRoot()
 
         let baseRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Base", "Galaxy.Base.gsproj"))
-        Assert.Empty(baseRefs)
+        Assert.Equal([]string{"Galaxy.Framing"}, baseRefs)
+
+        let framingRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Framing", "Galaxy.Framing.gsproj"))
+        Assert.Empty(framingRefs)
 
         let coreRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Runtime.Core", "Galaxy.Runtime.Core.gsproj"))
         Assert.Equal([]string{"Galaxy.Base"}, coreRefs)
@@ -111,6 +114,7 @@ public class NoticeAndLayoutTests {
     public func ProductAssemblies_DeclareIsTrimmableAndIsAotCompatibleMetadata() {
         let assemblies = []Assembly{
             typeof(ManualTimeProvider).Assembly,
+            typeof(Galaxy.Base.Protocol.ContentLengthCodec).Assembly,
             typeof(RuntimeCore).Assembly,
             typeof(RuntimeHost).Assembly
         }

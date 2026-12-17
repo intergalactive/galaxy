@@ -6,10 +6,6 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
-public interface IFrameEncoder {
-    func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8];
-}
-
 public interface IOutboundFrameSink {
     func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask;
     func FlushAsync(cancellationToken CancellationToken) ValueTask;
@@ -33,8 +29,10 @@ public class InProcessFrameSink : IOutboundFrameSink {
 }
 
 public class OutboundFrameWriter {
-    private let queue Channel[ReadOnlyMemory[uint8]] =
-        Channel.CreateUnbounded[ReadOnlyMemory[uint8]](UnboundedChannelOptions{
+    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool)
+
+    private let queue Channel[QueuedFrame] =
+        Channel.CreateUnbounded[QueuedFrame](UnboundedChannelOptions{
             SingleReader: true, SingleWriter: false, AllowSynchronousContinuations: false
         })
     private let encoder IFrameEncoder
@@ -62,18 +60,27 @@ public class OutboundFrameWriter {
     public prop Completion Task -> writer.Completion
 
     // The caller transfers an immutable body. Only the writer encodes or calls the sink.
-    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool -> queue.Writer.TryWrite(body)
+    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool -> queue.Writer.TryWrite(QueuedFrame(body, false))
 
     // Seal the queue and let the writer flush the remaining frames.
     public func Complete() bool -> queue.Writer.TryComplete()
+
+    internal func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) {
+        let _ = queue.Writer.TryWrite(QueuedFrame(body, true))
+        let _ = Complete()
+    }
 
     private async func RunAsync(cancellationToken CancellationToken) Task {
         try {
             while await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
                 for i in 0 ... Limits.MaxFramesPerWriteWake {
-                    if !queue.Reader.TryRead(out let body) { break }
+                    if !queue.Reader.TryRead(out let frame) { break }
                     cancellationToken.ThrowIfCancellationRequested()
-                    await sink.WriteFrameAsync(encoder.Encode(body), cancellationToken).ConfigureAwait(false)
+                    await sink.WriteFrameAsync(encoder.Encode(frame.Body), cancellationToken).ConfigureAwait(false)
+                    if frame.IsFinal {
+                        await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
+                        return
+                    }
                 }
                 await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
             }

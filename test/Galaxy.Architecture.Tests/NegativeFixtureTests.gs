@@ -116,7 +116,6 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalImplicit::Write(Int32):Void", errors)
         Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalImplicit::Dispose():Void", errors)
 
-        Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::Fixture.IVisible.Change():Void", errors)
         Assert.Contains("ProcessGlobalMutator: property Fixture.InternalExplicit::Fixture.IVisible.Name():String", errors)
         Assert.Contains("ProcessGlobalMutator: event Fixture.InternalExplicit::Changed:[System.Runtime]System.Action", errors)
         Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::Fixture.IGeneric[int32].Write(Int32):Void", errors)
@@ -132,6 +131,24 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.DoesNotContain("Fixture.InternalClean", joined, StringComparison.Ordinal)
         Assert.DoesNotContain("Fixture.InternalVisibleBase", joined, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted:", joined, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func InheritedInterfaceMethodExposesItsDeclaringType() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: type NotPublic Fixture.InternalMutatorBase : [System.Runtime]System.Object", errors)
+    }
+
+    @Fact
+    public func InheritedExplicitImplementationDoesNotExposeUnrelatedOverride() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::Fixture.IVisible.Change():Void", errors)
+        Assert.DoesNotContain("ProcessGlobalMutator: method Public Fixture.InternalUnrelatedOverride::Change():Void", errors)
+        Assert.DoesNotContain("ProcessGlobalMutator: method Public Fixture.InternalClosedOverride::Write(Int32):Void", errors)
     }
 
     @Fact

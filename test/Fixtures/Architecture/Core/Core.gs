@@ -97,8 +97,10 @@ internal class InternalImplicit : IVisible, IGeneric[int32], IHidden[int32], IDi
     public func Unrelated() { }
 }
 
-internal class InternalExplicit : IVisible, IGeneric[int32], IHidden[int32], IDisposable {
+internal open class InternalExplicit : IVisible, IGeneric[int32], IHidden[int32], IDisposable {
     private func (IVisible) Read() int32 -> 42
+
+    public open func Change() { }
 
     @ProcessGlobalMutator
     private func (IVisible) Change() { }
@@ -124,6 +126,28 @@ internal class InternalExplicit : IVisible, IGeneric[int32], IHidden[int32], IDi
     @ProcessGlobalMutator
     public func Unrelated() { }
 }
+
+internal class InternalUnrelatedOverride : InternalExplicit {
+    @ProcessGlobalMutator
+    public override func Change() { }
+}
+
+internal open class InternalGenericExplicit[T] : IGeneric[T] {
+    public open func Write(value T) { }
+    private func (IGeneric[T]) Write(value T) { }
+}
+
+internal class InternalClosedOverride : InternalGenericExplicit[int32] {
+    @ProcessGlobalMutator
+    public override func Write(value int32) { }
+}
+
+@ProcessGlobalMutator
+internal open class InternalMutatorBase {
+    public open func Write(value int32) { }
+}
+
+internal class InternalInheritedImplementation : InternalMutatorBase, IGeneric[int32] { }
 
 internal class InternalInherited : IInternalDerived {
     public func Read() int32 -> 42

@@ -17,7 +17,7 @@ internal class CoreExposure {
     private let externals ExternalAssemblyIndex
     private let forbidden List[string] = List[string]()
     private let explicitBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
-    private let explicitSlotsByType Dictionary[TypeDefinitionHandle, HashSet[string]] = Dictionary[TypeDefinitionHandle, HashSet[string]]()
+    private let explicitInterfaceDeclarations Dictionary[TypeDefinitionHandle, List[EntityHandle]] = Dictionary[TypeDefinitionHandle, List[EntityHandle]]()
     private let hiddenCallableBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
     private let hiddenVisibleTypes HashSet[TypeDefinitionHandle] = HashSet[TypeDefinitionHandle]()
     internal let Entries SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
@@ -211,18 +211,6 @@ internal class CoreExposure {
         return builder.MoveToImmutable()
     }
 
-    private func RecordExplicitSlot(owner TypeDefinitionHandle, slotKey string) {
-        if !explicitSlotsByType.TryGetValue(owner, out var slots) {
-            slots = HashSet[string](StringComparer.Ordinal)
-            explicitSlotsByType[owner] = slots
-        }
-        let _ = slots.Add(slotKey)
-    }
-
-    private func HasExplicitSlot(owner TypeDefinitionHandle, slotKey string) bool {
-        return explicitSlotsByType.TryGetValue(owner, out var slots) && slots.Contains(slotKey)
-    }
-
     private func ResolveLocalMethodBody(body EntityHandle, ownerContext ImmutableArray[string]) MethodDefinitionHandle {
         if body.Kind == HandleKind.MethodDefinition {
             return MethodDefinitionHandle(body)
@@ -282,19 +270,34 @@ internal class CoreExposure {
                 let _ = hiddenVisibleTypes.Add(typeHandle)
             }
             if isVisibleInterface {
-                if declaration.Kind == HandleKind.MethodDefinition {
-                    let declMethod = reader.GetMethodDefinition(MethodDefinitionHandle(declaration))
-                    let contractName = contractNames.DefinitionTypeName(reader, reader.GetTypeDefinition(declMethod.GetDeclaringType()))
-                    let methodName = reader.GetString(declMethod.Name)
-                    let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
-                    RecordExplicitSlot(typeHandle, "$contractName::$methodName$signature")
-                } else if declaration.Kind == HandleKind.MemberReference {
-                    let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
-                    if let decoded = DecodeTypeTarget(reader, declRef.Parent, ownerContext) {
-                        let methodName = reader.GetString(declRef.Name)
-                        let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
-                        RecordExplicitSlot(typeHandle, "${decoded.ContractName}::$methodName$signature")
-                    }
+                if !explicitInterfaceDeclarations.TryGetValue(typeHandle, out var declarations) {
+                    declarations = List[EntityHandle]()
+                    explicitInterfaceDeclarations[typeHandle] = declarations
+                }
+                declarations.Add(declaration)
+            }
+        }
+    }
+
+    // Decode MethodImpl declarations in the constructed base's context so
+    // IGeneric<T> on Base<T> matches IGeneric<int> inherited via Base<int>.
+    private func CollectExplicitSlots(step LocalBaseStep) {
+        if !explicitInterfaceDeclarations.TryGetValue(step.Handle, out var declarations) {
+            return
+        }
+        for declaration in declarations {
+            if declaration.Kind == HandleKind.MethodDefinition {
+                let declMethod = reader.GetMethodDefinition(MethodDefinitionHandle(declaration))
+                let contractName = contractNames.DefinitionTypeName(reader, reader.GetTypeDefinition(declMethod.GetDeclaringType()))
+                let methodName = reader.GetString(declMethod.Name)
+                let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
+                let _ = step.ExplicitSlots.Add("$contractName::$methodName$signature")
+            } else if declaration.Kind == HandleKind.MemberReference {
+                let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
+                if let decoded = DecodeTypeTarget(reader, declRef.Parent, step.Context) {
+                    let methodName = reader.GetString(declRef.Name)
+                    let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
+                    let _ = step.ExplicitSlots.Add("${decoded.ContractName}::$methodName$signature")
                 }
             }
         }
@@ -444,22 +447,7 @@ internal class CoreExposure {
 
         let localChain = BuildLocalBaseChain(typeHandle, definition)
         for slot in slots {
-            if HasExplicitSlot(typeHandle, slot.SlotKey) {
-                continue
-            }
-            for stepDepth in 0 ... localChain.Count {
-                let step = localChain[stepDepth]
-                if stepDepth > 0 && stepDepth >= slot.DeclaringDepth && HasExplicitSlot(step.Handle, slot.SlotKey) {
-                    break
-                }
-                let matched = FindImplicitMethod(step.Definition, step.Context, slot, stepDepth < slot.DeclaringDepth)
-                if !matched.IsNil {
-                    if !Visible(reader, step.Definition) {
-                        let _ = hiddenCallableBodies.Add(matched)
-                    }
-                    break
-                }
-            }
+            CollectHiddenInterfaceSlot(localChain, slot)
         }
 
         if hasUnresolvedVisibleInterface {
@@ -471,6 +459,51 @@ internal class CoreExposure {
                    (method.Attributes & MethodAttributes.Static) == MethodAttributes(0) {
                     let _ = hiddenCallableBodies.Add(methodHandle)
                 }
+            }
+        }
+    }
+
+    private func CollectHiddenInterfaceSlot(chain List[LocalBaseStep], slot InterfaceSlot) {
+        // Bind at the nearest interface declaration or its bases. A MethodImpl
+        // already identifies the callable body, not a same-named public virtual.
+        var matched MethodDefinitionHandle = default
+        var ownerDepth = chain.Count
+        for depth in 0 ... chain.Count {
+            let step = chain[depth]
+            if step.ExplicitSlots.Contains(slot.SlotKey) {
+                return
+            }
+            if depth < slot.DeclaringDepth {
+                continue
+            }
+            matched = FindImplicitMethod(step, slot)
+            if !matched.IsNil {
+                ownerDepth = depth
+                break
+            }
+        }
+
+        // Follow overrides back down the chain. A new virtual slot hides the
+        // mapped method; overrides below it belong to that other slot.
+        var depth = Math.Min(slot.DeclaringDepth, chain.Count)
+        while depth > 0 {
+            depth -= 1
+            let candidate = FindImplicitMethod(chain[depth], slot)
+            if candidate.IsNil {
+                continue
+            }
+            if (reader.GetMethodDefinition(candidate).Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                break
+            }
+            matched = candidate
+            ownerDepth = depth
+        }
+
+        if !matched.IsNil {
+            let step = chain[ownerDepth]
+            if !Visible(reader, step.Definition) {
+                let _ = hiddenCallableBodies.Add(matched)
+                let _ = hiddenVisibleTypes.Add(step.Handle)
             }
         }
     }
@@ -634,7 +667,9 @@ internal class CoreExposure {
         var currentDef = definition
         var currentContext = GenericTypeContext(definition)
         for _ in 0 ... 64 {
-            chain.Add(LocalBaseStep(currentHandle, currentDef, currentContext))
+            let step = LocalBaseStep(currentHandle, currentDef, currentContext)
+            CollectExplicitSlots(step)
+            chain.Add(step)
             if currentDef.BaseType.IsNil {
                 break
             }
@@ -649,13 +684,8 @@ internal class CoreExposure {
         return chain
     }
 
-    private func FindImplicitMethod(
-        definition TypeDefinition,
-        context ImmutableArray[string],
-        slot InterfaceSlot,
-        requireReuseSlot bool
-    ) MethodDefinitionHandle {
-        for handle in definition.GetMethods() {
+    private func FindImplicitMethod(step LocalBaseStep, slot InterfaceSlot) MethodDefinitionHandle {
+        for handle in step.Definition.GetMethods() {
             let method = reader.GetMethodDefinition(handle)
             let access = method.Attributes & MethodAttributes.MemberAccessMask
             if access != MethodAttributes.Public ||
@@ -663,13 +693,10 @@ internal class CoreExposure {
                (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) {
                 continue
             }
-            if requireReuseSlot && (method.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
-                continue
-            }
             if reader.GetString(method.Name) != slot.Name {
                 continue
             }
-            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, context))
+            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
             if signature == slot.NormalizedSignature {
                 return handle
             }
@@ -884,6 +911,7 @@ internal class CoreExposure {
         internal let Handle TypeDefinitionHandle
         internal let Definition TypeDefinition
         internal let Context ImmutableArray[string]
+        internal let ExplicitSlots HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
         internal init(handle TypeDefinitionHandle, definition TypeDefinition, context ImmutableArray[string]) {
             Handle = handle

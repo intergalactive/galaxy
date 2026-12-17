@@ -309,8 +309,17 @@ func CheckTables() {
     } {
         let value = JsonSerializer.Deserialize(wire, create)
         Check(value.Choice.ValueKind == choice, "overlapping conditional declaration")
-        Check(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(value, create), JsonDocument.Parse(wire).RootElement),
-              "conditional declarations round trip")
+        let roundTrip = JsonSerializer.SerializeToElement(value, create)
+        let actualChoice = roundTrip.GetProperty("choice")
+        if choice == JsonValueKind.Number {
+            Check(roundTrip.EnumerateObject().Count() == 5 && actualChoice.GetInt32() == 4 &&
+                  roundTrip.GetProperty("model").GetString() == "sample" && roundTrip.GetProperty("preview").GetBoolean() &&
+                  roundTrip.GetProperty("layout").GetString() == "plain" && !roundTrip.GetProperty("badge").GetBoolean(),
+                  "then branch and dependent declarations round trip")
+        } else {
+            Check(roundTrip.EnumerateObject().Count() == 1 && actualChoice.GetString() == "default",
+                  "else branch round trip omits absent declarations")
+        }
     }
     Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask", "highlight"}), "resume callbacks")
     Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose", "connect field")

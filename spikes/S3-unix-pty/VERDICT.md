@@ -1,19 +1,20 @@
 # S3: Unix PTY and Process-Group Teardown
 
 - **Spike:** S3
-- **Status:** All four Linux targets passed the JIT and NativeAOT checks in CI. Native macOS verification of the terminal-lifetime changes is pending.
+- **Overall Verdict:** `pass`
+- **Evidence (2026-12-17 UTC):** All six native Unix jobs passed JIT and NativeAOT checks at `7572f51`. The [aggregate job](https://github.com/intergalactive/galaxy/actions/runs/50113240472/job/154525904774) flagged the two previously pending macOS verdicts; the table below records all six results from that run.
 - **Scope:** [S3](../../.github/workflows/spike-s3.yml) uses `os_scope: unix` per [ADR-0004](../../docs/adr/0004-ci-minute-discipline-and-pr-gating.md): four Linux and two macOS RIDs. The workflow skips Windows before runner allocation.
 
 ## Target Verdicts
 
 | RID | Verdict | CI Run | Notes |
 | --- | --- | --- | --- |
-| `linux-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `ubuntu-24.04` (glibc); 22/22 tests passed. |
-| `linux-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `ubuntu-24.04-arm` (glibc); 22/22 tests passed. |
-| `linux-musl-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
-| `linux-musl-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
-| `osx-x64` | `not-run` | — | Awaiting native verification after the terminal-lifetime changes. |
-| `osx-arm64` | `not-run` | — | Awaiting native verification after the terminal-lifetime changes. |
+| `linux-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `ubuntu-24.04` (glibc); 22/22 tests passed. |
+| `linux-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `ubuntu-24.04-arm` (glibc); 22/22 tests passed. |
+| `linux-musl-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
+| `linux-musl-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
+| `osx-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `macos-15-intel`; 20/20 applicable tests passed, two Linux-only checks skipped. |
+| `osx-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50113240472/attempts/1 | Native `macos-15`; 20/20 applicable tests passed, two Linux-only checks skipped. |
 | `win-x64` | `not-run` | — | Excluded by Unix scope; S4 covers Windows ConPTY. |
 | `win-arm64` | `not-run` | — | Excluded by Unix scope; S4 covers Windows ConPTY. |
 

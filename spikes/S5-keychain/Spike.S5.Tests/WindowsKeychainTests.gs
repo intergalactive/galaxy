@@ -45,7 +45,7 @@ public class WindowsKeychainTests {
             await VerifySingleRoundTripAsync(binaries, useAot, dataDir.Path, "galaxy.s5.$modeLabel.max2560.$runToken", "acct-max", maxBoundarySecret)
 
             // 4. 4 KiB secret (8192 bytes UTF-16LE) exceeds WinCred's 2560-byte CRED_MAX_CREDENTIAL_BLOB_SIZE
-            //    and surfaces ERROR_BAD_ARGUMENTS (160) cleanly without writing fallback files.
+            //    and surfaces secret_too_large (Win32 160, 87, or 1783) cleanly without writing fallback files.
             let largeService = "galaxy.s5.$modeLabel.4k.$runToken"
             let largeAccount = "acct-4k"
             try {
@@ -64,11 +64,24 @@ public class WindowsKeychainTests {
                         fourKiB
                     )
                 )
-                Assert.Equal(5, putLargeRes.ExitCode)
+                Assert.True(
+                    putLargeRes.ExitCode == 5,
+                    "Expected exit code 5 (secret_too_large) for 4 KiB WinCred put ($modeLabel), got ${putLargeRes.ExitCode}.\n" +
+                    "STDOUT:\n${putLargeRes.StdoutUtf8}\nSTDERR:\n${putLargeRes.StderrUtf8}"
+                )
                 Assert.Contains("STATUS=secret_too_large", putLargeRes.StderrUtf8, StringComparison.Ordinal)
-                Assert.Contains("CODE=160", putLargeRes.StderrUtf8, StringComparison.Ordinal)
-                Assert.Contains("ERROR_BAD_ARGUMENTS", putLargeRes.StderrUtf8, StringComparison.Ordinal)
                 Assert.Contains("2560", putLargeRes.StderrUtf8, StringComparison.Ordinal)
+                let hasExpectedCode =
+                    (putLargeRes.StderrUtf8.Contains("CODE=160", StringComparison.Ordinal) &&
+                     putLargeRes.StderrUtf8.Contains("ERROR_BAD_ARGUMENTS", StringComparison.Ordinal)) ||
+                    (putLargeRes.StderrUtf8.Contains("CODE=87", StringComparison.Ordinal) &&
+                     putLargeRes.StderrUtf8.Contains("ERROR_INVALID_PARAMETER", StringComparison.Ordinal)) ||
+                    (putLargeRes.StderrUtf8.Contains("CODE=1783", StringComparison.Ordinal) &&
+                     putLargeRes.StderrUtf8.Contains("RPC_X_BAD_STUB_DATA", StringComparison.Ordinal))
+                Assert.True(
+                    hasExpectedCode,
+                    "Expected Windows CredMan oversized-blob Win32 error code (160/87/1783) in stderr ($modeLabel):\n${putLargeRes.StderrUtf8}"
+                )
             } finally {
                 let _ = await ChildProcessRunner.RunAsync(
                     fixture.CreateInvocationOptions(

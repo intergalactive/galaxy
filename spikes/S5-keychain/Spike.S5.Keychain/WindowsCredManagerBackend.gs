@@ -11,7 +11,46 @@ public class WindowsCredManagerBackend : IKeychainBackend {
     public prop Name string -> "windows-wincred"
 
     shared {
-        public func FormatTargetName(service string, account string) string -> "$account.$service"
+        public func FormatTargetName(service string, account string) string ->
+            "galaxy:${service.Length}:$service:$account"
+
+        public func MapWin32Error(errorCode int32, operation string, treatAllAsUnavailable bool, blobByteLength int32) KeychainResult {
+            if operation == "put" &&
+               blobByteLength > KeychainNativeConstants.CredMaxCredentialBlobSize &&
+               (errorCode == KeychainNativeConstants.ErrorBadArguments ||
+                errorCode == KeychainNativeConstants.ErrorInvalidParameter ||
+                errorCode == KeychainNativeConstants.RpcXBadStubData) {
+                let errorName = DescribeOversizedBlobError(errorCode)
+                return KeychainResult.SecretTooLarge(
+                    "Windows Credential Manager $operation failed with $errorName ($errorCode): " +
+                    "UTF-16LE secret blob ($blobByteLength bytes) exceeds CRED_MAX_CREDENTIAL_BLOB_SIZE " +
+                    "(${KeychainNativeConstants.CredMaxCredentialBlobSize} bytes).",
+                    errorCode
+                )
+            }
+            let detail = "Windows Credential Manager $operation failed with Win32 error $errorCode."
+            if treatAllAsUnavailable ||
+               errorCode == KeychainNativeConstants.ErrorNoSuchLogonSession ||
+               errorCode == KeychainNativeConstants.ErrorAccessDenied ||
+               errorCode == KeychainNativeConstants.RpcServerUnavailable ||
+               errorCode == KeychainNativeConstants.ErrorServiceNotActive {
+                return KeychainResult.Unavailable(detail, errorCode)
+            }
+            return KeychainResult.Failed(KeychainStatus.Error, detail, errorCode)
+        }
+
+        private func DescribeOversizedBlobError(errorCode int32) string {
+            if errorCode == KeychainNativeConstants.ErrorBadArguments {
+                return "ERROR_BAD_ARGUMENTS"
+            }
+            if errorCode == KeychainNativeConstants.ErrorInvalidParameter {
+                return "ERROR_INVALID_PARAMETER"
+            }
+            if errorCode == KeychainNativeConstants.RpcXBadStubData {
+                return "RPC_X_BAD_STUB_DATA"
+            }
+            return "WIN32_ERROR"
+        }
     }
 
     public func Probe() KeychainResult {
@@ -182,27 +221,6 @@ public class WindowsCredManagerBackend : IKeychainBackend {
                 Marshal.FreeCoTaskMem(targetPtr)
             }
         }
-    }
-
-    private func MapWin32Error(errorCode int32, operation string, treatAllAsUnavailable bool, blobByteLength int32) KeychainResult {
-        if errorCode == KeychainNativeConstants.ErrorBadArguments &&
-           blobByteLength > KeychainNativeConstants.CredMaxCredentialBlobSize {
-            return KeychainResult.SecretTooLarge(
-                "Windows Credential Manager $operation failed with ERROR_BAD_ARGUMENTS ($errorCode): " +
-                "UTF-16LE secret blob ($blobByteLength bytes) exceeds CRED_MAX_CREDENTIAL_BLOB_SIZE " +
-                "(${KeychainNativeConstants.CredMaxCredentialBlobSize} bytes).",
-                errorCode
-            )
-        }
-        let detail = "Windows Credential Manager $operation failed with Win32 error $errorCode."
-        if treatAllAsUnavailable ||
-           errorCode == KeychainNativeConstants.ErrorNoSuchLogonSession ||
-           errorCode == KeychainNativeConstants.ErrorAccessDenied ||
-           errorCode == KeychainNativeConstants.RpcServerUnavailable ||
-           errorCode == KeychainNativeConstants.ErrorServiceNotActive {
-            return KeychainResult.Unavailable(detail, errorCode)
-        }
-        return KeychainResult.Failed(KeychainStatus.Error, detail, errorCode)
     }
 }
 

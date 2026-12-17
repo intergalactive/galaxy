@@ -3,6 +3,7 @@ package Galaxy.Spikes.S5.Tests
 import Galaxy.Spikes.S5.Keychain
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.IO
 import System.Reflection
 import System.Runtime.CompilerServices
@@ -78,8 +79,65 @@ public class AbiLayoutTests {
     }
 
     @Fact
-    public func WinCredTargetName_UsesAccountDotServiceFormat() {
-        Assert.Equal("alice.galaxy.test", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
+    public func WinCredTargetName_UsesLengthPrefixedInjectiveEncodingWithoutCollisions() {
+        Assert.Equal("galaxy:11:galaxy.test:alice", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
+
+        // Regression for dot-delimited aliasing: ("example.com", "alice") vs ("com", "alice.example").
+        let dotA = WindowsCredManagerBackend.FormatTargetName("example.com", "alice")
+        let dotB = WindowsCredManagerBackend.FormatTargetName("com", "alice.example")
+        Assert.NotEqual(dotA, dotB)
+
+        // Verify injectivity across strings containing ':', '.', '/', digits, and Unicode/emoji.
+        let distinctPairs = [](string, string){
+            ("example.com", "alice"),
+            ("com", "alice.example"),
+            ("a:b", "c"),
+            ("a", "b:c"),
+            ("a:1:b", "c"),
+            ("a", "1:b:c"),
+            ("svc/sub", "user"),
+            ("svc", "sub/user"),
+            ("svc.a:b/c", "user.d:e/f"),
+            ("svc.a:b", "c/user.d:e/f"),
+            ("服务.例", "用户🔑"),
+            ("例", "用户🔑.服务"),
+            ("café:1", "λ/π"),
+            ("café", "1:λ/π")
+        }
+        let encoded = HashSet[string](StringComparer.Ordinal)
+        for pair in distinctPairs {
+            let target = WindowsCredManagerBackend.FormatTargetName(pair.Item1, pair.Item2)
+            Assert.True(encoded.Add(target), "Collision detected for (${pair.Item1}, ${pair.Item2}) -> '$target'")
+        }
+    }
+
+    @Fact
+    public func WinCredMapWin32Error_MapsOversizedBlobErrorCodesOnlyForOversizedPut() {
+        let oversizedCases = [](int32, string){
+            (KeychainNativeConstants.ErrorBadArguments, "ERROR_BAD_ARGUMENTS"),
+            (KeychainNativeConstants.ErrorInvalidParameter, "ERROR_INVALID_PARAMETER"),
+            (KeychainNativeConstants.RpcXBadStubData, "RPC_X_BAD_STUB_DATA")
+        }
+        for entry in oversizedCases {
+            let res = WindowsCredManagerBackend.MapWin32Error(entry.Item1, "put", false, 8192)
+            Assert.Equal(KeychainStatus.SecretTooLarge, res.Status)
+            Assert.Equal(entry.Item1, res.NativeErrorCode)
+            Assert.Contains(entry.Item2, res.Message, StringComparison.Ordinal)
+            Assert.Contains("2560", res.Message, StringComparison.Ordinal)
+
+            let atLimit = WindowsCredManagerBackend.MapWin32Error(
+                entry.Item1,
+                "put",
+                false,
+                KeychainNativeConstants.CredMaxCredentialBlobSize
+            )
+            Assert.Equal(KeychainStatus.Error, atLimit.Status)
+            Assert.Equal(entry.Item1, atLimit.NativeErrorCode)
+
+            let nonPut = WindowsCredManagerBackend.MapWin32Error(entry.Item1, "get", false, 8192)
+            Assert.Equal(KeychainStatus.Error, nonPut.Status)
+            Assert.Equal(entry.Item1, nonPut.NativeErrorCode)
+        }
     }
 
     @Fact

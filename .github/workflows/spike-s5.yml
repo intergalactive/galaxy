@@ -394,7 +394,7 @@ jobs:
             exit 1
           fi
           discovered="$(find spike-results -type f -name '*.json' | LC_ALL=C sort)"
-          args=(--repo-root . --require-complete-spike S5 --check-workflow .github/workflows/spike-s5.yml)
+          args=(--require-complete-spike S5 --check-workflow .github/workflows/spike-s5.yml)
           while IFS= read -r file; do
             if [ -n "$file" ]; then
               args+=(--check-result "$file")

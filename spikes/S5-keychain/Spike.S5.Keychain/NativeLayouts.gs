@@ -43,11 +43,13 @@ public shared class KeychainNativeConstants {
     public const CredPersistEnterprise uint32 = 3U
     public const CredMaxCredentialBlobSize int32 = 2560
     public const ErrorAccessDenied int32 = 5
+    public const ErrorInvalidParameter int32 = 87
     public const ErrorBadArguments int32 = 160
     public const ErrorServiceNotActive int32 = 1062
     public const ErrorNotFound int32 = 1168
     public const ErrorNoSuchLogonSession int32 = 1312
     public const RpcServerUnavailable int32 = 1722
+    public const RpcXBadStubData int32 = 1783
 }
 
 // Windows FILETIME (8 bytes, 4-byte alignment on both 32-bit and 64-bit).

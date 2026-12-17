@@ -9,8 +9,9 @@ import System.Text
 public class HotPathSuite {
     shared {
         internal const RedactionId string = "redaction_1mib_100"
+        internal const SharedPrefixId string = "redaction_1mib_shared_prefix_1024"
         private let Allowed HashSet[string] = HashSet[string](StringComparer.Ordinal){
-            RedactionId,
+            RedactionId, SharedPrefixId,
             "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
             "resume_hydrate", "resume_orphan_scan", "diff", "image_stage",
             "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
@@ -45,6 +46,28 @@ public class HotPathSuite {
             let safe = filter.Redact(text)
             if safe.Length != size - 100 * ("bench-value-000-end".Length - RedactionFilter.Marker.Length) {
                 throw InvalidOperationException("Unexpected redaction benchmark output.")
+            }
+        })
+        RegisterSharedPrefix()
+    }
+
+    private func RegisterSharedPrefix() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let prefix = String('x', 200)
+        let values = List[string]()
+        for i in 0 ... 1024 {
+            values.Add("$prefix-${i:D4}-end")
+        }
+        if !filter.AddClientValues(values) {
+            throw InvalidOperationException("Shared-prefix benchmark failed to register its inputs.")
+        }
+        // Every offset is a long near miss. A bucket of full string
+        // comparisons would check all 1,024 registrations at every offset.
+        let text = String('x', 1024 * 1024)
+        let _ = filter.Redact("")
+        Register(HotPathSuite.SharedPrefixId, () -> {
+            if filter.Redact(text) != text {
+                throw InvalidOperationException("A shared-prefix near miss was masked.")
             }
         })
     }

@@ -66,7 +66,7 @@ internal shared class TokenPatterns {
                 if pos == 0 || "?;&".Contains(text[pos - 1]) {
                     let stop = SasEnd(text, end)
                     if stop > end {
-                        pass.Mask(pos, stop)
+                        pass.Token(pos, stop)
                     }
                 }
             }
@@ -80,7 +80,7 @@ internal shared class TokenPatterns {
             case "7Q~" or "8Q~" {
                 let count = if signature == "7Q~" { 31 } else { 34 }
                 if Valid(text, pos - 3, 3, Alphabet.Unreserved) && Valid(text, end, count, Alphabet.Unreserved) {
-                    pass.Mask(pos - 3, end + count)
+                    pass.Token(pos - 3, end + count)
                 }
             }
             case "APIM" or "ACDb" or "+ASt" or "+ABa" or "+AMC" or "AzFu" {
@@ -90,20 +90,20 @@ internal shared class TokenPatterns {
                 if text.Length - end >= 8 && "AQgw".Contains(text[end + 5]) &&
                         text[end + 6] == '=' && text[end + 7] == '=' &&
                         Valid(text, start, pos - start, alphabet) && Valid(text, end, 5, alphabet) {
-                    pass.Mask(start, end + 8)
+                    pass.Token(start, end + 8)
                 }
             }
             case "AzSe" or "+ACR" {
                 let alphabet = if signature == "AzSe" { Alphabet.Alnum } else { Alphabet.Base64 }
                 if text.Length - end >= 6 && text[end] >= 'A' && text[end] <= 'D' &&
                         Valid(text, pos - 42, 42, alphabet) && Valid(text, end + 1, 5, alphabet) {
-                    pass.Mask(pos - 42, end + 6)
+                    pass.Token(pos - 42, end + 6)
                 }
             }
             case "AzCa" or "AIoT" or "+ASb" or "+AEh" or "+ARm" or "AZEG" {
                 if text.Length - end >= 7 && text[end] >= 'A' && text[end] <= 'P' && text[end + 6] == '=' &&
                         Valid(text, pos - 33, 33, Alphabet.Base64) && Valid(text, end + 1, 5, Alphabet.Base64) {
-                    pass.Mask(pos - 33, end + 7)
+                    pass.Token(pos - 33, end + 7)
                 }
             }
             case "JQQJ" {
@@ -112,15 +112,15 @@ internal shared class TokenPatterns {
                         text[end + 3] >= 'A' && text[end + 3] <= 'L' && char.IsAsciiLetter(text[end + 20]) {
                     let padded = text.Length - end >= 32 && Valid(text, end + 28, 2, Alphabet.Alnum) &&
                         text[end + 30] == '=' && text[end + 31] == '='
-                    pass.Mask(pos - 52, end + (if padded { 32 } else { 28 }))
+                    pass.Token(pos - 52, end + (if padded { 32 } else { 28 }))
                 }
             }
         }
     }
 
     private func Fixed(text string, pass RedactionPass, start int32, end int32, count int32, alphabet Alphabet) {
-        if Valid(text, end, count, alphabet) && (end + count == text.Length || !InSet(text[end + count], alphabet)) {
-            pass.Mask(start, end + count)
+        if Valid(text, end, count, alphabet) {
+            pass.Fixed(start, end + count, end + count == text.Length || !InSet(text[end + count], alphabet))
         }
     }
 

@@ -5,14 +5,90 @@ import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Reflection
 import System.Text
 import System.Text.Encodings.Web
 import System.Text.Json
+import System.Threading
 import Xunit
 import Xunit.Sdk
 
 public class RegistrationTests {
     private let clock ManualTimeProvider = ManualTimeProvider()
+
+    // Model expiry between the pre-lock and commit instants deterministically,
+    // without scheduling a second thread or depending on real time.
+    private class CommitClock : TimeProvider {
+        internal var Gate object = Object()
+
+        public override func GetUtcNow() DateTimeOffset {
+            return if Monitor.IsEntered(Gate) { DateTimeOffset.UnixEpoch.AddSeconds(2) } else { DateTimeOffset.UnixEpoch }
+        }
+    }
+
+    @Fact
+    public func ExpiredAtCommitCannotEvictAnActiveProviderSlot() {
+        let time = CommitClock()
+        let filter = RedactionFilter(time)
+        let field = typeof(RedactionFilter).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!
+        time.Gate = field.GetValue(filter)!!
+        for i in 0 ... 16 {
+            let _ = filter.RegisterProviderKey("host", "key-${i:D2}")
+        }
+        using let late = filter.RegisterProviderKey("host", "too-late", DateTimeOffset.UnixEpoch.AddSeconds(1))
+        Assert.Equal("****** too-late", filter.Redact("key-00 too-late"))
+    }
+
+    @Fact
+    public func DuplicateProviderLeasesShareOneSlotWithIndependentLifetimes() {
+        let filter = RedactionFilter(clock)
+        using let first = filter.RegisterProviderKey("host", "first-key")
+        for i in 0 ... 15 {
+            let _ = filter.RegisterProviderKey("host", "key-${i:D2}")
+        }
+        using let shortLease = filter.RegisterProviderKey("host", "key-14", clock.GetUtcNow().AddSeconds(1))
+        Assert.Equal("****** ******", filter.Redact("first-key key-14"))
+        using let refresh = filter.RegisterProviderKey("host", "first-key")
+        first.Dispose()
+        clock.Advance(TimeSpan.FromSeconds(2))
+        Assert.Equal("****** ****** ******", filter.Redact("first-key key-14 key-00"))
+        using let next = filter.RegisterProviderKey("host", "new-key")
+        Assert.Equal("****** ****** key-00", filter.Redact("first-key key-14 key-00"))
+        refresh.Dispose()
+        Assert.Equal("first-key", filter.Redact("first-key"))
+    }
+
+    @Fact
+    public func SharedLongPrefixesDistinguishAllLeavesAndRetainSuffixMatches() {
+        let filter = RedactionFilter(clock)
+        let prefix = String('x', 200)
+        let values = List[string]()
+        for i in 0 ... 1024 {
+            values.Add("$prefix-${i:D4}-end")
+        }
+        Assert.True(filter.AddClientValues(values))
+        let misses = "$prefix-1024-end"
+        Assert.Equal(misses, filter.Redact(misses))
+        let redacted = filter.Redact(string.Join(" ", values))
+        Assert.Equal(String('x', 1024).Replace("x", "****** ").TrimEnd(), redacted)
+        using let suffix = filter.Register("023-end!")
+        Assert.Equal("x******", filter.Redact("x" + values[1023] + "!"))
+    }
+
+    @Fact
+    public func CanaryDecodesNonCanonicalJsonAndJsonLines() {
+        let filter = RedactionFilter(clock)
+        for prefix in []string{"", "{\"ok\":true}\n"} {
+            let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, value -> {
+                let escaped = StringBuilder()
+                for c in value {
+                    let _ = escaped.Append("\\u${int32(c):x4}")
+                }
+                return "$prefix{\"values\":[\"prefix $escaped suffix\"]}"
+            }))
+        }
+        RedactionCanary.AssertSink(filter, value -> filter.RedactJson("{\"value\":\"${JsonEncodedText.Encode(value)}\"}"))
+    }
 
     @Fact
     public func RawPaddedUtf8AndBothJsonEscapesAreOneWayAndCaseSensitive() {

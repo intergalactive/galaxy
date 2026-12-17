@@ -2,6 +2,7 @@ package Galaxy.Base.Redaction
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
@@ -22,14 +23,17 @@ internal class MatchBudget {
 
 internal class JsonRedactor {
     private let index PrefixIndex
-    private let binaryFields HashSet[string] = HashSet[string](StringComparer.Ordinal){
-        "base64", "dataBase64", "imageBase64", "attachmentBase64"
-    }
+    private let binaryPaths HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal init(index PrefixIndex, fields IEnumerable[string]?) {
+    internal init(index PrefixIndex, paths IEnumerable[string]?) {
         this.index = index
-        if let names = fields {
-            binaryFields.UnionWith(names)
+        if let pointers = paths {
+            for path in pointers {
+                if !path.StartsWith("/", StringComparison.Ordinal) {
+                    throw ArgumentException("Trusted binary fields require absolute JSON Pointers.")
+                }
+                let _ = binaryPaths.Add(path)
+            }
         }
     }
 
@@ -40,46 +44,45 @@ internal class JsonRedactor {
     private func Encode(element JsonElement, depth int32, budget MatchBudget?) string {
         using let bytes = MemoryStream()
         using let writer = Utf8JsonWriter(bytes)
-        Write(writer, element, depth, budget, false)
+        // Trust is granted by a producer for one document, never inherited
+        // by encoded JSON received as text inside that document.
+        let root = if depth == 0 && binaryPaths.Count != 0 { "" } else { nil }
+        Write(writer, element, depth, budget, root)
         writer.Flush()
         return Encoding.UTF8.GetString(bytes.ToArray())
     }
 
-    private func Is(element JsonElement, name string, expected string) bool {
-        return element.TryGetProperty(name, out let value) && value.ValueKind == JsonValueKind.String &&
-            value.ValueEquals(expected)
-    }
-
-    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, asset bool) {
+    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?) {
         switch element.ValueKind {
             case JsonValueKind.Object {
-                let envelope = Is(element, "type", "session.binary_asset")
-                let binary = asset || envelope || Is(element, "type", "image") || Is(element, "type", "resource") ||
-                    Is(element, "type", "attachment") || (element.TryGetProperty("mimeType", out let mime) &&
-                    mime.ValueKind == JsonValueKind.String && mime.GetString()!!.Contains('/'))
-                let encoded = Is(element, "encoding", "base64")
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
                     writer.WritePropertyName(field.Name)
-                    let payload = binaryFields.Contains(field.Name) || (field.Name == "data" && (binary || encoded)) ||
-                        (field.Name == "content" && encoded)
-                    if payload && field.Value.ValueKind == JsonValueKind.String {
-                        field.Value.WriteTo(writer)
-                    } else {
-                        Write(writer, field.Value, depth, budget, envelope && field.Name == "data")
+                    var child string? = nil
+                    if let parent = path {
+                        child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
                     }
+                    Write(writer, field.Value, depth, budget, child)
                 }
                 writer.WriteEndObject()
             }
             case JsonValueKind.Array {
                 writer.WriteStartArray()
+                var i = 0
                 for item in element.EnumerateArray() {
-                    Write(writer, item, depth, budget, false)
+                    var child string? = nil
+                    if let parent = path {
+                        child = parent + "/" + i.ToString(CultureInfo.InvariantCulture)
+                    }
+                    Write(writer, item, depth, budget, child)
+                    i++
                 }
                 writer.WriteEndArray()
             }
             case JsonValueKind.String {
-                if let sharedBudget = budget {
+                if path != nil && binaryPaths.Contains(path) {
+                    element.WriteTo(writer)
+                } else if let sharedBudget = budget {
                     writer.WriteStringValue(StringValue(element.GetString()!!, depth, sharedBudget))
                 } else {
                     // A nested failure invalidates the outer string that owns
@@ -104,14 +107,9 @@ internal class JsonRedactor {
             i++
         }
         if i < text.Length && (text[i] == '{' || text[i] == '[' || text[i] == '"') {
-            // A registered credential can itself be a complete JSON document.
-            if index.IsLiteral(text) {
-                budget.Count()
-                return RedactionFilter.Marker
-            }
             try {
                 using let nested = JsonDocument.Parse(text)
-                if depth >= 8 {
+                if depth >= 8 || index.SpansJsonSyntax(text) {
                     throw RedactionLimitException()
                 }
                 let before = budget.Total

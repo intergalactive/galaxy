@@ -62,6 +62,11 @@ public class BenchmarkTests {
         Assert.True(throughput > 0)
         Assert.Equal(1000.0 / redaction.GetProperty("median").GetDouble(), throughput)
         output.WriteLine("Redaction (1 MiB, 100 values): $throughput MiB/s")
+        let common = doc.RootElement.GetProperty("hotPath").GetProperty("redaction_1mib_shared_prefix_1024")
+        let stress = common.GetProperty("medianMiBPerSecond").GetDouble()
+        Assert.True(stress > 0)
+        Assert.Equal(1000.0 / common.GetProperty("median").GetDouble(), stress)
+        output.WriteLine("Redaction (1 MiB, 1,024 shared prefixes): $stress MiB/s")
     }
 
     @Fact

@@ -13,6 +13,21 @@ public class PatternTests {
     }
 
     @Fact
+    public func FixedBodiesCanBeAdjacentWithoutAcceptingOverlongRuns() {
+        let github = "ghp_" + String('x', 36)
+        let device = "galaxyrd_" + String('y', 43)
+        let pat = "github_pat_" + String('n', 82)
+        for token in []string{github, device, pat} {
+            Assert.Equal("************", filter.Redact(token + token))
+            Assert.Equal(token + "z", filter.Redact(token + "z"))
+            Assert.Equal(token + "ghp_short", filter.Redact(token + "ghp_short"))
+        }
+        Assert.Equal("******************", filter.Redact(github + device + pat))
+        Assert.Equal("************", filter.Redact(github + "Bearer opaque"))
+        Assert.Equal("************", filter.Redact(pat + String('A', 76) + "APIM12345Q=="))
+    }
+
+    @Fact
     public func JwtPrefixesRequireSegmentsAndCredentialsRequireAnArgument() {
         for prefix in []string{"eyJ0eXAiOi", "eyJhbGciOi", "eyJ4NXQiOi", "eyJraWQiOi"} {
             Check(prefix + "Aa.b-c._d", prefix + "Aa.b-c")

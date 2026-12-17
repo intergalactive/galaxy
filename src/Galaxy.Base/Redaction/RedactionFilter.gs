@@ -13,13 +13,14 @@ public class RedactionFilter {
     private class Entry {
         private let value string
         internal let Provider string?
-        internal let Expires DateTimeOffset?
+        internal let Leases HashSet[Lease] = HashSet[Lease]()
 
-        internal init(value string, provider string?, expires DateTimeOffset?) {
+        internal init(value string, provider string?) {
             this.value = value
             Provider = provider
-            Expires = expires
         }
+
+        internal func Matches(candidate string) bool -> value == candidate
 
         internal func Compile(index PrefixIndex) {
             index.AddLiteral(value)
@@ -33,9 +34,11 @@ public class RedactionFilter {
     // of the same value. Eviction also releases the value while the lease lives.
     private class Lease : IDisposable {
         private let owner RedactionFilter
+        internal let Expires DateTimeOffset?
 
-        internal init(owner RedactionFilter) {
+        internal init(owner RedactionFilter, expiry DateTimeOffset?) {
             this.owner = owner
+            Expires = expiry
         }
 
         public func Dispose() {
@@ -48,7 +51,7 @@ public class RedactionFilter {
     private let gate object = Object()
     private let clock TimeProvider
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
-    private let providers Dictionary[string, List[Lease]] = Dictionary[string, List[Lease]](StringComparer.Ordinal)
+    private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
     private var compiled PrefixIndex? = nil
@@ -78,7 +81,7 @@ public class RedactionFilter {
                 if pending.Count == 1024 {
                     return false
                 }
-                pending.Add(Entry(value, nil, nil))
+                pending.Add(Entry(value, nil))
             }
         }
         lock gate {
@@ -102,9 +105,9 @@ public class RedactionFilter {
         }
     }
 
-    public func RedactJson(json string, base64Fields IEnumerable[string]? = nil) string {
+    public func RedactJson(json string, trustedBase64Paths IEnumerable[string]? = nil) string {
         using let document = JsonDocument.Parse(json)
-        return JsonRedactor(Snapshot(), base64Fields).Redact(document.RootElement)
+        return JsonRedactor(Snapshot(), trustedBase64Paths).Redact(document.RootElement)
     }
 
     public func CreateStream(writer TextWriter) StreamingRedactor {
@@ -114,9 +117,9 @@ public class RedactionFilter {
 
     private func Add(provider string?, value string, expiry DateTimeOffset?) IDisposable {
         ArgumentException.ThrowIfNullOrEmpty(value)
-        let lease = Lease(this)
-        let now = clock.GetUtcNow()
+        let lease = Lease(this, expiry)
         lock gate {
+            let now = clock.GetUtcNow()
             Prune(now)
             if let end = expiry {
                 if end <= now {
@@ -126,27 +129,48 @@ public class RedactionFilter {
                     nextExpiry = end
                 }
             }
+            var entry = Entry(value, provider)
             if let id = provider {
                 if !providers.ContainsKey(id) {
-                    providers.Add(id, List[Lease]())
+                    providers.Add(id, List[Entry]())
                 }
                 let rotation = providers[id]
-                if rotation.Count == 16 {
-                    Remove(rotation[0])
+                for existing in rotation {
+                    if existing.Matches(value) {
+                        entry = existing
+                        break
+                    }
                 }
-                rotation.Add(lease)
+                // A refresh moves the existing slot to the back of the
+                // rotation. Each lease still expires independently.
+                let _ = rotation.Remove(entry)
+                if rotation.Count == 16 {
+                    let oldest = rotation[0]
+                    for stale in oldest.Leases {
+                        let _ = entries.Remove(stale)
+                    }
+                    rotation.RemoveAt(0)
+                }
+                rotation.Add(entry)
             }
-            entries.Add(lease, Entry(value, provider, expiry))
-            compiled = nil
+            if entry.Leases.Count == 0 {
+                compiled = nil
+            }
+            let _ = entry.Leases.Add(lease)
+            entries.Add(lease, entry)
         }
         return lease
     }
 
     private func Remove(lease Lease) {
         if entries.Remove(lease, out let entry) {
+            let _ = entry.Leases.Remove(lease)
+            if entry.Leases.Count != 0 {
+                return
+            }
             if let id = entry.Provider {
                 let rotation = providers[id]
-                let _ = rotation.Remove(lease)
+                let _ = rotation.Remove(entry)
                 if rotation.Count == 0 {
                     let _ = providers.Remove(id)
                 }
@@ -161,7 +185,7 @@ public class RedactionFilter {
         }
         nextExpiry = nil
         for pair in entries {
-            if let end = pair.Value.Expires {
+            if let end = pair.Key.Expires {
                 if end <= now {
                     Remove(pair.Key)
                 } else if nextExpiry == nil || end < nextExpiry!! {
@@ -172,14 +196,13 @@ public class RedactionFilter {
     }
 
     internal func Snapshot() PrefixIndex {
-        let now = clock.GetUtcNow()
         lock gate {
-            Prune(now)
+            Prune(clock.GetUtcNow())
             if let current = compiled {
                 return current
             }
             let index = PrefixIndex()
-            for entry in entries.Values {
+            for entry in HashSet[Entry](entries.Values) {
                 entry.Compile(index)
             }
             for entry in clients {

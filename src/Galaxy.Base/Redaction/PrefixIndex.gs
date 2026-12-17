@@ -3,140 +3,180 @@ package Galaxy.Base.Redaction
 import System
 import System.Collections.Generic
 
-// One Aho-Corasick traversal for both literal registrations and token
-// signatures. Fold only routing characters; verify case at the candidate.
+// Full-length Aho-Corasick states. Most states have one edge, so only
+// branching states pay for a dictionary. Zero is the root / absent edge.
 internal class PrefixIndex {
-    shared {
-        private const AnchorLength int32 = 24
+    private data struct State {
+        internal var Edge char
+        internal var Next int32
+        internal var Failure int32
+        internal var Hit int32
     }
 
-    private class Node {
-        internal let Edges Dictionary[char, Node] = Dictionary[char, Node]()
-        internal var Failure Node? = nil
-        internal var Output Node? = nil
-        internal var Signature string? = nil
-        internal var Literals HashSet[string]? = nil
+    private class Machine {
+        private let states List[State] = List[State](){State()}
+        private let branches List[Dictionary[char, int32]] = List[Dictionary[char, int32]]()
+        private let ascii []int32 = [128]int32
 
-        internal func Visit(text string, end int32, pass RedactionPass) {
-            if let literals = Literals {
-                for literal in literals {
-                    let start = end - Math.Min(literal.Length, PrefixIndex.AnchorLength)
-                    if start < pass.Cut && literal.Length <= text.Length - start &&
-                            string.CompareOrdinal(text, start, literal, 0, literal.Length) == 0 {
-                        pass.Mask(start, start + literal.Length)
+        private func Child(node State, c char) int32 {
+            if node.Next < 0 {
+                return branches[-node.Next - 1].GetValueOrDefault(c)
+            }
+            return if node.Edge == c { node.Next } else { 0 }
+        }
+
+        internal func Add(value string, hit int32) {
+            var current = 0
+            for c in value {
+                var parent = states[current]
+                var next = Child(parent, c)
+                if next == 0 {
+                    next = states.Count
+                    states.Add(State())
+                    if parent.Next == 0 {
+                        parent.Edge = c
+                        parent.Next = next
+                    } else {
+                        if parent.Next > 0 {
+                            let edges = Dictionary[char, int32]()
+                            edges.Add(parent.Edge, parent.Next)
+                            branches.Add(edges)
+                            parent.Next = -branches.Count
+                        }
+                        branches[-parent.Next - 1].Add(c, next)
+                    }
+                    states[current] = parent
+                }
+                current = next
+            }
+            var terminal = states[current]
+            terminal.Hit = hit
+            states[current] = terminal
+        }
+
+        internal func Step(state int32, c char) int32 {
+            var current = state
+            while current != 0 {
+                let node = states[current]
+                let next = Child(node, c)
+                if next != 0 {
+                    return next
+                }
+                current = node.Failure
+            }
+            return if int32(c) < 128 { ascii[int32(c)] } else { Child(states[0], c) }
+        }
+
+        internal func Hit(state int32) int32 -> states[state].Hit
+
+        private func Link(queue Queue[int32], parent int32, c char, child int32) {
+            var node = states[child]
+            if parent != 0 {
+                node.Failure = Step(states[parent].Failure, c)
+                // Shorter hits ending at the same character are entirely
+                // contained in the longest hit. Their union needs one range.
+                if node.Hit == 0 {
+                    node.Hit = states[node.Failure].Hit
+                }
+                states[child] = node
+            }
+            queue.Enqueue(child)
+        }
+
+        internal func Build() {
+            for i in 0 ... ascii.Length {
+                ascii[i] = Child(states[0], char(i))
+            }
+            let queue = Queue[int32]()
+            queue.Enqueue(0)
+            while queue.Count != 0 {
+                let current = queue.Dequeue()
+                let node = states[current]
+                if node.Next > 0 {
+                    Link(queue, current, node.Edge, node.Next)
+                } else if node.Next < 0 {
+                    for edge in branches[-node.Next - 1] {
+                        Link(queue, current, edge.Key, edge.Value)
                     }
                 }
             }
-            if let signature = Signature {
-                TokenPatterns.Check(text, end, signature, pass)
+        }
+    }
+
+    shared {
+        private let signatures Machine = TokenMachine()
+
+        private func TokenMachine() Machine {
+            let machine = Machine()
+            for i in 0 ... TokenPatterns.Signatures.Length {
+                machine.Add(TokenPatterns.Signatures[i].ToLowerInvariant(), i + 1)
             }
+            machine.Build()
+            return machine
         }
     }
 
-    private let root Node = Node()
-    private let ascii []Node? = [128]Node?
-    private var longest int32 = 160
-    internal prop Tail int32 -> longest
+    private let literals Machine = Machine()
+    private var longest int32 = 0
+    internal prop Tail int32 -> Math.Max(longest, 192)
 
-    internal init() {
-        for signature in TokenPatterns.Signatures {
-            Add(signature, signature.Length).Signature = signature
-        }
-    }
-
-    // Index bounded anchors so 1,024 large escaped registrations do not
-    // allocate millions of trie nodes. Full comparisons are ordinal.
     internal func AddLiteral(value string) {
         longest = Math.Max(longest, value.Length)
-        let node = Add(value, Math.Min(value.Length, PrefixIndex.AnchorLength))
-        if node.Literals == nil {
-            node.Literals = HashSet[string](StringComparer.Ordinal)
-        }
-        let _ = node.Literals!!.Add(value)
+        literals.Add(value, value.Length)
     }
 
-    internal func IsLiteral(text string) bool {
-        var node = root
-        for i in 0 ... Math.Min(text.Length, PrefixIndex.AnchorLength) {
-            if !node.Edges.TryGetValue(Fold(text[i]), out let child) {
-                return false
-            }
-            node = child
-        }
-        return node.Literals?.Contains(text) ?? false
-    }
+    internal func Build() { literals.Build() }
 
-    private func Fold(c char) char {
-        return if c >= 'A' && c <= 'Z' { char(int32(c) + 32) } else { c }
-    }
-
-    private func Add(value string, count int32) Node {
-        var node = root
-        for i in 0 ... count {
-            let c = Fold(value[i])
-            if !node.Edges.ContainsKey(c) {
-                node.Edges.Add(c, Node())
-            }
-            node = node.Edges[c]
-        }
-        return node
-    }
-
-    internal func Build() {
-        let queue = Queue[Node]()
-        for first in root.Edges.Values {
-            first.Failure = root
-            queue.Enqueue(first)
-        }
-        while queue.Count > 0 {
-            let node = queue.Dequeue()
-            for edge in node.Edges {
-                let child = edge.Value
-                let fallback = Advance(node.Failure!!, edge.Key)
-                child.Failure = fallback
-                child.Output = if fallback.Signature != nil || fallback.Literals != nil {
-                    fallback
-                } else { fallback.Output }
-                queue.Enqueue(child)
-            }
-        }
-        for i in 0 ... ascii.Length {
-            ascii[i] = Advance(root, Fold(char(i)))
-        }
-    }
-
-    private func Advance(state Node, c char) Node {
-        var node = state
-        for {
-            if node.Edges.TryGetValue(c, out let next) {
-                return next
-            }
-            if node == root {
-                return root
-            }
-            node = node.Failure!!
-        }
-    }
-
-    internal func Scan(text string, pass RedactionPass) {
-        var node = root
-        // A signature can follow up to 76 characters of key material.
-        let stop = pass.Cut + Math.Min(text.Length - pass.Cut, 80)
-        for i in 0 ... stop {
+    // A nested JSON string is also text. A match spanning a delimiter
+    // cannot safely be replaced by rewriting just the decoded leaves.
+    internal func SpansJsonSyntax(text string) bool {
+        var state = 0
+        var content = -1
+        var escaped = false
+        for i in 0 ... text.Length {
             let c = text[i]
-            if node == root && int32(c) < ascii.Length {
-                node = ascii[int32(c)]!!
-                if node == root {
-                    continue
-                }
-            } else {
-                node = Advance(node, Fold(c))
+            if c == '"' && !escaped {
+                content = if content < 0 { i + 1 } else { -1 }
             }
-            node.Visit(text, i + 1, pass)
-            var output = node.Output
-            while let suffix = output {
-                suffix.Visit(text, i + 1, pass)
-                output = suffix.Output
+            escaped = c == '\\' && !escaped
+            state = literals.Step(state, c)
+            let length = literals.Hit(state)
+            if length > 0 && (content < 0 || i + 1 - length < content) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Each accepted interval owns matches *starting* in it. Look ahead
+    // far enough to finish those literals, even into a later interval.
+    internal func Scan(text string, pass RedactionPass, start int32, end int32) {
+        var literalState = 0
+        var tokenState = 0
+        let literalStop = end + Math.Min(text.Length - end, longest)
+        // Scan the process-independent signatures once, including enough
+        // lookahead to validate adjacent fixed tokens and embedded key tags.
+        let tokenStop = if start == 0 { pass.Cut + Math.Min(text.Length - pass.Cut, 176) } else { 0 }
+        for i in start ... Math.Max(literalStop, tokenStop) {
+            let c = text[i]
+            if i < literalStop {
+                literalState = literals.Step(literalState, c)
+                if literalState != 0 {
+                    let length = literals.Hit(literalState)
+                    if length > 0 && i + 1 - length < end {
+                        pass.Mask(i + 1 - length, i + 1)
+                    }
+                }
+            }
+            if i < tokenStop {
+                let folded = if c >= 'A' && c <= 'Z' { char(int32(c) + 32) } else { c }
+                tokenState = PrefixIndex.signatures.Step(tokenState, folded)
+                if tokenState != 0 {
+                    let hit = PrefixIndex.signatures.Hit(tokenState)
+                    if hit > 0 {
+                        TokenPatterns.Check(text, i + 1, TokenPatterns.Signatures[hit - 1], pass)
+                    }
+                }
             }
         }
     }

@@ -12,6 +12,7 @@ internal class TokenRun {
     internal let Kind RunKind
     private var quote char = char(0)
     private var escaped bool = false
+    private var pendingQuote bool = false
     private var waiting bool = true
     private var closed bool = false
     private var dots int32 = 0
@@ -28,6 +29,14 @@ internal class TokenRun {
 
     internal func Consume(text string, start int32, finalWindow bool) int32 {
         var i = start
+        if pendingQuote {
+            pendingQuote = false
+            if i == text.Length || text[i] != quote {
+                closed = true
+                return i
+            }
+            i++
+        }
         if waiting {
             while i < text.Length && (text[i] == ' ' || text[i] == '\t') {
                 i++
@@ -47,6 +56,14 @@ internal class TokenRun {
             let c = text[i]
             if quote != char(0) {
                 if !escaped && c == quote {
+                    if i + 1 < text.Length && text[i + 1] == quote {
+                        i += 2
+                        continue
+                    }
+                    if i + 1 == text.Length && !finalWindow {
+                        pendingQuote = true
+                        return i + 1
+                    }
                     closed = true
                     return i + 1
                 }
@@ -89,10 +106,38 @@ internal class RedactionPass {
     private let matches List[SpanMatch] = List[SpanMatch]()
     private let continuing List[TokenRun] = List[TokenRun]()
     private let scanned Dictionary[RunKind, int32] = Dictionary[RunKind, int32]()
+    private let adjacent Dictionary[int32, int32] = Dictionary[int32, int32]()
     private var carry int32 = 0
     private var cut int32 = 0
     private var budget MatchBudget? = nil
     internal prop Cut int32 -> cut
+
+    // A legal token character after a fixed body is ambiguous. Let the
+    // automaton validate the next shape instead of accepting an overlong run.
+    internal func Fixed(start int32, end int32, boundary bool) {
+        if boundary {
+            Token(start, end)
+        } else if start < cut {
+            adjacent[end] = start
+        } else {
+            // A chain continues into the retained tail. The validated body
+            // there is enough to protect preceding tokens before emission.
+            ResolveBoundary(start)
+        }
+    }
+
+    private func ResolveBoundary(start int32) {
+        var next = start
+        while adjacent.Remove(next, out let prior) {
+            Mask(prior, next)
+            next = prior
+        }
+    }
+
+    internal func Token(start int32, end int32) {
+        ResolveBoundary(start)
+        Mask(start, end)
+    }
 
     internal func Mask(start int32, end int32) {
         if start < cut {
@@ -109,13 +154,19 @@ internal class RedactionPass {
     }
 
     internal func Variable(text string, start int32, value int32, kind RunKind) {
-        if start >= cut || (scanned.TryGetValue(kind, out let until) && until > value) {
+        if start >= cut {
+            if adjacent.ContainsKey(start) && TokenRun(kind).Consume(text, value, false) > value {
+                ResolveBoundary(start)
+            }
+            return
+        }
+        if scanned.TryGetValue(kind, out let until) && until > value {
             return
         }
         let run = TokenRun(kind)
         let end = Extend(text, value, run)
         if end > value {
-            Mask(start, end)
+            Token(start, end)
         }
     }
 
@@ -130,11 +181,13 @@ internal class RedactionPass {
         return end
     }
 
-    internal func Run(index PrefixIndex, text string, boundary int32, limit MatchBudget?) string {
+    internal func Run(index PrefixIndex, text string, boundary int32, limit MatchBudget?,
+            previousWindows List[AcceptedWindow]? = nil) string {
         cut = boundary
         budget = limit
         matches.Clear()
         scanned.Clear()
+        adjacent.Clear()
         var cursor = carry
         if continuing.Count > 0 {
             let previous = continuing.ToArray()
@@ -143,7 +196,20 @@ internal class RedactionPass {
                 cursor = Math.Max(cursor, Extend(text, carry, run))
             }
         }
-        index.Scan(text, this)
+        var start = 0
+        if let windows = previousWindows {
+            for window in windows {
+                let stop = Math.Min(cut, window.End)
+                window.Index.Scan(text, this, start, stop)
+                start = stop
+                if start == cut {
+                    break
+                }
+            }
+        }
+        if start < cut {
+            index.Scan(text, this, start, cut)
+        }
         if cursor == 0 && matches.Count == 0 {
             return text.Substring(0, cut)
         }

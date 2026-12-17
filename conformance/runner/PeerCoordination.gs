@@ -22,7 +22,7 @@ public class PeerRunSession : IDisposable {
     public let PeerPath string
     public let PeerArgs List[string]
     public let StateFilePath string
-    public let ResultsFilePath string
+    public let VerdictsDirectory string
     public let ExpectedIncarnations int32
     public let RequiresLaunch bool
 
@@ -30,10 +30,41 @@ public class PeerRunSession : IDisposable {
     private let stateGate Object = Object()
     private var disposed int32 = 0
 
+    shared {
+        public func ScenarioRequiresPeer(scenario JsonElement) bool {
+            if !scenario.TryGetProperty("tier", out let tierEl) || tierEl.ValueKind != JsonValueKind.String || tierEl.GetString() != "wire" {
+                return false
+            }
+            let _ = ExtractIncarnationsStatic(scenario, out let requiresLaunch)
+            return requiresLaunch
+        }
+
+        private func ExtractIncarnationsStatic(scenario JsonElement, out requiresLaunch bool) List[JsonElement] {
+            let list = List[JsonElement]()
+            if !scenario.TryGetProperty("peer", out let peerEl) {
+                requiresLaunch = false
+                return list
+            }
+            if peerEl.ValueKind == JsonValueKind.Array {
+                list.Add(peerEl)
+                requiresLaunch = peerEl.GetArrayLength() > 0
+                return list
+            }
+            if peerEl.ValueKind == JsonValueKind.Object && peerEl.TryGetProperty("incarnations", out let arr) && arr.ValueKind == JsonValueKind.Array {
+                for item in arr.EnumerateArray() {
+                    list.Add(item)
+                }
+                requiresLaunch = list.Count > 1 || (list.Count == 1 && list[0].GetArrayLength() > 0)
+                return list
+            }
+            throw InvalidDataException("scenario 'peer' must be a PeerScript array or an object with 'incarnations'")
+        }
+    }
+
     public init(options PeerLaunchOptions, scenario JsonElement, dataDirectory string, peerDirectory string?) {
         PeerPath = options.PeerPath
 
-        let incarnations = ExtractIncarnations(scenario, out let requiresLaunch)
+        let incarnations = ExtractIncarnationsStatic(scenario, out let requiresLaunch)
         ExpectedIncarnations = incarnations.Count
         RequiresLaunch = requiresLaunch
 
@@ -56,7 +87,13 @@ public class PeerRunSession : IDisposable {
 
         let scriptPath = Path.Combine(dir, "peer-script.json")
         StateFilePath = Path.Combine(dir, "peer-state.ndjson")
-        ResultsFilePath = StateFilePath + ".results.ndjson"
+        VerdictsDirectory = StateFilePath + ".verdicts"
+
+        if OperatingSystem.IsWindows() {
+            let _ = Directory.CreateDirectory(VerdictsDirectory)
+        } else {
+            let _ = Directory.CreateDirectory(VerdictsDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        }
 
         WriteIncarnationsScript(scriptPath, incarnations)
         File.WriteAllBytes(StateFilePath, Array.Empty[uint8]())
@@ -89,7 +126,7 @@ public class PeerRunSession : IDisposable {
     }
 
     public async func VerifyAsync(hadDriverError bool, clock TimeProvider) Task[string?] {
-        // Allow a brief window if a peer incarnation recorded 'started' and is finishing its exit flush.
+        // Allow a brief window if a peer incarnation recorded 'started' and is finishing its exit verdict.
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
         let failures = List[string]()
@@ -98,7 +135,7 @@ public class PeerRunSession : IDisposable {
             started.Clear()
             completed.Clear()
             failures.Clear()
-            ReadResults(started, completed, failures)
+            ReadVerdicts(started, completed, failures)
             if failures.Count > 0 || completed.Count >= started.Count {
                 break
             }
@@ -126,41 +163,57 @@ public class PeerRunSession : IDisposable {
         return nil
     }
 
-    private func ReadResults(
+    private func ReadVerdicts(
         started Dictionary[int32, bool],
         completed Dictionary[int32, bool],
         failures List[string]
     ) {
-        if !File.Exists(ResultsFilePath) {
+        if !Directory.Exists(VerdictsDirectory) {
             return
         }
-        var raw = ""
-        try {
-            using let stream = FileStream(ResultsFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
-            using let reader = StreamReader(stream, UTF8Encoding(false, true))
-            raw = reader.ReadToEnd()
-        } catch (IOException) {
-            return
-        }
-        for line in raw.Split('\n') {
-            let trimmed = line.Trim()
-            if trimmed.Length == 0 {
+        let files = Directory.GetFiles(VerdictsDirectory, "*.verdict.json")
+        Array.Sort(files, StringComparer.Ordinal)
+        for file in files {
+            var raw = ""
+            try {
+                using let stream = FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+                using let reader = StreamReader(stream, UTF8Encoding(false, true))
+                raw = reader.ReadToEnd()
+            } catch (IOException) {
+                continue
+            } catch (UnauthorizedAccessException) {
                 continue
             }
-            let entry = SuiteJson.Parse(trimmed)
+            // Only parse complete newline-terminated verdict records.
+            let nl = raw.IndexOf('\n')
+            if nl < 0 {
+                continue
+            }
+            let line = raw.Substring(0, nl).Trim()
+            if line.Length == 0 {
+                continue
+            }
+            let entry = SuiteJson.Parse(line)
             let idx = entry.GetProperty("incarnation").GetInt32()
-            let ev = SuiteJson.Text(entry, "event")
-            if ev == "started" {
+            let status = SuiteJson.Text(entry, "status")
+            if idx >= 0 {
                 started[idx] = true
-            } else if ev == "completed" {
+            }
+            if status == "ok" {
                 completed[idx] = true
-                if SuiteJson.Text(entry, "status") == "failed" {
-                    let err = if entry.TryGetProperty("error", out let e) && e.ValueKind == JsonValueKind.String {
-                        e.GetString()!!
-                    } else {
-                        "unknown peer failure"
-                    }
+            } else if status == "failed" {
+                if idx >= 0 {
+                    completed[idx] = true
+                }
+                let err = if entry.TryGetProperty("error", out let e) && e.ValueKind == JsonValueKind.String {
+                    e.GetString()!!
+                } else {
+                    "unknown peer failure"
+                }
+                if idx >= 0 {
                     failures.Add("peer incarnation $idx: $err")
+                } else {
+                    failures.Add("peer startup: $err")
                 }
             }
         }
@@ -172,27 +225,6 @@ public class PeerRunSession : IDisposable {
             stream.Write(bytes, 0, bytes.Length)
             stream.Flush(true)
         }
-    }
-
-    private func ExtractIncarnations(scenario JsonElement, out requiresLaunch bool) List[JsonElement] {
-        let list = List[JsonElement]()
-        if !scenario.TryGetProperty("peer", out let peerEl) {
-            requiresLaunch = false
-            return list
-        }
-        if peerEl.ValueKind == JsonValueKind.Array {
-            list.Add(peerEl)
-            requiresLaunch = peerEl.GetArrayLength() > 0
-            return list
-        }
-        if peerEl.ValueKind == JsonValueKind.Object && peerEl.TryGetProperty("incarnations", out let arr) && arr.ValueKind == JsonValueKind.Array {
-            for item in arr.EnumerateArray() {
-                list.Add(item)
-            }
-            requiresLaunch = list.Count > 1 || (list.Count == 1 && list[0].GetArrayLength() > 0)
-            return list
-        }
-        throw InvalidDataException("scenario 'peer' must be a PeerScript array or an object with 'incarnations'")
     }
 
     private func WriteIncarnationsScript(path string, incarnations List[JsonElement]) {

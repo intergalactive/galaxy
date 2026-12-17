@@ -13,11 +13,13 @@ public data class PeerRunOutcome(ExitCode int32, ExplicitExit bool)
 
 internal class StoredClientRequest {
     internal let Id JsonElement
+    internal let IdKey string
     internal let Method string
     internal var Replied bool = false
 
-    internal init(id JsonElement, method string) {
+    internal init(id JsonElement, idKey string, method string) {
         Id = id.Clone()
+        IdKey = idKey
         Method = method
     }
 }
@@ -35,6 +37,8 @@ internal class StoredPeerRequest {
     }
 }
 
+internal data class ValidatedClientFrame(Frame JsonElement, Kind FrameKind)
+
 public class PeerEngine {
     private let validator ApiSchemaValidator
     private let transport IPeerTransport
@@ -43,6 +47,7 @@ public class PeerEngine {
     private let waitForEof bool
     private let matcher PatternMatcher = PatternMatcher()
     private let clientRequests Dictionary[string, StoredClientRequest] = Dictionary[string, StoredClientRequest](StringComparer.Ordinal)
+    private let inFlightClientIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let peerRequests Dictionary[string, StoredPeerRequest] = Dictionary[string, StoredPeerRequest](StringComparer.Ordinal)
     private let pendingPeerRequestsById Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private let emptyObject JsonElement = PeerJson.Parse("{}")
@@ -103,9 +108,11 @@ public class PeerEngine {
                     await transport.WriteStdoutLineAsync(payload.GetProperty("text").GetString()!!, token)
                 }
                 case "closeTransport" {
+                    EnsureNoQueuedInboundFrames("closeTransport")
                     await transport.CloseTransportAsync(token)
                 }
                 case "exit" {
+                    EnsureNoQueuedInboundFrames("exit")
                     let code = payload.GetProperty("code").GetInt32()
                     return PeerRunOutcome(code, true)
                 }
@@ -123,6 +130,7 @@ public class PeerEngine {
         if waitForEof && !transport.IsClosed() {
             let trailing = await transport.ReadFrameAsync(token)
             if trailing.ValueKind != JsonValueKind.Undefined {
+                let _ = validator.ValidateClientToPeer(trailing, pendingPeerRequestsById)
                 let method = if trailing.ValueKind == JsonValueKind.Object &&
                                 trailing.TryGetProperty("method", out let m) &&
                                 m.ValueKind == JsonValueKind.String {
@@ -136,12 +144,40 @@ public class PeerEngine {
         return PeerRunOutcome(0, false)
     }
 
+    private func EnsureNoQueuedInboundFrames(context string) {
+        while transport.TryReadQueuedFrame(out let queued) {
+            let kind = validator.ValidateClientToPeer(queued, pendingPeerRequestsById)
+            if kind == FrameKind.Request {
+                let idEl = queued.GetProperty("id")
+                let idKey = ApiSchemaValidator.RequestIdKey(idEl)
+                if inFlightClientIds.Contains(idKey) {
+                    throw InvalidDataException("client->peer: duplicate in-flight request id ${idEl.GetRawText()}")
+                }
+            }
+            let method = if queued.ValueKind == JsonValueKind.Object &&
+                            queued.TryGetProperty("method", out let m) &&
+                            m.ValueKind == JsonValueKind.String {
+                " for method '${m.GetString()!!}'"
+            } else {
+                ""
+            }
+            throw InvalidDataException("unexpected queued inbound frame$method received before $context")
+        }
+    }
+
     private async func ReadValidatedClientFrameAsync(context string, token CancellationToken) Task[(JsonElement, FrameKind)] {
         let frame = await transport.ReadFrameAsync(token)
         if frame.ValueKind == JsonValueKind.Undefined {
             throw EndOfStreamException("unexpected EOF while waiting for $context")
         }
         let kind = validator.ValidateClientToPeer(frame, pendingPeerRequestsById)
+        if kind == FrameKind.Request {
+            let idEl = frame.GetProperty("id")
+            let idKey = ApiSchemaValidator.RequestIdKey(idEl)
+            if !inFlightClientIds.Add(idKey) {
+                throw InvalidDataException("client->peer: duplicate in-flight request id ${idEl.GetRawText()}")
+            }
+        }
         return (frame, kind)
     }
 
@@ -175,7 +211,8 @@ public class PeerEngine {
         }
         if payload.TryGetProperty("as", out let aliasEl2) {
             let alias = aliasEl2.GetString()!!
-            clientRequests.Add(alias, StoredClientRequest(frame.GetProperty("id"), actualMethod))
+            let idEl = frame.GetProperty("id")
+            clientRequests.Add(alias, StoredClientRequest(idEl, ApiSchemaValidator.RequestIdKey(idEl), actualMethod))
         }
     }
 
@@ -183,62 +220,119 @@ public class PeerEngine {
         if payload.ValueKind != JsonValueKind.Array || payload.GetArrayLength() == 0 {
             throw InvalidDataException("anyOrder requires a non-empty array of expect entries")
         }
-        let remaining = List[JsonElement]()
+        let entries = List[JsonElement]()
+        let methodCounts = Dictionary[string, int32](StringComparer.Ordinal)
         for item in payload.EnumerateArray() {
             if item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("expect", out let expectEntry) {
                 throw InvalidDataException("anyOrder items must be expect entries")
             }
-            remaining.Add(expectEntry)
+            entries.Add(expectEntry)
+            let method = expectEntry.GetProperty("method").GetString()!!
+            methodCounts[method] = methodCounts.GetValueOrDefault(method, 0) + 1
         }
-        while remaining.Count > 0 {
-            let (frame, kind) = await ReadValidatedClientFrameAsync("anyOrder (${remaining.Count} remaining)", token)
+
+        // Validate and collect all N frames, failing fast if a frame's method cannot fit any remaining slot.
+        let received = List[ValidatedClientFrame]()
+        let seenCounts = Dictionary[string, int32](StringComparer.Ordinal)
+        for i in 0 ... entries.Count {
+            let (frame, kind) = await ReadValidatedClientFrameAsync("anyOrder (${entries.Count - i} remaining)", token)
             if kind != FrameKind.Request && kind != FrameKind.Notification {
                 throw InvalidDataException("anyOrder: expected request or notification, got response")
             }
             let actualMethod = frame.GetProperty("method").GetString()!!
-            var matchedIndex = -1
-            let reasons = List[string]()
-            for i in 0 ... remaining.Count {
-                let candidate = remaining[i]
-                let expectedMethod = candidate.GetProperty("method").GetString()!!
-                if expectedMethod != actualMethod {
+            let allowed = methodCounts.GetValueOrDefault(actualMethod, 0)
+            let soFar = seenCounts.GetValueOrDefault(actualMethod, 0) + 1
+            if soFar > allowed {
+                let expected = string.Join(", ", entries.Select(x -> x.GetProperty("method").GetString()!!))
+                throw InvalidDataException("anyOrder: received unexpected '$actualMethod'; expecting [$expected]")
+            }
+            seenCounts[actualMethod] = soFar
+            received.Add(ValidatedClientFrame(frame, kind))
+        }
+
+        // Find a complete assignment across all permutations before committing captures or aliases.
+        let used = [entries.Count]bool
+        let assignedAliases = Dictionary[string, StoredClientRequest](StringComparer.Ordinal)
+        let reasons = List[string]()
+        let solved = SolveAnyOrder(received, entries, 0, used, matcher.Clone(), assignedAliases, reasons)
+        if let committed = solved {
+            matcher.CopyFrom(committed)
+            for alias, req in assignedAliases {
+                clientRequests.Add(alias, req)
+            }
+            return
+        }
+        let expected = string.Join(", ", entries.Select(x -> x.GetProperty("method").GetString()!!))
+        let detail = if reasons.Count > 0 { " (" + string.Join("; ", reasons.Distinct(StringComparer.Ordinal)) + ")" } else { "" }
+        throw InvalidDataException("anyOrder: no valid matching assignment for [${expected}]$detail")
+    }
+
+    private func SolveAnyOrder(
+        received List[ValidatedClientFrame],
+        entries List[JsonElement],
+        frameIndex int32,
+        used []bool,
+        currentMatcher PatternMatcher,
+        assignedAliases Dictionary[string, StoredClientRequest],
+        reasons List[string]
+    ) PatternMatcher? {
+        if frameIndex == received.Count {
+            return currentMatcher
+        }
+        let item = received[frameIndex]
+        let frame = item.Frame
+        let kind = item.Kind
+        let actualMethod = frame.GetProperty("method").GetString()!!
+
+        for i in 0 ... entries.Count {
+            if used[i] {
+                continue
+            }
+            let candidate = entries[i]
+            let expectedMethod = candidate.GetProperty("method").GetString()!!
+            if expectedMethod != actualMethod {
+                continue
+            }
+            var alias string? = nil
+            if candidate.TryGetProperty("as", out let aliasEl) {
+                let name = aliasEl.GetString()!!
+                if kind != FrameKind.Request {
+                    reasons.Add("'$expectedMethod' (as '$name') requires a request id")
                     continue
                 }
-                if candidate.TryGetProperty("as", out let aliasEl) {
-                    let alias = aliasEl.GetString()!!
-                    if kind != FrameKind.Request {
-                        reasons.Add("'$expectedMethod' (as '$alias') requires a request id")
-                        continue
-                    }
-                    if clientRequests.ContainsKey(alias) {
-                        reasons.Add("duplicate request alias '$alias'")
-                        continue
-                    }
+                if clientRequests.ContainsKey(name) || assignedAliases.ContainsKey(name) {
+                    reasons.Add("duplicate request alias '$name'")
+                    continue
                 }
-                var matched = true
-                if candidate.TryGetProperty("params", out let expectedParams) {
-                    try {
-                        matcher.Match(expectedParams, ExtractFrameParams(frame, expectedParams))
-                    } catch (e InvalidDataException) {
-                        matched = false
-                        reasons.Add(e.Message)
-                    }
-                }
-                if matched {
-                    if candidate.TryGetProperty("as", out let aliasEl2) {
-                        clientRequests.Add(aliasEl2.GetString()!!, StoredClientRequest(frame.GetProperty("id"), actualMethod))
-                    }
-                    matchedIndex = i
-                    break
+                alias = name
+            }
+            let branchMatcher = currentMatcher.Clone()
+            var matched = true
+            if candidate.TryGetProperty("params", out let expectedParams) {
+                try {
+                    branchMatcher.Match(expectedParams, ExtractFrameParams(frame, expectedParams))
+                } catch (e InvalidDataException) {
+                    matched = false
+                    reasons.Add(e.Message)
                 }
             }
-            if matchedIndex < 0 {
-                let expected = string.Join(", ", remaining.Select(x -> x.GetProperty("method").GetString()!!))
-                let detail = if reasons.Count > 0 { " (" + string.Join("; ", reasons) + ")" } else { "" }
-                throw InvalidDataException("anyOrder: received unexpected '$actualMethod'; still expecting [$expected]$detail")
+            if !matched {
+                continue
             }
-            remaining.RemoveAt(matchedIndex)
+            used[i] = true
+            if let name = alias {
+                let idEl = frame.GetProperty("id")
+                assignedAliases.Add(name, StoredClientRequest(idEl, ApiSchemaValidator.RequestIdKey(idEl), actualMethod))
+            }
+            if let result = SolveAnyOrder(received, entries, frameIndex + 1, used, branchMatcher, assignedAliases, reasons) {
+                return result
+            }
+            if let name = alias {
+                let _ = assignedAliases.Remove(name)
+            }
+            used[i] = false
         }
+        return nil
     }
 
     private async func HandleReplyAsync(payload JsonElement, token CancellationToken) Task {
@@ -258,6 +352,7 @@ public class PeerEngine {
         let frame = BuildReplyFrame(stored.Id, hasResult, if hasResult { matcher.Materialize(rawResult) } else { matcher.Materialize(rawError) })
         let _ = validator.ValidatePeerToClient(frame, stored.Method)
         stored.Replied = true
+        let _ = inFlightClientIds.Remove(stored.IdKey)
         await transport.WriteFrameAsync(frame, token)
     }
 
@@ -362,7 +457,20 @@ public class PeerEngine {
         guard let waiter = stepWaiter else {
             throw InvalidDataException("wait { step: '$step' } requires --state-file")
         }
-        await waiter.WaitForStepAsync(step, token)
+        if transport.IsClosed() {
+            await waiter.WaitForStepAsync(step, token)
+            return
+        }
+        let disconnectToken = transport.GetDisconnectToken()
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, disconnectToken)
+        try {
+            await waiter.WaitForStepAsync(step, linked.Token)
+        } catch (OperationCanceledException) {
+            if disconnectToken.IsCancellationRequested && !token.IsCancellationRequested {
+                throw InvalidDataException("peer input disconnected while waiting for step '$step'")
+            }
+            rethrow
+        }
     }
 
     private func ExtractFrameParams(frame JsonElement, expectedParams JsonElement) JsonElement {

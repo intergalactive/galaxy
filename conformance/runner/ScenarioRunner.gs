@@ -37,6 +37,15 @@ public class ScenarioRunner {
 
     public async func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string, peerDirectory string?) Task[ScenarioResult] {
         let start = clock.GetTimestamp()
+        if peer == nil && PeerRunSession.ScenarioRequiresPeer(scenario) {
+            return ScenarioResult(
+                SuiteJson.Text(scenario, "id"),
+                SuiteJson.Text(scenario, "title"),
+                clock.GetElapsedTime(start),
+                "wire scenario requires a peer executable (--peer)",
+                nil
+            )
+        }
         let peerSession PeerRunSession? = if let peerOpts = peer {
             if SuiteJson.Text(scenario, "tier") == "wire" {
                 PeerRunSession(peerOpts, scenario, dataDirectory, peerDirectory)

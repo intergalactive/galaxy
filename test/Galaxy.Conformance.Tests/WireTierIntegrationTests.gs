@@ -2,11 +2,16 @@ package Galaxy.Conformance.Tests
 
 import Galaxy.Conformance
 import Galaxy.Conformance.Peer
+import Galaxy.Conformance.SelfTest
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
+import System.IO.Pipelines
+import System.Text
+import System.Text.Json
 import System.Text.RegularExpressions
+import System.Threading
 import System.Threading.Tasks
 import System.Xml
 import Xunit
@@ -219,9 +224,198 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
+    public func PeerResultLog_ConcurrentIncarnationsWriteIsolatedAtomicVerdictsAndBufferPartialLines() {
+        using let dir = TestTempDirectory("concurrent-verdicts")
+        let verdictsDir = dir.ChildPath("state.ndjson.verdicts")
+        let log = PeerResultLog(verdictsDir)
+
+        let tasks = List[Task]()
+        for i in 0 ... 16 {
+            let idx = i
+            tasks.Add(Task.Run(() -> {
+                log.WriteStarted(idx)
+                if idx % 2 == 0 {
+                    log.WriteCompleted(idx, idx)
+                } else {
+                    log.WriteFailed(idx, "err-$idx")
+                }
+            }))
+        }
+        Task.WhenAll(tasks).GetAwaiter().GetResult()
+
+        let files = Directory.GetFiles(verdictsDir, "*.verdict.json")
+        Assert.Equal(16, files.Length)
+        for i in 0 ... 16 {
+            let raw = File.ReadAllText(log.VerdictFilePath(i))
+            Assert.EndsWith("\n", raw, StringComparison.Ordinal)
+            let doc = SuiteJson.Parse(raw.Trim())
+            Assert.Equal(i, doc.GetProperty("incarnation").GetInt32())
+            if i % 2 == 0 {
+                Assert.Equal("ok", SuiteJson.Text(doc, "status"))
+                Assert.Equal(i, doc.GetProperty("exitCode").GetInt32())
+            } else {
+                Assert.Equal("failed", SuiteJson.Text(doc, "status"))
+                Assert.Equal("err-$i", SuiteJson.Text(doc, "error"))
+            }
+        }
+
+        // Verify PeerRunSession ignores a partial verdict lacking newline until complete.
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-201\",\"title\":\"partial verdict\",\"tier\":\"wire\",\"covers\":[\"16 §12.6\"]," +
+            "\"steps\":[{\"op\":\"client.new\"}],\"peer\":[{\"exit\":{\"code\":0}}]}"
+        )
+        using let session = PeerRunSession(PeerLaunchOptions(PeerPath(), BundlePath()), scenario, dir.ChildPath("data"), dir.ChildPath("peer"))
+        let verdictPath = Path.Combine(session.VerdictsDirectory, "incarnation-0.verdict.json")
+        File.WriteAllText(verdictPath, "{\"incarnation\":0,\"status\":\"ok\"")
+        let incomplete = session.VerifyAsync(false, TimeProvider.System).GetAwaiter().GetResult()
+        Assert.NotNull(incomplete)
+        Assert.Contains("expected 1", incomplete!!, StringComparison.Ordinal)
+
+        File.WriteAllText(verdictPath, "{\"incarnation\":0,\"status\":\"ok\",\"exitCode\":0}\n")
+        let complete = session.VerifyAsync(false, TimeProvider.System).GetAwaiter().GetResult()
+        Assert.Null(complete)
+    }
+
+    @Fact
+    public async func WireScenarioWithPeerScript_FailsExplicitlyWhenPeerExecutableIsOmitted() Task {
+        // 1. Direct ScenarioRunner API without PeerLaunchOptions must fail a wire scenario with non-empty peer script.
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-202\",\"title\":\"requires peer\",\"tier\":\"wire\",\"covers\":[\"16 §12.6\"]," +
+            "\"steps\":[{\"op\":\"client.new\"}],\"peer\":[{\"expect\":{\"method\":\"ping\"}}]}"
+        )
+        let fakeDriver = ScriptDriver("{\"kind\":\"result\",\"step\":\"#1\",\"value\":null}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, fakeDriver, ".")
+        Assert.NotNull(result.Failure)
+        Assert.Contains("requires a peer executable", result.Failure!!, StringComparison.Ordinal)
+        Assert.Empty(fakeDriver.Sent)
+
+        // 2. Runner CLI without --peer must reject running an unskipped wire scenario with a peer script.
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"client.new\"}", ",\"peer\":[{\"expect\":{\"method\":\"ping\"}}]")
+        ConformanceSuite(fixture.Root).CheckCoverage(true, false)
+        let driver = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        let report = Path.Combine(fixture.Root, "report.xml")
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = fixture.Root
+        options.Timeout = TimeSpan.FromSeconds(30)
+        options.Arguments.AddRange([]string{
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll"), "run",
+            "--sdk", "dotnet", "--driver", Path.Combine(AppContext.BaseDirectory, driver),
+            "--junit", report, "--root", fixture.Root
+        })
+        let cli = await ChildProcessRunner.RunAsync(options)
+        Assert.Equal(1, cli.ExitCode)
+        Assert.Contains("--peer", cli.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func SelfTestDriver_ClientStopDuringInFlightRespawnFencesAndDisposesReplacement() Task {
+        using let dir = TestTempDirectory("selftest-stop-race")
+        let scriptFile = dir.ChildPath("script.json")
+        let stateFile = dir.ChildPath("state.ndjson")
+        File.WriteAllText(
+            scriptFile,
+            "{\"incarnations\":[" +
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"p1\"}},{\"reply\":{\"to\":\"p1\",\"result\":{\"ok\":true,\"message\":\"one\"}}},{\"exit\":{\"code\":1}}]," +
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"p2\"}},{\"reply\":{\"to\":\"p2\",\"result\":{\"ok\":true,\"message\":\"two\"}}}]" +
+            "]}"
+        )
+        File.WriteAllText(stateFile, "")
+
+        let enteredPublish = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowPublish = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        using let stepWriter = StreamWriter(inPipe.Writer.AsStream(), UTF8Encoding(false))
+        stepWriter.AutoFlush = true
+        using let stepReader = StreamReader(inPipe.Reader.AsStream(), UTF8Encoding(false))
+        using let obsWriter = StreamWriter(outPipe.Writer.AsStream(), UTF8Encoding(false))
+        obsWriter.AutoFlush = true
+        using let obsReader = StreamReader(outPipe.Reader.AsStream(), UTF8Encoding(false))
+
+        let driver = SelfTestDriver(stepReader, obsWriter, () -> {
+            let _ = enteredPublish.TrySetResult(true)
+            return allowPublish.Task
+        })
+        let driverRun = driver.RunAsync()
+
+        let peerPathJson = JsonSerializer.Serialize(PeerPath())
+        let scriptJson = JsonSerializer.Serialize(scriptFile)
+        let stateJson = JsonSerializer.Serialize(stateFile)
+        let bundleJson = JsonSerializer.Serialize(BundlePath())
+
+        await stepWriter.WriteLineAsync("{\"id\":\"s1\",\"op\":\"client.new\",\"async\":false,\"args\":{\"connection\":{\"kind\":\"stdio\",\"path\":$peerPathJson,\"args\":[\"--script\",$scriptJson,\"--state-file\",$stateJson,\"--schema-bundle\",$bundleJson]}}}")
+        let o1 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        Assert.Equal("result", SuiteJson.Text(o1, "kind"))
+
+        await stepWriter.WriteLineAsync("{\"id\":\"s2\",\"op\":\"client.start\",\"async\":false,\"args\":{}}")
+        let o2 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        Assert.Equal("result", SuiteJson.Text(o2, "kind"))
+
+        await stepWriter.WriteLineAsync("{\"id\":\"s3\",\"op\":\"rpc\",\"async\":false,\"args\":{\"method\":\"ping\",\"params\":{\"message\":\"one\"}}}")
+        let o3 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        Assert.Equal("result", SuiteJson.Text(o3, "kind"))
+
+        // Wait until incarnation 1 exits and respawn has spawned incarnation 2 right before publication!
+        let _ = await enteredPublish.Task.WaitAsync(TimeSpan.FromSeconds(5))
+
+        // Issue client.stop while respawn is mid-flight.
+        await stepWriter.WriteLineAsync("{\"id\":\"s4\",\"op\":\"client.stop\",\"async\":false,\"args\":{}}")
+        let stopLineTask = obsReader.ReadLineAsync()
+        await Task.Delay(100)
+        // ShutdownPeerAsync must wait for the in-progress respawn to fence and dispose the replacement.
+        Assert.False(stopLineTask.IsCompleted)
+
+        let _ = allowPublish.TrySetResult(true)
+        let o4 = SuiteJson.Parse((await stopLineTask.WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        Assert.Equal("result", SuiteJson.Text(o4, "kind"))
+        Assert.Equal("s4", SuiteJson.Text(o4, "step"))
+
+        inPipe.Writer.Complete()
+        let exitCode = await driverRun.WaitAsync(TimeSpan.FromSeconds(5))
+        outPipe.Writer.Complete()
+        Assert.Equal(0, exitCode)
+
+        // No post-stop recovery observation may have been emitted, and EVERY spawned peer was disposed!
+        let trailing = await obsReader.ReadLineAsync()
+        Assert.Null(trailing)
+        Assert.Equal(2, driver.SpawnedProcessCount)
+        Assert.Equal(driver.SpawnedProcessCount, driver.DisposedProcessCount)
+    }
+
+    @Fact
+    public async func SelfTestDriver_ImmediateFollowupRpcAfterLossNeverUsesDeadConnection() Task {
+        using let dir = TestTempDirectory("selftest-retire-before-wake")
+        // Incarnation 1 receives ping1 and exits WITHOUT replying (failing ping1 with runtimeRestarted).
+        // Step ping2 fires immediately (no observe between ping1 and ping2!) and must reach Incarnation 2 cleanly.
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-203\",\"title\":\"followup rpc waits for replacement\",\"tier\":\"wire\",\"covers\":[\"16 §12.6\"]," +
+            "\"steps\":[" +
+            "{\"op\":\"client.new\"},{\"op\":\"client.start\"}," +
+            "{\"id\":\"p1\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{\"message\":\"drop\"}},\"expect\":{\"error\":{\"kind\":\"runtimeRestarted\"}}}," +
+            "{\"id\":\"p2\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{\"message\":\"after-loss\"}},\"expect\":{\"result\":{\"ok\":true,\"message\":\"after-loss\"}}}," +
+            "{\"op\":\"client.stop\",\"expect\":{\"result\":[]}}" +
+            "]," +
+            "\"peer\":{\"incarnations\":[" +
+            "[{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"drop\"}}},{\"exit\":{\"code\":1}}]," +
+            "[{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"after-loss\"},\"as\":\"b\"}},{\"reply\":{\"to\":\"b\",\"result\":{\"ok\":true,\"message\":\"after-loss\"}}}]" +
+            "]}}"
+        )
+        let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
+        using let driver = DriverProcess(DriverPath())
+        let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
+            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
     public func CiWorkflow_WireTierJobTriggersOnSchemaPeerSdkAndConformancePathsOnly() {
         let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "ci.yml")
         let yaml = File.ReadAllText(ciPath)
+
+        // Verify top-level tag trigger is restricted to v* release tags (never bare '*').
+        Assert.Contains("tags:\n      - \"v*\"", yaml.Replace("\r\n", "\n"), StringComparison.Ordinal)
+        Assert.DoesNotContain("- \"*\"", yaml, StringComparison.Ordinal)
 
         // Verify lightweight Linux job exists and executes both validate and selftest.
         Assert.Contains("conformance-wire:", yaml, StringComparison.Ordinal)
@@ -229,7 +423,8 @@ public class WireTierIntegrationTests {
         Assert.Contains("validate --root conformance", yaml, StringComparison.Ordinal)
         Assert.Contains("selftest", yaml, StringComparison.Ordinal)
         Assert.Contains("refs/heads/main", yaml, StringComparison.Ordinal)
-        Assert.Contains("refs/tags/*", yaml, StringComparison.Ordinal)
+        Assert.Contains("startsWith(github.ref, 'refs/tags/v')", yaml, StringComparison.Ordinal)
+        Assert.DoesNotContain("refs/tags/*", yaml, StringComparison.Ordinal)
 
         // Extract the exact path-filter regex from ci.yml and test trigger classification.
         let match = Regex.Match(yaml, "WIRE_TRIGGER_PATTERN='([^']+)'")

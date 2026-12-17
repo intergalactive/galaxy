@@ -23,10 +23,18 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Speak stdio JSON-RPC 2.0 with `Content-Length: N\r\n\r\n` framing via a
   minimal test-only codec (`ContentLengthCodec.gs`) until shared runtime framing
   replaces it in P02.02. Support 1,000-level JSON nesting, 64 KiB header cap,
-  and strict UTF-8 decoding.
-- Execute every `PeerScript` entry in order: `expect`, `anyOrder`, `reply`,
-  `send`, `expectResponse`, `expectCancel`, `wait` (`ms` or `step`), `stderr`,
-  `stdout`, `closeTransport`, `exit`, and `quiet`.
+  16 MiB test-only maximum body cap with incremental chunked body reads (no
+  upfront allocation of declared length), and strict UTF-8 decoding.
+- Execute every `PeerScript` entry in order: `expect`, `anyOrder` (backtracking
+  over overlapping patterns with isolated per-branch capture clones before
+  committing), `reply`, `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
+  or `step`), `stderr`, `stdout`, `closeTransport`, `exit`, and `quiet`.
+- Track in-flight client wire request IDs separately from script aliases,
+  rejecting duplicate in-flight IDs until answered while permitting reuse after
+  `reply`.
+- Before succeeding on `closeTransport` or `exit`, non-blockingly drain any
+  already-queued inbound frames or framing errors and fail if an unexpected or
+  schema-invalid frame arrived before the cutoff.
 - Extend [`PatternMatcher`](../../conformance/patterns/Patterns.gs) with
   `Materialize` to resolve `$ref:<name>` into outbound `reply` and `send`
   payloads literally while preserving lossless numbers and key order, and
@@ -72,13 +80,19 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   exclusive file locking and runs that incarnation's script.
 - As each step outcome arrives from the driver, the runner appends one flushed
   NDJSON line `{"step": "<id>", "outcome": ...}` to the state file. The peer
-  tails that file for `wait { step }` using `FileSystemWatcher` plus a bounded
-  async delay on `TimeProvider` (avoiding busy loops) and terminates cleanly on
-  the runner's terminal `{"eof": true}` sentinel.
-- Each incarnation records `started` and `completed` (`ok` or `failed`) entries
-  to `<state-file>.results.ndjson`. After driver teardown, the runner verifies
-  that no incarnation failed or crashed and that every expected incarnation ran,
+  tails complete newline-terminated lines for `wait { step }` using
+  `FileSystemWatcher` plus a bounded async delay on `TimeProvider` (avoiding
+  busy loops), cancels cleanly if peer stdin disconnects outside
+  `closeTransport` or the peer's bounded run timeout expires, and terminates
+  cleanly on the runner's terminal `{"eof": true}` sentinel.
+- Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
+  own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
+  written atomically via temp file + flush + move so concurrent incarnations
+  cannot overwrite each other. After driver teardown, the runner verifies that
+  no incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures cleanly in JUnit XML without echoing raw payloads.
+- Running any selected, unskipped wire-tier scenario with a non-empty `peer`
+  script requires `--peer` and fails explicitly if omitted.
 
 ### Suite Self-Test Isolation and CI
 
@@ -89,9 +103,10 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   never register them in `conformance/manifests/` or `conformance/coverage.json`.
 - Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
   [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) that runs
-  `validate` and `selftest` on `main`, tags, `workflow_dispatch`, and pull
-  requests touching `schema/`, `conformance/peer/`, `src/Galaxy.Sdk*/`, or
-  `conformance/`, without expanding the 8-RID publish matrix.
+  `validate` and `selftest` on `main`, `v*` release tags, `workflow_dispatch`,
+  and pull requests touching `schema/`, `conformance/peer/`,
+  `src/Galaxy.Sdk*/`, or `conformance/`, without expanding the 8-RID publish
+  matrix.
 
 ## Alternatives Considered
 

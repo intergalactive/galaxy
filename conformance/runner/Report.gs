@@ -93,6 +93,21 @@ async func RunSuite(
     peer PeerLaunchOptions?,
     tierFilter string?
 ) Task[int32] {
+    if peer == nil {
+        for id, scenario in suite.Scenarios {
+            if let tier = tierFilter {
+                if SuiteJson.Text(scenario, "tier") != tier {
+                    continue
+                }
+            }
+            if suite.Skips[sdk].ContainsKey(id) {
+                continue
+            }
+            if PeerRunSession.ScenarioRequiresPeer(scenario) {
+                throw InvalidOperationException("--peer <path> is required to run wire-tier scenario '$id' with a peer script")
+            }
+        }
+    }
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
     let runner = ScenarioRunner(sdk, clock, peer)

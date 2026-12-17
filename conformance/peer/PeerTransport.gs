@@ -10,7 +10,9 @@ import System.Threading.Tasks
 
 public interface IPeerTransport : IAsyncDisposable {
     func IsClosed() bool;
+    func GetDisconnectToken() CancellationToken;
     func ReadFrameAsync(token CancellationToken) Task[JsonElement];
+    func TryReadQueuedFrame(out frame JsonElement) bool;
     func CheckQuietAsync(duration TimeSpan, clock TimeProvider, token CancellationToken) Task;
     func WriteFrameAsync(frame JsonElement, token CancellationToken) Task;
     func WriteStdoutLineAsync(text string, token CancellationToken) Task;
@@ -26,10 +28,13 @@ public class StreamPeerTransport : IPeerTransport {
     private let onClose Action?
     private let channel Channel[InboundItem]
     private let pumpCts CancellationTokenSource = CancellationTokenSource()
+    private let disconnectCts CancellationTokenSource = CancellationTokenSource()
     private let pump Task
     private var closed bool = false
 
     public func IsClosed() bool -> closed
+
+    public func GetDisconnectToken() CancellationToken -> disconnectCts.Token
 
     public init(input Stream, output Stream, stderr TextWriter, onClose Action?) {
         this.writer = ContentLengthWriter(output)
@@ -41,10 +46,12 @@ public class StreamPeerTransport : IPeerTransport {
     }
 
     private async func PumpAsync(reader ContentLengthReader) Task {
+        var naturalEof = false
         try {
             while !pumpCts.IsCancellationRequested {
                 let frame = await reader.ReadFrameAsync(pumpCts.Token)
                 if frame.ValueKind == JsonValueKind.Undefined {
+                    naturalEof = true
                     break
                 }
                 let _ = channel.Writer.TryWrite(InboundItem(frame, nil))
@@ -54,7 +61,25 @@ public class StreamPeerTransport : IPeerTransport {
             let _ = channel.Writer.TryWrite(InboundItem(JsonElement(), e))
         } finally {
             let _ = channel.Writer.TryComplete()
+            if naturalEof && !closed {
+                try {
+                    disconnectCts.Cancel()
+                } catch (ObjectDisposedException) {
+                }
+            }
         }
+    }
+
+    public func TryReadQueuedFrame(out frame JsonElement) bool {
+        if !channel.Reader.TryRead(out let item) {
+            frame = JsonElement()
+            return false
+        }
+        if let err = item.Error {
+            throw InvalidDataException("framing error: ${err.Message}", err)
+        }
+        frame = item.Frame
+        return true
     }
 
     public async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
@@ -139,11 +164,12 @@ public class StreamPeerTransport : IPeerTransport {
 
     public async func DisposeAsync() ValueTask {
         pumpCts.Cancel()
-        pumpCts.Dispose()
         try {
             await pump.WaitAsync(TimeSpan.FromMilliseconds(200))
         } catch (Exception) {
         }
+        pumpCts.Dispose()
+        disconnectCts.Dispose()
     }
 }
 

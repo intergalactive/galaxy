@@ -2,6 +2,7 @@ package Galaxy.Conformance.Peer
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
@@ -12,8 +13,9 @@ func Main(args []string) int32 {
     var scriptPath string? = nil
     var stateFile string? = nil
     var schemaBundlePath string? = nil
-    var resultsFile string? = nil
+    var resultsDir string? = nil
     var incarnationFile string? = nil
+    var timeoutMs int32 = 300000
 
     var i = 0
     while i < args.Length {
@@ -35,14 +37,21 @@ func Main(args []string) int32 {
                 schemaBundlePath = args[i]
                 i++
             }
-            case "--results-file" {
+            case "--results-dir" or "--results-file" {
                 if i >= args.Length { return Usage() }
-                resultsFile = args[i]
+                resultsDir = args[i]
                 i++
             }
             case "--incarnation-file" {
                 if i >= args.Length { return Usage() }
                 incarnationFile = args[i]
+                i++
+            }
+            case "--timeout-ms" {
+                if i >= args.Length || !int32.TryParse(args[i], NumberStyles.None, CultureInfo.InvariantCulture, out let parsedMs) || parsedMs <= 0 {
+                    return Usage()
+                }
+                timeoutMs = parsedMs
                 i++
             }
             // Standard runtime launch flags passed by SDKs are accepted and ignored by the scripted peer.
@@ -65,15 +74,15 @@ func Main(args []string) int32 {
     }
 
     if let sf = stateFile {
-        if resultsFile == nil {
-            resultsFile = sf + ".results.ndjson"
+        if resultsDir == nil {
+            resultsDir = PeerResultLog.DefaultVerdictsDir(sf)
         }
         if incarnationFile == nil {
             incarnationFile = sf + ".incarnation"
         }
     }
 
-    let resultLog PeerResultLog? = if let rf = resultsFile { PeerResultLog(rf) } else { nil }
+    let resultLog PeerResultLog? = if let rd = resultsDir { PeerResultLog(rd) } else { nil }
     var incarnation int32 = 0
     var claimed = false
 
@@ -106,11 +115,20 @@ func Main(args []string) int32 {
             Console.Error,
             closeStdout
         )
+        using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
         try {
             let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
-            let outcome = engine.RunAsync(incarnations[incarnation], CancellationToken.None).GetAwaiter().GetResult()
+            let outcome = engine.RunAsync(incarnations[incarnation], lifetime.Token).GetAwaiter().GetResult()
             resultLog?.WriteCompleted(incarnation, outcome.ExitCode)
             return outcome.ExitCode
+        } catch (OperationCanceledException) {
+            if lifetime.IsCancellationRequested {
+                let msg = "peer timed out after $timeoutMs ms"
+                Console.Error.WriteLine("galaxy-conformance-peer: $msg")
+                resultLog?.WriteFailed(incarnation, msg)
+                return 1
+            }
+            rethrow
         } finally {
             transport.DisposeAsync().AsTask().GetAwaiter().GetResult()
             stdoutStream.Dispose()
@@ -121,7 +139,7 @@ func Main(args []string) int32 {
         if claimed {
             resultLog?.WriteFailed(incarnation, message)
         } else {
-            resultLog?.WriteFailed(0, message)
+            resultLog?.WriteStartupFailure(message)
         }
         return 1
     }
@@ -144,6 +162,6 @@ func LoadIncarnations(path string) List[JsonElement] {
 }
 
 func Usage() int32 {
-    Console.Error.WriteLine("Usage: galaxy-conformance-peer --script <file> [--state-file <file>] [--schema-bundle <path>] [--results-file <file>] [--incarnation-file <file>]")
+    Console.Error.WriteLine("Usage: galaxy-conformance-peer --script <file> [--state-file <file>] [--schema-bundle <path>] [--results-dir <dir>] [--incarnation-file <file>] [--timeout-ms <ms>]")
     return 2
 }

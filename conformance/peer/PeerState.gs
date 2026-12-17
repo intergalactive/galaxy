@@ -52,8 +52,6 @@ public class StepStateTailer : IStepWaiter {
 
         var offset int64 = 0
         while true {
-            token.ThrowIfCancellationRequested()
-
             var waitTask Task[bool] = signal.Task
             lock sync {
                 signal = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -68,11 +66,21 @@ public class StepStateTailer : IStepWaiter {
                 throw InvalidDataException("scenario ended before step '$step' was recorded in state file")
             }
 
+            token.ThrowIfCancellationRequested()
+
             using let delayCts = CancellationTokenSource.CreateLinkedTokenSource(token)
             let delayTask = Task.Delay(pollInterval, clock, delayCts.Token)
             let completed = await Task.WhenAny(waitTask, delayTask)
             delayCts.Cancel()
             if completed == delayTask && token.IsCancellationRequested {
+                // One final scan in case the step arrived concurrently with cancellation/disconnect.
+                let finalScan = ScanFile(step, ref offset)
+                if finalScan == 1 {
+                    return
+                }
+                if finalScan == -1 {
+                    throw InvalidDataException("scenario ended before step '$step' was recorded in state file")
+                }
                 token.ThrowIfCancellationRequested()
             }
         }
@@ -196,11 +204,18 @@ public shared class IncarnationStore {
 }
 
 public class PeerResultLog {
-    private let filePath string
-    private let gate Object = Object()
+    private let verdictsDir string
 
-    public init(filePath string) {
-        this.filePath = Path.GetFullPath(filePath)
+    public init(verdictsDir string) {
+        this.verdictsDir = Path.GetFullPath(verdictsDir)
+    }
+
+    shared {
+        public func DefaultVerdictsDir(stateFile string) string -> Path.GetFullPath(stateFile) + ".verdicts"
+    }
+
+    public func VerdictFilePath(incarnation int32) string {
+        return Path.Combine(verdictsDir, "incarnation-${incarnation.ToString(CultureInfo.InvariantCulture)}.verdict.json")
     }
 
     public func WriteStarted(incarnation int32) {
@@ -208,11 +223,11 @@ public class PeerResultLog {
         using let writer = Utf8JsonWriter(ms)
         writer.WriteStartObject()
         writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("event", "started")
+        writer.WriteString("status", "started")
         writer.WriteEndObject()
         writer.Flush()
         ms.WriteByte(10)
-        AppendLine(ms.ToArray())
+        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
     }
 
     public func WriteCompleted(incarnation int32, exitCode int32) {
@@ -220,13 +235,12 @@ public class PeerResultLog {
         using let writer = Utf8JsonWriter(ms)
         writer.WriteStartObject()
         writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("event", "completed")
         writer.WriteString("status", "ok")
         writer.WriteNumber("exitCode", exitCode)
         writer.WriteEndObject()
         writer.Flush()
         ms.WriteByte(10)
-        AppendLine(ms.ToArray())
+        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
     }
 
     public func WriteFailed(incarnation int32, error string) {
@@ -234,30 +248,59 @@ public class PeerResultLog {
         using let writer = Utf8JsonWriter(ms)
         writer.WriteStartObject()
         writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("event", "completed")
         writer.WriteString("status", "failed")
         writer.WriteString("error", error)
         writer.WriteEndObject()
         writer.Flush()
         ms.WriteByte(10)
-        AppendLine(ms.ToArray())
+        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
     }
 
-    private func AppendLine(bytes []uint8) {
-        if let dir = Path.GetDirectoryName(filePath) {
-            let _ = Directory.CreateDirectory(dir)
+    public func WriteStartupFailure(error string) {
+        using let ms = MemoryStream()
+        using let writer = Utf8JsonWriter(ms)
+        writer.WriteStartObject()
+        writer.WriteNumber("incarnation", -1)
+        writer.WriteString("status", "failed")
+        writer.WriteString("error", error)
+        writer.WriteEndObject()
+        writer.Flush()
+        ms.WriteByte(10)
+        let path = Path.Combine(verdictsDir, "startup-${Environment.ProcessId}-${Guid.NewGuid():N}.verdict.json")
+        WriteAtomic(path, ms.ToArray())
+    }
+
+    // Write each incarnation's verdict to its own file via temp+flush+move so concurrent
+    // incarnations never overwrite or interleave each other's records on any OS.
+    private func WriteAtomic(targetPath string, bytes []uint8) {
+        let _ = Directory.CreateDirectory(verdictsDir)
+        let tempPath = Path.Combine(verdictsDir, ".${Path.GetFileName(targetPath)}.${Guid.NewGuid():N}.tmp")
+        try {
+            using let stream = FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+            stream.Write(bytes, 0, bytes.Length)
+            stream.Flush(true)
+        } catch (Exception) {
+            try {
+                if File.Exists(tempPath) { File.Delete(tempPath) }
+            } catch (Exception) {
+            }
+            rethrow
         }
+
         let deadline = DateTimeOffset.UtcNow.AddSeconds(5)
         while true {
             try {
-                lock gate {
-                    using let stream = FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
-                    stream.Write(bytes, 0, bytes.Length)
-                    stream.Flush(true)
-                    return
-                }
+                File.Move(tempPath, targetPath, true)
+                return
             } catch (IOException) {
                 if DateTimeOffset.UtcNow >= deadline {
+                    try { if File.Exists(tempPath) { File.Delete(tempPath) } } catch (Exception) { }
+                    rethrow
+                }
+                Thread.Sleep(5)
+            } catch (UnauthorizedAccessException) {
+                if DateTimeOffset.UtcNow >= deadline {
+                    try { if File.Exists(tempPath) { File.Delete(tempPath) } } catch (Exception) { }
                     rethrow
                 }
                 Thread.Sleep(5)

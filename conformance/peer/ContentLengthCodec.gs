@@ -37,7 +37,9 @@ public shared class PeerJson {
 
 // Minimal test-only Content-Length frame reader until P02.02 shared framing replaces it.
 public class ContentLengthReader {
-    private const MaxHeaderBytes int32 = 65536
+    public const MaxHeaderBytes int32 = 65536
+    // Test-only body cap until P02.02 shared framing replaces this codec; prevents multi-GB allocations from bogus headers.
+    public const MaxBodyBytes int32 = 16 * 1024 * 1024
     private let stream Stream
     private let buffer []uint8 = [8192]uint8
     private var offset int32 = 0
@@ -82,17 +84,24 @@ public class ContentLengthReader {
         let headerBytes = headerStream.ToArray()
         let headerText = Encoding.ASCII.GetString(headerBytes, 0, headerBytes.Length - 4)
         let contentLength = ParseHeaders(headerText)
-        let body = [contentLength]uint8
+        if contentLength > MaxBodyBytes {
+            throw InvalidDataException("Content-Length $contentLength exceeds test-only maximum body size of $MaxBodyBytes bytes")
+        }
+        // Read incrementally in bounded chunks so a large declared length on a truncated stream never pre-allocates huge memory.
+        using let bodyStream = MemoryStream(Math.Min(contentLength, 8192))
+        let chunk = [Math.Min(contentLength, 8192)]uint8
         var filled = 0
         while filled < contentLength {
-            let read = await ReadChunkAsync(body, filled, contentLength - filled, token)
+            let toRead = Math.Min(chunk.Length, contentLength - filled)
+            let read = await ReadChunkAsync(chunk, 0, toRead, token)
             if read == 0 {
                 throw InvalidDataException("unexpected EOF in Content-Length body (expected $contentLength bytes, got $filled)")
             }
+            bodyStream.Write(chunk, 0, read)
             filled += read
         }
         try {
-            return PeerJson.ParseBytes(body)
+            return PeerJson.ParseBytes(bodyStream.ToArray())
         } catch (e Exception) {
             throw InvalidDataException("invalid JSON frame body: ${e.Message}", e)
         }

@@ -18,6 +18,16 @@ public class PatternMatcher {
         bindings = candidate
     }
 
+    public func Clone() PatternMatcher {
+        let copy = PatternMatcher()
+        copy.bindings = Dictionary[string, JsonElement](bindings, StringComparer.Ordinal)
+        return copy
+    }
+
+    public func CopyFrom(other PatternMatcher) {
+        bindings = Dictionary[string, JsonElement](other.bindings, StringComparer.Ordinal)
+    }
+
     public func Resolve(name string) JsonElement {
         if !bindings.TryGetValue(name, out let value) {
             throw InvalidDataException("unbound capture '$name'")

@@ -555,4 +555,175 @@ public class PeerEntryTests {
             let _ = await Assert.ThrowsAsync[InvalidDataException](() -> ContentLengthReader(s).ReadFrameAsync(CancellationToken.None))
         }
     }
+
+    @Fact
+    public async func ContentLengthCodec_RejectsHugeDeclaredLengthWithoutPreallocatingBody() Task {
+        // Declared Int32.MaxValue must fail on the test-only body cap before allocating.
+        using let huge = MemoryStream(Encoding.ASCII.GetBytes("Content-Length: 2147483647\r\n\r\n{}"))
+        let ex1 = await Assert.ThrowsAsync[InvalidDataException](() -> ContentLengthReader(huge).ReadFrameAsync(CancellationToken.None))
+        Assert.Contains("maximum body size", ex1.Message, StringComparison.Ordinal)
+
+        // Large declared length under cap on a truncated stream reads incrementally and fails with EOF.
+        using let truncated = MemoryStream(Encoding.ASCII.GetBytes("Content-Length: 10000000\r\n\r\n{}"))
+        let ex2 = await Assert.ThrowsAsync[InvalidDataException](() -> ContentLengthReader(truncated).ReadFrameAsync(CancellationToken.None))
+        Assert.Contains("unexpected EOF in Content-Length body", ex2.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func ExitAndCloseTransport_FailWhenInvalidOrUnexpectedInboundFrameWasAlreadyQueued() Task {
+        // Regression for exit discarding queued schema-invalid frame after wait {ms}.
+        using let h1 = InMemoryPeerHarness()
+        await h1.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"unexpected\":1}}")
+        let exitScript = PeerJson.Parse("[{\"wait\":{\"ms\":50}},{\"exit\":{\"code\":0}}]")
+        let ex1 = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), h1.Transport, nil, TimeProvider.System, true)
+                .RunAsync(exitScript, CancellationToken.None))
+        Assert.Contains("failed schema validation", ex1.Message, StringComparison.Ordinal)
+
+        // Regression for closeTransport discarding queued schema-invalid frame.
+        using let h2 = InMemoryPeerHarness()
+        await h2.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"unexpected\":1}}")
+        let closeScript = PeerJson.Parse("[{\"wait\":{\"ms\":50}},{\"closeTransport\":{}},{\"exit\":{\"code\":0}}]")
+        let ex2 = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), h2.Transport, nil, TimeProvider.System, true)
+                .RunAsync(closeScript, CancellationToken.None))
+        Assert.Contains("failed schema validation", ex2.Message, StringComparison.Ordinal)
+
+        // Regression for closeTransport discarding a queued framing error.
+        using let h3 = InMemoryPeerHarness()
+        await h3.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: -1\r\n\r\n{}"))
+        let ex3 = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), h3.Transport, nil, TimeProvider.System, true)
+                .RunAsync(closeScript, CancellationToken.None))
+        Assert.Contains("framing error", ex3.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func AnyOrder_BacktracksAcrossOverlappingPatternsForSameMethod() Task {
+        using let harness = InMemoryPeerHarness()
+        // Candidate 0 is unrestricted; Candidate 1 requires message: "special".
+        // Arriving in order "special", "ordinary" fails under greedy matching but succeeds with backtracking.
+        let script = PeerJson.Parse(
+            "[{\"anyOrder\":[" +
+            "{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"$$capture:other\"},\"as\":\"any\"}}," +
+            "{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"special\"},\"as\":\"spec\"}}" +
+            "]}," +
+            "{\"reply\":{\"to\":\"spec\",\"result\":{\"ok\":true,\"message\":\"matched-special\"}}}," +
+            "{\"reply\":{\"to\":\"any\",\"result\":{\"ok\":true,\"message\":\"$$ref:other\"}}}]"
+        )
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, true)
+        let run = engine.RunAsync(script, CancellationToken.None)
+
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"special\"}}")
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{\"message\":\"ordinary\"}}")
+
+        let r1 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let r2 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal(1, r1.GetProperty("id").GetInt32())
+        Assert.Equal("matched-special", r1.GetProperty("result").GetProperty("message").GetString())
+        Assert.Equal(2, r2.GetProperty("id").GetInt32())
+        Assert.Equal("ordinary", r2.GetProperty("result").GetProperty("message").GetString())
+
+        harness.CloseClientInput()
+        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func DuplicateInFlightClientRequestId_FailsWhileSequentialReuseAfterReplySucceeds() Task {
+        // Negative: 2 concurrent requests with wire ID 1 under different aliases MUST fail.
+        using let dup = InMemoryPeerHarness()
+        let dupScript = PeerJson.Parse(
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"p1\"}}," +
+            "{\"expect\":{\"method\":\"ping\",\"as\":\"p2\"}}]"
+        )
+        await dup.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"a\"}}")
+        await dup.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"b\"}}")
+        let ex = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), dup.Transport, nil, TimeProvider.System, false)
+                .RunAsync(dupScript, CancellationToken.None))
+        Assert.Contains("duplicate in-flight request id 1", ex.Message, StringComparison.Ordinal)
+
+        // Positive: sequential reuse of wire ID 1 after reply MUST succeed.
+        using let reuse = InMemoryPeerHarness()
+        let reuseScript = PeerJson.Parse(
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"p1\"}}," +
+            "{\"reply\":{\"to\":\"p1\",\"result\":{\"ok\":true,\"message\":\"first\"}}}," +
+            "{\"expect\":{\"method\":\"ping\",\"as\":\"p2\"}}," +
+            "{\"reply\":{\"to\":\"p2\",\"result\":{\"ok\":true,\"message\":\"second\"}}}]"
+        )
+        let engine = PeerEngine(FixtureValidator(), reuse.Transport, nil, TimeProvider.System, true)
+        let run = engine.RunAsync(reuseScript, CancellationToken.None)
+        await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"a\"}}")
+        let r1 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal("first", r1.GetProperty("result").GetProperty("message").GetString())
+        await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"b\"}}")
+        let r2 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal("second", r2.GetProperty("result").GetProperty("message").GetString())
+        reuse.CloseClientInput()
+        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func WaitStep_AbortsCleanlyWhenPeerInputDisconnectsOrTimeoutExpires() Task {
+        using let dir = TestTempDirectory("peer-wait-orphan")
+        let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
+        let peerExe = Path.Combine(AppContext.BaseDirectory, if OperatingSystem.IsWindows() { "galaxy-conformance-peer.exe" } else { "galaxy-conformance-peer" })
+
+        // 1. Disconnected driver/parent closes stdin without writing eof -> peer aborts wait {step} immediately.
+        let script1 = dir.ChildPath("disconnect.json")
+        let state1 = dir.ChildPath("state1.ndjson")
+        File.WriteAllText(script1, "[{\"wait\":{\"step\":\"never-arrives\"}}]")
+        File.WriteAllText(state1, "")
+
+        let psi1 = ProcessStartInfo{
+            FileName: peerExe, UseShellExecute: false, CreateNoWindow: true,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        psi1.ArgumentList.Add("--script")
+        psi1.ArgumentList.Add(script1)
+        psi1.ArgumentList.Add("--state-file")
+        psi1.ArgumentList.Add(state1)
+        psi1.ArgumentList.Add("--schema-bundle")
+        psi1.ArgumentList.Add(bundle)
+
+        using let p1 = Process.Start(psi1)!!
+        try {
+            p1.StandardInput.Close()
+            await p1.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(1, p1.ExitCode)
+            let err1 = await p1.StandardError.ReadToEndAsync()
+            Assert.Contains("disconnected", err1, StringComparison.Ordinal)
+        } finally {
+            if !p1.HasExited { p1.Kill(true) }
+        }
+
+        // 2. Bounded timeout terminates orphaned wait {step} even after closeTransport.
+        let script2 = dir.ChildPath("timeout.json")
+        let state2 = dir.ChildPath("state2.ndjson")
+        File.WriteAllText(script2, "[{\"closeTransport\":{}},{\"wait\":{\"step\":\"stalled\"}}]")
+        File.WriteAllText(state2, "")
+
+        let psi2 = ProcessStartInfo{
+            FileName: peerExe, UseShellExecute: false, CreateNoWindow: true,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        psi2.ArgumentList.Add("--script")
+        psi2.ArgumentList.Add(script2)
+        psi2.ArgumentList.Add("--state-file")
+        psi2.ArgumentList.Add(state2)
+        psi2.ArgumentList.Add("--schema-bundle")
+        psi2.ArgumentList.Add(bundle)
+        psi2.ArgumentList.Add("--timeout-ms")
+        psi2.ArgumentList.Add("200")
+
+        using let p2 = Process.Start(psi2)!!
+        try {
+            await p2.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(1, p2.ExitCode)
+            let err2 = await p2.StandardError.ReadToEndAsync()
+            Assert.Contains("timed out", err2, StringComparison.Ordinal)
+        } finally {
+            if !p2.HasExited { p2.Kill(true) }
+        }
+    }
 }

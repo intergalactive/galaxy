@@ -2,11 +2,13 @@ package GeneratedContracts
 
 import Galaxy.Contracts
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.Diagnostics.CodeAnalysis
 import System.Linq
 import System.Reflection
 import System.Text.Json
+import System.Text.Json.Serialization
 import System.Threading
 import System.Threading.Tasks
 
@@ -38,6 +40,57 @@ func CheckInvoice() {
     }
 }
 
+func CheckMaps() {
+    let rpc = RpcJsonContext.Default
+    let headers = "{\"z\":\"last\",\"a\":\"first\"}"
+    let parameters = "{\"deep\":[null,9223372036854775807,{\"flag\":true}]}"
+    let wire = "{\"headers\":$headers,\"parameters\":$parameters,\"extensions\":{\"x\":42},\"custom\":1,\"extra\":null}"
+    let provider = JsonSerializer.Deserialize(wire, rpc.Provider)
+    let typed Dictionary[string, string] = provider.Headers!!
+    Check(typed["a"] == "first" && provider.Parameters.GetRawText() == parameters, "map and free-form object")
+    Check(provider.AdditionalProperties["custom"].GetInt32() == 1, "extension data")
+    Check(JsonSerializer.Serialize(provider, rpc.Provider) == wire, "map, extension or free-form wire order")
+    let standalone = JsonSerializer.Deserialize(headers, rpc.Headers)
+    Check(standalone.Value["z"] == "last" && JsonSerializer.Serialize(standalone, rpc.Headers) == headers, "named dictionary")
+    let result = JsonSerializer.Deserialize(parameters, rpc.StatusGetResult)
+    Check(JsonSerializer.Serialize(result, rpc.StatusGetResult) == parameters, "free-form method result")
+}
+
+func CheckNullableShapes() {
+    let info = RpcJsonContext.Default.NullableOptions
+    let empty = JsonSerializer.Deserialize("{}", info)
+    Check(!empty.Currency.Present && !empty.Decision.Present && !empty.Numbers.Present, "absent nullable properties")
+    Check(JsonSerializer.Serialize(empty, info) == "{}", "absent optional const")
+    let nulls = "{\"currency\":null,\"decision\":null,\"filter\":\"*\",\"numbers\":null,\"marker\":\"included\"}"
+    let explicitNull = JsonSerializer.Deserialize(nulls, info)
+    Check(explicitNull.Currency.Present && explicitNull.Currency.Value == nil, "anyOf null")
+    Check(explicitNull.Decision.Present && explicitNull.Decision.Value == nil, "oneOf null")
+    Check(explicitNull.Numbers.Present && explicitNull.Numbers.Value == nil, "nullable array")
+    Check(JsonSerializer.Serialize(explicitNull, info) == nulls, "nulls, heterogeneous string and optional const")
+    let wire = "{\"currency\":\"future\",\"decision\":{\"flag\":true,\"kind\":\"next\"},\"filter\":[\"a\",\"b\"],\"numbers\":[1,null,3],\"tag\":\"abc\"}"
+    let options = JsonSerializer.Deserialize(wire, info)
+    Check(options.Currency.Value!!.Value == "future", "nullable enum reference")
+    Check(options.Decision.Value is UnknownDecision && options.Decision.Value!!.Kind == "next", "nullable kind fallback")
+    let numbers List[int64?] = options.Numbers.Value!!
+    Check(numbers.Count == 3 && numbers[1] == nil && numbers[2] == 3, "nullable array item")
+    Check(JsonSerializer.Serialize(options, info) == wire, "heterogeneous array and nullable references")
+    let decision = JsonSerializer.Deserialize("{\"decision\":{\"kind\":\"allow\"}}", info)
+    Check(decision.Decision.Value is DecisionAllow, "nullable known kind")
+}
+
+func CheckNullRequestId() {
+    let info = RpcJsonContext.Default.RequestId
+    let missing RequestId? = nil
+    Check(JsonSerializer.Serialize(missing, typeof(RequestId), RpcJsonContext.Default) == "null", "null request ID")
+    Check(JsonSerializer.Serialize(RequestId(default(JsonElement)), info) == "null", "undefined request ID")
+    for wire in []string{"null", "1.25e+1", "\"request-1\""} {
+        let id = JsonSerializer.Deserialize(wire, info)
+        Check(JsonSerializer.Serialize(id, info) == wire, "request ID token round trip")
+    }
+    let parsed = JsonSerializer.Deserialize("null", info)
+    Check(JsonSerializer.Serialize(parsed, info) == "null", "parse-error ID round-trip")
+}
+
 func CheckUnions() {
     let context = SessionEventsJsonContext.Default
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
@@ -48,6 +101,11 @@ func CheckUnions() {
     let roundTrip = JsonSerializer.Serialize(unknown, context.SessionEvent)
     Check(roundTrip == prefix + "\"type\":\"FuTure.V2\",\"data\":$raw}", "opaque event wire")
     Console.WriteLine(roundTrip)
+    for tag in []string{"session.start", "new.event"} {
+        let eventJson = prefix + "\"type\":\"$tag\",\"data\":{},\"checkpoint\":true}"
+        let checkpoint = JsonSerializer.Deserialize(eventJson, context.SessionEvent)
+        Check(checkpoint.Envelope.Checkpoint == true && JsonSerializer.Serialize(checkpoint, context.SessionEvent) == eventJson, "additive envelope field")
+    }
     let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"data\":{\"ignored\":2,\"text\":\"ok\"," +
         "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
     Check(known is UserMessageEvent && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
@@ -63,6 +121,8 @@ func CheckUnions() {
     let knownDecision = JsonSerializer.Deserialize("{\"reason\":\"no\",\"ignored\":true,\"kind\":\"deny\"}", rpc.Decision)
     Check(knownDecision is DecisionDeny && cast[DecisionDeny](knownDecision).Data.Reason == "no", "kind payload")
     Check(JsonSerializer.Serialize(knownDecision, rpc.Decision) == "{\"kind\":\"deny\",\"reason\":\"no\"}", "known kind wire")
+    let constructed Decision = DecisionDeny(DecisionDenyPayload{Reason: "no"})
+    Check(JsonSerializer.Serialize(constructed, rpc.Decision) == "{\"kind\":\"deny\",\"reason\":\"no\"}", "enum discriminator default")
 }
 
 func CheckTables() {
@@ -78,11 +138,13 @@ func CheckTables() {
     Check(metadata.Stability == "experimental" && metadata.Feature == "server" && metadata.Visibility == "internal", "metadata")
     Check(ContractMetadataTable.Lookup("session.send")!!.Access.OwnerOnly, "metadata access")
     Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"callbacks", "callbacks.onPlan", "preview"}), "create fields")
-    Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.Single() == "onTask", "resume callback")
+    Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask"}), "resume callback")
     Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose", "connect field")
     Check(ContractExperimentalFieldsTable.Lookup("session.send")!!.Single() == "extra", "send field")
     Check(typeof(ServerRpcProxy).GetMethod("HiddenAsync") == nil && typeof(SessionRpcProxy).GetMethod("HiddenAsync") == nil, "internal method leaked")
     Check(!typeof(InternalServerRpcProxy).IsPublic && !typeof(InternalSessionRpcProxy).IsPublic, "internal proxy leaked")
+    Check(!typeof(IInternalProviderTokenHandler).IsPublic && typeof(IProviderTokenHandler).GetMethod("InspectAsync") == nil, "internal callback leaked")
+    Check(typeof(ClientRpcHandlers).GetMethod("RegisterInternalProviderToken") == nil, "internal registration leaked")
     for method in []MethodInfo{
         typeof(ServerRpcProxy).GetMethod("PreviewAsync")!!,
         typeof(SessionRpcProxy).GetMethod("HistoryReadAsync")!!,
@@ -105,6 +167,7 @@ class RecordingTransport : IContractRpcTransport {
     public var Registered string = ""
     public var Session string? = nil
     public var Callback Func[JsonElement, CancellationToken, Task[JsonElement]]? = nil
+    public var CancelOnReturn CancellationTokenSource? = nil
     public let Response TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement]()
 
     public func RequestAsync(id string, method string, parameters JsonElement) Task[JsonElement] {
@@ -114,7 +177,11 @@ class RecordingTransport : IContractRpcTransport {
         if method == "session.send" {
             return Response.Task
         }
-        return Task.FromResult(JsonElement.Parse("{}"))
+        let done = Task.FromResult(JsonElement.Parse("{}"))
+        if let cancel = CancelOnReturn {
+            cancel.Cancel()
+        }
+        return done
     }
 
     public func Notify(method string, parameters JsonElement) {
@@ -129,7 +196,7 @@ class RecordingTransport : IContractRpcTransport {
     }
 }
 
-class Handlers : IProviderTokenHandler, IHostHandler {
+class Handlers : IProviderTokenHandler, IHostHandler, ISessionHandler, IGlobalSessionHandler, IInternalProviderTokenHandler {
     public var Message string? = nil
 
     public func AcquireAsync(parameters ProviderTokenAcquireParams, token CancellationToken) Task[ProviderTokenAcquireResult] {
@@ -140,6 +207,55 @@ class Handlers : IProviderTokenHandler, IHostHandler {
         Message = parameters.Message
         return Task.CompletedTask
     }
+
+    public func EventAsync(parameters SessionEventParams, token CancellationToken) Task {
+        Message = "session-" + parameters.SessionId
+        return Task.CompletedTask
+    }
+
+    public func LifecycleAsync(parameters SessionLifecycleParams, token CancellationToken) Task {
+        Message = parameters.State
+        return Task.CompletedTask
+    }
+
+    public func InspectAsync(parameters ProviderTokenInspectParams, token CancellationToken) Task {
+        Message = "internal-" + parameters.SessionId
+        return Task.CompletedTask
+    }
+}
+
+class CancelDuringRead : JsonConverter[SessionSendResult] {
+    private let cancel CancellationTokenSource
+
+    public init(cancel CancellationTokenSource) {
+        this.cancel = cancel
+    }
+
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionSendResult {
+        cancel.Cancel()
+        reader.Skip()
+        return SessionSendResult{MessageId: "settled"}
+    }
+
+    public override func Write(writer Utf8JsonWriter, value SessionSendResult, options JsonSerializerOptions) {
+        throw NotSupportedException()
+    }
+}
+
+func CheckSettledCancellation() {
+    using let immediate = CancellationTokenSource()
+    let transport = RecordingTransport{CancelOnReturn: immediate}
+    let _ = ServerRpcProxy(transport).PreviewAsync(immediate.Token).GetAwaiter().GetResult()
+    Check(immediate.IsCancellationRequested && transport.Notification == "", "synchronously completed request was cancelled")
+
+    using let decoding = CancellationTokenSource()
+    let options = JsonSerializerOptions()
+    options.Converters.Add(CancelDuringRead(decoding))
+    let context = RpcJsonContext(options)
+    let pending = ContractWire.RequestAsync(transport, "session.send", default(JsonElement), context.SessionSendResult, decoding.Token)
+    transport.Response.SetResult(JsonElement.Parse("{}"))
+    let result = pending.GetAwaiter().GetResult()
+    Check(result.MessageId == "settled" && decoding.IsCancellationRequested && transport.Notification == "", "cancellation during decode")
 }
 
 func CheckTransport() {
@@ -159,9 +275,11 @@ func CheckTransport() {
     Check(transport.Notification == "", "completed request retained a cancellation hook")
     using let cancel = CancellationTokenSource()
     let parameters = SessionSendParams{SessionId: "wrong", Prompt: "hello"}
+    parameters.AdditionalProperties.Add("custom", JsonElement.Parse("42"))
+    parameters.AdditionalProperties.Add("sessionId", JsonElement.Parse("\"wrong\""))
     let pending = SessionRpcProxy(transport, "bound").SendAsync(parameters, cancel.Token)
-    Check(transport.LastMethod == "session.send" && transport.Parameters.GetRawText() == "{\"sessionId\":\"bound\",\"prompt\":\"hello\"}", "bound request")
-    Check(parameters.SessionId == "wrong", "caller params mutated")
+    Check(transport.LastMethod == "session.send" && transport.Parameters.GetRawText() == "{\"sessionId\":\"bound\",\"prompt\":\"hello\",\"custom\":42}", "bound request")
+    Check(parameters.SessionId == "wrong" && parameters.AdditionalProperties.Count == 2, "caller params mutated")
     cancel.Cancel()
     Check(transport.Notification == "$/cancelRequest" && transport.Id != "" && transport.CancelId == transport.Id, "request cancellation")
     try {
@@ -177,12 +295,26 @@ func CheckTransport() {
     Check(transport.Registered == "host.event" && transport.Session == nil, "global registration")
     let _ = transport.Callback!!.Invoke(JsonElement.Parse("{\"message\":\"ok\"}"), none).GetAwaiter().GetResult()
     Check(handlers.Message == "ok", "global dispatch")
+    let callback = JsonElement.Parse("{\"sessionId\":\"bound\"}")
+    ClientRpcHandlers.RegisterSession(transport, "bound", handlers)
+    let _ = transport.Callback!!.Invoke(callback, none).GetAwaiter().GetResult()
+    Check(transport.Registered == "session.event" && transport.Session == "bound" && handlers.Message == "session-bound", "scoped session callback")
+    ClientRpcHandlers.RegisterGlobalSession(transport, handlers)
+    let _ = transport.Callback!!.Invoke(JsonElement.Parse("{\"state\":\"ready\"}"), none).GetAwaiter().GetResult()
+    Check(transport.Registered == "session.lifecycle" && transport.Session == nil && handlers.Message == "ready", "global session callback")
+    ClientRpcHandlers.RegisterInternalProviderToken(transport, "bound", handlers)
+    let _ = transport.Callback!!.Invoke(callback, none).GetAwaiter().GetResult()
+    Check(transport.Registered == "providerToken.inspect" && handlers.Message == "internal-bound", "internal callback")
 }
 
 func Main() {
     CheckInvoice()
+    CheckMaps()
+    CheckNullableShapes()
+    CheckNullRequestId()
     CheckUnions()
     CheckTables()
+    CheckSettledCancellation()
     CheckTransport()
     Console.WriteLine("contract fixture passed")
 }

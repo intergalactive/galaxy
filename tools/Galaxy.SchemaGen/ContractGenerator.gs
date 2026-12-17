@@ -2,6 +2,7 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Text
@@ -31,7 +32,7 @@ public shared class ContractGenerator {
             }
             let session = WireEmitter("SessionEventsJsonContext", types)
             session.Events(events)
-            let sdk = RpcEmitter(api, methods)
+            let sdk = RpcEmitter(api, methods, types)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let files = Dictionary[string, string]() {
@@ -104,7 +105,33 @@ func Text(schema JsonElement, key string) string {
 }
 
 func Target(root JsonElement, pointer string) JsonElement {
-    return ApiShape.Resolve(root, pointer) ?? throw InvalidDataException("Unresolved schema reference '$pointer'.")
+    // Codegen accepts document pointers in all emitted documents, not only
+    // positions in the API lint index.
+    if pointer.StartsWith("#/", StringComparison.Ordinal) {
+        var node = root
+        var found = true
+        for token in Uri.UnescapeDataString(pointer.Substring(2)).Split('/') {
+            let segment = token.Replace("~1", "/").Replace("~0", "~")
+            if segment.Replace("~", "~0").Replace("/", "~1") != token {
+                found = false
+                break
+            }
+            if node.ValueKind == JsonValueKind.Object && node.TryGetProperty(segment, out let child) {
+                node = child
+            } else if node.ValueKind == JsonValueKind.Array &&
+                      int32.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out let index) &&
+                      segment == index.ToString(CultureInfo.InvariantCulture) && index < node.GetArrayLength() {
+                node = node[index]
+            } else {
+                found = false
+                break
+            }
+        }
+        if found {
+            return node
+        }
+    }
+    throw InvalidDataException("Unresolved schema reference '$pointer'.")
 }
 
 // Merge only the constraints on this object. Do not descend into properties:
@@ -112,6 +139,9 @@ func Target(root JsonElement, pointer string) JsonElement {
 internal class ObjectShape {
     internal let Fields Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal var Additional JsonElement = default(JsonElement)
+    internal prop HasExtensionData bool -> Fields.Count > 0 &&
+        (Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
     private let refs HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
     internal init(root JsonElement, schema JsonElement) {
@@ -136,6 +166,9 @@ internal class ObjectShape {
             for property in properties.EnumerateObject() {
                 Fields[property.Name] = property.Value
             }
+        }
+        if schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("additionalProperties", out let extra) {
+            Additional = extra
         }
         let names = Field(schema, "required")
         if required && names.ValueKind == JsonValueKind.Array {

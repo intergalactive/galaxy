@@ -39,8 +39,7 @@ public shared class BenchmarkRunner {
         using let cold = Connect(target, info)
         let startup = Stopwatch.GetElapsedTime(start).TotalMilliseconds
         let crash = Stopwatch.GetTimestamp()
-        // Do not charge process-tree enumeration to the simulated crash.
-        KillAndReap(cold, false)
+        KillTreeAndReapRoot(cold)
         using let child = Connect(target, info)
         let recovery = Stopwatch.GetElapsedTime(crash).TotalMilliseconds
         try {
@@ -55,7 +54,7 @@ public shared class BenchmarkRunner {
             return Trial(startup, recovery, overhead, idle.RssBytes, load.RssBytes, load.ThreadCount, shutdown)
         } finally {
             if !child.HasExited {
-                KillAndReap(child, true)
+                KillTreeAndReapRoot(child)
             }
         }
     }
@@ -70,7 +69,7 @@ public shared class BenchmarkRunner {
         } catch (Exception) {
             using let failed = child
             if !failed.HasExited {
-                KillAndReap(failed, true)
+                KillTreeAndReapRoot(failed)
             }
             rethrow
         }
@@ -118,8 +117,8 @@ public shared class BenchmarkRunner {
         }
     }
 
-    private func KillAndReap(child Process, entireTree bool) {
-        child.Kill(entireTree)
+    private func KillTreeAndReapRoot(child Process) {
+        child.Kill(true)
         if !child.WaitForExit(TimeoutMs) {
             throw TimeoutException("PID ${child.Id} did not exit after kill.")
         }

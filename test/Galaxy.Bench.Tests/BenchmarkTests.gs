@@ -9,6 +9,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json
+import System.Threading
 import System.Threading.Tasks
 import Xunit
 import Xunit.Abstractions
@@ -85,6 +86,51 @@ public class BenchmarkTests {
             Assert.Equal("P22", metric.GetProperty("enablingPhase").GetString())
             Assert.False(string.IsNullOrWhiteSpace(metric.GetProperty("reason").GetString()))
         }
+    }
+
+    @Fact
+    public func Recovery_TerminatesLongLivedColdTargetHelper() {
+        using let temp = TestTempDirectory("bench-tree")
+        let pidFile = temp.ChildPath("helper.pid")
+        var helper Process? = nil
+        let target = Fixture() with {
+            Argv = []string{typeof(LoadFixture).Assembly.Location, "--spawn-once", pidFile},
+            ReplyPredicate = (line string) -> {
+                if line == "ping" && helper == nil {
+                    helper = Process.GetProcessById(int32.Parse(File.ReadAllText(pidFile)))
+                    Assert.False(helper.HasExited)
+                }
+                return line == "ping"
+            }
+        }
+        try {
+            let _ = BenchmarkRunner.Run(target, options with { Warmup = 0, N = 1 }, nil)
+            Assert.True(SpinWait.SpinUntil(() -> HasStopped(helper!!), 5000), "The cold target's helper survived trial cleanup.")
+        } finally {
+            if let remaining = helper {
+                using let cleanup = remaining
+                if !HasStopped(cleanup) {
+                    cleanup.Kill()
+                    let _ = cleanup.WaitForExit(5000)
+                }
+            }
+        }
+    }
+
+    private func HasStopped(helper Process) bool {
+        if helper.HasExited {
+            return true
+        }
+        // A container's PID 1 may leave the dead helper unreaped, so its PID still exists.
+        if OperatingSystem.IsLinux() {
+            try {
+                let status = File.ReadAllText("/proc/${helper.Id}/status")
+                return status.Contains("\nState:\tZ", StringComparison.Ordinal)
+            } catch (IOException) {
+                return helper.HasExited
+            }
+        }
+        return false
     }
 
     @Fact

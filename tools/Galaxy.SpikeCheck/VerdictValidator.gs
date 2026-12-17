@@ -192,7 +192,8 @@ public shared class VerdictValidator {
         ValidateGsharpGaps(lines, fencedMask, tables, sourceName, errors)
 
         if spikeId == "S7" || dirSpikeId == "S7" {
-            ValidateBuildForm(lines, fencedMask, sourceName, errors)
+            let anyAotFail = ValidateBuildForm(lines, fencedMask, sourceName, errors)
+            anyFail = anyFail || anyAotFail
         }
 
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
@@ -213,7 +214,7 @@ public shared class VerdictValidator {
         return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
     }
 
-    private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) {
+    private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) bool {
         let commonAssets = ExtractFieldValue(lines, fencedMask, []string{"included assets"}) ?? ""
         let memoryPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:[kmgt]i?b|b|bytes)\\b"
         let latencyPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:ns|us|µs|ms|s|milliseconds?|seconds?)\\b"
@@ -251,12 +252,15 @@ public shared class VerdictValidator {
             }
         }
 
+        var anyAotFail = false
         for id in []string{"S1", "S2", "S11", "S8", "S9", "S10"} {
             let key = id.ToLowerInvariant()
             let names = []string{"$key aot verdict", "$key aot", "aot verdict $key"}
-            let verdict = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "")
-            if !SpikeCheckConstants.IsValidVerdict(verdict.ToLowerInvariant()) {
+            let verdict = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "").ToLowerInvariant()
+            if !SpikeCheckConstants.IsValidVerdict(verdict) {
                 errors.Add("$source: S7 requires an explicit $id AOT verdict (pass, pass-with-workaround, fail or not-run).")
+            } else if verdict == "fail" {
+                anyAotFail = true
             }
         }
         let recommendation = ExtractFieldValue(lines, fencedMask, []string{"recommended form"}) ?? ""
@@ -264,6 +268,7 @@ public shared class VerdictValidator {
         if form != "aot" && form != "r2r" {
             errors.Add("$source: S7 requires Recommended Form: aot or r2r.")
         }
+        return anyAotFail
     }
 
     private func IsFailVerdictValue(raw string) bool {

@@ -1,10 +1,28 @@
 package Galaxy.Bench.Fixture
 
 import System
+import System.Diagnostics
 import System.IO
 import System.Threading
 
-func Main() {
+func Main(args []string) {
+    if args.Length == 1 && args[0] == "--helper" {
+        Console.WriteLine(Environment.ProcessId)
+        Thread.Sleep(TimeSpan.FromMinutes(1))
+        return
+    }
+    // Only the cold target starts a helper. Wait for it to start before accepting a probe.
+    if args.Length == 2 && args[0] == "--spawn-once" && !File.Exists(args[1]) {
+        let info = ProcessStartInfo(Environment.ProcessPath!!)
+        if string.Equals(Path.GetFileNameWithoutExtension(info.FileName), "dotnet", StringComparison.OrdinalIgnoreCase) {
+            info.ArgumentList.Add(typeof(LoadFixture).Assembly.Location)
+        }
+        info.ArgumentList.Add("--helper")
+        info.RedirectStandardOutput = true
+        using let helper = Process.Start(info)!!
+        File.WriteAllText(args[1], helper.StandardOutput.ReadLine()!!)
+    }
+
     let prefix = Environment.GetEnvironmentVariable("ECHO_PREFIX") ?? ""
     var pages = Array.Empty[uint8]()
     Console.WriteLine("ready")

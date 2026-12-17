@@ -1097,6 +1097,22 @@ public class SpikeCheckTests {
     }
 
     @Theory
+    @InlineData("S1", "pass")
+    @InlineData("S2", "pass")
+    @InlineData("S11", "pass-with-workaround")
+    @InlineData("S8", "pass")
+    @InlineData("S9", "pass")
+    @InlineData("S10", "pass")
+    public func S7_FailedAotVerdictRequiresOwnerDecisionAndBlockedPhases(id string, previous string) {
+        let field = "$id AOT verdict:**"
+        let failed = BuildS7Verdict().Replace("$field $previous", "$field `FAIL`")
+        let errors = ValidateS7(failed)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+        Assert.Empty(ValidateS7(failed + "- **Owner Decision:** Use R2R until AOT works.\n- **Blocked Phases:** P09\n"))
+    }
+
+    @Theory
     @InlineData("AOT")
     @InlineData("R2R")
     public func S7_FormSummaryCannotShadowOrReplaceBinarySize(form string) {

@@ -19,8 +19,9 @@ dotnet "$bench" compare baseline.json candidate.json --ms 200 --percent 10
 ```
 
 Adapt [echo.json](echo.json) to point `path` and `argv` at a trusted, disposable
-target. The harness deliberately kills it once per trial. `workingDirectory` is
-relative to the invoking directory. `env` overrides inherited environment
+target. The harness deliberately kills the cold target and its descendants
+once per trial. `workingDirectory` is relative to the invoking directory.
+`env` overrides inherited environment
 variables. The adapter sends `probeFrame` as a UTF-8 line with LF, skipping
 stdout lines until one equals `replyPredicate` (default: the probe itself).
 Use a repeatable request. A `null` or omitted `shutdownTrigger` closes stdin;
@@ -43,7 +44,7 @@ two fresh processes; it does not clear the OS disk cache.
 | Metric | Measurement |
 | --- | --- |
 | `startup.cold_to_connect` | Start of process launch to first matching reply. |
-| `recovery.crash_to_first_response` | Kill (SIGKILL or TerminateProcess), wait for exit, relaunch and await the first matching reply. This simulates recovery until P04. |
+| `recovery.crash_to_first_response` | Terminate the cold process tree, wait for the root to exit, relaunch and await the first matching reply. This includes tree enumeration and simulates recovery until P04. |
 | `transport.per_frame_overhead.stdio` | Mean round trip over 32 serial probe/reply exchanges on the replacement process. Includes target handling; use an echo probe to minimize it. `socket` and `inprocess` are unavailable until P22. |
 | `memory.rss_idle`, `memory.rss_load` | Resident bytes after connection without outstanding requests, then while a separate loop continuously exchanges probes. |
 | `threads.worker_count` | Total OS threads in the target during load, not just managed thread-pool workers. |
@@ -100,7 +101,9 @@ fences in `spikes/S7-build-form/VERDICT.md`:
   Use `none` for no warnings or no ICU requirement, not a placeholder.
 - One `<spike> AOT verdict` for each of S1, S2, S11, S8, S9 and S10, using
   `pass`, `pass-with-workaround`, `fail` or `not-run`. S6 concerns the C ABI
-  and is excluded.
+  and is excluded. An AOT `fail` requires both `Owner Decision` and
+  `Blocked Phases` [under ADR 0003](../docs/adr/0003-build-identity-and-ci-matrix.md),
+  even when no target row fails.
 - `Recommended Form`: exactly `aot` or `r2r`.
 
 The S7 decision remains pending S11 measurements.

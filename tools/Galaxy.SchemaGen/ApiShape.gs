@@ -77,10 +77,10 @@ internal class ApiReferences {
             return nil
         }
         let text = reference.GetString()!!
-        if !IsLocalReference(text) {
+        if !IsLocalReference(text) || !schemas.TryGetValue(node, out let position) {
             return nil
         }
-        let resource = schemas[node].Resource
+        let resource = position.Resource
         let fragment = if text.Length == 0 { "" } else { Uri.UnescapeDataString(text.Substring(1)) }
         if fragment.StartsWith('/') || fragment.Length == 0 {
             if positions.TryGetValue(resource + fragment, out let target) {
@@ -99,6 +99,11 @@ internal class ApiReferences {
     }
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
+
+    internal func SameResource(first JsonElement, second JsonElement) bool {
+        return schemas.TryGetValue(first, out let left) && schemas.TryGetValue(second, out let right) &&
+            left.Resource == right.Resource
+    }
 
     internal func AnchorPath(anchor JsonElement?) string {
         if let node = anchor {
@@ -211,6 +216,12 @@ internal class ApiShape {
         if sessionScoped && declaration != SessionDeclaration.Declared {
             errors.Add("SG011 $path/properties: params must resolve and declare 'sessionId' in every alternative.")
         }
+    }
+
+    internal func HasExperimentalMember(schema JsonElement, enclosing JsonElement) bool {
+        return InspectMember(
+            schema, "", api.UpdateDynamicAnchor(enclosing, nil), Dictionary[(string, string), MemberStability?]()
+        ).HasExperimental
     }
 
     private func Inspect(schema JsonElement, path string, dynamicAnchor JsonElement?) SessionDeclaration {

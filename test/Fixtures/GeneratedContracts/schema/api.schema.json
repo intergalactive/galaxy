@@ -56,12 +56,36 @@
     },
     "SessionHistoryReadParams": {
       "$ref": "#/definitions/SessionParams"
+    },
+    "ExperimentalOption": { "x-stability": "experimental" },
+    "CompositionExample": {
+      "properties": {
+        "extended": {
+          "$ref": "#/definitions/SessionParams",
+          "properties": { "extra": { "type": "string" } }
+        },
+        "exclusive": {
+          "oneOf": [
+            { "type": "object", "properties": { "value": { "type": "integer" } } },
+            { "type": "object", "properties": { "value": { "type": "string" } } }
+          ]
+        },
+        "inclusive": { "$ref": "#/definitions/InclusiveChoice" }
+      }
+    },
+    "InclusiveChoice": {
+      "anyOf": [
+        { "properties": { "value": { "type": "integer" } } },
+        { "properties": { "value": { "type": "string" } } }
+      ]
     }
   },
   "server": {
     "connect": {
       "rpcMethod": "connect", "description": "Handshake", "stability": "stable", "feature": "core",
-      "params": { "properties": { "purpose": { "type": "string", "x-stability": "experimental" } } },
+      "params": { "properties": { "purpose": {
+        "type": "string", "allOf": [{ "$ref": "#/definitions/ExperimentalOption" }]
+      } } },
       "result": { "properties": { "ok": { "type": "boolean" } } }
     },
     "status": {
@@ -88,10 +112,13 @@
       "rpcMethod": "session.resume", "description": "Resume", "stability": "stable", "feature": "core",
       "params": {
         "$ref": "#/definitions/SessionParams",
+        "callbacks": { "highlight": { "$ref": "#/definitions/ExperimentalOption" } },
         "properties": {
           "callbacks": {
-            "x-stability": "experimental",
-            "properties": { "onTask": { "type": "boolean", "x-stability": "experimental" } }
+            "allOf": [{ "$ref": "#/definitions/ExperimentalOption" }],
+            "properties": { "onTask": {
+              "type": "boolean", "$ref": "#/definitions/ExperimentalOption"
+            } }
           }
         }
       },

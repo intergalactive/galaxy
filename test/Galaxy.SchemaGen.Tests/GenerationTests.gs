@@ -41,6 +41,45 @@ public class GenerationTests {
         Assert.Contains(symbol, error, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("{\"Foo\":{\"type\":\"string\"},\"FooConverter\":{}}", "FooConverter")
+    @InlineData("{\"FooConverter\":{},\"Foo\":{\"type\":\"string\"}}", "FooConverter")
+    @InlineData("{\"UnknownSessionEvent\":{}}", "UnknownSessionEvent")
+    @InlineData("{\"SessionEventConverter\":{}}", "SessionEventConverter")
+    @InlineData("{\"RpcJsonContext\":{}}", "RpcJsonContext")
+    @InlineData("{\"OptionalMoney\":{}}", "OptionalMoney")
+    @InlineData("{\"ContractRouterTable\":{}}", "ContractRouterTable")
+    @InlineData("{\"OptionalFooChildConverter\":{},\"Foo\":{\"properties\":{\"child\":{\"type\":[\"array\",\"null\"],\"items\":{\"type\":\"string\"}}}}}", "OptionalFooChildConverter")
+    public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(definitions)
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
+        Assert.Contains(symbol, error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
+    @InlineData("#/$$defs/Local")
+    @InlineData("#parameters")
+    public func ReferencesInSessionParamsUseTheEnclosingResource(reference string) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("session", "abort", "session.abort", "stable", "core")
+        schema.Api["$$defs"] = JsonNode.Parse("{\"Local\":{\"$$anchor\":\"parameters\",\"properties\":{\"outer\":{}}}}")
+        leaf["params"] = JsonNode.Parse(
+            "{\"$$id\":\"session-params\",\"$$defs\":{\"Local\":{\"$$anchor\":\"parameters\",\"properties\":{\"sessionId\":{}}}}," +
+            "\"allOf\":[{\"$$ref\":\"$reference\"}]}"
+        )
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let proxies = File.ReadAllText(Path.Combine(output, "RpcProxies.g.gs"))
+        Assert.Contains("SessionAbortParams{SessionId: sessionId}", proxies, StringComparison.Ordinal)
+        Assert.DoesNotContain("Outer:", proxies, StringComparison.Ordinal)
+    }
+
     @Fact
     public func AccessOnlyChangesProxyDocumentation() {
         using let temp = TestTempDirectory("access")

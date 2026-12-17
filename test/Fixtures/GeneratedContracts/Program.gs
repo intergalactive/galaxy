@@ -91,6 +91,19 @@ func CheckNullRequestId() {
     Check(JsonSerializer.Serialize(parsed, info) == "null", "parse-error ID round-trip")
 }
 
+func CheckObjectComposition() {
+    let info = RpcJsonContext.Default.CompositionExample
+    for token in []string{"17", "\"seventeen\""} {
+        let raw = "{\"value\":$token}"
+        let wire = "{\"extended\":{\"sessionId\":\"sample\",\"extra\":\"keep\"},\"exclusive\":$raw,\"inclusive\":$raw}"
+        let value = JsonSerializer.Deserialize(wire, info)
+        Check(value.Extended!!.SessionId == "sample" && value.Extended!!.Extra == "keep", "field reference siblings")
+        Check(value.Exclusive.GetProperty("value").GetRawText() == token &&
+              value.Inclusive!!.Value.GetRawText() == token, "overlapping alternatives")
+        Check(JsonSerializer.Serialize(value, info) == wire, "composed fields round trip")
+    }
+}
+
 func CheckUnions() {
     let context = SessionEventsJsonContext.Default
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
@@ -138,7 +151,7 @@ func CheckTables() {
     Check(metadata.Stability == "experimental" && metadata.Feature == "server" && metadata.Visibility == "internal", "metadata")
     Check(ContractMetadataTable.Lookup("session.send")!!.Access.OwnerOnly, "metadata access")
     Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"callbacks", "callbacks.onPlan", "preview"}), "create fields")
-    Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask"}), "resume callback")
+    Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask", "highlight"}), "resume callbacks")
     Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose", "connect field")
     Check(ContractExperimentalFieldsTable.Lookup("session.send")!!.Single() == "extra", "send field")
     Check(typeof(ServerRpcProxy).GetMethod("HiddenAsync") == nil && typeof(SessionRpcProxy).GetMethod("HiddenAsync") == nil, "internal method leaked")
@@ -312,6 +325,7 @@ func Main() {
     CheckMaps()
     CheckNullableShapes()
     CheckNullRequestId()
+    CheckObjectComposition()
     CheckUnions()
     CheckTables()
     CheckSettledCancellation()

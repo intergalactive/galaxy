@@ -7,12 +7,12 @@ import System.Linq
 import System.Text.Json
 
 internal class RpcEmitter {
-    private let api JsonElement
+    private let references ApiReferences
     private let methods []RpcLeaf
     private let symbols HashSet[string]
 
-    internal init(api JsonElement, methods []RpcLeaf, symbols HashSet[string]) {
-        this.api = api
+    internal init(methods []RpcLeaf, symbols HashSet[string], references ApiReferences) {
+        this.references = references
         this.methods = methods
         this.symbols = symbols
     }
@@ -34,7 +34,9 @@ internal class RpcEmitter {
                 default: "IReadOnlyList[string]"
             }
             let dictionary = "Dictionary[string, $kind]"
-            output.Line("public shared class Contract${table}Table {")
+            let name = "Contract${table}Table"
+            Declare(name)
+            output.Line("public shared class $name {")
             output.Line("    private let entries $dictionary = Create()")
             output.Line("    public func Lookup(method string) $kind? -> entries.GetValueOrDefault(method)")
             output.Line("    private func Create() $dictionary {")
@@ -65,26 +67,28 @@ internal class RpcEmitter {
     private func ExperimentalFields(leaf RpcLeaf) []string {
         let fields = SortedSet[string](StringComparer.Ordinal)
         let parameters = Field(leaf.Schema, "params")
-        let shape = ObjectShape(api, parameters)
-        for wire, field in shape.Fields {
-            if Text(field, "x-stability") == "experimental" {
-                let _ = fields.Add(Quote(wire))
-            }
-            if wire == "callbacks" {
-                for callback, spec in ObjectShape(api, field).Fields {
-                    if Text(spec, "x-stability") == "experimental" {
+        let shape = ObjectShape(references, parameters)
+        let stability = ApiShape(references, List[string](), leaf.Method, nil)
+        for wire, declarations in shape.Declarations {
+            for (field, enclosing) in declarations {
+                if stability.HasExperimentalMember(field, enclosing) {
+                    let _ = fields.Add(Quote(wire))
+                }
+                if wire != "callbacks" {
+                    continue
+                }
+                for callback, specs in ObjectShape(references, field).Declarations {
+                    if specs.Any(entry -> stability.HasExperimentalMember(entry.Item1, entry.Item2)) {
                         let _ = fields.Add(Quote("callbacks.$callback"))
                     }
                 }
             }
         }
-        for node in []JsonElement{parameters, leaf.Schema} {
-            let callbacks = Field(node, "callbacks")
-            if callbacks.ValueKind == JsonValueKind.Object {
-                for item in callbacks.EnumerateObject() {
-                    if Text(item.Value, "x-stability") == "experimental" {
-                        let _ = fields.Add(Quote(item.Name))
-                    }
+        let legacy = Field(parameters, "callbacks")
+        if legacy.ValueKind == JsonValueKind.Object {
+            for entry in legacy.EnumerateObject() {
+                if stability.HasExperimentalMember(entry.Value, parameters) {
+                    let _ = fields.Add(Quote(entry.Name))
                 }
             }
         }
@@ -140,11 +144,13 @@ internal class RpcEmitter {
         if leaf.HasParams {
             var value = "parameters"
             if session {
-                let shape = ObjectShape(api, Field(leaf.Schema, "params"))
+                let shape = ObjectShape(references, Field(leaf.Schema, "params"))
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
                     let member = Identifier(wire)
-                    let expression = if wire == "sessionId" { "sessionId" } else { "parameters.$member" }
+                    let expression = if wire != "sessionId" { "parameters.$member" } else if shape.ConflictingAlternatives.Contains(wire) {
+                        "JsonElement.Parse(\"\\\"\" + JsonEncodedText.Encode(sessionId).ToString() + \"\\\"\")"
+                    } else { "sessionId" }
                     copy.Add("$member: $expression")
                 }
                 if shape.HasExtensionData {

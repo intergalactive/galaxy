@@ -13,7 +13,7 @@ internal partial class WireEmitter {
         }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for branch in alternatives.EnumerateArray() {
-            let kind = Discriminator(root, branch, "kind")
+            let kind = Discriminator(references, branch, "kind")
             if kind == "" {
                 return false
             }
@@ -28,7 +28,7 @@ internal partial class WireEmitter {
         let definitions = if Field(root, "definitions").ValueKind == JsonValueKind.Object { Field(root, "definitions") } else { Field(root, "$$defs") }
         let envelope = Field(definitions, "SessionEventEnvelope")
         Register("SessionEventEnvelope")
-        let shape = ObjectShape(root, envelope)
+        let shape = ObjectShape(references, envelope)
         // Earlier schema versions declared only type/data. Supply the common
         // envelope members for these documents without making them mandatory.
         using let defaults = JsonDocument.Parse(
@@ -55,8 +55,8 @@ internal partial class WireEmitter {
             let alternatives = Field(candidate, "oneOf")
             if alternatives.ValueKind == JsonValueKind.Array {
                 for branch in alternatives.EnumerateArray() {
-                    let tag = Discriminator(root, branch, "type")
-                    let fields = ObjectShape(root, branch).Fields
+                    let tag = Discriminator(references, branch, "type")
+                    let fields = ObjectShape(references, branch).Fields
                     if tag == "" || !fields.ContainsKey("data") {
                         throw InvalidDataException("Session event branches require type.const and data.")
                     }
@@ -69,6 +69,8 @@ internal partial class WireEmitter {
     }
 
     private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?) {
+        Reserve("Unknown$name")
+        Reserve(name + "Converter")
         let events = envelopeShape != nil
         let key = if events { "Type" } else { "Kind" }
         let arg = if events { "envelope SessionEventEnvelope" } else { "kind string" }
@@ -83,17 +85,14 @@ internal partial class WireEmitter {
                 candidate
             }
             let payload = if events { stem + "Data" } else { variant + "Payload" }
-            let reference = ReferenceName(schema)
+            let reference = ReferenceName(root, schema)
             if reference == "" {
                 Emit(root, payload, schema)
                 payloads[tag] = payload
             } else {
-                let _ = Target(root, Text(schema, "$$ref"))
                 payloads[tag] = reference
             }
-            if !names.Add(variant) {
-                throw InvalidDataException("Duplicate generated variant '$variant'.")
-            }
+            Reserve(variant)
             variants.Add(tag, variant)
         }
         source.Line("@JsonConverter(typeof(${name}Converter))")
@@ -180,9 +179,10 @@ internal partial class WireEmitter {
     }
 }
 
-func Discriminator(root JsonElement, branch JsonElement, name string) string {
-    if ObjectShape(root, branch).Fields.TryGetValue(name, out let field) {
-        return StringLiteral(ResolveSchema(root, field))
+func Discriminator(references ApiReferences, branch JsonElement, name string) string {
+    let shape = ObjectShape(references, branch)
+    if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
+        return StringLiteral(ResolveSchema(references, field))
     }
     return ""
 }

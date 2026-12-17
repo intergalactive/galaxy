@@ -18,7 +18,8 @@ inputs as `bundle`, orders methods and discriminator cases ordinally, and
 preserves authored property order with `JsonPropertyOrder`. Output is UTF-8
 without BOM, with LF and no timestamps. SG024 reports generation ambiguities
 such as duplicate method keys across scopes, generated type names or callback
-identifiers after converting wire names to G# identifiers.
+identifiers after converting wire names to G# identifiers. Generated helper
+types share the same collision registry as schema-derived types.
 The [library build](../../src/Galaxy.Contracts/Galaxy.Contracts.gsproj) uses
 the bundle's existing build-only host-tool reference to generate sources in
 the per-build intermediate tree before `gsgen`. The generator is not a
@@ -48,6 +49,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Free-form objects and heterogeneous choices remain raw JSON. Ordinary DTOs
   ignore unknown keys unless they explicitly allow `additionalProperties`;
   then `JsonExtensionData` retains extras after the declared properties.
+- Local references use the enclosing schema resource, including named
+  anchors. Properties authored alongside a field reference extend the
+  referenced shape. Incompatible overlapping alternatives keep raw JSON
+  rather than choosing a property schema by branch order.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.
@@ -62,6 +67,7 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   and access. `ContractMetadataTable.Lookup` also covers engine methods.
   `ContractExperimentalFieldsTable.Lookup` lists experimental options and
   callbacks for `connect`, `session.create`, `session.resume` and `session.send`.
+  It recognizes stability markers inherited through references and composition.
   Only the runtime enforces these policies. SDK access annotations are
   comments; internal server/session calls have separate internal proxies.
 - `IContractRpcTransport` queues requests and notifications in call order.

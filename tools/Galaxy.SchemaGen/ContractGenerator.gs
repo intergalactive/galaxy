@@ -2,7 +2,6 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.IO
 import System.Linq
 import System.Text
@@ -10,7 +9,7 @@ import System.Text.Json
 
 public shared class ContractGenerator {
     public func Generate(schemaDir string, outDir string) []string {
-        let inputs = SchemaInputs(schemaDir, false)
+        let inputs = SchemaInputs(schemaDir, false, true)
         if inputs.Errors.Count != 0 {
             return inputs.Errors.ToArray()
         }
@@ -18,21 +17,26 @@ public shared class ContractGenerator {
             let api = inputs.Documents["api.schema.json"]
             let events = inputs.Documents["session-events.schema.json"]
             let methods = RpcMethods(api)
-            let types = HashSet[string](StringComparer.Ordinal)
-            let rpc = WireEmitter("RpcJsonContext", types)
+            let types = HashSet[string]([]string{
+                "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
+                "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
+                "IContractRpcTransport", "OptionalMoney"
+            }, StringComparer.Ordinal)
+            let references = inputs.References
+            let rpc = WireEmitter("RpcJsonContext", types, references)
+            let session = WireEmitter("SessionEventsJsonContext", types, references)
             rpc.Definitions(api)
             rpc.Definitions(inputs.Documents["lifecycle-diagnostics.schema.json"])
             for leaf in methods {
                 if leaf.HasParams {
-                    rpc.Emit(api, leaf.ParamsName, Field(leaf.Schema, "params"))
+                    rpc.Emit(api, leaf.ParamsName, Field(leaf.Schema, "params"), true)
                 }
                 if !leaf.Notification {
-                    rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"))
+                    rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"), true)
                 }
             }
-            let session = WireEmitter("SessionEventsJsonContext", types)
             session.Events(events)
-            let sdk = RpcEmitter(api, methods, types)
+            let sdk = RpcEmitter(methods, types, references)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let files = Dictionary[string, string]() {
@@ -104,66 +108,62 @@ func Text(schema JsonElement, key string) string {
     return if value.ValueKind == JsonValueKind.String { value.GetString()!! } else { "" }
 }
 
-func Target(root JsonElement, pointer string) JsonElement {
-    // Codegen accepts document pointers in all emitted documents, not only
-    // positions in the API lint index.
-    if pointer.StartsWith("#/", StringComparison.Ordinal) {
-        var node = root
-        var found = true
-        for token in Uri.UnescapeDataString(pointer.Substring(2)).Split('/') {
-            let segment = token.Replace("~1", "/").Replace("~0", "~")
-            if segment.Replace("~", "~0").Replace("/", "~1") != token {
-                found = false
-                break
-            }
-            if node.ValueKind == JsonValueKind.Object && node.TryGetProperty(segment, out let child) {
-                node = child
-            } else if node.ValueKind == JsonValueKind.Array &&
-                      int32.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out let index) &&
-                      segment == index.ToString(CultureInfo.InvariantCulture) && index < node.GetArrayLength() {
-                node = node[index]
-            } else {
-                found = false
-                break
-            }
-        }
-        if found {
-            return node
-        }
-    }
-    throw InvalidDataException("Unresolved schema reference '$pointer'.")
+func Target(references ApiReferences, site JsonElement, reference JsonElement) JsonElement {
+    return references.Resolve(site, reference) ??
+        throw InvalidDataException("Unresolved schema reference '${reference.GetString()}'.")
 }
 
 // Merge only the constraints on this object. Do not descend into properties:
 // referenced DTOs can contain recursive members.
 internal class ObjectShape {
     internal let Fields Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    internal let Declarations Dictionary[string, List[(JsonElement, JsonElement)]] =
+        Dictionary[string, List[(JsonElement, JsonElement)]](StringComparer.Ordinal)
     internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal let ConflictingAlternatives HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal var Additional JsonElement = default(JsonElement)
     internal prop HasExtensionData bool -> Fields.Count > 0 &&
         (Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
-    private let refs HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let references ApiReferences
+    private let active HashSet[JsonElement] = HashSet[JsonElement]()
+    private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal init(root JsonElement, schema JsonElement) {
-        Collect(root, schema, true)
+    internal init(references ApiReferences, schema JsonElement) {
+        this.references = references
+        Collect(schema, true, false)
     }
 
-    private func Collect(root JsonElement, schema JsonElement, required bool) {
-        let pointer = Text(schema, "$$ref")
-        if pointer != "" && refs.Add(pointer) {
-            Collect(root, Target(root, pointer), required)
+    private func Collect(schema JsonElement, required bool, alternative bool) {
+        if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) {
+            return
+        }
+        let reference = Field(schema, "$$ref")
+        if reference.ValueKind == JsonValueKind.String {
+            Collect(Target(references, schema, reference), required, alternative)
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
             let branches = Field(schema, key)
             if branches.ValueKind == JsonValueKind.Array {
                 for part in branches.EnumerateArray() {
-                    Collect(root, part, required && key == "allOf")
+                    Collect(part, required && key == "allOf", alternative || key != "allOf")
                 }
             }
         }
         let properties = Field(schema, "properties")
         if properties.ValueKind == JsonValueKind.Object {
             for property in properties.EnumerateObject() {
+                if !Declarations.ContainsKey(property.Name) {
+                    Declarations.Add(property.Name, List[(JsonElement, JsonElement)]())
+                }
+                let declarations = Declarations[property.Name]
+                if (alternative || alternativeFields.Contains(property.Name)) &&
+                   declarations.Any(entry -> !EquivalentField(entry.Item1, property.Value)) {
+                    let _ = ConflictingAlternatives.Add(property.Name)
+                }
+                if alternative {
+                    let _ = alternativeFields.Add(property.Name)
+                }
+                declarations.Add((property.Value, schema))
                 Fields[property.Name] = property.Value
             }
         }
@@ -176,6 +176,13 @@ internal class ObjectShape {
                 let _ = Required.Add(item.GetString()!!)
             }
         }
+        let _ = active.Remove(schema)
+    }
+
+    private func EquivalentField(first JsonElement, second JsonElement) bool {
+        // Equal schema text can refer to different definitions in another resource.
+        return first.Equals(second) || (JsonElement.DeepEquals(first, second) &&
+            (first.ValueKind != JsonValueKind.Object || references.SameResource(first, second)))
     }
 }
 

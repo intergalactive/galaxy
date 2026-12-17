@@ -5,8 +5,22 @@ import System.IO
 import System.Runtime.InteropServices
 
 public shared class RepoPaths {
-    public func FindRepoRoot() string {
-        var current string? = AppContext.BaseDirectory
+    public func FindRepoRoot() string -> FindRepoRootFrom(AppContext.BaseDirectory, Directory.GetCurrentDirectory())
+
+    public func FindRepoRootFrom(primaryStart string, fallbackStart string) string {
+        if let found = TryFindRepoRootUpwards(primaryStart) {
+            return found
+        }
+        if let found = TryFindRepoRootUpwards(fallbackStart) {
+            return found
+        }
+        throw InvalidOperationException(
+            "Unable to locate repository root containing Galaxy.slnx and global.json starting from '$primaryStart' or '$fallbackStart'."
+        )
+    }
+
+    private func TryFindRepoRootUpwards(startPath string?) string? {
+        var current = startPath
         while current != nil && current.Length > 0 {
             if File.Exists(Path.Combine(current, "Galaxy.slnx")) &&
                File.Exists(Path.Combine(current, "global.json")) {
@@ -15,9 +29,7 @@ public shared class RepoPaths {
             let parent = Directory.GetParent(current)
             current = parent?.FullName
         }
-        throw InvalidOperationException(
-            "Unable to locate repository root containing Galaxy.slnx and global.json starting from '${AppContext.BaseDirectory}'."
-        )
+        return nil
     }
 
     public func ResolveDotnetPath() string {

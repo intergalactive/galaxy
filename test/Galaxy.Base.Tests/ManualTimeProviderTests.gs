@@ -287,6 +287,41 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public func TimerCallbacks_FlowCapturedExecutionContextWithoutLeakingMutationsToCaller() {
+        let clock = ManualTimeProvider()
+        let flow = AsyncLocal[string]()
+        let oneShotSeen = List[string]()
+        let periodicSeen = List[string]()
+
+        flow.Value = "registration-context"
+        using let oneShot = clock.CreateTimer(
+            (_) -> {
+                oneShotSeen.Add(flow.Value ?? "<nil>")
+                flow.Value = "mutated-in-oneshot"
+            },
+            nil,
+            TimeSpan.FromSeconds(5),
+            Timeout.InfiniteTimeSpan
+        )
+        using let periodic = clock.CreateTimer(
+            (_) -> {
+                periodicSeen.Add(flow.Value ?? "<nil>")
+                flow.Value = "mutated-in-periodic"
+            },
+            nil,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromSeconds(10)
+        )
+
+        flow.Value = "advance-caller-context"
+        clock.Advance(TimeSpan.FromSeconds(25))
+
+        Assert.Equal("advance-caller-context", flow.Value)
+        Assert.Equal([]string{"registration-context"}, oneShotSeen.ToArray())
+        Assert.Equal([]string{"registration-context", "registration-context"}, periodicSeen.ToArray())
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

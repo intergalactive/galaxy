@@ -522,6 +522,9 @@ public shared class ChildProcessRunner {
         var cmdBuf = IntPtr.Zero
         var envBuf = IntPtr.Zero
         var cwdBuf = IntPtr.Zero
+        var attrListBuf = IntPtr.Zero
+        var attrListInitialized = false
+        var handleListBuf = IntPtr.Zero
         var process Process? = nil
         var stdoutStream Stream? = nil
         var stderrStream Stream? = nil
@@ -579,12 +582,43 @@ public shared class ChildProcessRunner {
                 }
             }
 
-            var si = default(Win32StartupInfoW)
-            si.Cb = uint32(Marshal.SizeOf[Win32StartupInfoW]())
-            si.Flags = WindowsJobNative.StartfUseStdHandles
-            si.StdInput = stdinRead
-            si.StdOutput = stdoutWrite
-            si.StdError = stderrWrite
+            var attrListSize nuint = nuint(0)
+            let _ = WindowsJobNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1U, 0U, ref attrListSize)
+            if attrListSize == nuint(0) {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+            attrListBuf = Marshal.AllocHGlobal(nint(attrListSize))
+            if WindowsJobNative.InitializeProcThreadAttributeList(attrListBuf, 1U, 0U, ref attrListSize) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+            attrListInitialized = true
+
+            // Explicitly restrict inherited handles to ONLY this child's three standard handles.
+            let handleBytes = 3 * IntPtr.Size
+            handleListBuf = Marshal.AllocHGlobal(handleBytes)
+            Marshal.WriteIntPtr(handleListBuf, 0, stdinRead)
+            Marshal.WriteIntPtr(handleListBuf, IntPtr.Size, stdoutWrite)
+            Marshal.WriteIntPtr(handleListBuf, IntPtr.Size * 2, stderrWrite)
+
+            if WindowsJobNative.UpdateProcThreadAttribute(
+                attrListBuf,
+                0U,
+                WindowsJobNative.ProcThreadAttributeHandleList,
+                handleListBuf,
+                nuint(handleBytes),
+                IntPtr.Zero,
+                IntPtr.Zero
+            ) == 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error())
+            }
+
+            var siEx = default(Win32StartupInfoExW)
+            siEx.StartupInfo.Cb = uint32(Marshal.SizeOf[Win32StartupInfoExW]())
+            siEx.StartupInfo.Flags = WindowsJobNative.StartfUseStdHandles
+            siEx.StartupInfo.StdInput = stdinRead
+            siEx.StartupInfo.StdOutput = stdoutWrite
+            siEx.StartupInfo.StdError = stderrWrite
+            siEx.AttributeList = attrListBuf
 
             cmdBuf = Marshal.StringToHGlobalUni(cmdLine)
             envBuf = Marshal.StringToHGlobalUni(envBlock)
@@ -595,7 +629,8 @@ public shared class ChildProcessRunner {
             var pi = default(Win32ProcessInformation)
             let creationFlags = WindowsJobNative.CreateSuspended |
                                 WindowsJobNative.CreateUnicodeEnvironment |
-                                WindowsJobNative.CreateNoWindow
+                                WindowsJobNative.CreateNoWindow |
+                                WindowsJobNative.ExtendedStartupInfoPresent
             if WindowsJobNative.CreateProcessW(
                 IntPtr.Zero,
                 cmdBuf,
@@ -605,7 +640,7 @@ public shared class ChildProcessRunner {
                 creationFlags,
                 envBuf,
                 cwdBuf,
-                ref si,
+                ref siEx,
                 out pi
             ) == 0 {
                 throw Win32Exception(Marshal.GetLastWin32Error())
@@ -622,9 +657,13 @@ public shared class ChildProcessRunner {
             // Assign suspended child to the Job Object BEFORE any child instruction executes.
             windowsJob.AssignProcessOrThrow(hProcess)
 
-            // Attach managed Process while the child is still suspended so PID reuse is impossible.
+            // Attach managed Process and eagerly open its OS SafeHandle while the child is
+            // still suspended so neither PID reuse nor fast exit can break handle ownership.
             let managedProcess = Process.GetProcessById(int32(pi.ProcessId))
             process = managedProcess
+            if managedProcess.SafeHandle.IsInvalid {
+                throw InvalidOperationException("Failed to acquire valid SafeHandle for spawned child process.")
+            }
 
             if WindowsJobNative.ResumeThread(hThread) == 0xFFFFFFFFU {
                 throw Win32Exception(Marshal.GetLastWin32Error())
@@ -713,6 +752,15 @@ public shared class ChildProcessRunner {
             } catch (Exception) { }
             rethrow
         } finally {
+            if attrListInitialized {
+                WindowsJobNative.DeleteProcThreadAttributeList(attrListBuf)
+            }
+            if attrListBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(attrListBuf)
+            }
+            if handleListBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(handleListBuf)
+            }
             if cmdBuf != IntPtr.Zero {
                 Marshal.FreeHGlobal(cmdBuf)
             }
@@ -752,6 +800,7 @@ public shared class ChildProcessRunner {
 
     public func GetWin32SecurityAttributesSize() int32 -> Marshal.SizeOf[Win32SecurityAttributes]()
     public func GetWin32StartupInfoWSize() int32 -> Marshal.SizeOf[Win32StartupInfoW]()
+    public func GetWin32StartupInfoExWSize() int32 -> Marshal.SizeOf[Win32StartupInfoExW]()
     public func GetWin32ProcessInformationSize() int32 -> Marshal.SizeOf[Win32ProcessInformation]()
     public func GetWin32JobObjectExtendedLimitInfoSize() int32 -> Marshal.SizeOf[Win32JobObjectExtendedLimitInformation]()
 
@@ -1055,6 +1104,12 @@ internal struct Win32StartupInfoW {
 }
 
 @StructLayout(LayoutKind.Sequential)
+internal struct Win32StartupInfoExW {
+    public var StartupInfo Win32StartupInfoW
+    public var AttributeList nint
+}
+
+@StructLayout(LayoutKind.Sequential)
 internal struct Win32ProcessInformation {
     public var ProcessHandle nint
     public var ThreadHandle nint
@@ -1191,11 +1246,13 @@ internal shared class WindowsJobNative {
     internal const StartfUseStdHandles uint32 = 0x00000100U
     internal const CreateSuspended uint32 = 0x00000004U
     internal const CreateUnicodeEnvironment uint32 = 0x00000400U
+    internal const ExtendedStartupInfoPresent uint32 = 0x00080000U
     internal const CreateNoWindow uint32 = 0x08000000U
     internal const GenericRead uint32 = 0x80000000U
     internal const FileShareRead uint32 = 0x00000001U
     internal const FileShareWrite uint32 = 0x00000002U
     internal const OpenExisting uint32 = 3U
+    internal let ProcThreadAttributeHandleList nint = nint(0x00020002)
 
     @DllImport("kernel32.dll", EntryPoint: "CreateJobObjectW", SetLastError: true)
     internal func CreateJobObjectW(jobAttributes nint, name nint) nint;
@@ -1236,6 +1293,28 @@ internal shared class WindowsJobNative {
         templateFile nint
     ) nint;
 
+    @DllImport("kernel32.dll", EntryPoint: "InitializeProcThreadAttributeList", SetLastError: true)
+    internal func InitializeProcThreadAttributeList(
+        lpAttributeList nint,
+        dwAttributeCount uint32,
+        dwFlags uint32,
+        ref lpSize nuint
+    ) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "UpdateProcThreadAttribute", SetLastError: true)
+    internal func UpdateProcThreadAttribute(
+        lpAttributeList nint,
+        dwFlags uint32,
+        attribute nint,
+        lpValue nint,
+        cbSize nuint,
+        lpPreviousValue nint,
+        lpReturnSize nint
+    ) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "DeleteProcThreadAttributeList", SetLastError: true)
+    internal func DeleteProcThreadAttributeList(lpAttributeList nint);
+
     @DllImport("kernel32.dll", EntryPoint: "CreateProcessW", SetLastError: true)
     internal func CreateProcessW(
         applicationName nint,
@@ -1246,7 +1325,7 @@ internal shared class WindowsJobNative {
         creationFlags uint32,
         environment nint,
         currentDirectory nint,
-        ref startupInfo Win32StartupInfoW,
+        ref startupInfo Win32StartupInfoExW,
         out processInformation Win32ProcessInformation
     ) int32;
 

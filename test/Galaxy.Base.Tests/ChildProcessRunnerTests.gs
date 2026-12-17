@@ -386,6 +386,7 @@ public class ChildProcessRunnerTests {
         let is64 = IntPtr.Size == 8
         Assert.Equal(if is64 { 24 } else { 12 }, ChildProcessRunner.GetWin32SecurityAttributesSize())
         Assert.Equal(if is64 { 104 } else { 68 }, ChildProcessRunner.GetWin32StartupInfoWSize())
+        Assert.Equal(if is64 { 112 } else { 72 }, ChildProcessRunner.GetWin32StartupInfoExWSize())
         Assert.Equal(if is64 { 24 } else { 16 }, ChildProcessRunner.GetWin32ProcessInformationSize())
         Assert.Equal(if is64 { 144 } else { 112 }, ChildProcessRunner.GetWin32JobObjectExtendedLimitInfoSize())
     }

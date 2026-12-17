@@ -67,6 +67,16 @@ public class NoticeAndLayoutTests {
     }
 
     @Fact
+    public func FindRepoRootFrom_FallsBackToSecondaryPathWhenPrimaryIsOutsideRepo() {
+        let expectedRoot = RepoPaths.FindRepoRoot()
+        using let outsideTemp = TestTempDirectory("repo-root-fallback")
+        let insideSubdir = Path.Combine(expectedRoot, "src", "Galaxy.Base")
+
+        let resolved = RepoPaths.FindRepoRootFrom(outsideTemp.Path, insideSubdir)
+        Assert.Equal(expectedRoot, resolved)
+    }
+
+    @Fact
     public func ProductProjects_RespectOneWayLayeringRules() {
         let root = RepoPaths.FindRepoRoot()
 

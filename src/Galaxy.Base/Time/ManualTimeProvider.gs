@@ -184,6 +184,7 @@ public class ManualTimeProvider : TimeProvider {
         for {
             var dueCallback TimerCallback? = nil
             var dueState object? = nil
+            var dueContext ExecutionContext? = nil
             var done = false
 
             lock gate {
@@ -224,13 +225,20 @@ public class ManualTimeProvider : TimeProvider {
                     }
                     dueCallback = firing.Callback
                     dueState = firing.State
+                    dueContext = firing.CapturedContext
                 }
             }
 
             if done {
                 break
             }
-            dueCallback!!(dueState)
+            let cb = dueCallback!!
+            let st = dueState
+            if let ctx = dueContext {
+                ExecutionContext.Run(ctx, (_) -> cb(st), nil)
+            } else {
+                cb(st)
+            }
         }
     }
 
@@ -239,11 +247,12 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
+        let capturedContext = ExecutionContext.Capture()
         var shouldDrain = false
         var timer ManualTimer
         lock gate {
             nextOrder += 1L
-            timer = ManualTimer(this, callback, state, nextOrder)
+            timer = ManualTimer(this, callback, state, capturedContext, nextOrder)
             timers.Add(timer)
             let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
             shouldDrain = isZeroDue && activeDrains == 0
@@ -338,16 +347,24 @@ public class ManualTimeProvider : TimeProvider {
         private let owner ManualTimeProvider
         internal let Callback TimerCallback
         internal let State object?
+        internal let CapturedContext ExecutionContext?
         internal var Order int64
         internal var DueTicks int64 = 0L
         internal var PeriodTicks int64 = -1L
         internal var Scheduled bool = false
         internal var Disposed bool = false
 
-        public init(owner ManualTimeProvider, callback TimerCallback, state object?, order int64) {
+        public init(
+            owner ManualTimeProvider,
+            callback TimerCallback,
+            state object?,
+            capturedContext ExecutionContext?,
+            order int64
+        ) {
             this.owner = owner
             Callback = callback
             State = state
+            CapturedContext = capturedContext
             Order = order
         }
 

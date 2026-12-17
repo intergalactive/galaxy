@@ -62,7 +62,9 @@ jobs:
           paths = [os.fsdecode(p) for p in diff[:-1].split(b"\0")]
 
           def lightweight(path):
-              if path == "ci/runners.md" or re.fullmatch(r"license[^/]*\.md", path, re.IGNORECASE):
+              if path in {"ci/runners.md", ".github/pull_request_template.md"}:
+                  return False
+              if re.fullmatch(r"license[^/]*\.md", path, re.IGNORECASE):
                   return False
               return (
                   path.startswith(("spikes/", "docs/")) or path.endswith(".md")

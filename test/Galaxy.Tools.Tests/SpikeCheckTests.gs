@@ -5,6 +5,7 @@ import Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
 
@@ -353,6 +354,15 @@ public class SpikeCheckTests {
         )
         Assert.False(report.IsSuccess)
         Assert.Contains(report.Errors, e -> e.Contains("does not exist", StringComparison.Ordinal))
+    }
+
+    @Theory
+    @InlineData("ci/runners.md")
+    @InlineData(".github/pull_request_template.md")
+    public func CheckedMarkdownIsExcludedFromLightweightPaths(path string) {
+        let ci = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "ci.yml"))
+        let exceptions = Regex.Match(ci, "def lightweight\\(path\\):\\s+if ([^\\n]+):\\s+return False")
+        Assert.Contains("\"$path\"", exceptions.Groups[1].Value, StringComparison.Ordinal)
     }
 
     @Fact

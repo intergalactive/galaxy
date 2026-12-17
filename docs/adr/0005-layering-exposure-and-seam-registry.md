@@ -30,9 +30,11 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
   The inventory uses decoded signatures rather than metadata tokens. Include
   public and externally accessible protected members, respecting enclosing type
   visibility. Also include private method bodies and accessors callable through
-  visible interfaces, identified by the `MethodImpl` table. Non-visible types
-  implementing visible interfaces or overriding externally callable virtual or
-  abstract slots of visible base classes (implicitly or via `MethodImpl`,
+  visible interfaces, identified by the `MethodImpl` table. Follow overrides
+  of the mapped virtual body, even when its name differs from the interface
+  member. Private interface helpers do not expose same-named class methods.
+  Non-visible types implementing visible interfaces or overriding externally
+  callable virtual or abstract slots of visible base classes (implicitly or via `MethodImpl`,
   directly or through inherited interfaces and base types, including external
   base classes such as `System.Object`) are also inspected for forbidden
   `ProcessGlobalMutator` exposure without requiring unrelated internal types or

@@ -152,6 +152,72 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public func InheritedMethodImplFollowsOnlyTheMappedVirtualSlot() {
+        using let temp = TestTempDirectory("methodimpl-interface")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let contract = module.DefineType("Fixture.IChange", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+        let change = contract.DefineMethod(
+            "Change", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Abstract | MethodAttributes.NewSlot,
+            typeof(Void), Type.EmptyTypes
+        )
+        let _ = contract.CreateType()
+
+        let hiddenBase = module.DefineType("Fixture.HiddenBase", TypeAttributes.NotPublic)
+        hiddenBase.AddInterfaceImplementation(contract)
+        let body = hiddenBase.DefineMethod(
+            "Apply", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot, typeof(Void), Type.EmptyTypes
+        )
+        body.GetILGenerator().Emit(OpCodes.Ret)
+        hiddenBase.DefineMethodOverride(body, change)
+        let _ = hiddenBase.CreateType()
+
+        let derived = module.DefineType("Fixture.HiddenDerived", TypeAttributes.NotPublic, hiddenBase)
+        DefineMutator(derived, "Apply", MethodAttributes.Family | MethodAttributes.Virtual)
+        let _ = derived.CreateType()
+        let shadow = module.DefineType("Fixture.HiddenShadow", TypeAttributes.NotPublic, hiddenBase)
+        DefineMutator(shadow, "Apply", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot)
+        let _ = shadow.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Family Fixture.HiddenDerived::Apply():Void", errors)
+        Assert.DoesNotContain("ProcessGlobalMutator: method Family Fixture.HiddenShadow::Apply():Void", errors)
+    }
+
+    @Fact
+    public func PrivateInterfaceHelperDoesNotExposeSameNamedClassMethod() {
+        using let temp = TestTempDirectory("interface-helper")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let contract = module.DefineType("Fixture.IHelper", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+        let helper = contract.DefineMethod("Helper", MethodAttributes.Private, typeof(Void), Type.EmptyTypes)
+        helper.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = contract.CreateType()
+
+        let hidden = module.DefineType("Fixture.Hidden", TypeAttributes.NotPublic)
+        hidden.AddInterfaceImplementation(contract)
+        DefineMutator(hidden, "Helper", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot)
+        let _ = hidden.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        Assert.Empty(exposure.Check(exposure.Entries.ToArray()))
+    }
+
+    private func DefineMutator(owner TypeBuilder, name string, attributes MethodAttributes) {
+        let method = owner.DefineMethod(name, attributes, typeof(Void), Type.EmptyTypes)
+        let ctor = typeof(ProcessGlobalMutatorAttribute).GetConstructor(Type.EmptyTypes)!!
+        method.SetCustomAttribute(CustomAttributeBuilder(ctor, Array.Empty[object?]()))
+        method.GetILGenerator().Emit(OpCodes.Ret)
+    }
+
+    @Fact
     public func InternalBaseClassOverridesRejectMutatorsWithoutInterfaces() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)

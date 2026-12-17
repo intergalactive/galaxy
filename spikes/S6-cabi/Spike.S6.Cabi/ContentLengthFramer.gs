@@ -33,6 +33,10 @@ internal class ContentLengthFramer {
                 }
 
                 let headerLen = headerEnd - readOffset
+                if headerLen > MaxHeaderBytes {
+                    Reset()
+                    throw InvalidDataException("Frame header exceeds maximum size.")
+                }
                 let headerText = Encoding.ASCII.GetString(buffer, readOffset, headerLen)
                 readOffset = headerEnd + 4
                 CompactIfNeeded()

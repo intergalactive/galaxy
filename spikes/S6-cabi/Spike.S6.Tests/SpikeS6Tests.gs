@@ -146,6 +146,16 @@ public class SpikeS6Tests : IClassFixture[S6BuildFixture] {
         Assert.Contains("PASS release-rejects-clock-hook", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @Fact
+    public async func OversizedCompleteHeader_Exceeding64KiB_IsRejectedAndConnectionRecovers() Task {
+        let result = await RunHarnessAsync(fixture.ReleaseLibraryPath, "oversized-header")
+        Assert.True(
+            result.ExitCode == 0,
+            "Harness 'oversized-header' failed (exit=${result.ExitCode}).\nSTDOUT:\n${result.StdoutUtf8}\nSTDERR:\n${result.StderrUtf8}"
+        )
+        Assert.Contains("PASS oversized-header", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     private async func RunHarnessAsync(libraryPath string, scenario string) Task[ChildProcessResult] {
         let opts = ChildProcessOptions(fixture.HarnessExecutablePath)
         opts.WorkingDirectory = fixture.ScratchDirectory

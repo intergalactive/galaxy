@@ -287,6 +287,7 @@ public shared class NativeToolchain {
             opts.Arguments.Add("-O2")
             opts.Arguments.Add("-D_CRT_SECURE_NO_WARNINGS")
             opts.Arguments.Add(sourcePath)
+            opts.Arguments.Add("-lshell32")
             opts.Arguments.Add("-o")
             opts.Arguments.Add(outputExePath)
             let result = await ChildProcessRunner.RunAsync(opts)

@@ -11,6 +11,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "shell32.lib")
+#endif
 #else
 #include <dlfcn.h>
 #include <pthread.h>
@@ -72,24 +76,34 @@ static int cond_wait_ms(cond_t* c, mutex_t* m, unsigned int timeout_ms) {
 }
 
 static int load_api(const char* lib_path, galaxy_api_t* api) {
-    int wide_len = MultiByteToWideChar(CP_UTF8, 0, lib_path, -1, NULL, 0);
-    if (wide_len <= 0) {
-        fprintf(stderr, "MultiByteToWideChar length failed for '%s'\n", lib_path);
-        return 0;
-    }
-    wchar_t* wpath = (wchar_t*)malloc((size_t)wide_len * sizeof(wchar_t));
-    if (!wpath) {
-        fprintf(stderr, "Out of memory allocating wide path\n");
-        return 0;
-    }
-    if (MultiByteToWideChar(CP_UTF8, 0, lib_path, -1, wpath, wide_len) <= 0) {
-        fprintf(stderr, "MultiByteToWideChar conversion failed for '%s'\n", lib_path);
+    HMODULE mod = NULL;
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv != NULL && wargc >= 3) {
+        mod = LoadLibraryW(wargv[1]);
+        LocalFree(wargv);
+    } else {
+        if (wargv != NULL) {
+            LocalFree(wargv);
+        }
+        int wide_len = MultiByteToWideChar(CP_ACP, 0, lib_path, -1, NULL, 0);
+        if (wide_len <= 0) {
+            fprintf(stderr, "MultiByteToWideChar length failed for '%s'\n", lib_path);
+            return 0;
+        }
+        wchar_t* wpath = (wchar_t*)malloc((size_t)wide_len * sizeof(wchar_t));
+        if (!wpath) {
+            fprintf(stderr, "Out of memory allocating wide path\n");
+            return 0;
+        }
+        if (MultiByteToWideChar(CP_ACP, 0, lib_path, -1, wpath, wide_len) <= 0) {
+            fprintf(stderr, "MultiByteToWideChar conversion failed for '%s'\n", lib_path);
+            free(wpath);
+            return 0;
+        }
+        mod = LoadLibraryW(wpath);
         free(wpath);
-        return 0;
     }
-
-    HMODULE mod = LoadLibraryW(wpath);
-    free(wpath);
     if (!mod) {
         fprintf(stderr, "LoadLibraryW failed for '%s' (err=%lu)\n",
                 lib_path, (unsigned long)GetLastError());
@@ -173,19 +187,27 @@ static int load_api(const char* lib_path, galaxy_api_t* api) {
 }
 #endif
 
+static void poison_buffer(uint8_t* buf, size_t len) {
+    volatile uint8_t* p = (volatile uint8_t*)buf;
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = 0xAAu;
+    }
+}
+
 static int write_chunk_and_poison(
     const galaxy_api_t* api,
     uint32_t conn_id,
     const char* text) {
     size_t len = strlen(text);
-    uint8_t* buf = (uint8_t*)malloc(len > 0 ? len : 1);
+    size_t alloc_len = len > 0 ? len : 1;
+    uint8_t* buf = (uint8_t*)malloc(alloc_len);
     if (!buf) {
         fprintf(stderr, "Out of memory allocating chunk buffer\n");
         return 0;
     }
     memcpy(buf, text, len);
     uint8_t rc = api->connection_write(conn_id, buf, len);
-    memset(buf, 0xAA, len > 0 ? len : 1);
+    poison_buffer(buf, alloc_len);
     free(buf);
     return rc == 1;
 }
@@ -722,6 +744,112 @@ static int run_release_rejects_clock_hook(const galaxy_api_t* api) {
     return 0;
 }
 
+/* ---------- Scenario 6: oversized-header ---------- */
+
+static uint8_t send_padded_header_frame(
+    const galaxy_api_t* api,
+    uint32_t conn_id,
+    size_t target_header_len) {
+    const char* prefix = "Content-Length: 4\r\nX-Pad: ";
+    const char* suffix = "\r\n\r\nping";
+    size_t prefix_len = strlen(prefix);
+    size_t suffix_len = strlen(suffix);
+    if (target_header_len < prefix_len) {
+        return 0;
+    }
+    size_t pad_len = target_header_len - prefix_len;
+    size_t total_len = prefix_len + pad_len + suffix_len;
+    uint8_t* buf = (uint8_t*)malloc(total_len);
+    if (!buf) {
+        fprintf(stderr, "Out of memory allocating padded header frame\n");
+        return 0;
+    }
+    memcpy(buf, prefix, prefix_len);
+    memset(buf + prefix_len, 'A', pad_len);
+    memcpy(buf + prefix_len + pad_len, suffix, suffix_len);
+
+    uint8_t rc = api->connection_write(conn_id, buf, total_len);
+    poison_buffer(buf, total_len);
+    free(buf);
+    return rc;
+}
+
+static int run_oversized_header(const galaxy_api_t* api) {
+    ping_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.magic = PING_CTX_MAGIC;
+    mutex_init(&ctx.mu);
+    cond_init(&ctx.cv);
+    ctx.caller_thread = current_thread_id();
+    ctx.same_cb_thread_ok = 1;
+    ctx.non_caller_thread_ok = 1;
+    ctx.user_data_ok = 1;
+
+    uint32_t server_id = api->host_start(NULL, 0, NULL, 0);
+    if (server_id == 0) {
+        fprintf(stderr, "host_start returned 0\n");
+        return 1;
+    }
+
+    uint32_t conn_id = api->connection_open(
+        server_id, on_ping_outbound, &ctx,
+        NULL, 0, NULL, 0, NULL, 0);
+    if (conn_id == 0) {
+        fprintf(stderr, "connection_open returned 0\n");
+        return 1;
+    }
+
+    /* Exact 65536-byte header must succeed. */
+    if (send_padded_header_frame(api, conn_id, 65536u) != 1) {
+        fprintf(stderr, "Expected exact 65536-byte header frame to succeed\n");
+        return 1;
+    }
+
+    /* Complete 65537-byte header (> 64 KiB) with terminator must be rejected with 0. */
+    if (send_padded_header_frame(api, conn_id, 65537u) != 0) {
+        fprintf(stderr, "Expected complete 65537-byte header frame to return 0\n");
+        return 1;
+    }
+
+    /* Framer must remain cleanly usable after rejecting an oversized complete header. */
+    if (!write_chunk_and_poison(api, conn_id, "Content-Length: 4\r\n\r\nping")) {
+        fprintf(stderr, "Expected valid frame after oversized header rejection to succeed\n");
+        return 1;
+    }
+
+    mutex_lock(&ctx.mu);
+    while (ctx.count < 2) {
+        if (!cond_wait_ms(&ctx.cv, &ctx.mu, 15000u)) {
+            fprintf(stderr, "Timed out waiting for 2 valid echoed frames (got %d)\n", ctx.count);
+            mutex_unlock(&ctx.mu);
+            return 1;
+        }
+    }
+    mutex_unlock(&ctx.mu);
+
+    const char* exp = "Content-Length: 4\r\n\r\nping";
+    if (ctx.lengths[0] != strlen(exp) || memcmp(ctx.frames[0], exp, strlen(exp)) != 0 ||
+        ctx.lengths[1] != strlen(exp) || memcmp(ctx.frames[1], exp, strlen(exp)) != 0) {
+        fprintf(stderr, "Unexpected reply bytes in oversized-header scenario\n");
+        return 1;
+    }
+
+    if (api->connection_close(conn_id) != 1) {
+        fprintf(stderr, "Expected connection_close == 1\n");
+        return 1;
+    }
+    if (api->host_shutdown(server_id) != 1) {
+        fprintf(stderr, "Expected host_shutdown == 1\n");
+        return 1;
+    }
+
+    cond_destroy(&ctx.cv);
+    mutex_destroy(&ctx.mu);
+    printf("PASS oversized-header\n");
+    fflush(stdout);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         fprintf(stderr, "Usage: %s <shared_lib_path> <scenario>\n", argv[0]);
@@ -749,6 +877,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(scenario, "release-rejects-clock-hook") == 0) {
         return run_release_rejects_clock_hook(&api);
+    }
+    if (strcmp(scenario, "oversized-header") == 0) {
+        return run_oversized_header(&api);
     }
 
     fprintf(stderr, "Unknown scenario: '%s'\n", scenario);

@@ -46,15 +46,23 @@ namespace. Engine handling is a separate explicit allowlist: `status.get`
 is engine-dispatched, while `sessions.open` is router-dispatched.
 
 Every `session` and `clientSession` leaf needs a `params` schema declaring
-`sessionId`. Resolve local JSON Pointers against the API document and reject
-missing or cyclic targets. An `allOf` component can supply the declaration;
+`sessionId`. Resolve fragment pointers and named `$anchor` references in the
+enclosing `$id` resource. Only object or boolean schemas at known schema
+positions are targets, never annotations, examples or keyword containers.
+Reject missing or cyclic targets. An `allOf` component can supply the declaration;
 `anyOf` and `oneOf` need it in every alternative unless a shared constraint
-already declares it. A nested object's `sessionId` does not count.
+already declares it. Neither nested objects nor conditional branches can
+supply an unconditional `sessionId`.
 
 For `connect`, `session.create`, `session.resume` and `session.send`, the v1
 member table distinguishes stable top-level params and result properties from
-experimental additions. Only the latter must carry `x-stability: "experimental"`.
+experimental additions, including members declared in `then`, `else` or
+`dependentSchemas`. Only additions must carry `x-stability: "experimental"`.
 Experimental leaves cannot declare stable members, even in nested schemas.
+
+Numeric keyword checks use the original decimal digits and exponent, without
+binary rounding. Each feature annotation is checked separately. Locations
+escape `~` and `/` in property names as `~0` and `~1` (RFC 6901).
 
 `bundle` validates only its inputs, then writes compact UTF-8 without a BOM
 or trailing newline. It preserves authored object key order, array order and
@@ -75,10 +83,13 @@ four outputs has a `sha256:` digest over its exact bytes, encoded in
 lowercase hex. `ContractInfo.g.gs` contains these constants and the protocol
 version, with LF line endings and no timestamp.
 
-[`Galaxy.Contracts`](../../src/Galaxy.Contracts/) is a Tier 1 library with
-zero project references. A host build of the generator runs in its own
-intermediate directory, independent of the target RID. The library embeds
-the four JSON resources once and exposes copies via `ContractSchemaBundle`.
+[`Galaxy.Contracts`](../../src/Galaxy.Contracts/) has a build-only project
+reference to `Galaxy.SchemaGen`, not an assembly or package dependency.
+The outer restore and build supply the host tool independently of the target
+RID. MSBuild invokes its DLL through `DOTNET_HOST_PATH` (or `dotnet` when
+unset), without another restore. `ContractSchemaBundle` exposes copies of
+the four embedded resources and runtime digest properties. Use these properties
+for the loaded assembly; `ContractInfo` constants capture the compile-time version.
 
 ## Alternatives Considered
 

@@ -2,13 +2,14 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.Text.Json
 import System.Text.RegularExpressions
 
 internal class SchemaRules {
     private let errors List[string]
-    private let features Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    private let experimentalRefs HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let features List[(string, string)] = List[(string, string)]()
+    internal let Api ApiReferences = ApiReferences()
     internal let KnownFeatures HashSet[string] = HashSet[string](ProtocolV1.FeatureCatalog, StringComparer.Ordinal)
 
     internal init(errors List[string]) {
@@ -19,10 +20,16 @@ internal class SchemaRules {
         internal func IsBoolean(value JsonElement) bool {
             return value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
         }
+
+        internal func Escape(name string) string -> name.Replace("~", "~0").Replace("/", "~1")
     }
 
     // Follow schema-valued keywords, not instance data (e.g. examples or properties named "deprecated").
-    internal func Check(node JsonElement, path string, experimentalApi JsonElement?) {
+    internal func Check(node JsonElement, path string, parent ApiPosition?) {
+        var position ApiPosition? = nil
+        if parent != nil && (IsBoolean(node) || node.ValueKind == JsonValueKind.Object) {
+            position = Api.Register(node, path, parent, errors)
+        }
         if IsBoolean(node) {
             return
         }
@@ -30,31 +37,31 @@ internal class SchemaRules {
             errors.Add("SG003 $path: expected a schema object or boolean.")
             return
         }
-        CheckAnnotations(node, path, experimentalApi)
+        CheckAnnotations(node, path, false)
         for field in node.EnumerateObject() {
             let key = field.Name
             let value = field.Value
-            let here = "$path/$key"
+            let here = "$path/${Escape(key)}"
             let kind = value.ValueKind
             var valid = true
             switch key {
                 case "properties" or "patternProperties" or "definitions" or "$$defs" or "dependentSchemas" or
                      "dependencies" or "dependentRequired" or "$$vocabulary" {
-                    valid = CheckMap(key, value, here, experimentalApi)
+                    valid = CheckMap(key, value, here, position)
                 }
                 case "allOf" or "anyOf" or "oneOf" {
-                    valid = CheckSchemaArray(value, here, experimentalApi)
+                    valid = CheckSchemaArray(value, here, position)
                 }
                 case "items" {
                     if kind == JsonValueKind.Array {
-                        valid = CheckSchemaArray(value, here, experimentalApi)
+                        valid = CheckSchemaArray(value, here, position)
                     } else {
-                        Check(value, here, experimentalApi)
+                        Check(value, here, position)
                     }
                 }
                 case "additionalItems" or "additionalProperties" or "unevaluatedItems" or "unevaluatedProperties" or
                      "contains" or "propertyNames" or "not" or "if" or "then" or "else" or "contentSchema" {
-                    Check(value, here, experimentalApi)
+                    Check(value, here, position)
                 }
                 case "type" {
                     valid = IsType(value) || StringList(value, false, true)
@@ -66,14 +73,8 @@ internal class SchemaRules {
                     valid = kind == JsonValueKind.Array
                 }
                 case "title" or "description" or "format" or "pattern" or "contentEncoding" or "contentMediaType" or
-                     "$$comment" or "$$recursiveRef" or "$$schema" {
+                     "$$comment" or "$$recursiveRef" or "$$schema" or "$$ref" {
                     valid = kind == JsonValueKind.String
-                }
-                case "$$ref" {
-                    valid = kind == JsonValueKind.String
-                    if valid && experimentalApi != nil {
-                        CheckExperimentalReference(experimentalApi, value.GetString()!!, path)
-                    }
                 }
                 case "$$id" {
                     valid = kind == JsonValueKind.String && Regex.IsMatch(value.GetString()!!, "^[^#]*#?$")
@@ -88,11 +89,11 @@ internal class SchemaRules {
                     valid = kind == JsonValueKind.Number
                 }
                 case "multipleOf" {
-                    valid = kind == JsonValueKind.Number && value.GetDouble() > 0
+                    valid = kind == JsonValueKind.Number && ValidNumber(value.GetRawText(), false)
                 }
                 case "minLength" or "maxLength" or "minItems" or "maxItems" or "minContains" or "maxContains" or
                      "minProperties" or "maxProperties" {
-                    valid = kind == JsonValueKind.Number && value.GetDouble() >= 0 && double.IsInteger(value.GetDouble())
+                    valid = kind == JsonValueKind.Number && ValidNumber(value.GetRawText(), true)
                 }
             }
             if !valid {
@@ -101,12 +102,41 @@ internal class SchemaRules {
         }
     }
 
-    private func CheckMap(key string, value JsonElement, path string, experimentalApi JsonElement?) bool {
+    // JSON syntax is already validated. Only the mantissa determines sign/zero;
+    // an integer needs enough exponent and trailing zeroes to cancel its scale.
+    private func ValidNumber(raw string, nonNegativeInteger bool) bool {
+        let e = Math.Max(raw.IndexOf('e'), raw.IndexOf('E'))
+        let mantissa = if e < 0 { raw } else { raw.Substring(0, e) }
+        let digits = mantissa.TrimStart('-').Replace(".", "")
+        let significant = digits.TrimEnd('0')
+        if significant.Length == 0 {
+            return nonNegativeInteger
+        }
+        if raw.StartsWith('-') {
+            return false
+        }
+        if !nonNegativeInteger {
+            return true
+        }
+        let dot = mantissa.IndexOf('.')
+        let fraction = if dot < 0 { 0 } else { mantissa.Length - dot - 1 }
+        let scale = fraction - (digits.Length - significant.Length)
+        if e < 0 {
+            return scale <= 0
+        }
+        if int32.TryParse(raw.Substring(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let exponent) {
+            return exponent >= scale
+        }
+        // An overflowing exponent exceeds any scale representable by a string.
+        return raw[e + 1] != '-'
+    }
+
+    private func CheckMap(key string, value JsonElement, path string, parent ApiPosition?) bool {
         if value.ValueKind != JsonValueKind.Object {
             return false
         }
         for item in value.EnumerateObject() {
-            let here = "$path/${item.Name}"
+            let here = "$path/${Escape(item.Name)}"
             if key == "$$vocabulary" {
                 if !IsBoolean(item.Value) {
                     errors.Add("SG003 $here: expected a boolean vocabulary flag.")
@@ -116,19 +146,19 @@ internal class SchemaRules {
                     errors.Add("SG003 $here: expected an array of unique strings.")
                 }
             } else {
-                Check(item.Value, here, experimentalApi)
+                Check(item.Value, here, parent)
             }
         }
         return true
     }
 
-    private func CheckSchemaArray(value JsonElement, path string, experimentalApi JsonElement?) bool {
+    private func CheckSchemaArray(value JsonElement, path string, parent ApiPosition?) bool {
         if value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 {
             return false
         }
         var index = 0
         for item in value.EnumerateArray() {
-            Check(item, "$path/$index", experimentalApi)
+            Check(item, "$path/$index", parent)
             index++
         }
         return true
@@ -158,9 +188,10 @@ internal class SchemaRules {
         return true
     }
 
-    internal func CheckAnnotations(node JsonElement, path string, experimentalApi JsonElement?) {
+    internal func CheckAnnotations(node JsonElement, path string, experimental bool) {
         if node.TryGetProperty("x-feature", out let feature) {
-            features["$path/x-feature"] = if feature.ValueKind == JsonValueKind.String { feature.GetString()!! } else { "" }
+            let name = if feature.ValueKind == JsonValueKind.String { feature.GetString()!! } else { "" }
+            features.Add(("$path/x-feature", name))
         }
         if node.TryGetProperty("x-secret", out let secret) && !IsBoolean(secret) {
             errors.Add("SG019 $path/x-secret: expected a boolean.")
@@ -174,24 +205,15 @@ internal class SchemaRules {
         if node.TryGetProperty("x-stability", out let stability) {
             if stability.ValueKind != JsonValueKind.String || (stability.GetString() != "stable" && stability.GetString() != "experimental") {
                 errors.Add("SG022 $path/x-stability: expected 'stable' or 'experimental'.")
-            } else if experimentalApi != nil && stability.GetString() == "stable" {
+            } else if experimental && stability.GetString() == "stable" {
                 errors.Add("SG023 $path/x-stability: experimental leaves cannot declare stable members.")
             }
         }
     }
 
-    private func CheckExperimentalReference(root JsonElement, pointer string, path string) {
-        if !experimentalRefs.Add(pointer) {
-            return
-        }
-        if let target = ApiShape.Resolve(root, pointer) {
-            Check(target, "$path -> $pointer", root)
-        }
-    }
-
     // A schema can reference an experimental namespace introduced by a later API leaf.
     internal func CheckFeatures() {
-        for path, feature in features {
+        for (path, feature) in features {
             if !KnownFeatures.Contains(feature) {
                 errors.Add("SG016 $path: unknown feature '$feature'.")
             }

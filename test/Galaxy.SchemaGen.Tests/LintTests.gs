@@ -103,6 +103,58 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("#/examples/0")
+    @InlineData("#/title")
+    @InlineData("#/definitions/Example/examples/0")
+    @InlineData("#/definitions/Example/properties")
+    public func PointersMustResolveToSchemaPositionsEvenWithSiblingSessionId(pointer string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        leaf["params"]!!.AsObject()["$$ref"] = JsonNode.Parse("\"$pointer\"")
+        fixture.Api["examples"] = JsonNode.Parse("[{\"properties\":{\"sessionId\":{}}}]")
+        fixture.Api["definitions"]!!.AsObject()["Example"] = JsonNode.Parse("{\"examples\":[true],\"properties\":{}}")
+        fixture.Reject("SG011", "session/abort/params")
+    }
+
+    @Fact
+    public func NestedResourceCannotBorrowSessionIdFromRoot() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        fixture.Api["definitions"]!!.AsObject()["Params"] = JsonNode.Parse("{\"properties\":{\"sessionId\":{}}}")
+        leaf["params"] = JsonNode.Parse(
+            "{\"anyOf\":[{\"$$ref\":\"#/definitions/Params\"}," +
+            "{\"$$id\":\"inner\",\"definitions\":{\"Params\":{}},\"$$ref\":\"#/definitions/Params\"}]}"
+        )
+        fixture.Reject("SG011", "session/abort/params")
+    }
+
+    @Theory
+    @InlineData("#/$$defs/Local")
+    @InlineData("#params")
+    public func SessionReferencesUseEnclosingResource(pointer string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        fixture.Api["$$defs"] = JsonNode.Parse("{\"Local\":{\"$$anchor\":\"params\"}}")
+        leaf["params"] = JsonNode.Parse(
+            "{\"$$id\":\"inner\",\"$$defs\":{\"Local\":{\"$$anchor\":\"params\",\"properties\":{\"sessionId\":{}}}}," +
+            "\"allOf\":[{\"$$ref\":\"$pointer\"}]}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Fact
+    public func ForwardPointerCanTargetABooleanSchemaInALaterLeaf() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        leaf["params"]!!.AsObject()["$$ref"] = JsonNode.Parse("\"#/session/send/result\"")
+        let later = fixture.Leaf("session", "send", "session.send", "stable", "core")
+        later["result"] = JsonNode.Parse("true")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
     @InlineData("{\"$$ref\":\"#/definitions/Params\"}")
     @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/Params\"}]}")
     @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Params\"}, {\"$$ref\":\"#/definitions/Params\"}]}")
@@ -174,6 +226,15 @@ public class LintTests {
         fixture.Reject("SG016", "definitions/Unknown/x-feature")
     }
 
+    @Fact
+    public func FeatureLocationsEscapeNamesWithoutOverwritingOtherOccurrences() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["A/properties/B"] = JsonNode.Parse("{\"x-feature\":\"unknown\"}")
+        definitions["A"] = JsonNode.Parse("{\"properties\":{\"B\":{\"x-feature\":\"core\"}}}")
+        fixture.Reject("SG016", "definitions/A~1properties~1B/x-feature")
+    }
+
     @Theory
     @InlineData("connect", "params", "purpose")
     @InlineData("connect", "result", "preview")
@@ -216,14 +277,39 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("then")
+    @InlineData("else")
+    @InlineData("dependentSchemas")
+    public func ConditionalMembersRequireStabilityButCannotSupplySessionId(keyword string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "send", "session.send", "stable", "core")
+        let parameters = leaf["params"]!!.AsObject()
+        let branch = JsonNode.Parse("{\"properties\":{\"preview\":{}}}")!!.AsObject()
+        if keyword == "dependentSchemas" {
+            parameters[keyword] = JsonObject()
+            parameters[keyword]!!.AsObject()["a~/b"] = branch
+        } else {
+            parameters["if"] = JsonNode.Parse("{\"required\":[\"prompt\"]}")
+            parameters[keyword] = branch
+        }
+        let location = if keyword == "dependentSchemas" { "dependentSchemas/a~0~1b" } else { keyword }
+        fixture.Reject("SG023", "params/$location/properties/preview")
+        let _ = parameters.Remove("properties")
+        branch["properties"] = JsonNode.Parse("{\"sessionId\":{}}")
+        fixture.Reject("SG011", "session/send/params")
+    }
+
+    @Theory
     @InlineData("{\"x-stability\":\"stable\"}")
     @InlineData("{\"properties\":{\"nested\":{\"items\":{\"x-stability\":\"stable\"}}}}")
     @InlineData("{\"$$ref\":\"#/definitions/Shared\"}")
+    @InlineData("{\"$$ref\":\"#shared\"}")
+    @InlineData("{\"$$id\":\"inner\",\"$$defs\":{\"Local\":{\"$$anchor\":\"local\",\"x-stability\":\"stable\"}},\"$$ref\":\"#local\"}")
     public func ExperimentalLeavesCannotDeclareStableMembers(result string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
         leaf["result"] = JsonNode.Parse(result)
-        fixture.Api["definitions"]!!.AsObject()["Shared"] = JsonNode.Parse("{\"x-stability\":\"stable\"}")
+        fixture.Api["definitions"]!!.AsObject()["Shared"] = JsonNode.Parse("{\"$$anchor\":\"shared\",\"x-stability\":\"stable\"}")
         fixture.Reject("SG023", "server/preview/result")
     }
 
@@ -233,6 +319,11 @@ public class LintTests {
     @InlineData("required", "[\"x\",\"x\"]", "SG003")
     @InlineData("items", "123", "SG003")
     @InlineData("minLength", "-1", "SG003")
+    @InlineData("minLength", "1.0000000000000001", "SG003")
+    @InlineData("minLength", "1e-500", "SG003")
+    @InlineData("minLength", "1e-99999999999", "SG003")
+    @InlineData("multipleOf", "-1e-500", "SG003")
+    @InlineData("multipleOf", "0e500", "SG003")
     @InlineData("x-feature", "\"unregistered\"", "SG016")
     @InlineData("x-secret", "1", "SG019")
     @InlineData("x-extensible-enum", "[]", "SG020")
@@ -245,6 +336,16 @@ public class LintTests {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"anyOf\":[{\"$key\":$value}]}")
         fixture.Reject(rule, "definitions/Foo/anyOf/0/$key")
+    }
+
+    @Fact
+    public func ExactNumbersAcceptTinyPositiveMultiplesAndIntegralExponents() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!.AsObject()["Exact"] = JsonNode.Parse(
+            "{\"multipleOf\":1e-500,\"minLength\":-0.0,\"maxItems\":1200.00e-2,\"minItems\":1.23E+2,\"maxLength\":1e99999999999}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Fact

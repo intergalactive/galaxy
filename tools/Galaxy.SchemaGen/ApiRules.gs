@@ -8,27 +8,36 @@ internal class ApiRules {
     private let api JsonElement
     private let errors List[string]
     private let schemas SchemaRules
+    private let document ApiPosition
+    private let pending List[Action] = List[Action]()
 
-    internal init(api JsonElement, errors List[string], schemas SchemaRules) {
+    internal init(api JsonElement, errors List[string], schemas SchemaRules, rootPath string) {
         this.api = api
         this.errors = errors
         this.schemas = schemas
+        this.document = ApiPosition(rootPath, rootPath)
     }
 
-    internal func Check(path string) {
+    internal func Check() {
+        let rootPath = document.Path
+        schemas.Check(api, rootPath, document)
         for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
             if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
-                errors.Add("SG005 $path/$group: required API group must be an object.")
+                errors.Add("SG005 $rootPath/$group: required API group must be an object.")
             } else if group != "definitions" {
-                Walk(node, "$path/$group", group, "", HashSet[string](StringComparer.Ordinal))
+                Walk(node, "$rootPath/$group", group, "", HashSet[string](StringComparer.Ordinal))
             }
+        }
+        // Resolve only after all schema positions, including later API leaves, are indexed.
+        for check in pending {
+            check()
         }
     }
 
     private func Walk(node JsonElement, path string, group string, prefix string, seen HashSet[string]) {
         for entry in node.EnumerateObject() {
             let name = entry.Name
-            let here = "$path/$name"
+            let here = "$path/${SchemaRules.Escape(name)}"
             let child = entry.Value
             if string.IsNullOrWhiteSpace(name) || name.StartsWith('.') || name.EndsWith('.') ||
                name.Contains("..") || child.ValueKind != JsonValueKind.Object {
@@ -97,18 +106,18 @@ internal class ApiRules {
         }
 
         let sessionScoped = group == "session" || group == "clientSession"
-        let experimentalApi JsonElement? = if stability == "experimental" { api } else { nil }
+        let experimental = stability == "experimental"
         if leaf.TryGetProperty("params", out let parameters) {
-            schemas.Check(parameters, "$path/params", experimentalApi)
+            CheckSchema(parameters, "$path/params", experimental)
         }
         if sessionScoped || stable {
-            ApiShape(api, errors, method, "params").Check(parameters, "$path/params", sessionScoped)
+            pending.Add(() -> ApiShape(schemas.Api, errors, method, "params").Check(parameters, "$path/params", sessionScoped))
         }
         let hasResult = leaf.TryGetProperty("result", out let result)
         if hasResult {
-            schemas.Check(result, "$path/result", experimentalApi)
+            CheckSchema(result, "$path/result", experimental)
             if stable {
-                ApiShape(api, errors, method, "result").Check(result, "$path/result", false)
+                pending.Add(() -> ApiShape(schemas.Api, errors, method, "result").Check(result, "$path/result", false))
             }
         }
         let hasFlag = leaf.TryGetProperty("notification", out let flag)
@@ -132,7 +141,14 @@ internal class ApiRules {
         if leaf.TryGetProperty("access", out let access) {
             CheckAccess(access, "$path/access")
         }
-        schemas.CheckAnnotations(leaf, path, experimentalApi)
+        schemas.CheckAnnotations(leaf, path, experimental)
+    }
+
+    private func CheckSchema(node JsonElement, path string, experimental bool) {
+        schemas.Check(node, path, document)
+        if experimental {
+            pending.Add(() -> schemas.Api.CheckExperimental(node, path, errors, HashSet[JsonElement]()))
+        }
     }
 
     private func CheckAccess(access JsonElement, path string) {
@@ -144,7 +160,7 @@ internal class ApiRules {
             let name = item.Name
             if (name != "localAuthority" && name != "noExtension" && name != "ownerOnly") ||
                !SchemaRules.IsBoolean(item.Value) {
-                errors.Add("SG018 $path/$name: expected boolean localAuthority, noExtension or ownerOnly.")
+                errors.Add("SG018 $path/${SchemaRules.Escape(name)}: expected boolean localAuthority, noExtension or ownerOnly.")
             }
         }
     }

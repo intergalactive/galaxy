@@ -18,6 +18,7 @@ public class BundleTests {
     @Fact
     public func EmbeddedDocumentsMatchOrderedBundleAndGeneratedConstants() {
         let assembly = typeof(ContractInfo).Assembly
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), name -> name.Name == "Galaxy.SchemaGen")
         Assert.Equal(4, assembly.GetManifestResourceNames().Length)
         let bytes = Extract(assembly, "bundle.json")
         Assert.Equal(bytes, ContractSchemaBundle.GetBundleBytes())
@@ -36,6 +37,18 @@ public class BundleTests {
         CheckDocument(root, "api", "api.schema.json", ContractInfo.ApiDigest, ContractSchemaBundle.ApiDigest)
         CheckDocument(root, "sessionEvents", "session-events.schema.json", ContractInfo.SessionEventsDigest, ContractSchemaBundle.SessionEventsDigest)
         CheckDocument(root, "lifecycleDiagnostics", "lifecycle-diagnostics.schema.json", ContractInfo.LifecycleDiagnosticsDigest, ContractSchemaBundle.LifecycleDiagnosticsDigest)
+    }
+
+    @Theory
+    @InlineData("BundleDigest", "bundle.json")
+    @InlineData("ApiDigest", "api.schema.json")
+    @InlineData("SessionEventsDigest", "session-events.schema.json")
+    @InlineData("LifecycleDiagnosticsDigest", "lifecycle-diagnostics.schema.json")
+    public func DigestsAreReadFromLoadedAssemblyProperties(name string, resource string) {
+        let bundle = typeof(ContractSchemaBundle)
+        let accessor = bundle.GetProperty(name, BindingFlags.Static | BindingFlags.Public)
+        Assert.NotNull(accessor)
+        Assert.Equal(Digest(Extract(bundle.Assembly, resource)), accessor!!.GetValue(nil))
     }
 
     private func CheckDocument(root JsonElement, key string, file string, expected string, accessorDigest string) {
@@ -114,11 +127,25 @@ public class BundleTests {
     }
 
     private async func BuildAsync(artifacts string) Task[[]uint8] {
-        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        let project = "src/Galaxy.Contracts/Galaxy.Contracts.gsproj"
+        let host = RepoPaths.ResolveDotnetPath()
+        let restore = ChildProcessOptions(host)
+        restore.WorkingDirectory = RepoPaths.FindRepoRoot()
+        restore.Arguments.AddRange([]string{"restore", project, "--artifacts-path", artifacts, "-nr:false"})
+        let restored = await ChildProcessRunner.RunAsync(restore)
+        Assert.True(restored.ExitCode == 0, "Restore failed:\n${restored.StdoutUtf8}\n${restored.StderrUtf8}")
+        Assert.True(File.Exists(Path.Combine(artifacts, "obj", "Galaxy.SchemaGen", "project.assets.json")))
+
+        let options = ChildProcessOptions(host)
         options.WorkingDirectory = RepoPaths.FindRepoRoot()
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        // A private SDK must suffice, and a build must never attempt a nested restore.
+        if Path.IsPathFullyQualified(host) && !OperatingSystem.IsWindows() {
+            options.EnvironmentVariables["PATH"] = "/usr/bin:/bin"
+        }
+        options.EnvironmentVariables["RestoreConfigFile"] = Path.Combine(artifacts, "missing.config")
         options.Arguments.AddRange([]string{
-            "build", "src/Galaxy.Contracts/Galaxy.Contracts.gsproj", "-c", "Release", "-nr:false",
+            "build", project, "-c", "Release", "--no-restore", "-nr:false",
             "-p:ContinuousIntegrationBuild=true", "--artifacts-path", artifacts, "--nologo"
         })
         let result = await ChildProcessRunner.RunAsync(options)

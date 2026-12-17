@@ -6,15 +6,23 @@
     <RootNamespace>Galaxy.Contracts</RootNamespace>
   </PropertyGroup>
 
-  <!-- Build a host tool in a private output tree. The library has no reference
-       to the generator, even when building it alone or targeting another RID. -->
-  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile">
+  <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+                      ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
+                      Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
+  </ItemGroup>
+
+  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile"
+          DependsOnTargets="ResolveProjectReferences">
     <PropertyGroup>
-      <_SchemaTool>$(MSBuildThisFileDirectory)../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj</_SchemaTool>
+      <_SchemaHost>$(DOTNET_HOST_PATH)</_SchemaHost>
+      <_SchemaHost Condition="'$(_SchemaHost)' == ''">dotnet</_SchemaHost>
       <_SchemaDir>$(MSBuildThisFileDirectory)../../schema</_SchemaDir>
       <_ContractDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'contract'))</_ContractDir>
     </PropertyGroup>
-    <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --artifacts-path &quot;$(_ContractDir)/host&quot; -- bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <Exec Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
     <ItemGroup>
       <Compile Include="$(_ContractDir)/ContractInfo.g.gs" />
       <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />

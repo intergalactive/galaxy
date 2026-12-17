@@ -2,6 +2,7 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.Text.Json
 
 internal enum SessionDeclaration { Missing, Declared, Unresolved, Visiting }
@@ -193,6 +194,31 @@ internal class ApiReferences {
 // Inspect the object composed by a params or result schema. Nested property schemas
 // describe a different object and cannot supply an enclosing sessionId.
 internal class ApiShape {
+    shared {
+        internal func Resolve(root JsonElement, reference string) JsonElement? {
+            if !reference.StartsWith("#/", StringComparison.Ordinal) {
+                return nil
+            }
+            var node = root
+            for token in Uri.UnescapeDataString(reference.Substring(2)).Split('/') {
+                let segment = token.Replace("~1", "/").Replace("~0", "~")
+                if segment.Replace("~", "~0").Replace("/", "~1") != token {
+                    return nil
+                }
+                if node.ValueKind == JsonValueKind.Object && node.TryGetProperty(segment, out let child) {
+                    node = child
+                } else if node.ValueKind == JsonValueKind.Array &&
+                          int32.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out let index) &&
+                          segment == index.ToString(CultureInfo.InvariantCulture) && index < node.GetArrayLength() {
+                    node = node[index]
+                } else {
+                    return nil
+                }
+            }
+            return node
+        }
+    }
+
     private let api ApiReferences
     private let errors List[string]
     private let method string

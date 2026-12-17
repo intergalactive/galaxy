@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "definitions": {
+    "SessionEventEnvelope": {
+      "type": "object",
+      "required": ["id", "timestamp", "parentId", "type", "data"],
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "parentId": { "type": ["string", "null"] },
+        "type": { "type": "string" },
+        "data": {},
+        "ephemeral": { "type": "boolean" },
+        "agentId": { "type": "string" },
+        "checkpoint": { "type": "boolean" }
+      }
+    },
+    "MessageData": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "details": { "type": "object", "properties": { "n": { "type": "integer" } } },
+        "raw": {}
+      }
+    }
+  },
+  "oneOf": [
+    { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
+    { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
+  ]
+}

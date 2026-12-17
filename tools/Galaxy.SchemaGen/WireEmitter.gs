@@ -89,15 +89,24 @@ internal partial class WireEmitter {
             return
         }
         Register(name)
-        let (branch, branchAnchor) = ValueBranch(references, node, anchor)
+        let (branch, branchAnchor, projection) = ValueBranch(references, node, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
-        let key = TypeKey(branch, branchAnchor, schema, schemaAnchor)
+        let key = if projection != nil { (node, references.UpdateDynamicAnchor(node, anchor)) }
+                  else { TypeKey(branch, branchAnchor, schema, schemaAnchor) }
         if !activeNames.TryAdd(key, name) {
             throw InvalidDataException("Unable to allocate recursive generated type '$name'.")
         }
         try {
-            if MixedTypeArray(references, branch, branchAnchor) {
+            if MixedTypeArray(references, node, anchor) || MixedTypeArray(references, branch, branchAnchor) {
                 Scalar(name, schema, "JsonElement")
+                return
+            }
+            if let choice = projection {
+                if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, schemaAnchor, choice) {
+                    ObjectDto(root, name, shape)
+                } else {
+                    Scalar(name, schema, "JsonElement")
+                }
                 return
             }
             if KindUnion(root, name, branch, branchAnchor) {
@@ -191,10 +200,25 @@ internal partial class WireEmitter {
     }
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
-        let (branch, branchAnchor) = ValueBranch(references, field, anchor)
+        let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
-        if MixedTypeArray(references, branch, branchAnchor) {
+        if MixedTypeArray(references, field, anchor) || MixedTypeArray(references, branch, branchAnchor) {
             return "JsonElement"
+        }
+        if let choice = projection {
+            if ProjectNullableObject(field, anchor, branch, branchAnchor, schema, schemaAnchor, choice) == nil {
+                return "JsonElement"
+            }
+            let key = (field, references.UpdateDynamicAnchor(field, anchor))
+            if activeNames.TryGetValue(key, out let active) {
+                return active
+            }
+            if inlineNames.TryGetValue(key, out let existing) {
+                return existing
+            }
+            Emit(root, suggested, field, false, anchor)
+            inlineNames.Add(key, suggested)
+            return suggested
         }
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
@@ -244,6 +268,20 @@ internal partial class WireEmitter {
             return suggested
         }
         return ComposedValueType(branch, schema, wire)
+    }
+
+    private func ProjectNullableObject(
+        site JsonElement, anchor JsonElement?, branch JsonElement, branchAnchor JsonElement?,
+        schema JsonElement, schemaAnchor JsonElement?, choice NullableChoice
+    ) ObjectShape? {
+        let kind = SchemaType(schema)
+        if (kind != "" && kind != "object") || FindKindUnion(site, anchor) != nil || FindKindUnion(branch, branchAnchor) != nil ||
+           MixedAlternatives(references, schema, schemaAnchor) ||
+           MixedAlternatives(references, branch, branchAnchor) || Primitive(ValueType(schema, "")) {
+            return nil
+        }
+        let shape = ObjectShape(references, site, anchor, nil, choice)
+        return if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False { shape } else { nil }
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?, shape ObjectShape) string {
@@ -363,29 +401,39 @@ internal partial class WireEmitter {
     }
 }
 
-func HasShapeSiblings(schema JsonElement) bool {
+func HasShapeSiblings(schema JsonElement, except string = "") bool {
     for key in []string{"type", "properties", "required", "additionalProperties", "allOf", "oneOf", "anyOf",
                        "then", "else", "dependentSchemas", "dependencies",
                        "items", "const", "enum", "format", "x-type", "x-extensible-enum"} {
-        if Field(schema, key).ValueKind != JsonValueKind.Undefined {
+        if key != except && Field(schema, key).ValueKind != JsonValueKind.Undefined {
             return true
         }
     }
     return false
 }
 
-func ValueBranch(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?) {
-    let anchor = references.UpdateDynamicAnchor(node, inheritedAnchor)
-    let branch = NonNullBranch(references, node, anchor)
-    if !branch.Equals(node) {
-        return (branch, anchor)
+internal data class NullableChoice(Site JsonElement, Keyword string, Branch JsonElement)
+
+func ValueBranch(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?, NullableChoice?) {
+    let nodeAnchor = references.UpdateDynamicAnchor(node, inheritedAnchor)
+    var schema = node
+    var anchor = nodeAnchor
+    var hasEnclosingShape = false
+    let seen = HashSet[(JsonElement, JsonElement?)]()
+    while seen.Add((schema, anchor)) {
+        if let choice = FindNullableChoice(references, schema, anchor) {
+            let preserve = hasEnclosingShape || HasShapeSiblings(schema, choice.Keyword) || ReferenceKeyword(schema) != ""
+            return (choice.Branch, anchor, if preserve { choice } else { nil })
+        }
+        hasEnclosingShape = hasEnclosingShape || HasShapeSiblings(schema)
+        let keyword = ReferenceKeyword(schema)
+        if keyword == "" {
+            break
+        }
+        schema = Target(references, schema, keyword, anchor)
+        anchor = references.UpdateDynamicAnchor(schema, anchor)
     }
-    if HasShapeSiblings(node) {
-        return (node, anchor)
-    }
-    let (resolved, resolvedAnchor) = FollowSchema(references, node, anchor)
-    let nonNull = NonNullBranch(references, resolved, resolvedAnchor)
-    return if nonNull.Equals(resolved) { (node, anchor) } else { (nonNull, resolvedAnchor) }
+    return (node, nodeAnchor, nil)
 }
 
 func TypeKey(site JsonElement, anchor JsonElement?, resolved JsonElement, resolvedAnchor JsonElement?) (JsonElement, JsonElement?) {
@@ -471,18 +519,18 @@ func AllowsNull(references ApiReferences, schema JsonElement, anchor JsonElement
     return rule == NullRule.Allowed || rule == NullRule.Only
 }
 
-func NonNullBranch(references ApiReferences, schema JsonElement, anchor JsonElement?) JsonElement {
+func FindNullableChoice(references ApiReferences, schema JsonElement, anchor JsonElement?) NullableChoice? {
     for keyword in []string{"oneOf", "anyOf"} {
         let branches = Field(schema, keyword)
         if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 {
             for i in 0 ... 2 {
                 if AnalyzeNull(references, branches[i], anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
-                    return branches[1 - i]
+                    return NullableChoice(schema, keyword, branches[1 - i])
                 }
             }
         }
     }
-    return schema
+    return nil
 }
 
 internal enum NullRule {

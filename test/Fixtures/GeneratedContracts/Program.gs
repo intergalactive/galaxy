@@ -78,6 +78,20 @@ func CheckNullableShapes() {
     Check(decision.Decision.Value is DecisionAllow, "nullable known kind")
 }
 
+func CheckNullableProjection() {
+    let rpc = RpcJsonContext.Default
+    let root = JsonSerializer.Deserialize("{\"value\":5,\"shared\":\"base\"}", rpc.SharedNullable)
+    let required int64 = root.Value
+    Check(required == 5 && root.Shared == "base", "projected branch and enclosing fields")
+    let wire = "{\"choice\":{\"value\":7,\"shared\":\"base\",\"extra\":true},\"scalar\":\"plain\"}"
+    let data = JsonSerializer.Deserialize(wire, rpc.SharedNullableContainer)
+    Check(data.Choice.Value!!.Shared == "base" && data.Choice.Value!!.Extra == true, "projected reference siblings")
+    Check(JsonSerializer.Serialize(data, rpc.SharedNullableContainer) == wire, "nullable projection round trip")
+    let nulls = "{\"choice\":null,\"scalar\":null}"
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(nulls, rpc.SharedNullableContainer), rpc.SharedNullableContainer) == nulls,
+          "nullable projection preserves explicit null")
+}
+
 func CheckScopedNulls() {
     let info = RpcJsonContext.Default.ScopedNulls
     let wire = "{\"count\":null,\"label\":null,\"items\":[1,null],\"labels\":{\"left\":null,\"right\":\"sample\"}}"
@@ -454,6 +468,7 @@ func Main() {
     CheckInvoice()
     CheckMaps()
     CheckNullableShapes()
+    CheckNullableProjection()
     CheckScopedNulls()
     CheckMixedTypes()
     CheckNullRequestId()

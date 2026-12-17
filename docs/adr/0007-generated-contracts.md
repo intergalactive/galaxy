@@ -57,6 +57,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   the target in that anchor scope. Properties alongside a field reference extend the
   referenced shape. Incompatible overlapping alternatives keep raw JSON
   rather than choosing a property schema by branch order.
+  An explicit null arm can be projected out of a two-arm choice while
+  retaining the enclosing and selected object fields. If the combined
+  shape needs a non-object representation or another discriminator switch,
+  keep raw JSON instead of discarding enclosing declarations.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.

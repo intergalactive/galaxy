@@ -136,10 +136,15 @@ internal class ObjectShape {
     private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let selectedUnion JsonElement?
+    private let nullableChoice NullableChoice?
 
-    internal init(references ApiReferences, schema JsonElement, anchor JsonElement? = nil, selectedUnion JsonElement? = nil) {
+    internal init(
+        references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
+        selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil
+    ) {
         this.references = references
         this.selectedUnion = selectedUnion
+        this.nullableChoice = nullableChoice
         Include(schema, anchor)
     }
 
@@ -159,6 +164,12 @@ internal class ObjectShape {
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
+            if let choice = nullableChoice {
+                if key == choice.Keyword && choice.Site.Equals(schema) {
+                    Collect(choice.Branch, anchor, required, true, conditional)
+                    continue
+                }
+            }
             if key == "oneOf" {
                 if let selected = selectedUnion {
                     if selected.Equals(schema) {

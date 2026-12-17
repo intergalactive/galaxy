@@ -50,6 +50,26 @@
         }
       }
     },
+    "SharedNullable": {
+      "required": ["shared"],
+      "properties": { "shared": { "type": "string" } },
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } } },
+        { "type": "null" }
+      ]
+    },
+    "SharedNullableContainer": {
+      "properties": {
+        "choice": {
+          "$ref": "#/definitions/SharedNullable",
+          "properties": { "extra": { "type": "boolean" } }
+        },
+        "scalar": {
+          "properties": { "inapplicable": { "type": "string" } },
+          "anyOf": [{ "type": "string" }, { "type": "null" }]
+        }
+      }
+    },
     "Invoice": {
       "type": "object",
       "required": ["signed", "costUsd", "unsigned", "currency", "secret"],

@@ -755,16 +755,7 @@ public class UnixPtySession : IDisposable {
 
                 let slavePath = UnixPtyNative.GetSlavePath(masterFd)
 
-                var ws = default(UnixWinSize)
-                ws.Rows = options.Rows
-                ws.Cols = options.Columns
-                ws.XPixel = uint16(0)
-                ws.YPixel = uint16(0)
-                if UnixPtyNative.IoctlWinSize(masterFd, UnixPtyNative.GetTiocSWinsz(), ref ws) != 0 {
-                    let err = Marshal.GetLastPInvokeError()
-                    throw InvalidOperationException("ioctl(TIOCSWINSZ ${options.Columns}x${options.Rows}) failed with errno $err.")
-                }
-
+                // Darwin rejects window-size ioctls until the slave has been opened.
                 keepAliveSlaveFd = UnixPtyNative.OpenPath(slavePath, openFlags)
                 if keepAliveSlaveFd < 0 {
                     let err = Marshal.GetLastPInvokeError()
@@ -773,6 +764,16 @@ public class UnixPtySession : IDisposable {
                 if UnixPtyNative.SetFdCloExec(keepAliveSlaveFd) != 0 {
                     let err = Marshal.GetLastPInvokeError()
                     throw InvalidOperationException("fcntl(keepAliveSlaveFd, F_SETFD, FD_CLOEXEC) failed with errno $err.")
+                }
+
+                var ws = default(UnixWinSize)
+                ws.Rows = options.Rows
+                ws.Cols = options.Columns
+                ws.XPixel = uint16(0)
+                ws.YPixel = uint16(0)
+                if UnixPtyNative.IoctlWinSize(masterFd, UnixPtyNative.GetTiocSWinsz(), ref ws) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("ioctl(TIOCSWINSZ ${options.Columns}x${options.Rows}) failed with errno $err.")
                 }
 
                 var parentOom int32? = nil
@@ -889,6 +890,10 @@ public class UnixPtySession : IDisposable {
 
             try {
                 let _ = UnixPtyNative.SetFdCloExec(masterFd)
+                let nonblockingErr = S3PtyShimNative.SetNonBlocking(masterFd)
+                if nonblockingErr != 0 {
+                    return PosixSpawnProbeResult(nonblockingErr, "NONBLOCK_ERRNO=$nonblockingErr", false)
+                }
                 let _ = UnixPtyNative.GrantPt(masterFd)
                 let _ = UnixPtyNative.UnlockPt(masterFd)
                 let slavePath = UnixPtyNative.GetSlavePath(masterFd)
@@ -990,22 +995,17 @@ public class UnixPtySession : IDisposable {
                     }
                 }
 
-                CloseFdDirect(keepAliveSlaveFd)
-                keepAliveSlaveFd = -1
-
+                // Drain the exited probe before the last slave close, which can wait
+                // for queued output to be consumed on Darwin.
                 let sb = StringBuilder()
                 let readBuf = Marshal.AllocHGlobal(1024)
                 let managed = [1024]uint8
                 try {
                     for {
-                        var pfd = default(UnixPollFd)
-                        pfd.Fd = masterFd
-                        pfd.Events = UnixPtyNative.PollIn
-                        let pr = UnixPtyNative.Poll(ref pfd, nuint(1), 200)
-                        if pr <= 0 {
-                            break
-                        }
                         let n = UnixPtyNative.Read(masterFd, readBuf, nuint(1024))
+                        if n < nint(0) && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                            continue
+                        }
                         if n <= nint(0) {
                             break
                         }

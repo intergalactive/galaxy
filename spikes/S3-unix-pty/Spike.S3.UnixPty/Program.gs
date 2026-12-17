@@ -52,6 +52,7 @@ public shared class SpikeS3AcceptanceChecks {
         if fd < 0 {
             throw InvalidOperationException("posix_openpt failed with errno ${Marshal.GetLastPInvokeError()}.")
         }
+        var slaveFd = -1
         try {
             if UnixPtyNative.SetFdCloExec(fd) != 0 {
                 throw InvalidOperationException("fcntl(FD_CLOEXEC) failed with errno ${Marshal.GetLastPInvokeError()}.")
@@ -65,6 +66,10 @@ public shared class SpikeS3AcceptanceChecks {
             let slave = UnixPtyNative.GetSlavePath(fd)
             if !slave.StartsWith("/dev/", StringComparison.Ordinal) {
                 throw InvalidOperationException("Expected slave PTY path under /dev/, got '$slave'.")
+            }
+            slaveFd = UnixPtyNative.OpenPath(slave, UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty())
+            if slaveFd < 0 {
+                throw InvalidOperationException("open('$slave') failed with errno ${Marshal.GetLastPInvokeError()}.")
             }
 
             var setWs = default(UnixWinSize)
@@ -82,6 +87,9 @@ public shared class SpikeS3AcceptanceChecks {
                 throw InvalidOperationException("Expected TIOCGWINSZ 40x120, got ${getWs.Rows}x${getWs.Cols}.")
             }
         } finally {
+            if slaveFd >= 0 {
+                let _ = UnixPtyNative.Close(slaveFd)
+            }
             let _ = UnixPtyNative.Close(fd)
         }
     }
@@ -102,8 +110,8 @@ public shared class SpikeS3AcceptanceChecks {
         }
 
         using let session = UnixPtySession.Start(options)
-        let exitStatus = await session.WaitForExitAsync()
-        let output = await session.ReadAllOutputAsync()
+        let exitStatus = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let output = await session.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(10))
 
         if exitStatus.ExitCode != 0 {
             throw InvalidOperationException("tty/stty command failed with exit code ${exitStatus.ExitCode}. Output:\n$output")
@@ -158,8 +166,8 @@ public shared class SpikeS3AcceptanceChecks {
         // 2a. Exact environment check (direct execve of /usr/bin/env, no shell-added PWD/SHLVL).
         let envOptions = UnixPtyOptions(envBin, workingDir)
         using let envSession = UnixPtySession.Start(envOptions)
-        let envExit = await envSession.WaitForExitAsync()
-        let envOutput = await envSession.ReadAllOutputAsync()
+        let envExit = await envSession.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let envOutput = await envSession.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(10))
         if envExit.ExitCode != 0 {
             throw InvalidOperationException("env exited with ${envExit.ExitCode}. Output:\n$envOutput")
         }
@@ -179,8 +187,8 @@ public shared class SpikeS3AcceptanceChecks {
         // 2b. Explicit working directory check (canonicalized for macOS /var -> /private/var symlink).
         let pwdOptions = UnixPtyOptions(pwdBin, workingDir)
         using let pwdSession = UnixPtySession.Start(pwdOptions)
-        let pwdExit = await pwdSession.WaitForExitAsync()
-        let pwdOutput = await pwdSession.ReadAllOutputAsync()
+        let pwdExit = await pwdSession.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let pwdOutput = await pwdSession.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(10))
         if pwdExit.ExitCode != 0 {
             throw InvalidOperationException("pwd exited with ${pwdExit.ExitCode}. Output:\n$pwdOutput")
         }
@@ -409,7 +417,7 @@ public shared class SpikeS3AcceptanceChecks {
         // Run one more Process.Start() AFTER PTY child exit to confirm .NET SIGCHLD reaper stays healthy.
         RunManagedHelperProcess(sh, "echo after-pty")
 
-        let _ = await session.ReadAllOutputAsync()
+        let _ = await session.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(10))
 
         if exitStatus.TerminatedBySignal || exitStatus.ExitCode != 42 {
             throw InvalidOperationException(

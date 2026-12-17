@@ -166,7 +166,8 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     @OsFact(TestOs.Unix, "Empirical posix_spawn(POSIX_SPAWN_SETSID) probe requires Linux or macOS.")
     public async func PosixSpawnSetsidProbe_ExecutesAndReportsControllingTerminalBehavior() Task {
         using let temp = TestTempDirectory("s3-probe")
-        let probe = UnixPtySession.ProbePosixSpawnSetsidControllingTerminal()
+        let probe = await Task.Run(() -> UnixPtySession.ProbePosixSpawnSetsidControllingTerminal())
+            .WaitAsync(TimeSpan.FromSeconds(15))
         let aotProbe = await aotFixture.RunAotCommandAsync("--probe-posix-spawn", temp.Path)
         let rid = RepoPaths.GetCurrentPortableRid()
         Console.Error.WriteLine(

@@ -37,6 +37,7 @@
   - Verified `SetLastError: true` populates `Marshal.GetLastPInvokeError()` accurately under both JIT and NativeAOT (`kill(2147483640, 0)` -> `-1`, `ESRCH = 3`).
 - **`TIOCSWINSZ` and Darwin arm64 variadic ABI:**
   - Linux `TIOCSWINSZ` is `0x5414` (`0x5413` is `TIOCGWINSZ`); macOS `TIOCSWINSZ` is `0x80087467` (`0x40087468` is `TIOCGWINSZ`).
+  - Open the slave before setting the size. [Darwin's PTY driver](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty_dev.c) returns `ENOTTY` for extended master ioctls before the first slave open, as seen in [the earlier arm64 run](https://github.com/intergalactive/galaxy/actions/runs/50004349522/job/154138069820). The separate `posix_spawn` probe drains its nonblocking master before the final slave close.
   - On `osx-arm64`, variadic `ioctl`, `fcntl`, and `open` pass variadic arguments on the stack (`[sp + 0]`) rather than `x2..x7`; `DarwinPtyNative` pads `x2..x7` with six dummy `nint` arguments so the variadic argument lands at `[sp + 0]`.
 - **Container orphan reaping & PID-reuse safety:**
   - Inside `alpine:3.21` containers (`docker run alpine:3.21 sh -eux`), PID 1 does not reap reparented orphans while tests run. Temporarily acquiring Linux `prctl(PR_SET_CHILD_SUBREAPER, 1)` during teardown allows direct `waitpid(descPid, ..., WNOHANG)` reaping so zero zombies remain.

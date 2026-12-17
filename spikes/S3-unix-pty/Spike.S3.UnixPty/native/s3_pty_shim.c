@@ -12,7 +12,6 @@
 #include <unistd.h>
 
 #ifdef __linux__
-#include <dirent.h>
 #include <sys/syscall.h>
 #elif defined(__APPLE__)
 #include <libproc.h>
@@ -105,6 +104,15 @@ static int create_cloexec_pipe(int fds[2]) {
 }
 
 #ifdef __linux__
+/* Kernel getdents64 ABI, independent of libc's optional struct dirent64 alias. */
+struct s3_linux_dirent64 {
+    uint64_t ino;
+    int64_t off;
+    uint16_t reclen;
+    uint8_t type;
+    char name[];
+};
+
 static int close_proc_fds(int err_fd) {
     int dir_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) {
@@ -112,7 +120,7 @@ static int close_proc_fds(int err_fd) {
     }
 
     /* No opendir/readdir after fork: use the kernel's directory records directly. */
-    _Alignas(struct dirent64) unsigned char buf[4096];
+    _Alignas(struct s3_linux_dirent64) unsigned char buf[4096];
     for (;;) {
         long n = syscall(SYS_getdents64, dir_fd, buf, sizeof(buf));
         if (n < 0) {
@@ -125,9 +133,9 @@ static int close_proc_fds(int err_fd) {
             return close(dir_fd) == 0 ? 0 : errno;
         }
         for (long pos = 0; pos < n;) {
-            const struct dirent64 *entry = (const struct dirent64 *)(buf + pos);
-            pos += entry->d_reclen;
-            const char *name = entry->d_name;
+            const struct s3_linux_dirent64 *entry = (const struct s3_linux_dirent64 *)(buf + pos);
+            pos += entry->reclen;
+            const char *name = entry->name;
             if (*name == '.') {
                 continue;
             }
@@ -179,6 +187,14 @@ static int close_inherited_fds(int err_fd) {
 #endif
 }
 
+S3_EXPORT int32_t s3_pty_set_nonblocking(int32_t fd) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        return errno;
+    }
+    return 0;
+}
+
 /*
  * Async-signal-safe PTY child spawner:
  * - Parent prepares all arguments and strings before fork().
@@ -206,9 +222,9 @@ S3_EXPORT int32_t s3_pty_spawn(
     }
     *out_pid = 0;
 
-    int flags = fcntl(master_fd, F_GETFL);
-    if (flags < 0 || fcntl(master_fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-        return errno;
+    int nonblocking_err = s3_pty_set_nonblocking(master_fd);
+    if (nonblocking_err != 0) {
+        return nonblocking_err;
     }
 
 #ifdef __linux__

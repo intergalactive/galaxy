@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import System
+import System.Buffers
 import System.IO
 import System.IO.Pipelines
 import System.Text
@@ -13,6 +14,10 @@ import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
+@CollectionDefinition("Framing allocation", DisableParallelization = true)
+public class FramingAllocationCollection {}
+
+@Collection("Framing allocation")
 public class FramedJsonRpcConnectionTests {
     @Theory
     @InlineData(FramingKind.ContentLength, "-1")
@@ -104,6 +109,222 @@ public class FramedJsonRpcConnectionTests {
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 
+    @Fact
+    public async func PartialAndMisplacedNdjsonBomsAreRecoverable() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, sink, tasks, clock, () -> {})
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+
+        let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8]([]uint8{0xef, 0xbb}))
+        await WriteText(pipe, Request(FramingKind.Ndjson, 1) + "\ufeff" + Request(FramingKind.Ndjson, 2) + Request(FramingKind.Ndjson, 3))
+        using let partial = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(partial, -32700)
+        using let misplaced = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(misplaced, -32700)
+        using let next = await ReadReply(sink, FramingKind.Ndjson)
+        AssertResult(next, 3)
+        pipe.Writer.Complete()
+        await running
+    }
+
+    @Theory
+    @InlineData(8192, 16384, "\"late\\u002did\"")
+    @InlineData(Limits.MaxRetainedRequestBytesPerConnection, Limits.MaxRetainedRequestBytesPerConnection, "1.152921504606846976e18")
+    public async func OverBudgetContentLengthIsDrainedWithoutAllocatingTheBody(capacity int32, blobBytes int32, id string) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let sink = RecordingSink(false)
+        let pipe = Pipe(PipeOptions(pauseWriterThreshold: 64L * 1024L, resumeWriterThreshold: 32L * 1024L, minimumSegmentSize: 16384))
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock,
+            () -> {}, RetainedBytesBudget(capacity))
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"blob\":\""
+        let suffix = "\"},\"id\":" + id + "}"
+        let length = prefix.Length + blobBytes + suffix.Length
+        let block = [16384]uint8
+        block.AsSpan().Fill(uint8('x'))
+        let before = GC.GetTotalAllocatedBytes(true)
+        await WriteText(pipe, "Content-Length: $length\r\n\r\n" + prefix)
+        var remaining = blobBytes
+        while remaining != 0 {
+            let size = Math.Min(remaining, block.Length)
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](block, 0, size))
+            remaining -= size
+        }
+        await WriteText(pipe, suffix)
+        using let refused = await ReadReply(sink, FramingKind.ContentLength)
+        let actualId = refused.RootElement.GetProperty("id")
+        using let expected = JsonDocument.Parse(id)
+        if expected.RootElement.ValueKind == JsonValueKind.String {
+            Assert.Equal(expected.RootElement.GetString(), actualId.GetString())
+        } else {
+            Assert.Equal(id, actualId.GetRawText())
+        }
+        let error = refused.RootElement.GetProperty("error")
+        Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+        Assert.Equal(RetainedBytesBudget.RejectionMessage, error.GetProperty("message").GetString())
+        Assert.InRange(GC.GetTotalAllocatedBytes(true) - before, 0L, 32L * 1024L * 1024L)
+        Assert.False(running.IsCompleted)
+        await WriteText(pipe, Request(FramingKind.ContentLength, 3))
+        using let next = await ReadReply(sink, FramingKind.ContentLength)
+        AssertResult(next, 3)
+        pipe.Writer.Complete()
+        await running
+    }
+
+    @Fact
+    public async func RefusedBodiesStillValidateSyntaxAndEnvelopeShape() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock,
+            () -> {}, RetainedBytesBudget(8192L))
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        let giant = String('x', 65536)
+        let spaces = String(' ', 65536)
+        let number = String('9', 65536)
+
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"notify\",\"params\":[\"" + giant + "\"]}")
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"id\":29,\"result\":" + number + "}")
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"id\":29,\"error\":{\"code\":1,\"message\":\"" + giant + "\"}}")
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"call\",\"params\":[\"" + giant + "\\z\"],\"id\":2}")
+        await WriteContent(pipe, "[\"" + giant + "\"]")
+        await WriteContent(pipe, "{\"jsonrpc\":\"1.0\",\"method\":\"call\",\"params\":[\"" + giant + "\"],\"id\":2}")
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"id\":29,\"error\":{\"code\":0." + number + ",\"message\":\"oops\"}}")
+        await WriteContent(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"call\",\"params\":[\"" + giant + "\"],\"id\"" + spaces + ":7}")
+        await WriteText(pipe, Request(FramingKind.ContentLength, 3))
+        using let parse = await ReadReply(sink, FramingKind.ContentLength)
+        AssertError(parse, -32700)
+        for i in 0 ... 3 {
+            using let invalid = await ReadReply(sink, FramingKind.ContentLength)
+            AssertError(invalid, -32600)
+        }
+        using let refused = await ReadReply(sink, FramingKind.ContentLength)
+        Assert.Equal(7, refused.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        using let next = await ReadReply(sink, FramingKind.ContentLength)
+        AssertResult(next, 3)
+        pipe.Writer.Complete()
+        await running
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func NotificationCompletionAndCancellationRestoreAdmission(framing FramingKind) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let first = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let second = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cancel = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let fault = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let third = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let budget = RetainedBytesBudget(int64(Limits.RetainedRequestOverheadBytes + 100))
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {}, budget)
+        let handler Func[InboundJsonRpcMessage, CancellationToken, Task] = (message, _) -> {
+            switch message.Classification {
+                case notice is Notification {
+                    switch notice.Method {
+                        case "one" {
+                            first.SetResult()
+                            return finish.Task
+                        }
+                        case "two" {
+                            second.SetResult()
+                            return cancel.Task
+                        }
+                        case "fault" {
+                            third.SetResult()
+                            return fault.Task
+                        }
+                        default { throw InvalidOperationException("An excess notification was dispatched.") }
+                    }
+                }
+                default {
+                    Reply(connection, message)
+                    return Task.CompletedTask
+                }
+            }
+        }
+        let running = connection.RunAsync(handler, CancellationToken.None)
+        await WriteText(pipe, Notice(framing, "one"))
+        await first.Task
+        Assert.True(budget.RetainedBytes > 0L)
+        await WriteText(pipe, Notice(framing, "excess") + Request(framing, 2))
+        using let refused = await ReadReply(sink, framing)
+        Assert.Equal(2, refused.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        finish.SetResult()
+        await WaitForRelease(budget)
+        await WriteText(pipe, Notice(framing, "two"))
+        await second.Task
+        cancel.SetCanceled()
+        await WaitForRelease(budget)
+        await WriteText(pipe, Notice(framing, "fault"))
+        await third.Task
+        fault.SetException(InvalidOperationException("handler fault"))
+        await WaitForRelease(budget)
+        await WriteText(pipe, Request(framing, 4))
+        using let next = await ReadReply(sink, framing)
+        AssertResult(next, 4)
+        pipe.Writer.Complete()
+        await running
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CleanEofDrainsAdmittedHandlersOrCancelsAtTheVirtualDeadline(stall bool) Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let admitted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let budget = RetainedBytesBudget()
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {}, budget)
+        let handler Func[InboundJsonRpcMessage, CancellationToken, Task] = async (message, token) -> {
+            admitted.SetResult()
+            try {
+                await release.Task.WaitAsync(token)
+                Reply(connection, message)
+            } catch (OperationCanceledException) {
+                cancelled.SetResult()
+                rethrow
+            }
+        }
+        let running = connection.RunAsync(handler, CancellationToken.None)
+        await WriteText(pipe, Request(FramingKind.ContentLength, 6))
+        await admitted.Task
+        pipe.Writer.Complete()
+        Assert.Same(clock.DrainStarted.Task, await Task.WhenAny(clock.DrainStarted.Task, running))
+        Assert.False(running.IsCompleted)
+        if stall {
+            clock.Inner.Advance(Limits.RequestDrainTimeout)
+            await running
+            await cancelled.Task
+            await WaitForRelease(budget)
+            Assert.False(sink.Frames.Reader.TryRead(out _))
+        } else {
+            release.SetResult()
+            await running
+            using let reply = await ReadReply(sink, FramingKind.ContentLength)
+            AssertResult(reply, 6)
+            Assert.True(sink.FlushStarted.Task.IsCompleted)
+        }
+    }
+
     @Theory
     @InlineData(FramingKind.ContentLength)
     @InlineData(FramingKind.Ndjson)
@@ -149,7 +370,23 @@ public class FramedJsonRpcConnectionTests {
 
     private func Request(framing FramingKind, id int32) string {
         let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}"
-        return framing == FramingKind.Ndjson ? body + "\n" : "Content-Length: ${body.Length}\r\n\r\n" + body
+        return FrameText(framing, body)
+    }
+
+    private func Notice(framing FramingKind, method string) string ->
+        FrameText(framing, "{\"jsonrpc\":\"2.0\",\"method\":\"$method\"}")
+
+    private func FrameText(framing FramingKind, body string) string ->
+        framing == FramingKind.Ndjson ? body + "\n" : "Content-Length: ${Encoding.UTF8.GetByteCount(body)}\r\n\r\n" + body
+
+    private func WriteContent(pipe Pipe, text string) Task -> WriteText(pipe, FrameText(FramingKind.ContentLength, text))
+
+    private async func WaitForRelease(budget RetainedBytesBudget) Task {
+        for i in 0 ... 100_000 {
+            if budget.RetainedBytes == 0L { return }
+            await Task.Yield()
+        }
+        Assert.Equal(0L, budget.RetainedBytes)
     }
 
     private func Reply(connection FramedJsonRpcConnection, message InboundJsonRpcMessage) {
@@ -203,6 +440,19 @@ public class FramedJsonRpcConnectionTests {
         public func FlushAsync(cancellationToken CancellationToken) ValueTask {
             let _ = FlushStarted.TrySetResult()
             return stall ? ValueTask(gate.Task.WaitAsync(cancellationToken)) : ValueTask.CompletedTask
+        }
+    }
+
+    private class EofClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let DrainStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal init() {}
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            let _ = DrainStarted.TrySetResult()
+            return timer
         }
     }
 }

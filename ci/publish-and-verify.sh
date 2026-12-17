@@ -49,7 +49,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
   dotnet test Galaxy.slnx -c Release --no-build \
-    --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
+    --logger "trx;LogFilePrefix=results-${TARGET_RID}" \
     --nologo
   test_rc=$?
   set -e
@@ -59,7 +59,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   for trx in test/*/TestResults/*.trx; do
     if [ -f "$trx" ]; then
       proj_name="$(basename "$(dirname "$(dirname "$trx")")")"
-      cp "$trx" "artifacts/trx/${TARGET_RID}/${proj_name}-results-${TARGET_RID}.trx"
+      cp "$trx" "artifacts/trx/${TARGET_RID}/${proj_name}-$(basename "$trx")"
       trx_count=$((trx_count + 1))
     fi
   done

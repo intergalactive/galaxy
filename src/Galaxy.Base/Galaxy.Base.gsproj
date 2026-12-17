@@ -4,11 +4,27 @@
     <OutputType>Library</OutputType>
     <AssemblyName>Galaxy.Base</AssemblyName>
     <RootNamespace>Galaxy.Base</RootNamespace>
+    <!-- Compile against the same assembly that contains the patched forwarders. -->
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Mono.Cecil" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
     <ProjectReference Include="..\Galaxy.Framing\Galaxy.Framing.gsproj" />
   </ItemGroup>
+
+  <UsingTask TaskName="EmitTypeForwarders" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Reference Include="$(PkgMono_Cecil)/lib/netstandard2.0/Mono.Cecil.dll" />
+      <Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)../../build/EmitTypeForwarders.cs" />
+    </Task>
+  </UsingTask>
+  <!-- The pinned G# compiler emits the attribute literally, not a forwarder row. -->
+  <Target Name="_GalaxyEmitTypeForwarders" AfterTargets="CoreCompile"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <EmitTypeForwarders AssemblyPath="@(IntermediateAssembly->'%(FullPath)')" />
+  </Target>
 
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
     <Compile Remove="Time\TestClockHook.Disabled.gs" />

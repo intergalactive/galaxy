@@ -13,6 +13,41 @@ import Xunit
 
 public class OutboundFrameWriterTests {
     @Fact
+    public async func RacingProducersNeverHaveAcceptedFramesDiscardedBehindTheFinalFrame() Task {
+        using let tasks = OwnedTaskScope(ManualTimeProvider())
+        let emitted = List[uint8]()
+        let sink = InProcessFrameSink(bytes -> emitted.Add(bytes.Span[1]))
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), sink, UnexpectedFatal)
+        let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let first = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sealedQueue = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let body = ReadOnlyMemory[uint8]([]uint8{1})
+        var accepted = 0
+        let producers = [8]Task
+        for i in 0 ... producers.Length {
+            producers[i] = Task.Run(async () -> {
+                await start.Task
+                for j in 0 ... 4096 {
+                    if !writer.TryEnqueue(body) { break }
+                    let _ = Interlocked.Increment(ref accepted)
+                    let _ = first.TrySetResult()
+                }
+                await sealedQueue.Task
+                Assert.False(writer.TryEnqueue(body))
+            })
+        }
+        start.SetResult()
+        await first.Task
+        Assert.True(writer.CompleteWithFinalFrame(ReadOnlyMemory[uint8]([]uint8{2})))
+        sealedQueue.SetResult()
+        await Task.WhenAll(producers)
+        await writer.Completion
+        Assert.Equal(accepted + 1, emitted.Count)
+        Assert.Equal(uint8(2), emitted[emitted.Count - 1])
+        for i in 0 ... accepted { Assert.Equal(uint8(1), emitted[i]) }
+    }
+
+    @Fact
     public async func EightProducersNeverInterleaveAndFlushInBoundedBatches() Task {
         let producerCount = 8
         let framesPerProducer = 10_000

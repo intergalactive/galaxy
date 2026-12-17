@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <GsharpNoExtensions>true</GsharpNoExtensions>
     <GsharpNoChannelsRuntime>true</GsharpNoChannelsRuntime>
     <GsharpNoValuesRuntime>true</GsharpNoValuesRuntime>
@@ -7,11 +8,8 @@
   <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
 
   <PropertyGroup>
-    <TargetFramework />
-    <TargetFrameworks>net8.0;net10.0;net11.0</TargetFrameworks>
     <LanguageTargets Condition="'$(TargetFramework)' == ''">$(MSBuildToolsPath)\Microsoft.Common.CrossTargeting.targets</LanguageTargets>
     <IsTestProject>true</IsTestProject>
-    <RollForward Condition="'$(TargetFramework)' == 'net8.0'">LatestMajor</RollForward>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,7 +19,8 @@
     <Compile Include="..\Galaxy.Base.Tests\Protocol\FramingCodecTests.gs" Link="FramingCodecTests.gs" />
     <None Include="..\..\conformance\vectors\framing\vectors.json" Link="framing-vectors.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Galaxy.Framing\Galaxy.Framing.gsproj">
-      <SkipGetTargetFrameworkProperties Condition="'$(TargetFramework)' == 'net11.0'">true</SkipGetTargetFrameworkProperties>
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+      <SetTargetFramework Condition="'$(TargetFramework)' == 'net10.0'">TargetFramework=net8.0</SetTargetFramework>
       <SetTargetFramework Condition="'$(TargetFramework)' == 'net11.0'">TargetFramework=netstandard2.0</SetTargetFramework>
     </ProjectReference>
   </ItemGroup>

@@ -38,9 +38,6 @@ public class JsonRpcMessage : IDisposable {
 }
 
 public shared class JsonRpcClassifier {
-    private enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse }
-    private enum Member { Other, Version, Id, Method, Result, Error }
-
     public const InvalidRequestCode int32 = -32600
     public const ParseErrorCode int32 = -32700
     private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
@@ -102,62 +99,19 @@ public shared class JsonRpcClassifier {
             return EnvelopeKind.Invalid
         }
 
-        var versionSeen = false
-        var method = JsonTokenType.None
-        var id = JsonTokenType.None
-        var integerId = false
-        var hasResult = false
-        var hasError = false
-        var validError = false
-        var valid = true
+        let shape = RpcEnvelopeShape()
         while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
             let member = GetMember(reader.ValueSpan)
             let _ = reader.Read()
-            let token = reader.TokenType
-            switch member {
-                case Member.Version {
-                    valid = valid && !versionSeen && token == JsonTokenType.String && EqualsAscii(reader.ValueSpan, "2.0")
-                    versionSeen = true
-                }
-                case Member.Method {
-                    valid = valid && method == JsonTokenType.None
-                    method = token
-                }
-                case Member.Id {
-                    valid = valid && id == JsonTokenType.None
-                    id = token
-                    integerId = token == JsonTokenType.Number && IsInteger(reader.ValueSpan)
-                }
-                case Member.Result {
-                    valid = valid && !hasResult
-                    hasResult = true
-                }
-                case Member.Error {
-                    valid = valid && !hasError
-                    hasError = true
-                    validError = ReadErrorObject(ref reader)
-                    continue
-                }
-                case Member.Other { }
+            shape.Record(member, reader.TokenType, reader.ValueSpan)
+            if member == RpcMember.Error {
+                shape.ValidError = ReadErrorObject(ref reader)
+            } else {
+                reader.Skip()
             }
-            reader.Skip()
         }
         let _ = reader.Read()
-        if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
-        if method != JsonTokenType.None {
-            if method != JsonTokenType.String { return EnvelopeKind.Invalid }
-            if id == JsonTokenType.None { return EnvelopeKind.Notification }
-            return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
-        }
-
-        if !hasResult && !hasError {
-            return id == JsonTokenType.None ? EnvelopeKind.Unknown : EnvelopeKind.Invalid
-        }
-        if id != JsonTokenType.String && id != JsonTokenType.Number && id != JsonTokenType.Null {
-            return EnvelopeKind.Invalid
-        }
-        if hasResult { return EnvelopeKind.Response }
-        return validError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
+        return shape.Kind
     }
 
     private func ReadErrorObject(ref reader Utf8JsonReader) bool {
@@ -165,38 +119,34 @@ public shared class JsonRpcClassifier {
             reader.Skip()
             return false
         }
-        var hasCode = false
-        var hasMessage = false
-        var valid = true
+        let shape = RpcErrorShape()
         while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
-            let name = reader.ValueSpan
-            let isCode = EqualsAscii(name, "code")
-            let isMessage = EqualsAscii(name, "message")
+            let member = GetErrorMember(reader.ValueSpan)
             let _ = reader.Read()
-            if isCode {
-                valid = valid && !hasCode && reader.TokenType == JsonTokenType.Number && IsInteger(reader.ValueSpan)
-                hasCode = true
-            } else if isMessage {
-                valid = valid && !hasMessage && reader.TokenType == JsonTokenType.String
-                hasMessage = true
-            }
+            shape.Record(member, reader.TokenType, reader.ValueSpan)
             reader.Skip()
         }
-        return valid && hasCode && hasMessage
+        return shape.IsValid
     }
 
-    private func GetMember(name ReadOnlySpan[uint8]) Member {
-        if EqualsAscii(name, "jsonrpc") { return Member.Version }
-        if EqualsAscii(name, "id") { return Member.Id }
-        if EqualsAscii(name, "method") { return Member.Method }
-        if EqualsAscii(name, "result") { return Member.Result }
-        if EqualsAscii(name, "error") { return Member.Error }
-        return Member.Other
+    internal func GetMember(name ReadOnlySpan[uint8]) RpcMember {
+        if EqualsAscii(name, "jsonrpc") { return RpcMember.Version }
+        if EqualsAscii(name, "id") { return RpcMember.Id }
+        if EqualsAscii(name, "method") { return RpcMember.Method }
+        if EqualsAscii(name, "result") { return RpcMember.Result }
+        if EqualsAscii(name, "error") { return RpcMember.Error }
+        return RpcMember.Other
+    }
+
+    internal func GetErrorMember(name ReadOnlySpan[uint8]) RpcErrorMember {
+        if EqualsAscii(name, "code") { return RpcErrorMember.Code }
+        if EqualsAscii(name, "message") { return RpcErrorMember.Message }
+        return RpcErrorMember.Other
     }
 
     // Envelope names are ASCII. Compare escapes without decoding unrelated names,
     // which can contain the lone surrogates we repair only for accepted bodies.
-    private func EqualsAscii(escaped ReadOnlySpan[uint8], expected string) bool {
+    internal func EqualsAscii(escaped ReadOnlySpan[uint8], expected string) bool {
         if escaped.Length < expected.Length || escaped.Length > 6 * expected.Length { return false }
         var offset = 0
         for c in expected {
@@ -215,7 +165,7 @@ public shared class JsonRpcClassifier {
 
     // For d × 10^(exponent - fractionDigits), each trailing zero of d cancels
     // one negative power. Compare those counts without rounding or bounding d.
-    private func IsInteger(number ReadOnlySpan[uint8]) bool {
+    internal func IsInteger(number ReadOnlySpan[uint8]) bool {
         var index = number[0] == uint8('-') ? 1 : 0
         var fractionDigits = 0
         var trailingZeroes = 0
@@ -254,7 +204,7 @@ public shared class JsonRpcClassifier {
 
     // JSON syntax has already been checked. Only touch unpaired escapes, not literal
     // backslashes or valid pairs, and keep the original bytes for lossless forwarding.
-    private func SanitizeSurrogates(raw []uint8) []uint8 {
+    internal func SanitizeSurrogates(raw []uint8) []uint8 {
         var copy = raw
         var offset = 0
         while offset < raw.Length {
@@ -290,6 +240,84 @@ public shared class JsonRpcClassifier {
             code = (code << 4) | nibble
         }
         return code
+    }
+}
+
+internal enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse }
+internal enum RpcMember { Other, Version, Id, Method, Result, Error }
+internal enum RpcErrorMember { Other, Code, Message }
+
+internal class RpcEnvelopeShape {
+    private var versionSeen bool
+    private var method JsonTokenType
+    private var id JsonTokenType
+    private var integerId bool
+    private var hasResult bool
+    private var hasError bool
+    private var valid bool = true
+    internal var ValidError bool
+
+    internal func Record(member RpcMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
+        switch member {
+            case RpcMember.Version {
+                valid = valid && !versionSeen && token == JsonTokenType.String && JsonRpcClassifier.EqualsAscii(value, "2.0")
+                versionSeen = true
+            }
+            case RpcMember.Method {
+                valid = valid && method == JsonTokenType.None
+                method = token
+            }
+            case RpcMember.Id {
+                valid = valid && id == JsonTokenType.None
+                id = token
+                integerId = token == JsonTokenType.Number && JsonRpcClassifier.IsInteger(value)
+            }
+            case RpcMember.Result {
+                valid = valid && !hasResult
+                hasResult = true
+            }
+            case RpcMember.Error {
+                valid = valid && !hasError
+                hasError = true
+            }
+            default { }
+        }
+    }
+
+    internal prop Kind EnvelopeKind {
+        get {
+            if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
+            if method != JsonTokenType.None {
+                if method != JsonTokenType.String { return EnvelopeKind.Invalid }
+                if id == JsonTokenType.None { return EnvelopeKind.Notification }
+                return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
+            }
+            if !hasResult && !hasError {
+                return id == JsonTokenType.None ? EnvelopeKind.Unknown : EnvelopeKind.Invalid
+            }
+            if id != JsonTokenType.String && id != JsonTokenType.Number && id != JsonTokenType.Null {
+                return EnvelopeKind.Invalid
+            }
+            if hasResult { return EnvelopeKind.Response }
+            return ValidError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
+        }
+    }
+}
+
+internal class RpcErrorShape {
+    private var hasCode bool
+    private var hasMessage bool
+    private var valid bool = true
+    internal prop IsValid bool -> valid && hasCode && hasMessage
+
+    internal func Record(member RpcErrorMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
+        if member == RpcErrorMember.Code {
+            valid = valid && !hasCode && token == JsonTokenType.Number && JsonRpcClassifier.IsInteger(value)
+            hasCode = true
+        } else if member == RpcErrorMember.Message {
+            valid = valid && !hasMessage && token == JsonTokenType.String
+            hasMessage = true
+        }
     }
 }
 

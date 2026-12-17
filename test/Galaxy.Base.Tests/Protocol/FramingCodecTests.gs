@@ -34,6 +34,7 @@ public class FramingCodecTests {
                     let error = Assert.IsType[FatalError](result)
                     if vector.TryGetProperty("message", out let message) { Assert.Equal(message.GetString(), error.Message) }
                     Assert.IsType[Faulted](await codec.ReadNextAsync(CancellationToken.None))
+                    Assert.IsType[Faulted](await codec.ReadNextAsync(CancellationToken.None))
                 } else {
                     Assert.IsType[EndOfStream](result)
                 }

@@ -3,7 +3,7 @@
   <Import Project="$(MSBuildThisFileDirectory)version.props" />
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == '' and '$(TargetFrameworks)' == ''">net11.0</TargetFramework>
     <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(GalaxyVersionSuffix)' != ''">$(GalaxyVersionSuffix)</VersionSuffix>
     <GalaxyFullVersion Condition="'$(VersionSuffix)' != ''">$(VersionPrefix)-$(VersionSuffix)</GalaxyFullVersion>
     <GalaxyFullVersion Condition="'$(VersionSuffix)' == ''">$(VersionPrefix)</GalaxyFullVersion>

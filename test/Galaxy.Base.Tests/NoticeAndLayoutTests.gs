@@ -14,6 +14,13 @@ import System.Xml.Linq
 import Xunit
 
 public class NoticeAndLayoutTests {
+    @Fact
+    public func GalaxyBaseForwardsTheOriginalFramingTypes() {
+        let forwarded = typeof(ManualTimeProvider).Assembly.GetForwardedTypes()
+        Assert.Contains(typeof(Galaxy.Base.Protocol.IFrameEncoder), forwarded)
+        Assert.Contains(typeof(Galaxy.Base.Protocol.Limits), forwarded)
+    }
+
     private const ExpectedCopilotSdkMitNotice string =
         "MIT License\n\n" +
         "Copyright GitHub, Inc.\n\n" +

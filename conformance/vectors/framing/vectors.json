@@ -66,6 +66,41 @@
       "terminal": "fatal"
     },
     {
+      "name": "duplicate-length-same-value-with-valid-frame-after-fault",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\ncontent-length: 2\r\n\r\n{}Content-Length: 2\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "duplicate-length-different-value",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "duplicate-content-type",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\nContent-Type: application/json\r\ncontent-type: application/json\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "length-integer-overflow",
+      "framing": "content-length",
+      "wire": "Content-Length: 99999999999999999999999\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "eof-mid-header",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\n\r",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
       "name": "truncated-body",
       "framing": "content-length",
       "wire": "Content-Length: 3\r\n\r\n{}",
@@ -84,6 +119,24 @@
       "framing": "ndjson",
       "wireHex": "ff0a7b7d0a",
       "frames": [{"bodyHex": "ff", "encoding": "json"}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-partial-stream-bom-is-not-stripped",
+      "framing": "ndjson",
+      "wireHex": "efbb7b7d0a7b7d0a",
+      "frames": [{"bodyHex": "efbb7b7d", "encoding": "json", "rpcError": -32700}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-bom-on-second-row-is-not-stripped",
+      "framing": "ndjson",
+      "wire": "{}\n\ufeff{}\n{}\n",
+      "frames": [
+        {"body": "{}", "encoding": "json"},
+        {"body": "\ufeff{}", "encoding": "json", "rpcError": -32700},
+        {"body": "{}", "encoding": "json"}
+      ],
       "terminal": "eof"
     },
     {

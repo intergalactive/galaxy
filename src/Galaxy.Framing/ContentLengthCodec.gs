@@ -13,15 +13,23 @@ public class ContentLengthCodec : IFrameCodec {
     private let header FrameBuffer = FrameBuffer()
     private let body FrameBuffer = FrameBuffer()
     private let maxBodyBytes int32
+    private let admission IContentLengthAdmission?
     private var lineLength int32
     private var sawCr bool
     private var bodyLength int32 = -1
+    private var remainingBody int32
+    private var bufferBody bool
     private var headerLength int32
     private var bodyEncoding FrameEncoding
 
-    public init(input PipeReader, maxBodyBytes int32 = int32.MaxValue) {
+    public convenience init(input PipeReader, maxBodyBytes int32 = int32.MaxValue) {
+        init(input, nil, maxBodyBytes)
+    }
+
+    public init(input PipeReader, admission IContentLengthAdmission?, maxBodyBytes int32 = int32.MaxValue) {
         if maxBodyBytes < 0 { throw ArgumentOutOfRangeException(nameof(maxBodyBytes)) }
         this.maxBodyBytes = maxBodyBytes
+        this.admission = admission
         reader = PipeFrameReader(input, Read)
     }
 
@@ -78,17 +86,28 @@ public class ContentLengthCodec : IFrameCodec {
             header.Append(buffer.Slice(0L, scanned), Limits.MaxHeaderBlockBytes)
             let error = ParseHeader()
             if let message = error { return Fail(message) }
+            remainingBody = bodyLength
+            bufferBody = admission?.TryBuffer(bodyEncoding, int64(headerLength) + bodyLength) ?? true
         }
 
-        let available = Math.Min(int64(bodyLength - body.Length), buffer.Length - scanned)
-        body.Append(buffer.Slice(scanned, available), bodyLength)
-        if body.Length == bodyLength {
+        let unread = buffer.Length - scanned
+        if completed && unread < remainingBody { return Fail("Unexpected end of stream in the Content-Length body.") }
+        let available = Math.Min(Math.Min(int64(remainingBody), unread),
+            bufferBody ? int64.MaxValue : int64(Limits.StdioReadChunkBytes))
+        let chunk = buffer.Slice(scanned, available)
+        remainingBody -= int32(available)
+        if bufferBody {
+            body.Append(chunk, bodyLength)
+        } else {
+            admission!!.OnDrainedChunk(chunk, remainingBody == 0)
+        }
+        if remainingBody == 0 {
             let wireLength = int64(headerLength) + bodyLength
-            let result = Frame(body.Take(bodyLength), bodyEncoding, wireLength)
+            let result FrameReadResult = bufferBody ?
+                Frame(body.Take(bodyLength), bodyEncoding, wireLength) : DrainedFrame{}
             bodyLength = -1
             return FrameProbe(scanned + available, result)
         }
-        if completed { return Fail("Unexpected end of stream in the Content-Length body.") }
         return FrameProbe(scanned + available, nil)
     }
 

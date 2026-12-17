@@ -10,6 +10,7 @@ public class CodecTargetTests {
     public func SuiteLoadsTheIntendedTargetAssembly() {
         let hostTarget = typeof(CodecTargetTests).Assembly.GetCustomAttribute[TargetFrameworkAttribute]().FrameworkName
         let codecTarget = typeof(NdjsonCodec).Assembly.GetCustomAttribute[TargetFrameworkAttribute]().FrameworkName
-        Assert.Equal(hostTarget == ".NETCoreApp,Version=v11.0" ? ".NETStandard,Version=v2.0" : hostTarget, codecTarget)
+        Assert.Equal(hostTarget == ".NETCoreApp,Version=v11.0" ?
+            ".NETStandard,Version=v2.0" : ".NETCoreApp,Version=v8.0", codecTarget)
     }
 }

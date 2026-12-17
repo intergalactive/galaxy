@@ -70,7 +70,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
         dotnet test Galaxy.slnx -c Release --no-build `
-            --logger "trx;LogFileName=results-$TargetRid.trx" `
+            --logger "trx;LogFilePrefix=results-$TargetRid" `
             --nologo
         $testExitCode = $LASTEXITCODE
     } finally {
@@ -84,7 +84,7 @@ if ($RunnerMode -eq "native") {
     $TrxFiles = Get-ChildItem -Path "test" -Filter "*.trx" -Recurse
     foreach ($trx in $TrxFiles) {
         $projName = Split-Path (Split-Path $trx.DirectoryName -Parent) -Leaf
-        $dest = Join-Path $TrxOutDir "$projName-results-$TargetRid.trx"
+        $dest = Join-Path $TrxOutDir "$projName-$($trx.Name)"
         Copy-Item -Path $trx.FullName -Destination $dest -Force
     }
     if ($TrxFiles.Count -eq 0) {

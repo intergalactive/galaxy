@@ -11,6 +11,7 @@ public enum FrameEncoding { Json, MessagePack }
 
 public enum FrameReadResult {
     Frame(Body ReadOnlyMemory[uint8], Encoding FrameEncoding, WireLength int64);
+    DrainedFrame;
     FatalError(Message string);
     EndOfStream;
     Faulted
@@ -23,6 +24,12 @@ public interface IFrameEncoder {
 public interface IFrameCodec : IFrameEncoder {
     // One consumer owns reads. The transport owner completes the PipeReader.
     func ReadNextAsync(cancellationToken CancellationToken) ValueTask[FrameReadResult];
+}
+
+public interface IContentLengthAdmission {
+    func TryBuffer(encoding FrameEncoding, wireLength int64) bool;
+    // Chunks borrow pipe memory and must not be retained by the consumer.
+    func OnDrainedChunk(chunk ReadOnlySequence[uint8], isFinal bool);
 }
 
 public shared class FramingSelector {

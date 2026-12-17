@@ -1,7 +1,9 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
+import Galaxy.Base.Strings
 import Galaxy.Testing.Common
+import Galaxy.Tools.StringCatalog
 import System
 import System.Collections.Generic
 import System.IO
@@ -13,8 +15,10 @@ public class RepositoryTests {
     private let root string = RepoPaths.FindRepoRoot()
 
     @Fact
-    public func SolutionProductAssembliesRespectLayering() {
+    public func SolutionProductAssembliesRespectLayeringAndStringOwnership() {
         let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
+        let index = CatalogIndex.Read(File.ReadAllText(Path.Combine(root, "strings", "strings.index.json")))
+        let lint = LiteralLint(index, InterfaceStrings.Entries)
         let products = HashSet[string](StringComparer.OrdinalIgnoreCase)
         for project in solution.Descendants("Project") {
             let path = project.Attribute("Path")!!.Value.Replace('\\', '/')
@@ -31,6 +35,7 @@ public class RepositoryTests {
             Assert.True(products.Add(name), "Duplicate product: $name")
             Assert.True(LayeringRules.Classify(name) != Tier.External, "No tier mapped for $name")
             Assert.Empty(LayeringRules.Check(assembly))
+            lint.Check(assembly)
         }
         for required in []string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {
             Assert.Contains(required, products)

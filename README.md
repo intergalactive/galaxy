@@ -9,11 +9,12 @@ Galaxy Agent Runtime.
 - `src/Galaxy.Runtime/` — Composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
-- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SpikeCheck`).
+- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SpikeCheck`, `Galaxy.StringCatalog`).
+- [`strings/`](strings/README.md) — Tier-2 interface string index, pending IDs, and compiled test mappings.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Contract schemas.
-- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Base.Tests`, `Galaxy.Tools.Tests`, `Galaxy.Architecture.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
+- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Base.Tests`, `Galaxy.Tools.Tests`, `Galaxy.Architecture.Tests`, `Galaxy.StringCatalog.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - `bench/` — Performance benchmarks.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).

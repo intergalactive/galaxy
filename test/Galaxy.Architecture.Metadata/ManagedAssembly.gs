@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Reflection.Metadata
+import System.Reflection.Metadata.Ecma335
 import System.Reflection.PortableExecutable
 
 // The image owns the metadata and IL; consumers must finish reading before Dispose.
@@ -31,6 +32,16 @@ public class ManagedAssembly : IDisposable {
         }
         names.Sort(StringComparer.Ordinal)
         return names.ToArray()
+    }
+
+    public func UserStrings() []string {
+        let strings = List[string]()
+        var handle = Metadata.GetNextHandle(MetadataTokens.UserStringHandle(0))
+        while !handle.IsNil {
+            strings.Add(Metadata.GetUserString(handle))
+            handle = Metadata.GetNextHandle(handle)
+        }
+        return strings.ToArray()
     }
 
     public func AttributeName(attribute CustomAttribute) string {

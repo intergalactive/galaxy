@@ -1,0 +1,44 @@
+{
+  "S01-001": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "ReadinessAliasesShareResource"
+  },
+  "S02-007": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "ReadinessAliasesShareResource"
+  },
+  "S03-001": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "InterruptionAliasesShareResource"
+  },
+  "S14-018": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
+  },
+  "S18-019": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "InterruptionAliasesShareResource"
+  },
+  "S18-027": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "PreviewFollowsBlankLine"
+  },
+  "S18-035": {
+    "sliceId": "P01.11",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "SharedWaitingInstructionIsStable"
+  }
+}

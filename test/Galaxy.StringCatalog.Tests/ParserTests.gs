@@ -1,0 +1,47 @@
+package Galaxy.StringCatalog.Tests
+
+import Galaxy.Tools.StringCatalog
+import System
+import System.IO
+import System.Linq
+import Xunit
+
+public class ParserTests {
+    @Fact
+    public func PreservesSpansAndSeparatorsWithoutJoiningIndependentStrings() {
+        let markdown = "| S01-001 | Several | ` one ` · `` two `ticks` `` / `a\\|b` ⏎ `\\`c\\`⏎d` | x | x |\r\n" +
+            "| S01-002 | Alias | Alias of S01-001 | x | x |\r\n" +
+            "S08-014 is withdrawn. S08-076 and S08-078 are withdrawn.\r\nSX-071 is withdrawn."
+        let index = MarkdownCatalog.Parse(markdown)
+        let row = index.Entries["S01-001"]
+        Assert.Equal(" one ;two `ticks`;a|b;`c`\nd", string.Join(";", row.Patterns()))
+        Assert.Equal("·/⏎", string.Join("", row.Parts.Select(p -> p.Separator)))
+        Assert.Equal("S01-001", index.Entries["S01-002"].AliasOf)
+        Assert.Equal("S08-014 S08-076 S08-078 SX-071", string.Join(" ", index.WithdrawnIds))
+        Assert.Equal(index.ToJson(), MarkdownCatalog.Parse(markdown.Replace("\r\n", "\n")).ToJson())
+        Assert.Equal(index.ToJson(), CatalogIndex.Read(index.ToJson()).ToJson())
+    }
+
+    @Fact
+    public func JoinsOnlyOneMessageAndKeepsContractTokensOutOfLines() {
+        let source = "| S01-001 | One message. | `first` ⏎ `second` ⏎ ⏎ `` third `line` `` | x | x |\n" +
+            "| S01-002 | one message | `prefix` ⏎ **Contract** (~16 words): mention `term` ⏎ ⏎ `last` | x | x |\n" +
+            "| S01-003 | notice | **contract** (about 10 words): include `token` | x | x |\n" +
+            "| S01-004 | One message each | `a` ⏎ `b` / `c⏎ ⏎d` | x | x |"
+        let index = MarkdownCatalog.Parse(source)
+        Assert.Equal("first\nsecond\n\nthird `line`", index.Entries["S01-001"].Patterns().Single())
+        let row = index.Entries["S01-002"]
+        Assert.Equal("prefix\n{contract}\n\nlast", row.Patterns().Single())
+        Assert.Equal(16, row.Parts[1].TargetWordCount)
+        Assert.Equal("term", row.Parts[1].Tokens.Single())
+        Assert.Equal(10, index.Entries["S01-003"].Parts[0].TargetWordCount)
+        Assert.Equal([]string{"a\nb", "c\n\nd"}, index.Entries["S01-004"].Patterns())
+    }
+
+    @Fact
+    public func RejectsDuplicateAndMalformedRows() {
+        let row = "| S01-001 | x | `same` | x | x |\n"
+        let _ = Assert.Throws[InvalidDataException](() -> MarkdownCatalog.Parse(row + row))
+        let _ = Assert.Throws[InvalidDataException](() -> MarkdownCatalog.Parse("| S01-001 | x | `open | x | x |"))
+    }
+}

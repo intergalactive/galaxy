@@ -1,7 +1,9 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
+import Galaxy.Base.Strings
 import Galaxy.Testing.Common
+import Galaxy.Tools.StringCatalog
 import System
 import System.IO
 import System.Linq
@@ -29,6 +31,16 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
 
     public init(graph InvalidGraph) {
         this.graph = graph
+    }
+
+    @Fact
+    public func CompiledProductCannotEmbedCatalogLiteral() {
+        using let assembly = graph.Open("Galaxy.Runtime")
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "strings", "strings.index.json")
+        let lint = LiteralLint(CatalogIndex.Read(File.ReadAllText(path)), InterfaceStrings.Entries)
+        let error = Assert.Throws[InvalidDataException](() -> lint.Check(assembly))
+        Assert.Contains("Galaxy.Runtime: catalog literal", error.Message, StringComparison.Ordinal)
+        Assert.Contains("interrupted.", error.Message, StringComparison.Ordinal)
     }
 
     @Theory

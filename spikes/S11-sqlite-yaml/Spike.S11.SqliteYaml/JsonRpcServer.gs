@@ -19,12 +19,14 @@ public class JsonRpcServer : IDisposable {
     public const InternalErrorCode int32 = -32603
     public const SqliteErrorCode int32 = -32010
     public const SqliteInterruptedCode int32 = -32011
+    public const ServerBusyCode int32 = -32012
     public const YamlParseErrorCode int32 = -32020
 
     // Worst-case JSON envelope overhead for a bounded -32603 frame-size error excluding the raw "id" token:
     // {"jsonrpc":"2.0","id":<id>,"error":{"code":-32603,"message":"Outbound frame body (2147483647 bytes) exceeds maximum body size (2147483647 bytes)."}}
     private const BoundedErrorEnvelopeOverheadBytes int32 = 144
     public const MinOutboundBodyBytes int32 = 160
+    public const DefaultMaxPendingDbOperations int32 = 32
 
     private let input Stream
     private let output Stream
@@ -33,6 +35,7 @@ public class JsonRpcServer : IDisposable {
     private let emitClockHookMarkers bool
     private let maxOutboundBodyBytes int32
     private let maxAdmittedIdBytes int32
+    private let maxPendingDbOperations int32
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
@@ -53,6 +56,7 @@ public class JsonRpcServer : IDisposable {
         this.emitClockHookMarkers = false
         this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
         this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
+        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
     }
 
     public init(
@@ -73,6 +77,7 @@ public class JsonRpcServer : IDisposable {
         this.emitClockHookMarkers = emitClockHookMarkers
         this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
         this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
+        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
     }
 
     public init(
@@ -97,6 +102,36 @@ public class JsonRpcServer : IDisposable {
         this.emitClockHookMarkers = emitClockHookMarkers
         this.maxOutboundBodyBytes = maxOutboundBodyBytes
         this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
+        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
+    }
+
+    public init(
+        input Stream,
+        output Stream,
+        clock TimeProvider,
+        dbHost SqliteDatabaseHost,
+        emitClockHookMarkers bool,
+        maxOutboundBodyBytes int32,
+        maxPendingDbOperations int32
+    ) {
+        ArgumentNullException.ThrowIfNull(input)
+        ArgumentNullException.ThrowIfNull(output)
+        ArgumentNullException.ThrowIfNull(clock)
+        ArgumentNullException.ThrowIfNull(dbHost)
+        if maxOutboundBodyBytes < MinOutboundBodyBytes || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
+            throw ArgumentOutOfRangeException("maxOutboundBodyBytes")
+        }
+        if maxPendingDbOperations < 1 {
+            throw ArgumentOutOfRangeException("maxPendingDbOperations")
+        }
+        this.input = input
+        this.output = output
+        this.clock = clock
+        this.dbHost = dbHost
+        this.emitClockHookMarkers = emitClockHookMarkers
+        this.maxOutboundBodyBytes = maxOutboundBodyBytes
+        this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
+        this.maxPendingDbOperations = maxPendingDbOperations
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
@@ -107,15 +142,25 @@ public class JsonRpcServer : IDisposable {
         let outbound = Channel.CreateBounded[[]uint8](channelOptions)
 
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+        using let writerAbortCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+        using let dbQueue = DbWorkQueue(maxPendingDbOperations)
         let writerFaultTcs = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let pipeReader = PipeReader.Create(input)
 
-        let writerTask = Task.Factory.StartNew(
-            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts, writerFaultTcs),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
-            TaskScheduler.Default
-        )
+        let writerTask = Task.Run(async () -> await RunOutboundWriterLoopAsync(
+            output,
+            outbound.Reader,
+            outbound.Writer,
+            connectionCts,
+            writerFaultTcs,
+            writerAbortCts.Token
+        ))
+
+        let dbExecutorTask = Task.Run(async () -> await RunDbExecutorLoopAsync(
+            dbQueue,
+            outbound.Writer,
+            connectionCts.Token
+        ))
 
         var protocolFailed = false
         var writerFailed = false
@@ -134,12 +179,7 @@ public class JsonRpcServer : IDisposable {
                 let completed = await Task.WhenAny(readTask, writerFaultTcs.Task)
                 if object.ReferenceEquals(completed, writerFaultTcs.Task) {
                     writerFailed = true
-                    let _ = readTask.ContinueWith(
-                        (t) -> { let _ = t.Exception },
-                        CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    )
+                    ObserveAbandonedTask(readTask)
                     break
                 }
 
@@ -151,7 +191,7 @@ public class JsonRpcServer : IDisposable {
                     let outcome = ContentLengthFramer.TryReadFrame(buffer)
                     if outcome.Status == FrameReadStatus.FrameReady {
                         buffer = outcome.Remaining
-                        await DispatchFrameAsync(outcome.Payload!!, outbound.Writer, connectionCts.Token)
+                        await DispatchFrameAsync(outcome.Payload!!, dbQueue, outbound.Writer, connectionCts.Token)
                     } else if outcome.Status == FrameReadStatus.ProtocolError {
                         protocolFailed = true
                         Console.Error.WriteLine("PROTOCOL_ERROR=${outcome.ErrorMessage ?? "invalid frame"}")
@@ -187,37 +227,82 @@ public class JsonRpcServer : IDisposable {
                 } catch (Exception) { }
             }
 
-            let pending = SnapshotInflightTasks()
-            if writerFailed || protocolFailed || cancellationToken.IsCancellationRequested {
-                // Broken stdout / fatal framing error / abort: cancel connectionCts FIRST so active SQLite queries receive
-                // sqlite3_interrupt and queued workers abort immediately without delaying exit.
-                try {
-                    connectionCts.Cancel()
-                } catch (ObjectDisposedException) { }
-                let _ = outbound.Writer.TryComplete()
-                if pending.Length > 0 {
-                    try {
-                        await Task.WhenAll(pending)
-                    } catch (Exception) { }
-                }
-            } else {
-                // Clean stdin EOF: drain in-flight workers so their replies flush before closing stdout.
-                if pending.Length > 0 {
-                    try {
-                        await Task.WhenAll(pending)
-                    } catch (Exception) { }
-                }
-                try {
-                    connectionCts.Cancel()
-                } catch (ObjectDisposedException) { }
-                let _ = outbound.Writer.TryComplete()
+            if writerFaultTcs.Task.IsCompleted {
+                writerFailed = true
             }
 
-            try {
-                await writerTask
-            } catch (ex Exception) {
-                writerFailed = true
-                Console.Error.WriteLine("WRITER_ERROR=${ex.GetType().Name}: ${ex.Message}")
+            let isFatalAbort = writerFailed || protocolFailed || cancellationToken.IsCancellationRequested
+            if isFatalAbort {
+                // Fatal abort (broken stdout, fatal framing error, or caller cancellation):
+                // cancel active SQLite ops immediately, purge queued DB ops without executing them,
+                // and abort stdout writes instead of draining remaining queued replies.
+                try {
+                    connectionCts.Cancel()
+                } catch (ObjectDisposedException) { }
+                try {
+                    writerAbortCts.Cancel()
+                } catch (ObjectDisposedException) { }
+
+                dbQueue.AbortAndDrain()
+                let _ = outbound.Writer.TryComplete()
+
+                try {
+                    await dbExecutorTask
+                } catch (Exception) { }
+
+                let pending = SnapshotInflightTasks()
+                if pending.Length > 0 {
+                    try {
+                        await Task.WhenAll(pending)
+                    } catch (Exception) { }
+                }
+
+                if !writerTask.IsCompleted {
+                    let completedWriter = await Task.WhenAny(writerTask, Task.Delay(50))
+                    if !object.ReferenceEquals(completedWriter, writerTask) {
+                        ObserveAbandonedTask(writerTask)
+                    }
+                }
+                if writerTask.IsCompleted {
+                    try {
+                        await writerTask
+                    } catch (OperationCanceledException) {
+                    } catch (ex Exception) {
+                        writerFailed = true
+                        Console.Error.WriteLine("WRITER_ERROR=${ex.GetType().Name}: ${ex.Message}")
+                    }
+                }
+            } else {
+                // Clean stdin EOF: drain all admitted DB work in FIFO order and flush all buffered replies
+                // completely to stdout without cancelling writerAbortCts.
+                dbQueue.CompleteClean()
+                try {
+                    await dbExecutorTask
+                } catch (Exception) { }
+
+                let pending = SnapshotInflightTasks()
+                if pending.Length > 0 {
+                    try {
+                        await Task.WhenAll(pending)
+                    } catch (Exception) { }
+                }
+
+                try {
+                    connectionCts.Cancel()
+                } catch (ObjectDisposedException) { }
+                let _ = outbound.Writer.TryComplete()
+
+                try {
+                    await writerTask.WaitAsync(cancellationToken)
+                } catch (OperationCanceledException) {
+                    try {
+                        writerAbortCts.Cancel()
+                    } catch (ObjectDisposedException) { }
+                    ObserveAbandonedTask(writerTask)
+                } catch (ex Exception) {
+                    writerFailed = true
+                    Console.Error.WriteLine("WRITER_ERROR=${ex.GetType().Name}: ${ex.Message}")
+                }
             }
         }
 
@@ -229,6 +314,7 @@ public class JsonRpcServer : IDisposable {
 
     private async func DispatchFrameAsync(
         payload []uint8,
+        dbQueue DbWorkQueue,
         outboundWriter ChannelWriter[[]uint8],
         ct CancellationToken
     ) Task {
@@ -355,46 +441,148 @@ public class JsonRpcServer : IDisposable {
             if method == "db.open" {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let path = RequireStringParam(paramsObj, "path")
-                let opened = await dbHost.OpenAsync(path, ct)
-                if let id = reqId {
-                    let bytes = JsonSerializer.SerializeToUtf8Bytes(opened, SpikeS11JsonContext.Relaxed.DbOpenResult)
-                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                if string.IsNullOrWhiteSpace(path) {
+                    throw InvalidRpcParamsException("Parameter 'path' must be a non-empty database path.")
                 }
+                if !dbQueue.TryReserveSlot(true, out _) {
+                    if let id = reqId {
+                        await EnqueueReplyAsync(
+                            outboundWriter,
+                            id,
+                            BuildErrorPayload(
+                                id,
+                                ServerBusyCode,
+                                "Database operation queue limit ($maxPendingDbOperations) exceeded.",
+                                nil,
+                                nil,
+                                nil,
+                                nil,
+                                nil
+                            ),
+                            ct
+                        )
+                    }
+                    return
+                }
+                let item = DbWorkItem(
+                    DbWorkKind.Open,
+                    reqId,
+                    path,
+                    "",
+                    Array.Empty[DbParameterBinding](),
+                    0L,
+                    0,
+                    false
+                )
+                let _ = dbQueue.EnqueueReserved(item)
                 return
             }
 
             if method == "db.exec" {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let sql = RequireStringParam(paramsObj, "sql")
-                let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
-                let execRes = await dbHost.ExecAsync(sql, bindings, ct)
-                if let id = reqId {
-                    let bytes = JsonSerializer.SerializeToUtf8Bytes(execRes, SpikeS11JsonContext.Relaxed.DbExecResult)
-                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                if string.IsNullOrWhiteSpace(sql) {
+                    throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
                 }
+                let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
+                if !dbQueue.TryReserveSlot(false, out _) {
+                    if let id = reqId {
+                        await EnqueueReplyAsync(
+                            outboundWriter,
+                            id,
+                            BuildErrorPayload(
+                                id,
+                                ServerBusyCode,
+                                "Database operation queue limit ($maxPendingDbOperations) exceeded.",
+                                nil,
+                                nil,
+                                nil,
+                                nil,
+                                nil
+                            ),
+                            ct
+                        )
+                    }
+                    return
+                }
+                let item = DbWorkItem(
+                    DbWorkKind.Exec,
+                    reqId,
+                    "",
+                    sql,
+                    bindings,
+                    0L,
+                    0,
+                    false
+                )
+                let _ = dbQueue.EnqueueReserved(item)
                 return
             }
 
             if method == "db.query" {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let sql = RequireStringParam(paramsObj, "sql")
+                if string.IsNullOrWhiteSpace(sql) {
+                    throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
+                }
                 let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
                 let timeoutMs = OptionalInt64Param(paramsObj, "timeoutMs", 0L)
+                if timeoutMs < 0L || timeoutMs > int64(int32.MaxValue) {
+                    throw InvalidRpcParamsException("Parameter 'timeoutMs' must be between 0 and ${int32.MaxValue}.")
+                }
                 let maxResultBytes = ComputeMaxResultJsonBytes(reqId)
 
-                // Phase 1 runs synchronously BEFORE returning to the reader loop so the TimeProvider
-                // timer is guaranteed to be registered before any subsequent 'ping' frame is processed.
-                let pendingQuery = dbHost.BeginQuery(sql, bindings, timeoutMs, clock, ct)
-                if timeoutMs > 0L {
-                    let worker = Task.Run(async () -> await RunQueryWorkerAsync(reqId, pendingQuery, maxResultBytes, outboundWriter, ct))
-                    TrackInflightTask(worker)
+                // Enforce active+queued DB admission limit BEFORE BeginQuery so excess timed queries
+                // never retain SQL/parameters, linked cancellation sources, timers, or workers.
+                if !dbQueue.TryReserveSlot(false, out let hasPrecedingOpen) {
+                    if let id = reqId {
+                        await EnqueueReplyAsync(
+                            outboundWriter,
+                            id,
+                            BuildErrorPayload(
+                                id,
+                                ServerBusyCode,
+                                "Database operation queue limit ($maxPendingDbOperations) exceeded.",
+                                nil,
+                                nil,
+                                nil,
+                                nil,
+                                nil
+                            ),
+                            ct
+                        )
+                    }
                     return
                 }
 
-                let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, maxResultBytes, nil)
-                if let id = reqId {
-                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, queryBytes), ct)
+                let enforceGeneration = !hasPrecedingOpen
+                let item = DbWorkItem(
+                    DbWorkKind.Query,
+                    reqId,
+                    "",
+                    sql,
+                    bindings,
+                    timeoutMs,
+                    maxResultBytes,
+                    enforceGeneration
+                )
+
+                if timeoutMs > 0L {
+                    // Arm the TimeProvider timer synchronously BEFORE returning to the reader loop so
+                    // any subsequent 'ping' frame is guaranteed to observe the armed timer.
+                    try {
+                        let pendingQuery = dbHost.BeginQueuedQuery(sql, bindings, timeoutMs, clock, ct, enforceGeneration)
+                        item.PendingQuery = pendingQuery
+                        let reg = pendingQuery.WaitCancellationToken.Register(() -> OnQueuedQuerySignaled(item, dbQueue, outboundWriter, ct))
+                        item.SetTimeoutRegistration(reg)
+                    } catch (Exception) {
+                        item.Dispose()
+                        dbQueue.ReleaseSlot(false)
+                        rethrow
+                    }
                 }
+
+                let _ = dbQueue.EnqueueReserved(item)
                 return
             }
 
@@ -500,71 +688,202 @@ public class JsonRpcServer : IDisposable {
         return if remaining > 64 { remaining } else { 64 }
     }
 
-    private async func RunQueryWorkerAsync(
-        reqId string?,
-        pendingQuery PendingDbQuery,
-        maxResultJsonBytes int32,
+    private func OnQueuedQuerySignaled(
+        item DbWorkItem,
+        dbQueue DbWorkQueue,
         outboundWriter ChannelWriter[[]uint8],
-        ct CancellationToken
-    ) Task {
-        let onStart Action? = if emitClockHookMarkers {
-            let markerId = reqId ?? "notification"
-            () -> {
-                Console.Error.WriteLine("TEST_HOOK_QUERY_EXECUTING=$markerId")
-                Console.Error.Flush()
-            }
-        } else {
-            nil
+        connectionCt CancellationToken
+    ) {
+        let pending = item.PendingQuery
+        if pending == nil || !pending.WasTimedOut {
+            return
         }
+        // Track completion before claiming the item from dbQueue so clean-EOF drain cannot
+        // observe an empty dbQueue before this timeout completion task is registered.
+        let completionTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        TrackInflightTask(completionTcs.Task)
+        if !dbQueue.TryClaimQueuedForTimeout(item) {
+            let _ = completionTcs.TrySetResult(false)
+            return
+        }
+        let _ = Task.Run(async () -> {
+            try {
+                await CompleteQueuedTimeoutAsync(item, dbQueue, outboundWriter, connectionCt)
+            } finally {
+                let _ = completionTcs.TrySetResult(true)
+            }
+        })
+    }
 
+    private async func CompleteQueuedTimeoutAsync(
+        item DbWorkItem,
+        dbQueue DbWorkQueue,
+        outboundWriter ChannelWriter[[]uint8],
+        connectionCt CancellationToken
+    ) Task {
+        try {
+            item.Dispose()
+            if let id = item.RequestId {
+                if !connectionCt.IsCancellationRequested {
+                    let payload = BuildErrorPayload(
+                        id,
+                        SqliteInterruptedCode,
+                        "SQLite query timed out while waiting for the database connection lock.",
+                        typeof(SqliteOperationException).FullName,
+                        SqliteDatabaseHost.SqliteInterruptCode,
+                        SqliteDatabaseHost.SqliteInterruptCode,
+                        true,
+                        nil
+                    )
+                    try {
+                        await EnqueueReplyAsync(outboundWriter, id, payload, connectionCt)
+                    } catch (Exception) { }
+                }
+            }
+        } finally {
+            dbQueue.ReleaseSlot(false)
+        }
+    }
+
+    private async func RunDbExecutorLoopAsync(
+        dbQueue DbWorkQueue,
+        outboundWriter ChannelWriter[[]uint8],
+        connectionCt CancellationToken
+    ) Task {
+        while true {
+            let nextItem = await dbQueue.DequeueAsync(connectionCt)
+            if nextItem == nil {
+                break
+            }
+            await ExecuteDbWorkItemAsync(nextItem, dbQueue, outboundWriter, connectionCt)
+        }
+    }
+
+    private async func ExecuteDbWorkItemAsync(
+        item DbWorkItem,
+        dbQueue DbWorkQueue,
+        outboundWriter ChannelWriter[[]uint8],
+        connectionCt CancellationToken
+    ) Task {
+        let isOpen = item.Kind == DbWorkKind.Open
+        let reqId = item.RequestId
         var reply ([]uint8)? = nil
         try {
-            let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, maxResultJsonBytes, onStart)
-            if let id = reqId {
-                reply = BuildRawResultPayload(id, queryBytes)
-            }
-        } catch (ex InvalidRpcParamsException) {
-            if let id = reqId {
-                reply = BuildErrorPayload(id, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
-            }
-        } catch (ex SqliteOperationException) {
-            if let id = reqId {
-                let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
-                reply = BuildErrorPayload(
-                    id,
-                    errCode,
-                    ex.Message,
-                    ex.GetType().FullName,
-                    ex.SqliteErrorCode,
-                    ex.SqliteExtendedErrorCode,
-                    ex.Interrupted,
-                    nil
-                )
-            }
-        } catch (ex ResponseSizeLimitExceededException) {
-            if let id = reqId {
-                reply = BuildErrorPayload(id, InternalErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
-            }
-        } catch (ex Exception) {
-            if let id = reqId {
-                reply = BuildErrorPayload(
-                    id,
-                    InternalErrorCode,
-                    "${ex.GetType().Name}: ${ex.Message}",
-                    ex.GetType().FullName,
-                    nil,
-                    nil,
-                    nil,
-                    nil
-                )
-            }
-        }
-
-        if let id = reqId, let payload = reply {
             try {
-                await EnqueueReplyAsync(outboundWriter, id, payload, ct)
-            } catch (Exception) { }
+                if item.Kind == DbWorkKind.Open {
+                    let opened = await dbHost.OpenAsync(item.Path, connectionCt)
+                    if let id = reqId {
+                        let bytes = JsonSerializer.SerializeToUtf8Bytes(opened, SpikeS11JsonContext.Relaxed.DbOpenResult)
+                        reply = BuildRawResultPayload(id, bytes)
+                    }
+                } else if item.Kind == DbWorkKind.Exec {
+                    let execRes = await dbHost.ExecAsync(item.Sql, item.Parameters, connectionCt)
+                    if let id = reqId {
+                        let bytes = JsonSerializer.SerializeToUtf8Bytes(execRes, SpikeS11JsonContext.Relaxed.DbExecResult)
+                        reply = BuildRawResultPayload(id, bytes)
+                    }
+                } else {
+                    let onStart Action? = if emitClockHookMarkers && item.TimeoutMs > 0L {
+                        let markerId = reqId ?? "notification"
+                        () -> {
+                            Console.Error.WriteLine("TEST_HOOK_QUERY_EXECUTING=$markerId")
+                            Console.Error.Flush()
+                        }
+                    } else {
+                        nil
+                    }
+
+                    let pendingQuery = item.PendingQuery ?? dbHost.BeginQueuedQuery(
+                        item.Sql,
+                        item.Parameters,
+                        0L,
+                        clock,
+                        connectionCt,
+                        item.EnforceGeneration
+                    )
+                    item.PendingQuery = pendingQuery
+                    let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, item.MaxResultBytes, onStart)
+                    if let id = reqId {
+                        reply = BuildRawResultPayload(id, queryBytes)
+                    }
+                }
+            } catch (ex InvalidRpcParamsException) {
+                if let id = reqId {
+                    reply = BuildErrorPayload(id, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
+                }
+            } catch (ex SqliteOperationException) {
+                if let id = reqId {
+                    if !connectionCt.IsCancellationRequested {
+                        let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
+                        reply = BuildErrorPayload(
+                            id,
+                            errCode,
+                            ex.Message,
+                            ex.GetType().FullName,
+                            ex.SqliteErrorCode,
+                            ex.SqliteExtendedErrorCode,
+                            ex.Interrupted,
+                            nil
+                        )
+                    }
+                }
+            } catch (ex ResponseSizeLimitExceededException) {
+                if let id = reqId {
+                    reply = BuildErrorPayload(id, InternalErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
+                }
+            } catch (ex OperationCanceledException) {
+                if let id = reqId {
+                    if !connectionCt.IsCancellationRequested {
+                        reply = BuildErrorPayload(
+                            id,
+                            InternalErrorCode,
+                            "${ex.GetType().Name}: ${ex.Message}",
+                            ex.GetType().FullName,
+                            nil,
+                            nil,
+                            nil,
+                            nil
+                        )
+                    }
+                }
+            } catch (ex Exception) {
+                if let id = reqId {
+                    if !connectionCt.IsCancellationRequested {
+                        reply = BuildErrorPayload(
+                            id,
+                            InternalErrorCode,
+                            "${ex.GetType().Name}: ${ex.Message}",
+                            ex.GetType().FullName,
+                            nil,
+                            nil,
+                            nil,
+                            nil
+                        )
+                    }
+                }
+            } finally {
+                item.Dispose()
+            }
+
+            if let id = reqId, let payload = reply {
+                if !connectionCt.IsCancellationRequested {
+                    try {
+                        await EnqueueReplyAsync(outboundWriter, id, payload, connectionCt)
+                    } catch (Exception) { }
+                }
+            }
+        } finally {
+            dbQueue.ReleaseSlot(isOpen)
         }
+    }
+
+    private func ObserveAbandonedTask(task Task) {
+        let _ = task.ContinueWith(
+            (t) -> { let _ = t.Exception },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        )
     }
 
     private async func EnqueueReplyAsync(
@@ -733,25 +1052,33 @@ public class JsonRpcServer : IDisposable {
         return ms.ToArray()
     }
 
-    private func RunOutboundWriterLoop(
+    private async func RunOutboundWriterLoopAsync(
         outputStream Stream,
         reader ChannelReader[[]uint8],
         writer ChannelWriter[[]uint8],
         connectionCts CancellationTokenSource,
-        writerFaultTcs TaskCompletionSource[Exception]
-    ) {
+        writerFaultTcs TaskCompletionSource[Exception],
+        writerAbortToken CancellationToken
+    ) Task {
         try {
-            for {
-                let hasMore = reader.WaitToReadAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult()
-                if !hasMore {
+            while await reader.WaitToReadAsync(writerAbortToken) {
+                while !writerAbortToken.IsCancellationRequested && reader.TryRead(out let frame) {
+                    await outputStream.WriteAsync(ReadOnlyMemory[uint8](frame), writerAbortToken)
+                }
+                if writerAbortToken.IsCancellationRequested {
                     break
                 }
-                while reader.TryRead(out let frame) {
-                    outputStream.Write(frame, 0, frame.Length)
-                }
-                outputStream.Flush()
+                await outputStream.FlushAsync(writerAbortToken)
             }
-        } catch (OperationCanceledException) {
+        } catch (ex OperationCanceledException) {
+            if !writerAbortToken.IsCancellationRequested {
+                let _ = writer.TryComplete(ex)
+                let _ = writerFaultTcs.TrySetResult(ex)
+                try {
+                    connectionCts.Cancel()
+                } catch (ObjectDisposedException) { }
+                rethrow
+            }
         } catch (ex Exception) {
             let _ = writer.TryComplete(ex)
             let _ = writerFaultTcs.TrySetResult(ex)
@@ -767,5 +1094,268 @@ public class JsonRpcServer : IDisposable {
             return
         }
         dbHost.Dispose()
+    }
+}
+
+internal enum DbWorkKind {
+    Open,
+    Exec,
+    Query
+}
+
+internal shared class DbWorkState {
+    public const PendingEnqueue int32 = 0
+    public const Queued int32 = 1
+    public const Dequeued int32 = 2
+    public const TimedOut int32 = 3
+    public const Aborted int32 = 4
+}
+
+internal class DbWorkItem : IDisposable {
+    private let disposeGate object = Object()
+    private var disposed bool = false
+    private var timeoutReg CancellationTokenRegistration? = nil
+
+    public prop Kind DbWorkKind
+    public prop RequestId string?
+    public prop Path string
+    public prop Sql string
+    public var Parameters []DbParameterBinding
+    public prop TimeoutMs int64
+    public prop MaxResultBytes int32
+    public prop EnforceGeneration bool
+    public var PendingQuery PendingDbQuery? = nil
+    public var State int32 = DbWorkState.PendingEnqueue
+    public var QueueNode LinkedListNode[DbWorkItem]? = nil
+
+    public init(
+        kind DbWorkKind,
+        requestId string?,
+        path string,
+        sql string,
+        parameters []DbParameterBinding,
+        timeoutMs int64,
+        maxResultBytes int32,
+        enforceGeneration bool
+    ) {
+        Kind = kind
+        RequestId = requestId
+        Path = path
+        Sql = sql
+        Parameters = parameters
+        TimeoutMs = timeoutMs
+        MaxResultBytes = maxResultBytes
+        EnforceGeneration = enforceGeneration
+    }
+
+    public func SetTimeoutRegistration(reg CancellationTokenRegistration) {
+        var disposeNow = false
+        lock disposeGate {
+            if disposed {
+                disposeNow = true
+            } else {
+                timeoutReg = reg
+            }
+        }
+        if disposeNow {
+            try {
+                reg.Dispose()
+            } catch (Exception) { }
+        }
+    }
+
+    public func Dispose() {
+        var regToDispose CancellationTokenRegistration? = nil
+        var queryToDispose PendingDbQuery? = nil
+        lock disposeGate {
+            if disposed {
+                return
+            }
+            disposed = true
+            regToDispose = timeoutReg
+            timeoutReg = nil
+            queryToDispose = PendingQuery
+            PendingQuery = nil
+            Parameters = Array.Empty[DbParameterBinding]()
+        }
+        if regToDispose != nil {
+            try {
+                regToDispose.Value.Dispose()
+            } catch (Exception) { }
+        }
+        if let q = queryToDispose {
+            try {
+                q.Dispose()
+            } catch (Exception) { }
+        }
+    }
+}
+
+internal class DbWorkQueue : IDisposable {
+    private let maxPending int32
+    private let gate object = Object()
+    private let items LinkedList[DbWorkItem] = LinkedList[DbWorkItem]()
+    private let signal SemaphoreSlim = SemaphoreSlim(0)
+    private var activeAndQueued int32 = 0
+    private var queuedOpenCount int32 = 0
+    private var completed bool = false
+    private var aborted bool = false
+    private var disposed int32 = 0
+
+    public init(maxPending int32) {
+        this.maxPending = maxPending
+    }
+
+    public func TryReserveSlot(isOpen bool, out hasPrecedingOpen bool) bool {
+        lock gate {
+            if completed || aborted || activeAndQueued >= maxPending {
+                hasPrecedingOpen = false
+                return false
+            }
+            hasPrecedingOpen = queuedOpenCount > 0
+            activeAndQueued += 1
+            if isOpen {
+                queuedOpenCount += 1
+            }
+            return true
+        }
+    }
+
+    public func ReleaseSlot(isOpen bool) {
+        lock gate {
+            if activeAndQueued > 0 {
+                activeAndQueued -= 1
+            }
+            if isOpen && queuedOpenCount > 0 {
+                queuedOpenCount -= 1
+            }
+        }
+    }
+
+    public func EnqueueReserved(item DbWorkItem) bool {
+        var disposeItem = false
+        var accepted = false
+        lock gate {
+            if aborted {
+                if item.State == DbWorkState.PendingEnqueue {
+                    item.State = DbWorkState.Aborted
+                    if activeAndQueued > 0 {
+                        activeAndQueued -= 1
+                    }
+                    if item.Kind == DbWorkKind.Open && queuedOpenCount > 0 {
+                        queuedOpenCount -= 1
+                    }
+                    disposeItem = true
+                }
+                accepted = false
+            } else if item.State == DbWorkState.TimedOut {
+                // Timer already fired before enqueue completed; timeout handler owns disposal & slot release.
+                accepted = true
+            } else {
+                item.State = DbWorkState.Queued
+                item.QueueNode = items.AddLast(item)
+                let _ = signal.Release()
+                accepted = true
+            }
+        }
+        if disposeItem {
+            item.Dispose()
+        }
+        return accepted
+    }
+
+    public func TryClaimQueuedForTimeout(item DbWorkItem) bool {
+        lock gate {
+            if aborted {
+                return false
+            }
+            if item.State == DbWorkState.PendingEnqueue {
+                item.State = DbWorkState.TimedOut
+                return true
+            }
+            if item.State == DbWorkState.Queued {
+                item.State = DbWorkState.TimedOut
+                if let node = item.QueueNode {
+                    items.Remove(node)
+                    item.QueueNode = nil
+                }
+                return true
+            }
+            return false
+        }
+    }
+
+    public async func DequeueAsync(ct CancellationToken) Task[DbWorkItem?] {
+        while true {
+            var nextItem DbWorkItem? = nil
+            var done = false
+            lock gate {
+                if aborted {
+                    return nil
+                }
+                if let first = items.First {
+                    items.RemoveFirst()
+                    let candidate = first.Value
+                    candidate.QueueNode = nil
+                    candidate.State = DbWorkState.Dequeued
+                    nextItem = candidate
+                } else if completed {
+                    done = true
+                }
+            }
+            if nextItem != nil {
+                return nextItem
+            }
+            if done {
+                return nil
+            }
+            try {
+                await signal.WaitAsync(ct)
+            } catch (OperationCanceledException) {
+                return nil
+            }
+        }
+    }
+
+    public func CompleteClean() {
+        lock gate {
+            if !completed {
+                completed = true
+                let _ = signal.Release()
+            }
+        }
+    }
+
+    public func AbortAndDrain() {
+        let drained = List[DbWorkItem]()
+        lock gate {
+            aborted = true
+            completed = true
+            while let first = items.First {
+                items.RemoveFirst()
+                let item = first.Value
+                item.QueueNode = nil
+                item.State = DbWorkState.Aborted
+                if activeAndQueued > 0 {
+                    activeAndQueued -= 1
+                }
+                if item.Kind == DbWorkKind.Open && queuedOpenCount > 0 {
+                    queuedOpenCount -= 1
+                }
+                drained.Add(item)
+            }
+            let _ = signal.Release()
+        }
+        for item in drained {
+            item.Dispose()
+        }
+    }
+
+    public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) != 0 {
+            return
+        }
+        AbortAndDrain()
+        signal.Dispose()
     }
 }

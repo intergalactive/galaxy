@@ -3,6 +3,7 @@ package Spike.S11.SqliteYaml
 import Microsoft.Data.Sqlite
 import SQLitePCL
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Globalization
 import System.IO
@@ -68,6 +69,7 @@ public class PendingDbQuery : IDisposable {
     public prop TimeoutMs int64
     public prop ExpectedGeneration int64
     internal var PreAcquiredGate bool
+    internal var EnforceExpectedGeneration bool
     internal prop WaitCancellationToken CancellationToken -> waitCts.Token
 
     public init(
@@ -83,6 +85,7 @@ public class PendingDbQuery : IDisposable {
         TimeoutMs = timeoutMs
         ExpectedGeneration = expectedGeneration
         PreAcquiredGate = false
+        EnforceExpectedGeneration = true
         waitCts = CancellationTokenSource.CreateLinkedTokenSource(connectionCt, hostCt)
         abortRegistration = waitCts.Token.Register(() -> OnWaitTokenCancelled())
     }
@@ -415,6 +418,35 @@ public class SqliteDatabaseHost : IDisposable {
         return pending
     }
 
+    // FIFO-queued variant used by JsonRpcServer where the dedicated DB executor guarantees
+    // strict admission order across db.open, db.exec, and db.query without pre-acquiring dbGate.
+    internal func BeginQueuedQuery(
+        sql string,
+        parameters []DbParameterBinding,
+        timeoutMs int64,
+        clock TimeProvider,
+        connectionCt CancellationToken,
+        enforceExpectedGeneration bool
+    ) PendingDbQuery {
+        if string.IsNullOrWhiteSpace(sql) {
+            throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
+        }
+        if timeoutMs < 0L || timeoutMs > int64(int32.MaxValue) {
+            throw InvalidRpcParamsException("Parameter 'timeoutMs' must be between 0 and ${int32.MaxValue}.")
+        }
+
+        let expectedGen = if enforceExpectedGeneration { Volatile.Read(in connectionGeneration) } else { 0L }
+        let pending = PendingDbQuery(sql, parameters, timeoutMs, expectedGen, connectionCt, hostCts.Token)
+        pending.EnforceExpectedGeneration = enforceExpectedGeneration
+        try {
+            pending.ArmTimer(clock)
+        } catch (Exception) {
+            pending.Dispose()
+            rethrow
+        }
+        return pending
+    }
+
     // Phase 2: awaits the cancelable serialized DB gate (failing promptly on timeout or shutdown
     // without disturbing an active query), enforces connection generation fencing, consumes every
     // result set, and enforces the streaming JSON output byte budget incrementally.
@@ -448,7 +480,11 @@ public class SqliteDatabaseHost : IDisposable {
             }
 
             ThrowIfDisposed()
-            let conn = RequireOpenConnectionForGenerationLocked(pending.ExpectedGeneration)
+            let conn = if pending.EnforceExpectedGeneration {
+                RequireOpenConnectionForGenerationLocked(pending.ExpectedGeneration)
+            } else {
+                RequireOpenConnectionLocked()
+            }
             if !pending.PreAcquiredGate && !pending.TryBindHandle(conn.Handle) {
                 throw SqliteOperationException(
                     "SQLite query interrupted before execution started.",
@@ -568,7 +604,7 @@ public class SqliteDatabaseHost : IDisposable {
         writer.WriteStartArray()
         for i in 0 ... fieldCount {
             let colName = reader.GetName(i)
-            EnsureOutputBudget(writer, int64(Encoding.UTF8.GetByteCount(colName)) + 8L, maxResultJsonBytes)
+            EnsureJsonEscapedStringBudget(writer, colName, maxResultJsonBytes)
             writer.WriteStringValue(colName)
             EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
         }
@@ -601,6 +637,110 @@ public class SqliteDatabaseHost : IDisposable {
         }
     }
 
+    private func EnsureJsonEscapedUtf8Budget(
+        writer Utf8JsonWriter,
+        utf8Span ReadOnlySpan[uint8],
+        maxResultJsonBytes int32,
+        out isValidUtf8 bool
+    ) {
+        isValidUtf8 = true
+        let maxRemaining = int64(maxResultJsonBytes) - CurrentJsonBytes(writer) - 2L
+        if maxRemaining < 0L {
+            throw ResponseSizeLimitExceededException(
+                "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
+            )
+        }
+
+        let encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        var escapedBytes int64 = 0L
+        var i = 0
+        let len = utf8Span.Length
+        while i < len {
+            let b = int32(utf8Span[i])
+            if b < 0x80 {
+                if b >= 0x20 && b < 0x7F && b != 0x22 && b != 0x5C {
+                    escapedBytes += 1L
+                } else if b == 0x22 || b == 0x5C || b == 0x08 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D {
+                    escapedBytes += 2L
+                } else {
+                    escapedBytes += 6L
+                }
+                i += 1
+            } else {
+                let status = Rune.DecodeFromUtf8(utf8Span.Slice(i), out let rune, out let consumed)
+                if status == OperationStatus.Done {
+                    if encoder.WillEncode(rune.Value) {
+                        escapedBytes += if rune.IsBmp { 6L } else { 12L }
+                    } else {
+                        escapedBytes += int64(rune.Utf8SequenceLength)
+                    }
+                    i += if consumed > 0 { consumed } else { 1 }
+                } else {
+                    isValidUtf8 = false
+                    escapedBytes += 6L
+                    i += if consumed > 0 { consumed } else { 1 }
+                }
+            }
+
+            if escapedBytes > maxRemaining {
+                throw ResponseSizeLimitExceededException(
+                    "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
+                )
+            }
+        }
+    }
+
+    private func EnsureJsonEscapedStringBudget(
+        writer Utf8JsonWriter,
+        text string,
+        maxResultJsonBytes int32
+    ) {
+        let maxRemaining = int64(maxResultJsonBytes) - CurrentJsonBytes(writer) - 2L
+        if maxRemaining < 0L {
+            throw ResponseSizeLimitExceededException(
+                "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
+            )
+        }
+
+        let span = text.AsSpan()
+        let encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        var escapedBytes int64 = 0L
+        var i = 0
+        let len = span.Length
+        while i < len {
+            let code = int32(span[i])
+            if code < 0x80 {
+                if code >= 0x20 && code < 0x7F && code != 0x22 && code != 0x5C {
+                    escapedBytes += 1L
+                } else if code == 0x22 || code == 0x5C || code == 0x08 || code == 0x09 || code == 0x0A || code == 0x0C || code == 0x0D {
+                    escapedBytes += 2L
+                } else {
+                    escapedBytes += 6L
+                }
+                i += 1
+            } else {
+                let status = Rune.DecodeFromUtf16(span.Slice(i), out let rune, out let consumed)
+                if status == OperationStatus.Done {
+                    if encoder.WillEncode(rune.Value) {
+                        escapedBytes += if rune.IsBmp { 6L } else { 12L }
+                    } else {
+                        escapedBytes += int64(rune.Utf8SequenceLength)
+                    }
+                    i += if consumed > 0 { consumed } else { 1 }
+                } else {
+                    escapedBytes += 6L
+                    i += if consumed > 0 { consumed } else { 1 }
+                }
+            }
+
+            if escapedBytes > maxRemaining {
+                throw ResponseSizeLimitExceededException(
+                    "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
+                )
+            }
+        }
+    }
+
     private func WriteColumnValueWithBudget(
         writer Utf8JsonWriter,
         reader SqliteDataReader,
@@ -609,7 +749,7 @@ public class SqliteDatabaseHost : IDisposable {
     ) {
         // Inspect native SQLite storage class and byte length via sqlite3_column_type / sqlite3_column_bytes
         // BEFORE materializing TEXT or BLOB cells so oversized values such as SELECT zeroblob(200000000)
-        // fail immediately against the response budget without allocating a huge managed array.
+        // or high-expansion escaped TEXT fail immediately against the response budget without huge allocations.
         if let stmt = reader.Handle {
             let colType = raw.sqlite3_column_type(stmt, ordinal)
             if colType == raw.SQLITE_NULL {
@@ -640,10 +780,22 @@ public class SqliteDatabaseHost : IDisposable {
                         "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
                     )
                 }
-                EnsureOutputBudget(writer, byteLen + 8L, maxResultJsonBytes)
-                let s = reader.GetString(ordinal)
-                writer.WriteStringValue(s)
-                EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+                EnsureOutputBudget(writer, byteLen + 2L, maxResultJsonBytes)
+                if byteLen == 0L {
+                    writer.WriteStringValue(ReadOnlySpan[uint8].Empty)
+                    EnsureOutputBudget(writer, 2L, maxResultJsonBytes)
+                    return
+                }
+                let textSpan = raw.sqlite3_column_blob(stmt, ordinal)
+                EnsureJsonEscapedUtf8Budget(writer, textSpan, maxResultJsonBytes, out let isValidUtf8)
+                if isValidUtf8 {
+                    writer.WriteStringValue(textSpan)
+                } else {
+                    let s = reader.GetString(ordinal)
+                    EnsureJsonEscapedStringBudget(writer, s, maxResultJsonBytes)
+                    writer.WriteStringValue(s)
+                }
+                EnsureOutputBudget(writer, 2L, maxResultJsonBytes)
                 return
             }
             if colType == raw.SQLITE_BLOB {
@@ -686,8 +838,7 @@ public class SqliteDatabaseHost : IDisposable {
         }
         if val is string {
             let s = cast[string](val)
-            let utf8Len = int64(Encoding.UTF8.GetByteCount(s))
-            EnsureOutputBudget(writer, utf8Len + 8L, maxResultJsonBytes)
+            EnsureJsonEscapedStringBudget(writer, s, maxResultJsonBytes)
             writer.WriteStringValue(s)
             EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
             return
@@ -701,8 +852,7 @@ public class SqliteDatabaseHost : IDisposable {
             return
         }
         let text = Convert.ToString(val, CultureInfo.InvariantCulture) ?? ""
-        let textUtf8Len = int64(Encoding.UTF8.GetByteCount(text))
-        EnsureOutputBudget(writer, textUtf8Len + 8L, maxResultJsonBytes)
+        EnsureJsonEscapedStringBudget(writer, text, maxResultJsonBytes)
         writer.WriteStringValue(text)
         EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
     }
@@ -721,14 +871,19 @@ public class SqliteDatabaseHost : IDisposable {
         return int32(secs)
     }
 
-    private func RequireOpenConnectionForGenerationLocked(expectedGeneration int64) SqliteConnection {
+    private func RequireOpenConnectionLocked() SqliteConnection {
         if connection == nil {
             throw InvalidOperationException("No SQLite database is open. Call 'db.open' or pass '--db <path>' first.")
         }
+        return connection!!
+    }
+
+    private func RequireOpenConnectionForGenerationLocked(expectedGeneration int64) SqliteConnection {
+        let conn = RequireOpenConnectionLocked()
         if expectedGeneration <= 0L || Volatile.Read(in connectionGeneration) != expectedGeneration {
             throw InvalidOperationException("Active SQLite connection changed or closed before queued operation could execute.")
         }
-        return connection!!
+        return conn
     }
 
     private func ExecuteAllResultSetsLocked(

@@ -125,6 +125,10 @@ public class YamlNodeReader {
             if raw.Length == 3 {
                 return true
             }
+            let next = raw[3]
+            if next != ' ' && next != '\t' {
+                return false
+            }
             return IsOnlyWhitespaceOrComment(raw, 3)
         }
 
@@ -160,6 +164,10 @@ public class YamlNodeReader {
             let ch = text[idx + 1]
             return ch == ' ' || ch == '\t' || ch == '\n' ||
                    ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
+        }
+
+        private func IsFlowColonFollowChar(ch char) bool {
+            return char.IsWhiteSpace(ch) || ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
         }
 
         private func IsAnchorNameChar(ch char) bool {
@@ -1124,11 +1132,13 @@ public class YamlNodeReader {
 
         if !isDouble {
             // Single-quoted scalar: only escape is '' -> '.
+            var unescapedTrailingWsCount = 0
             while i < text.Length {
                 let ch = text[i]
                 if ch == '\'' {
                     if i + 1 < text.Length && text[i + 1] == '\'' {
                         let _ = sb.Append('\'')
+                        unescapedTrailingWsCount = 0
                         i += 2
                         continue
                     }
@@ -1138,7 +1148,11 @@ public class YamlNodeReader {
                     return true
                 }
                 if ch == '\n' {
-                    // Fold multiline single-quoted newline.
+                    // Discard literal line-end spaces/tabs before folding multiline single-quoted break.
+                    if unescapedTrailingWsCount > 0 {
+                        sb.Length -= unescapedTrailingWsCount
+                        unescapedTrailingWsCount = 0
+                    }
                     lineNo += 1
                     i += 1
                     var emptyLines = 0
@@ -1159,12 +1173,18 @@ public class YamlNodeReader {
                     continue
                 }
                 let _ = sb.Append(ch)
+                if ch == ' ' || ch == '\t' {
+                    unescapedTrailingWsCount += 1
+                } else {
+                    unescapedTrailingWsCount = 0
+                }
                 i += 1
             }
             return false
         }
 
         // Double-quoted scalar with full YAML 1.2 escape sequences.
+        var unescapedTrailingWsCount = 0
         while i < text.Length {
             let ch = text[i]
             if ch == '"' {
@@ -1179,7 +1199,8 @@ public class YamlNodeReader {
                 }
                 let esc = text[i + 1]
                 if esc == '\n' {
-                    // Escaped line break: strip newline and leading spaces on next line.
+                    // Escaped line break: preserve any preceding spaces, strip newline and leading spaces on next line.
+                    unescapedTrailingWsCount = 0
                     i += 2
                     lineNo += 1
                     while i < text.Length && (text[i] == ' ' || text[i] == '\t') {
@@ -1189,10 +1210,17 @@ public class YamlNodeReader {
                 }
                 let decoded = DecodeDoubleQuoteEscape(text, i + 1, lineNo, out let consumed)
                 let _ = sb.Append(decoded)
+                // Whitespace produced by explicit escapes (e.g. '\ ', '\t', '\u0020') must be preserved across folds.
+                unescapedTrailingWsCount = 0
                 i += 1 + consumed
                 continue
             }
             if ch == '\n' {
+                // Discard unescaped literal line-end spaces/tabs before folding multiline break.
+                if unescapedTrailingWsCount > 0 {
+                    sb.Length -= unescapedTrailingWsCount
+                    unescapedTrailingWsCount = 0
+                }
                 lineNo += 1
                 i += 1
                 var emptyLines = 0
@@ -1213,6 +1241,11 @@ public class YamlNodeReader {
                 continue
             }
             let _ = sb.Append(ch)
+            if ch == ' ' || ch == '\t' {
+                unescapedTrailingWsCount += 1
+            } else {
+                unescapedTrailingWsCount = 0
+            }
             i += 1
         }
         return false
@@ -1314,16 +1347,24 @@ public class YamlNodeReader {
         }
 
         // Quoted mapping key: "key": value or 'key': value
+        // Verify a syntactic quoted key separator before decoding escapes so multiline plain scalar
+        // continuations containing quotes/backslashes (e.g. `"C:\path"`) do not fail speculative decoding.
         if raw[pos] == '"' || raw[pos] == '\'' {
             let isDouble = raw[pos] == '"'
-            if !TryParseQuotedStringFromText(raw, pos, lineNumber, isDouble, out let keyVal, out let afterQuote, out let complete) || !complete {
+            if !TryScanQuotedSpanEnd(raw, pos, isDouble, out let scannedAfterQuote) {
                 return notFound
             }
-            let colonPos = SkipSpaces(raw, afterQuote)
+            let colonPos = SkipSpaces(raw, scannedAfterQuote)
             if colonPos >= raw.Length || raw[colonPos] != ':' {
                 return notFound
             }
             if colonPos + 1 < raw.Length && raw[colonPos + 1] != ' ' && raw[colonPos + 1] != '\t' {
+                return notFound
+            }
+            if !TryParseQuotedStringFromText(raw, pos, lineNumber, isDouble, out let keyVal, out let afterQuote, out let complete) || !complete {
+                return notFound
+            }
+            if afterQuote != scannedAfterQuote {
                 return notFound
             }
             if recordProperties {
@@ -1341,7 +1382,8 @@ public class YamlNodeReader {
             )
         }
 
-        // Plain mapping key: scan until ':' followed by space, tab, or EOL (stopping at inline comment ' #').
+        // Plain mapping key (including valid empty keys such as `: !custom value`):
+        // scan until ':' followed by space, tab, or EOL (stopping at inline comment ' #').
         var i = pos
         while i < raw.Length {
             let c = raw[i]
@@ -1350,9 +1392,6 @@ public class YamlNodeReader {
             }
             if c == ':' && (i + 1 >= raw.Length || raw[i + 1] == ' ' || raw[i + 1] == '\t') {
                 let keyText = raw.Substring(pos, i - pos).TrimEnd(' ', '\t')
-                if keyText.Length == 0 {
-                    return notFound
-                }
                 if recordProperties {
                     if let a = keyAnchor { RecordAnchor(a, lineNumber) }
                     if let t = keyTag { RecordTag(t, lineNumber) }
@@ -1374,6 +1413,42 @@ public class YamlNodeReader {
         }
 
         return notFound
+    }
+
+    private func TryScanQuotedSpanEnd(raw string, start int32, isDouble bool, out afterQuote int32) bool {
+        afterQuote = start
+        var i = start + 1
+        if !isDouble {
+            while i < raw.Length {
+                if raw[i] == '\'' {
+                    if i + 1 < raw.Length && raw[i + 1] == '\'' {
+                        i += 2
+                        continue
+                    }
+                    afterQuote = i + 1
+                    return true
+                }
+                i += 1
+            }
+            return false
+        }
+
+        while i < raw.Length {
+            let ch = raw[i]
+            if ch == '\\' {
+                if i + 1 >= raw.Length {
+                    return false
+                }
+                i += 2
+                continue
+            }
+            if ch == '"' {
+                afterQuote = i + 1
+                return true
+            }
+            i += 1
+        }
+        return false
     }
 
     // ---- Flow collection recursive-descent parser (supports multi-line [...] and {...}) ----
@@ -1516,12 +1591,7 @@ public class YamlNodeReader {
                     continue
                 }
                 if ch == ':' {
-                    let nextIsSeparator = i + 1 >= chunk.Length ||
-                                          chunk[i + 1] == ' ' ||
-                                          chunk[i + 1] == '\t' ||
-                                          chunk[i + 1] == ',' ||
-                                          chunk[i + 1] == ']' ||
-                                          chunk[i + 1] == '}'
+                    let nextIsSeparator = i + 1 >= chunk.Length || IsFlowColonFollowChar(chunk[i + 1])
                     atTokenStart = justClosedQuote || nextIsSeparator
                     prevWasWs = false
                     justClosedQuote = false
@@ -1817,7 +1887,7 @@ public class YamlNodeReader {
             return idx < text.Length && text[idx] == ':'
         }
 
-        // Plain key (or *alias key) followed by ':' + (whitespace | ',' | ']' | '}' | EOF)
+        // Plain key (or *alias key) followed by ':' + (whitespace | ',' | '[' | ']' | '{' | '}' | EOF)
         let keyStart = idx
         while idx < text.Length {
             let c = text[idx]
@@ -1834,8 +1904,7 @@ public class YamlNodeReader {
                 if idx + 1 >= text.Length {
                     return true
                 }
-                let nextCh = text[idx + 1]
-                if char.IsWhiteSpace(nextCh) || nextCh == ',' || nextCh == ']' || nextCh == '}' {
+                if IsFlowColonFollowChar(text[idx + 1]) {
                     return true
                 }
             }
@@ -2042,8 +2111,7 @@ public class YamlNodeReader {
                 if nextIdx >= cursor.Text.Length {
                     break
                 }
-                let nextCh = cursor.Text[nextIdx]
-                if char.IsWhiteSpace(nextCh) || nextCh == ',' || nextCh == '}' || nextCh == ']' {
+                if IsFlowColonFollowChar(cursor.Text[nextIdx]) {
                     break
                 }
             }

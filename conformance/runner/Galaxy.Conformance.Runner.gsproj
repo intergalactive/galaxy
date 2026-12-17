@@ -1,0 +1,9 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="JsonSchema.Net" />
+    <ProjectReference Include="../patterns/Galaxy.Conformance.Patterns.gsproj" />
+  </ItemGroup>
+</Project>

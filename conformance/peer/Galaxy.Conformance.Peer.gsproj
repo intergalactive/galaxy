@@ -1,0 +1,12 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-conformance-peer</AssemblyName>
+    <RootNamespace>Galaxy.Conformance.Peer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="JsonSchema.Net" />
+    <ProjectReference Include="../../src/Galaxy.Contracts/Galaxy.Contracts.gsproj" />
+    <ProjectReference Include="../patterns/Galaxy.Conformance.Patterns.gsproj" />
+  </ItemGroup>
+</Project>

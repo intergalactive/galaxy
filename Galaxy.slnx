@@ -24,7 +24,9 @@
   </Folder>
   <Folder Name="/conformance/">
     <Project Path="conformance/patterns/Galaxy.Conformance.Patterns.gsproj" Type="C#" />
+    <Project Path="conformance/peer/Galaxy.Conformance.Peer.gsproj" Type="C#" />
     <Project Path="conformance/runner/Galaxy.Conformance.Runner.gsproj" Type="C#" />
+    <Project Path="conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj" Type="C#" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj" Type="C#" />

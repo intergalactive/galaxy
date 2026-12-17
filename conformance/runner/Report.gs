@@ -37,6 +37,9 @@ public shared class JUnit {
                 skipped++
             }
         }
+        if let parent = Path.GetDirectoryName(Path.GetFullPath(file)) {
+            let _ = Directory.CreateDirectory(parent)
+        }
         using let xml = XmlWriter.Create(file, XmlWriterSettings{Indent: true, Encoding: UTF8Encoding(false)})
         for element in []string{"testsuites", "testsuite"} {
             xml.WriteStartElement(element)
@@ -82,11 +85,23 @@ public shared class JUnit {
     }
 }
 
-async func RunSuite(suite ConformanceSuite, driver string, sdk string, report string) Task[int32] {
+async func RunSuite(
+    suite ConformanceSuite,
+    driver string,
+    sdk string,
+    report string,
+    peer PeerLaunchOptions?,
+    tierFilter string?
+) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
-    let runner = ScenarioRunner(sdk, clock)
+    let runner = ScenarioRunner(sdk, clock, peer)
     for id, scenario in suite.Scenarios {
+        if let tier = tierFilter {
+            if SuiteJson.Text(scenario, "tier") != tier {
+                continue
+            }
+        }
         let title = SuiteJson.Text(scenario, "title")
         if suite.Skips[sdk].TryGetValue(id, out let reason) {
             cases.Add(ScenarioResult(id, title, TimeSpan.Zero, nil, reason))
@@ -106,16 +121,49 @@ async func RunSuite(suite ConformanceSuite, driver string, sdk string, report st
     return if failures == 0 { 0 } else { 1 }
 }
 
+async func RunSelfTest(
+    scenarios SortedDictionary[string, System.Text.Json.JsonElement],
+    driver string,
+    report string,
+    peer PeerLaunchOptions
+) Task[int32] {
+    let cases = List[ScenarioResult]()
+    let clock = TimeProvider.System
+    let runner = ScenarioRunner("selftest", clock, peer)
+    for id, scenario in scenarios {
+        let title = SuiteJson.Text(scenario, "title")
+        let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
+        let start = clock.GetTimestamp()
+        try {
+            cases.Add(await RunDriver(runner, driver, scenario, directory))
+        } catch (e Exception) {
+            cases.Add(ScenarioResult(id, title, clock.GetElapsedTime(start), e.Message, nil))
+        }
+    }
+
+    let failures = JUnit.Write(report, "selftest", cases)
+    Console.WriteLine("selftest: ${cases.Count} scenario(s), $failures failure(s); $report")
+    return if failures == 0 { 0 } else { 1 }
+}
+
 async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.Json.JsonElement, directory string) Task[ScenarioResult] {
+    let dataDir = Path.Combine(directory, "data")
+    let peerDir = Path.Combine(directory, "peer")
     if OperatingSystem.IsWindows() {
-        let _ = Directory.CreateDirectory(directory)
+        let _ = Directory.CreateDirectory(dataDir)
+        let _ = Directory.CreateDirectory(peerDir)
     } else {
-        let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        let mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(directory, mode)
+        let _ = Directory.CreateDirectory(dataDir, mode)
+        let _ = Directory.CreateDirectory(peerDir, mode)
     }
     try {
         using let child = DriverProcess(driver)
-        return await runner.RunAsync(scenario, child, directory)
+        return await runner.RunAsync(scenario, child, dataDir, peerDir)
     } finally {
-        Directory.Delete(directory, true)
+        if Directory.Exists(directory) {
+            Directory.Delete(directory, true)
+        }
     }
 }

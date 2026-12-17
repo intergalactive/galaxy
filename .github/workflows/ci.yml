@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "*"
   pull_request:
   workflow_dispatch:
 
@@ -225,3 +227,75 @@ jobs:
             --repo-root . \
             --check-workflow .github/workflows/ci.yml \
             --check-workflow .github/workflows/spike.yml
+
+  conformance-wire:
+    name: conformance-wire
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check wire-tier conformance trigger paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          WIRE_TRIGGER_PATTERN='^(schema/|conformance/peer/|src/Galaxy\.Sdk[^/]*/|conformance/)'
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REF_NAME" = "refs/heads/main" ] || [[ "$REF_NAME" == refs/tags/* ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            CHANGED="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          else
+            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          fi
+          if printf '%s\n' "$CHANGED" | grep -qE "$WIRE_TRIGGER_PATTERN"; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup .NET 11.0.101
+        if: ${{ steps.filter.outputs.should_run == 'true' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Build wire-tier conformance harness
+        if: ${{ steps.filter.outputs.should_run == 'true' }}
+        shell: bash
+        run: |
+          dotnet build conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --nologo
+          dotnet build conformance/peer/Galaxy.Conformance.Peer.gsproj -c Release --nologo
+          dotnet build conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj -c Release --nologo
+
+      - name: Validate conformance suite and run wire-tier self-test
+        if: ${{ steps.filter.outputs.should_run == 'true' }}
+        shell: bash
+        run: |
+          dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \
+            validate --root conformance
+          dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \
+            selftest \
+            --root conformance \
+            --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver \
+            --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer \
+            --schema-bundle conformance/selftest/schema/bundle.json \
+            --junit artifacts/conformance-wire-selftest.xml
+
+      - name: Upload wire-tier JUnit XML report
+        if: ${{ steps.filter.outputs.should_run == 'true' && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-conformance-wire
+          path: artifacts/conformance-wire-selftest.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14

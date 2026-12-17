@@ -11,25 +11,61 @@ import System.Threading.Tasks
 public class ScenarioRunner {
     private let sdk string
     private let clock TimeProvider
+    private let peer PeerLaunchOptions?
 
     public init(sdk string) {
         this.sdk = sdk
         this.clock = TimeProvider.System
+        this.peer = nil
     }
 
     public init(sdk string, clock TimeProvider) {
         this.sdk = sdk
         this.clock = clock
+        this.peer = nil
     }
 
-    public async func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string) Task[ScenarioResult] {
+    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions?) {
+        this.sdk = sdk
+        this.clock = clock
+        this.peer = peer
+    }
+
+    public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string) Task[ScenarioResult] {
+        return RunAsync(scenario, driver, dataDirectory, nil)
+    }
+
+    public async func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string, peerDirectory string?) Task[ScenarioResult] {
         let start = clock.GetTimestamp()
-        let execution = Execution(sdk, clock, driver, dataDirectory)
+        let peerSession PeerRunSession? = if let peerOpts = peer {
+            if SuiteJson.Text(scenario, "tier") == "wire" {
+                PeerRunSession(peerOpts, scenario, dataDirectory, peerDirectory)
+            } else {
+                nil
+            }
+        } else {
+            nil
+        }
+
+        let execution = Execution(sdk, clock, driver, dataDirectory, peerSession)
         var error string? = nil
         try {
             await execution.RunAsync(scenario)
         } catch (e Exception) {
             error = "${execution.Current}: ${e.Message}"
+        } finally {
+            if let ps = peerSession {
+                ps.SignalEndOfScenario()
+                let peerFailure = await ps.VerifyAsync(error != nil, clock)
+                if let pf = peerFailure {
+                    if let existing = error {
+                        error = "$existing; $pf"
+                    } else {
+                        error = pf
+                    }
+                }
+                ps.Dispose()
+            }
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
                               clock.GetElapsedTime(start), error, nil)
@@ -41,17 +77,19 @@ internal class Execution {
     private let clock TimeProvider
     private let driver IDriver
     private let dataDirectory string
+    private let peerSession PeerRunSession?
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let notifications Queue[JsonElement] = Queue[JsonElement]()
     internal var Current string = "driver"
 
-    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string) {
+    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string, peerSession PeerRunSession?) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
         this.dataDirectory = dataDirectory
+        this.peerSession = peerSession
     }
 
     internal async func RunAsync(scenario JsonElement) Task {
@@ -134,13 +172,74 @@ internal class Execution {
             }
         }
         for key, value in args {
+            if op == "client.new" && key == "connection" && peerSession != nil {
+                continue
+            }
             writer.WritePropertyName(key)
             value.WriteTo(writer)
+        }
+        if op == "client.new" {
+            if let ps = peerSession {
+                WriteWireConnection(writer, if args.TryGetValue("connection", out let connVal) { connVal } else { JsonElement() }, ps)
+            }
         }
         writer.WriteEndObject()
         writer.WriteEndObject()
         writer.Flush()
         return SuiteJson.Parse(System.Text.Encoding.UTF8.GetString(stream.ToArray()))
+    }
+
+    private func WriteWireConnection(writer Utf8JsonWriter, existing JsonElement, ps PeerRunSession) {
+        writer.WritePropertyName("connection")
+        if existing.ValueKind != JsonValueKind.Object {
+            writer.WriteStartObject()
+            writer.WriteString("kind", "stdio")
+            writer.WriteString("path", ps.PeerPath)
+            writer.WriteStartArray("args")
+            for a in ps.PeerArgs {
+                writer.WriteStringValue(a)
+            }
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+            return
+        }
+        if existing.TryGetProperty("kind", out let kindEl) && kindEl.ValueKind == JsonValueKind.String {
+            let kind = kindEl.GetString()
+            if kind == "uri" || kind == "parent-process" || kind == "inprocess" {
+                existing.WriteTo(writer)
+                return
+            }
+        }
+        writer.WriteStartObject()
+        let hasPath = existing.TryGetProperty("path", out _)
+        var wroteArgs = false
+        for prop in existing.EnumerateObject() {
+            if prop.Name == "args" && prop.Value.ValueKind == JsonValueKind.Array {
+                writer.WriteStartArray("args")
+                for a in ps.PeerArgs {
+                    writer.WriteStringValue(a)
+                }
+                for item in prop.Value.EnumerateArray() {
+                    item.WriteTo(writer)
+                }
+                writer.WriteEndArray()
+                wroteArgs = true
+            } else {
+                writer.WritePropertyName(prop.Name)
+                prop.Value.WriteTo(writer)
+            }
+        }
+        if !hasPath {
+            writer.WriteString("path", ps.PeerPath)
+        }
+        if !wroteArgs {
+            writer.WriteStartArray("args")
+            for a in ps.PeerArgs {
+                writer.WriteStringValue(a)
+            }
+            writer.WriteEndArray()
+        }
+        writer.WriteEndObject()
     }
 
     private async func ObserveAsync(args JsonElement) Task {
@@ -243,6 +342,7 @@ internal class Execution {
                 if !pending.ContainsKey(id) || !outcomes.TryAdd(id, item) {
                     throw InvalidDataException("unexpected or duplicate outcome '$id'")
                 }
+                peerSession?.RecordStepOutcome(id, item)
                 return true
             }
             case "event" {

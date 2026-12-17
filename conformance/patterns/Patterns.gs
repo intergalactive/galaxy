@@ -25,6 +25,53 @@ public class PatternMatcher {
         return value
     }
 
+    public func Materialize(template JsonElement) JsonElement {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: 1100})
+        WriteMaterialized(template, writer, "#")
+        writer.Flush()
+        return JsonElement.Parse(stream.ToArray(), JsonDocumentOptions{MaxDepth: 1100, AllowDuplicateProperties: false})
+    }
+
+    private func WriteMaterialized(node JsonElement, writer Utf8JsonWriter, path string) {
+        switch node.ValueKind {
+            case JsonValueKind.String {
+                let token = node.GetString()!!
+                if token.StartsWith("$$ref:", StringComparison.Ordinal) {
+                    let name = token.Substring(token.IndexOf(':') + 1)
+                    if string.IsNullOrWhiteSpace(name) {
+                        throw InvalidDataException("$path: missing reference name")
+                    }
+                    Resolve(name).WriteTo(writer)
+                    return
+                }
+                if token == "$$any" || token.StartsWith("$$capture:", StringComparison.Ordinal) {
+                    throw InvalidDataException("$path: outbound value cannot contain pattern token '$token'")
+                }
+                node.WriteTo(writer)
+            }
+            case JsonValueKind.Object {
+                writer.WriteStartObject()
+                for field in node.EnumerateObject() {
+                    let child = path + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
+                    writer.WritePropertyName(field.Name)
+                    WriteMaterialized(field.Value, writer, child)
+                }
+                writer.WriteEndObject()
+            }
+            case JsonValueKind.Array {
+                writer.WriteStartArray()
+                for i in 0 ... node.GetArrayLength() {
+                    WriteMaterialized(node[i], writer, "$path/$i")
+                }
+                writer.WriteEndArray()
+            }
+            default {
+                node.WriteTo(writer)
+            }
+        }
+    }
+
     private func Compare(expected JsonElement, actual JsonElement, path string,
                          values Dictionary[string, JsonElement], literal bool) {
         if !literal && expected.ValueKind == JsonValueKind.String {

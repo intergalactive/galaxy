@@ -14,7 +14,7 @@ Galaxy Agent Runtime.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map and test-only runner.
+- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer (`conformance/peer/`), and isolated suite self-tests (`conformance/selftest/`).
 - `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - `bench/` — Performance benchmarks.
 - `spikes/` — Technical feasibility spikes.
@@ -66,8 +66,17 @@ sections are reported; schema errors and byte drift always fail validation.
 Run a protocol-1 driver with:
 
 ```bash
-dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --junit results.xml
+dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --peer ./path/to/galaxy-conformance-peer --junit results.xml
+```
+
+Run the isolated wire-tier self-test against `galaxy-conformance-peer` and the
+suite-only fixture schema bundle:
+
+```bash
+dotnet run --project conformance/runner -- selftest --root conformance --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer --schema-bundle conformance/selftest/schema/bundle.json --junit artifacts/selftest.xml
 ```
 
 See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
-for the file format, manifest rules, and how steps and observations interact.
+for the file format, manifest rules, and how steps and observations interact,
+and [ADR-0016](docs/adr/0016-scripted-peer-and-wire-tier.md) for the scripted
+peer, bidirectional schema validation, incarnations, and wire-tier CI job.

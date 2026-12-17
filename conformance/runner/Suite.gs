@@ -98,22 +98,82 @@ public class ConformanceSuite {
         CheckManifests()
     }
 
-    private func Validate(schema JsonSchema, file string) JsonElement {
-        let value = SuiteJson.Read(file)
-        let result = schema.Evaluate(value, EvaluationOptions{OutputFormat: OutputFormat.List})
-        if !result.IsValid {
-            let messages = List[string]()
-            for finding in result.Details ?? List[EvaluationResults]() {
-                if !finding.IsValid && finding.Errors != nil {
-                    for keyword, message in finding.Errors!! {
-                        messages.Add("${finding.InstanceLocation} [$keyword] $message")
+    shared {
+        public func LoadStandaloneScenarios(root string, scenarioPath string) SortedDictionary[string, JsonElement] {
+            let fullRoot = Path.GetFullPath(root)
+            let schema = JsonSchema.Build(SuiteJson.Read(Path.Combine(fullRoot, "schema", "scenario.schema.json")))
+            let files = if Directory.Exists(scenarioPath) {
+                Directory.GetFiles(scenarioPath, "*.json", SearchOption.AllDirectories)
+            } else if File.Exists(scenarioPath) {
+                []string{Path.GetFullPath(scenarioPath)}
+            } else {
+                throw FileNotFoundException("Self-test scenario path not found: '$scenarioPath'.")
+            }
+            Array.Sort(files, StringComparer.Ordinal)
+            if files.Length == 0 {
+                throw InvalidDataException("No scenario files found under '$scenarioPath'.")
+            }
+            let scenarios = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+            for file in files {
+                let scenario = ValidateWithSchema(schema, file)
+                let id = SuiteJson.Text(scenario, "id")
+                if !scenarios.TryAdd(id, scenario) {
+                    throw InvalidDataException("$file: duplicate scenario id '$id'")
+                }
+                ValidateStepsShape(id, scenario.GetProperty("steps"))
+            }
+            return scenarios
+        }
+
+        internal func ValidateWithSchema(schema JsonSchema, file string) JsonElement {
+            let value = SuiteJson.Read(file)
+            let result = schema.Evaluate(value, EvaluationOptions{OutputFormat: OutputFormat.List})
+            if !result.IsValid {
+                let messages = List[string]()
+                for finding in result.Details ?? List[EvaluationResults]() {
+                    if !finding.IsValid && finding.Errors != nil {
+                        for keyword, message in finding.Errors!! {
+                            messages.Add("${finding.InstanceLocation} [$keyword] $message")
+                        }
+                    }
+                }
+                throw InvalidDataException("$file: schema validation failed: " + string.Join("; ", messages))
+            }
+            return value
+        }
+
+        internal func ValidateStepsShape(id string, steps JsonElement) {
+            let named = HashSet[string](StringComparer.Ordinal)
+            let pending = HashSet[string](StringComparer.Ordinal)
+            for step in steps.EnumerateArray() {
+                let op = SuiteJson.Text(step, "op")
+                let startsCall = step.TryGetProperty("async", out let start) && start.GetBoolean()
+                if startsCall && (op == "observe" || op == "await" || op == "cancel") {
+                    throw InvalidDataException("$id: $op cannot start a pending operation")
+                }
+                if op == "cancel" || op == "await" {
+                    let target = SuiteJson.Text(step.GetProperty("args"), "step")
+                    if !pending.Contains(target) {
+                        throw InvalidDataException("$id: $op references a non-pending step '$target'")
+                    }
+                    if op == "await" {
+                        let _ = pending.Remove(target)
+                    }
+                }
+                if step.TryGetProperty("id", out let key) {
+                    let name = key.GetString()!!
+                    if !named.Add(name) {
+                        throw InvalidDataException("$id: duplicate step '$name'")
+                    }
+                    if startsCall {
+                        let _ = pending.Add(name)
                     }
                 }
             }
-            throw InvalidDataException("$file: schema validation failed: " + string.Join("; ", messages))
         }
-        return value
     }
+
+    private func Validate(schema JsonSchema, file string) JsonElement -> ValidateWithSchema(schema, file)
 
     private func CheckRecording(name string) {
         let dir = DirectoryInfo(Path.Combine(root, "recordings"))

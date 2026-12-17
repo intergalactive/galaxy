@@ -371,8 +371,13 @@ public shared class WorkflowMatrixValidator {
                 continue
             }
 
+            let yamlLine = StripInlineComment(trimmed).Trim()
+            if yamlLine.Length == 0 {
+                continue
+            }
+
             if !inJobs {
-                if trimmed == "jobs:" {
+                if yamlLine == "jobs:" {
                     inJobs = true
                     jobsIndent = indent
                 }
@@ -384,7 +389,7 @@ public shared class WorkflowMatrixValidator {
             }
 
             if !foundJob {
-                if trimmed == "${expectedJobName}:" {
+                if yamlLine == "${expectedJobName}:" {
                     foundJob = true
                     jobIndent = indent
                 }
@@ -435,7 +440,7 @@ public shared class WorkflowMatrixValidator {
             }
 
             if inSteps {
-                if trimmed.StartsWith("- ", StringComparison.Ordinal) && (stepItemIndent < 0 || indent == stepItemIndent) {
+                if yamlLine.StartsWith("- ", StringComparison.Ordinal) && (stepItemIndent < 0 || indent == stepItemIndent) {
                     if let prev = currentStep {
                         parsedSteps.Add(prev)
                     }
@@ -443,14 +448,19 @@ public shared class WorkflowMatrixValidator {
                     let st = ParsedWorkflowStep()
                     currentStep = st
                     inStepEnv = false
-                    let rest = trimmed.Substring(2).Trim()
+                    let rest = yamlLine.Substring(2).Trim()
                     if rest.StartsWith("name:", StringComparison.Ordinal) {
                         st.Name = Unquote(rest.Substring(5))
+                    } else if rest == "env:" {
+                        inStepEnv = true
+                        let envKeyIndent = rawLine.IndexOf("env:", indent, StringComparison.Ordinal)
+                        stepEnvIndent = if envKeyIndent >= 0 { envKeyIndent } else { indent + 2 }
                     } else if rest.StartsWith("run:", StringComparison.Ordinal) {
                         let inlineRun = rest.Substring(4).Trim()
-                        if inlineRun == "|" || inlineRun == "|-" || inlineRun == ">" || inlineRun == ">-" {
+                        if IsBlockScalarIndicator(inlineRun) {
                             inStepRun = true
-                            stepRunIndent = indent
+                            let runKeyIndent = rawLine.IndexOf("run:", indent, StringComparison.Ordinal)
+                            stepRunIndent = if runKeyIndent >= 0 { runKeyIndent } else { indent + 2 }
                             currentRunBlock = List[string]()
                         } else if inlineRun.Length > 0 {
                             st.RunBlocks.Add(List[string]{inlineRun})
@@ -461,7 +471,7 @@ public shared class WorkflowMatrixValidator {
 
                 if inStepEnv {
                     if let st = currentStep {
-                        if TryParseEnvEntry(trimmed, out let varName, out let varVal) {
+                        if TryParseEnvEntry(yamlLine, out let varName, out let varVal) {
                             st.Env[varName] = varVal
                         }
                     }
@@ -469,14 +479,14 @@ public shared class WorkflowMatrixValidator {
                 }
 
                 if let st = currentStep {
-                    if trimmed.StartsWith("name:", StringComparison.Ordinal) {
-                        st.Name = Unquote(trimmed.Substring(5))
-                    } else if trimmed == "env:" {
+                    if yamlLine.StartsWith("name:", StringComparison.Ordinal) {
+                        st.Name = Unquote(yamlLine.Substring(5))
+                    } else if yamlLine == "env:" {
                         inStepEnv = true
                         stepEnvIndent = indent
-                    } else if trimmed.StartsWith("run:", StringComparison.Ordinal) {
-                        let runVal = trimmed.Substring(4).Trim()
-                        if runVal == "|" || runVal == "|-" || runVal == ">" || runVal == ">-" {
+                    } else if yamlLine.StartsWith("run:", StringComparison.Ordinal) {
+                        let runVal = yamlLine.Substring(4).Trim()
+                        if IsBlockScalarIndicator(runVal) {
                             inStepRun = true
                             stepRunIndent = indent
                             currentRunBlock = List[string]()
@@ -489,28 +499,28 @@ public shared class WorkflowMatrixValidator {
             }
 
             if inJobEnv {
-                if TryParseEnvEntry(trimmed, out let varName, out let varVal) {
+                if TryParseEnvEntry(yamlLine, out let varName, out let varVal) {
                     jobEnv[varName] = varVal
                 }
                 continue
             }
 
             if !inStrategy {
-                if trimmed.StartsWith("runs-on:", StringComparison.Ordinal) && runsOn == nil {
-                    runsOn = Unquote(trimmed.Substring(8))
+                if yamlLine.StartsWith("runs-on:", StringComparison.Ordinal) && runsOn == nil {
+                    runsOn = Unquote(yamlLine.Substring(8))
                     continue
                 }
-                if trimmed == "strategy:" {
+                if yamlLine == "strategy:" {
                     inStrategy = true
                     strategyIndent = indent
                     continue
                 }
-                if trimmed == "env:" {
+                if yamlLine == "env:" {
                     inJobEnv = true
                     jobEnvIndent = indent
                     continue
                 }
-                if trimmed == "steps:" {
+                if yamlLine == "steps:" {
                     inSteps = true
                     stepsIndent = indent
                     continue
@@ -519,7 +529,7 @@ public shared class WorkflowMatrixValidator {
             }
 
             if !inMatrix {
-                if trimmed == "matrix:" {
+                if yamlLine == "matrix:" {
                     inMatrix = true
                     matrixIndent = indent
                 }
@@ -531,10 +541,10 @@ public shared class WorkflowMatrixValidator {
                     matrixChildIndent = indent
                 }
                 if indent == matrixChildIndent {
-                    let colonIdx = trimmed.IndexOf(':')
+                    let colonIdx = yamlLine.IndexOf(':')
                     if colonIdx > 0 {
-                        let keyName = trimmed.Substring(0, colonIdx).Trim()
-                        if keyName == "include" && trimmed.Substring(colonIdx + 1).Trim().Length == 0 {
+                        let keyName = yamlLine.Substring(0, colonIdx).Trim()
+                        if keyName == "include" && yamlLine.Substring(colonIdx + 1).Trim().Length == 0 {
                             inInclude = true
                             includeIndent = indent
                         } else if keyName != "include" {
@@ -545,7 +555,7 @@ public shared class WorkflowMatrixValidator {
                 continue
             }
 
-            if trimmed.StartsWith("- ", StringComparison.Ordinal) && (itemIndent < 0 || indent == itemIndent) {
+            if yamlLine.StartsWith("- ", StringComparison.Ordinal) && (itemIndent < 0 || indent == itemIndent) {
                 if hasCurrent {
                     targets.Add(WorkflowMatrixTarget(
                         currentRid,
@@ -569,7 +579,7 @@ public shared class WorkflowMatrixValidator {
                 currentAlpineValid = false
                 currentContainerImage = ""
 
-                let rest = trimmed.Substring(2).Trim()
+                let rest = yamlLine.Substring(2).Trim()
                 ApplyMatrixField(
                     rest,
                     ref currentRid,
@@ -586,7 +596,7 @@ public shared class WorkflowMatrixValidator {
 
             if hasCurrent && indent > itemIndent {
                 ApplyMatrixField(
-                    trimmed,
+                    yamlLine,
                     ref currentRid,
                     ref currentOsFamily,
                     ref currentRunner,
@@ -651,6 +661,10 @@ public shared class WorkflowMatrixValidator {
         )
     }
 
+    private func IsBlockScalarIndicator(value string) bool {
+        return value == "|" || value == "|-" || value == "|+" || value == ">" || value == ">-" || value == ">+"
+    }
+
     private func TryParseEnvEntry(trimmedLine string, out varName string, out varVal string) bool {
         varName = ""
         varVal = ""
@@ -707,11 +721,19 @@ public shared class WorkflowMatrixValidator {
                         continue
                     }
                     if tok == "export" {
-                        if idx + 1 < tokens.Length {
-                            RecordReassignedVar(tokens[idx + 1], boundArray, reassigned)
+                        var argIdx = idx + 1
+                        while argIdx < tokens.Length {
+                            let argTok = tokens[argIdx]
+                            if argTok == "&&" || argTok == "||" || argTok == ";" || argTok == "|" {
+                                break
+                            }
+                            if !argTok.StartsWith("-", StringComparison.Ordinal) {
+                                RecordReassignedVar(argTok, boundArray, reassigned)
+                            }
+                            argIdx += 1
                         }
                         atCommandPos = false
-                        idx += 1
+                        idx = argIdx
                         continue
                     }
                     if IsShellEnvAssignment(tok) {
@@ -831,6 +853,14 @@ public shared class WorkflowMatrixValidator {
                 }
                 i += 1
                 continue
+            }
+            if ch == '$' && i + 2 < command.Length && command[i + 1] == '{' && command[i + 2] == '{' {
+                let closeIdx = command.IndexOf("}}", i + 3, StringComparison.Ordinal)
+                if closeIdx > i {
+                    let _ = current.Append(command.Substring(i, closeIdx + 2 - i))
+                    i = closeIdx + 2
+                    continue
+                }
             }
             if ch == '#' && current.Length == 0 {
                 break

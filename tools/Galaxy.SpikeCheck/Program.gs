@@ -85,37 +85,61 @@ public shared class SpikeCheckRunner {
             if row.RunUrls.Length == 0 {
                 continue
             }
-            let rowRunKeys = HashSet[string](StringComparer.Ordinal)
+            let rowRunRefs = List[ActionsRunRef]()
             for url in row.RunUrls {
-                if let key = SpikeCheckConstants.TryNormalizeActionsRunKey(url) {
-                    let _ = rowRunKeys.Add(key)
+                if let runRef = SpikeCheckConstants.TryParseActionsRunRef(url) {
+                    rowRunRefs.Add(runRef)
                 }
             }
-            if rowRunKeys.Count == 0 {
+            if rowRunRefs.Count == 0 {
                 continue
             }
 
             for result in results {
-                if result.SpikeId == nil || result.Rid == nil || result.Status == nil {
+                let resultSpikeId = result.SpikeId
+                let resultRid = result.Rid
+                let resultStatus = result.Status
+                if resultSpikeId == nil || resultRid == nil || resultStatus == nil {
                     continue
                 }
-                if !string.Equals(row.SpikeId, result.SpikeId, StringComparison.OrdinalIgnoreCase) ||
-                   !string.Equals(row.Rid, result.Rid, StringComparison.Ordinal) {
+                if !string.Equals(row.SpikeId, resultSpikeId, StringComparison.OrdinalIgnoreCase) ||
+                   !string.Equals(row.Rid, resultRid, StringComparison.Ordinal) {
                     continue
                 }
-                let resultRunKey = SpikeCheckConstants.TryNormalizeActionsRunKey(result.RunUrl)
-                if resultRunKey == nil || !rowRunKeys.Contains(resultRunKey) {
+                let resultRunRef = SpikeCheckConstants.TryParseActionsRunRef(result.RunUrl)
+                if resultRunRef == nil {
                     continue
                 }
-                if !string.Equals(row.Verdict, result.Status, StringComparison.OrdinalIgnoreCase) {
+                var matchesRun = false
+                for rowRunRef in rowRunRefs {
+                    if SpikeCheckConstants.ActionsRunRefsMatch(rowRunRef, resultRunRef) {
+                        matchesRun = true
+                        break
+                    }
+                }
+                if !matchesRun {
+                    continue
+                }
+                if !AreVerdictAndResultCompatible(row.Verdict, resultStatus) {
                     errors.Add(
                         "${row.SourceName}:${row.LineNumber}: verdict '${row.Verdict}' for ${row.SpikeId}/${row.Rid} " +
-                        "conflicts with supplied spike result '${result.SourceName}' status '${result.Status}' " +
+                        "conflicts with supplied spike result '${result.SourceName}' status '$resultStatus' " +
                         "for CI run '${result.RunUrl ?? ""}'."
                     )
                 }
             }
         }
+    }
+
+    private func AreVerdictAndResultCompatible(verdict string, resultStatus string) bool {
+        if string.Equals(verdict, resultStatus, StringComparison.OrdinalIgnoreCase) {
+            return true
+        }
+        if string.Equals(resultStatus, "pass", StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(verdict, "pass-with-workaround", StringComparison.OrdinalIgnoreCase) {
+            return true
+        }
+        return false
     }
 
     public func FormatReport(report SpikeCheckReport) string {

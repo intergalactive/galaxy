@@ -152,7 +152,7 @@ jobs:
           TEST_FILTER: ${{ inputs.test_filter }}
           TARGET_RID: ${{ matrix.rid }}
           RUNNER_MODE: ${{ matrix.runner_mode }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -246,7 +246,7 @@ jobs:
           TARGET_RID: ${{ matrix.rid }}
           RUNNER_MODE: ${{ matrix.runner_mode }}
           CONTAINER_IMAGE: ${{ matrix.container_image }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           HOST_UID="$(id -u)"
@@ -363,7 +363,7 @@ jobs:
           TEST_FILTER: ${{ inputs.test_filter }}
           TARGET_RID: ${{ matrix.rid }}
           RUNNER_MODE: ${{ matrix.runner_mode }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'

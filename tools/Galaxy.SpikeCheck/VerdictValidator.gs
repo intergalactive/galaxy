@@ -209,7 +209,16 @@ public shared class VerdictValidator {
     }
 
     private func IsFailVerdictValue(raw string) bool {
-        let cleaned = SpikeCheckConstants.CleanCell(raw).Replace("*", "").Trim()
+        var cleaned = raw.Trim().TrimStart('*', '_').Trim()
+        if cleaned.StartsWith("`", StringComparison.Ordinal) {
+            let closeTick = cleaned.IndexOf('`', 1)
+            if closeTick > 1 {
+                cleaned = cleaned.Substring(1, closeTick - 1).Trim()
+            } else {
+                cleaned = cleaned.TrimStart('`').Trim()
+            }
+        }
+        cleaned = cleaned.Trim('*', '_', '`').Trim()
         if cleaned.Length == 0 {
             return false
         }

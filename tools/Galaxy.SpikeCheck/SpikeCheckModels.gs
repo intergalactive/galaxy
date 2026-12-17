@@ -6,6 +6,11 @@ import System.Linq
 import System.Text
 import System.Text.RegularExpressions
 
+public data class ActionsRunRef(
+    RunKey string,
+    Attempt string?
+)
+
 public data class RunnerEntry(
     Rid string,
     Mode string,
@@ -56,7 +61,7 @@ public shared class SpikeCheckConstants {
     }
 
     private let exactActionsRunUrlRegex Regex = Regex(
-        "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/(?:job|attempts)/[0-9]+)?$",
+        "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/attempts/[0-9]+|/job/[0-9]+)?$",
         RegexOptions.CultureInvariant
     )
 
@@ -103,7 +108,7 @@ public shared class SpikeCheckConstants {
     }
 
     private let canonicalActionsRunRegex Regex = Regex(
-        "^(https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+)(?:/(?:job|attempts)/[0-9]+)?$",
+        "^(https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+)(?:/attempts/([0-9]+)|/job/[0-9]+)?$",
         RegexOptions.CultureInvariant
     )
 
@@ -135,7 +140,7 @@ public shared class SpikeCheckConstants {
         return urls.ToArray()
     }
 
-    public func TryNormalizeActionsRunKey(url string?) string? {
+    public func TryParseActionsRunRef(url string?) ActionsRunRef? {
         if url == nil || string.IsNullOrWhiteSpace(url) {
             return nil
         }
@@ -143,7 +148,23 @@ public shared class SpikeCheckConstants {
         if !m.Success {
             return nil
         }
-        return m.Groups[1].Value.ToLowerInvariant()
+        let runKey = m.Groups[1].Value.ToLowerInvariant()
+        let attempt = if m.Groups[2].Success { m.Groups[2].Value } else { nil }
+        return ActionsRunRef(runKey, attempt)
+    }
+
+    public func ActionsRunRefsMatch(left ActionsRunRef, right ActionsRunRef) bool {
+        if left.RunKey != right.RunKey {
+            return false
+        }
+        if let la = left.Attempt, let ra = right.Attempt {
+            return la == ra
+        }
+        return true
+    }
+
+    public func TryNormalizeActionsRunKey(url string?) string? {
+        return TryParseActionsRunRef(url)?.RunKey
     }
 
     public func ContainsUpstreamGsharpIssue(text string) bool {

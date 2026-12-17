@@ -504,6 +504,50 @@ public class SpikeCheckTests {
             "          CONTAINER_IMAGE: $matrixContainerExpr\n"
         let envAfterRunErrors = WorkflowMatrixValidator.ValidateYaml(envAfterRunYaml, "env-after-run-ci.yml", runners)
         Assert.True(envAfterRunErrors.Length == 0, string.Join("\n", envAfterRunErrors))
+
+        // Inline YAML comment on 'include:' must still parse cleanly.
+        let commentedIncludeYaml = ciContent.Replace("        include:", "        include: # matrix targets")
+        let commentedIncludeErrors = WorkflowMatrixValidator.ValidateYaml(commentedIncludeYaml, "commented-include-ci.yml", runners)
+        Assert.True(commentedIncludeErrors.Length == 0, string.Join("\n", commentedIncludeErrors))
+
+        // Bare GitHub expression '${{ matrix.container_image }}' with internal spaces must stay a single token and pass.
+        let bareExprYaml = envAfterRunYaml.Replace(
+            "docker run --rm $containerVarRef sh -c 'true'",
+            "docker run --rm $matrixContainerExpr sh -c true"
+        )
+        let bareExprErrors = WorkflowMatrixValidator.ValidateYaml(bareExprYaml, "bare-expr-ci.yml", runners)
+        Assert.True(bareExprErrors.Length == 0, string.Join("\n", bareExprErrors))
+
+        // Multi-argument export reassigning CONTAINER_IMAGE after FOO=1 must fail.
+        let multiExportYaml = envAfterRunYaml.Replace(
+            "docker run --rm $containerVarRef sh -c 'true'",
+            "export FOO=1 CONTAINER_IMAGE=alpine:3.21\n          docker run --rm $containerVarRef sh -c 'true'"
+        )
+        let multiExportErrors = WorkflowMatrixValidator.ValidateYaml(multiExportYaml, "multi-export-ci.yml", runners)
+        Assert.Contains(multiExportErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        // Step starting with '- run: |' followed by sibling 'env:' at run's column:
+        // must parse sibling env cleanly (failing when fixed, passing when matrix-bound).
+        let dashRunStepOverrideYaml = envAfterRunYaml.Replace(
+            "      - name: Alpine step with env after run\n" +
+            "        run: |\n" +
+            "          docker run --rm $containerVarRef sh -c 'true'\n" +
+            "        env:\n" +
+            "          CONTAINER_IMAGE: $matrixContainerExpr",
+            "      - run: |\n" +
+            "          docker run --rm $containerVarRef sh -c 'true'\n" +
+            "        env:\n" +
+            "          CONTAINER_IMAGE: alpine:3.21"
+        )
+        let dashRunOverrideErrors = WorkflowMatrixValidator.ValidateYaml(dashRunStepOverrideYaml, "dash-run-override-ci.yml", runners)
+        Assert.Contains(dashRunOverrideErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        let dashRunStepValidYaml = dashRunStepOverrideYaml.Replace(
+            "          CONTAINER_IMAGE: alpine:3.21",
+            "          CONTAINER_IMAGE: $matrixContainerExpr"
+        )
+        let dashRunValidErrors = WorkflowMatrixValidator.ValidateYaml(dashRunStepValidYaml, "dash-run-valid-ci.yml", runners)
+        Assert.True(dashRunValidErrors.Length == 0, string.Join("\n", dashRunValidErrors))
     }
 
     @Fact
@@ -528,6 +572,14 @@ public class SpikeCheckTests {
         let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s2/VERDICT.md", "s2", runners)
         Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
         Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+
+        let inlineCodeFailVerdict = verdict.Replace(
+            "## Overall Verdict\n\nfail",
+            "- **Overall Verdict:** `fail` — see notes"
+        )
+        let inlineErrors = VerdictValidator.ValidateMarkdown(inlineCodeFailVerdict, "spikes/s2/VERDICT.md", "s2", runners)
+        Assert.Contains(inlineErrors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(inlineErrors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
     }
 
     @Fact
@@ -540,6 +592,9 @@ public class SpikeCheckTests {
         let verdictPath = Path.Combine(s1Dir, "VERDICT.md")
         let matchingFailResult = temp.ChildPath("fail-same-run.json")
         let unrelatedFailResult = temp.ChildPath("fail-other-run.json")
+        let passResult = temp.ChildPath("pass-same-run.json")
+        let attempt1FailResult = temp.ChildPath("fail-attempt1.json")
+        let attempt2PassResult = temp.ChildPath("pass-attempt2.json")
 
         File.WriteAllText(runnersPath, FixtureRunnersMarkdown)
         File.WriteAllText(verdictPath, BuildBaseVerdict("S1", "not-run"))
@@ -598,6 +653,89 @@ public class SpikeCheckTests {
             Array.Empty[string]()
         )
         Assert.True(unrelatedReport.IsSuccess, string.Join("\n", unrelatedReport.Errors))
+
+        // pass-with-workaround in VERDICT.md is compatible with an observed 'pass' JSON result.
+        let workaroundVerdict = BuildBaseVerdict("S1", "not-run").Replace(
+            "| `linux-x64` | `pass` |",
+            "| `linux-x64` | `pass-with-workaround` |"
+        )
+        File.WriteAllText(verdictPath, workaroundVerdict)
+        File.WriteAllText(
+            passResult,
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"pass\",\n" +
+            "  \"runUrl\": \"$SampleCiRun/attempts/1\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 0 }\n" +
+            "}\n"
+        )
+        let workaroundReport = SpikeCheckRunner.Run(
+            runnersPath,
+            spikesDir,
+            true,
+            []string{passResult},
+            nil,
+            Array.Empty[string]()
+        )
+        Assert.True(workaroundReport.IsSuccess, string.Join("\n", workaroundReport.Errors))
+
+        // Attempt-aware matching: verdict citing attempts/2 does NOT conflict with fail from attempts/1,
+        // but DOES conflict with fail from attempts/2.
+        let attempt2Verdict = BuildBaseVerdict("S1", "not-run").Replace(SampleCiRun, "$SampleCiRun/attempts/2")
+        File.WriteAllText(verdictPath, attempt2Verdict)
+        File.WriteAllText(
+            attempt1FailResult,
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"fail\",\n" +
+            "  \"runUrl\": \"$SampleCiRun/attempts/1\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 1 }\n" +
+            "}\n"
+        )
+        let diffAttemptReport = SpikeCheckRunner.Run(
+            runnersPath,
+            spikesDir,
+            true,
+            []string{attempt1FailResult},
+            nil,
+            Array.Empty[string]()
+        )
+        Assert.True(diffAttemptReport.IsSuccess, string.Join("\n", diffAttemptReport.Errors))
+
+        File.WriteAllText(
+            attempt2PassResult,
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"fail\",\n" +
+            "  \"runUrl\": \"$SampleCiRun/attempts/2\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 1 }\n" +
+            "}\n"
+        )
+        let sameAttemptReport = SpikeCheckRunner.Run(
+            runnersPath,
+            spikesDir,
+            true,
+            []string{attempt2PassResult},
+            nil,
+            Array.Empty[string]()
+        )
+        Assert.False(sameAttemptReport.IsSuccess)
+        Assert.Contains(
+            sameAttemptReport.Errors,
+            e -> e.Contains("conflicts with supplied spike result", StringComparison.Ordinal)
+        )
     }
 
     @Fact

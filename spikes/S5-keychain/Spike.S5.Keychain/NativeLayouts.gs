@@ -10,6 +10,10 @@ public shared class KeychainNativeConstants {
     public const LibGobjectLibraryName string = "libgobject-2.0.so.0"
     public const SecretServiceFlagNone int32 = 0
     public const SecretServiceFlagOpenSession int32 = 2
+    public const SecretSearchAll int32 = 2
+    public const SecretErrorProtocol int32 = 1
+    public const SecretErrorIsLocked int32 = 2
+    public const SecretErrorAlreadyExists int32 = 4
     public const SecretCollectionDefault string = "default"
     public const SecretSchemaGenericName string = "org.freedesktop.Secret.Generic"
     public const SecretSchemaFlagNone int32 = 0

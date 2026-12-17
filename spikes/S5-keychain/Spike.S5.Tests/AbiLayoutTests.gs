@@ -8,6 +8,7 @@ import System.IO
 import System.Reflection
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
+import System.Text
 import System.Threading.Tasks
 import Xunit
 
@@ -79,18 +80,44 @@ public class AbiLayoutTests {
     }
 
     @Fact
-    public func WinCredTargetName_UsesLengthPrefixedInjectiveEncodingWithoutCollisions() {
-        Assert.Equal("galaxy:11:galaxy.test:alice", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
+    public func LibSecret_AlreadyExistsIsAnOperationErrorNotAnUnavailableSession() {
+        Assert.Equal(KeychainStatus.Error, LinuxLibSecretBackend.ClassifyGError("secret-error", 4, "Item already exists", false))
+        Assert.Equal(KeychainStatus.Error, LinuxLibSecretBackend.ClassifyGError("secret-error", 4, "org.freedesktop.secrets conflict", false))
+        Assert.Equal(KeychainStatus.Unavailable, LinuxLibSecretBackend.ClassifyGError("secret-error", 2, "", false))
+        Assert.Equal(KeychainStatus.Unavailable, LinuxLibSecretBackend.ClassifyGError("g-io-error-quark", 4, "", false))
+    }
 
-        // Regression for dot-delimited aliasing: ("example.com", "alice") vs ("com", "alice.example").
-        let dotA = WindowsCredManagerBackend.FormatTargetName("example.com", "alice")
-        let dotB = WindowsCredManagerBackend.FormatTargetName("com", "alice.example")
-        Assert.NotEqual(dotA, dotB)
+    @Fact
+    public func MacOsSecretDecoder_RejectsMalformedUtf8AndClearsBothBuffers() {
+        let malformed = []uint8{uint8(65), uint8(0xFF), uint8(66)}
+        let failed = MacOsSecurityBackend.DecodeUtf8SecretAndClear(malformed)
+        Assert.Equal(KeychainStatus.Error, failed.Status)
+        Assert.Null(failed.Secret)
+        Assert.Equal([malformed.Length]uint8, malformed)
+
+        let valid = Encoding.UTF8.GetBytes(S5TestSecrets.Utf8Secret)
+        let found = MacOsSecurityBackend.DecodeUtf8SecretAndClear(valid)
+        Assert.Equal(KeychainStatus.Success, found.Status)
+        Assert.Equal(S5TestSecrets.Utf8Secret, found.Secret)
+        Assert.Equal([valid.Length]uint8, valid)
+    }
+
+    @Fact
+    public func WinCredTargetName_EncodesUtf8WithoutCaseInsensitiveCollisions() {
+        Assert.Equal("galaxy.v1.67616C6178792E74657374.616C696365", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
+        Assert.Equal("galaxy.v1.C3A9.F09F9491", WindowsCredManagerBackend.FormatTargetName("é", "🔑"))
+
+        let lower = WindowsCredManagerBackend.FormatTargetName("svc", "alice")
+        Assert.False(string.Equals(lower, WindowsCredManagerBackend.FormatTargetName("svc", "Alice"), StringComparison.OrdinalIgnoreCase))
+        Assert.False(string.Equals(lower, WindowsCredManagerBackend.FormatTargetName("Svc", "alice"), StringComparison.OrdinalIgnoreCase))
+        Assert.False(string.Equals(
+            WindowsCredManagerBackend.FormatTargetName("example.com", "alice"),
+            WindowsCredManagerBackend.FormatTargetName("com", "alice.example"),
+            StringComparison.OrdinalIgnoreCase
+        ))
 
         // Verify injectivity across strings containing ':', '.', '/', digits, and Unicode/emoji.
         let distinctPairs = [](string, string){
-            ("example.com", "alice"),
-            ("com", "alice.example"),
             ("a:b", "c"),
             ("a", "b:c"),
             ("a:1:b", "c"),
@@ -104,7 +131,7 @@ public class AbiLayoutTests {
             ("café:1", "λ/π"),
             ("café", "1:λ/π")
         }
-        let encoded = HashSet[string](StringComparer.Ordinal)
+        let encoded = HashSet[string](StringComparer.OrdinalIgnoreCase)
         for pair in distinctPairs {
             let target = WindowsCredManagerBackend.FormatTargetName(pair.Item1, pair.Item2)
             Assert.True(encoded.Add(target), "Collision detected for (${pair.Item1}, ${pair.Item2}) -> '$target'")

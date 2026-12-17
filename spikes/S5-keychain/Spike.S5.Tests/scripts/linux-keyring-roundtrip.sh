@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-eval "$(printf '\n' | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
+if [[ "$HOME" != "$S5_SANDBOX/home" || "$XDG_DATA_HOME" != "$S5_SANDBOX/data" || "$XDG_RUNTIME_DIR" != "$S5_SANDBOX/runtime" ]]; then
+  echo 'Refusing to lock a keyring outside the S5 test sandbox.' >&2
+  exit 1
+fi
+unset GNOME_KEYRING_CONTROL
+printf '%s' 's5-isolated-keyring' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 
 run_bin() {
   local mode="$1"
@@ -55,7 +60,8 @@ INSPECT_SVC='galaxy.s5.inspect'
 INSPECT_ACCT='inspect-acct'
 run_bin aot --mode os-keychain --data-dir "$S5_DATA_DIR" --action put --service "$INSPECT_SVC" --account "$INSPECT_ACCT" --secret 'inspect-payload-123' | grep -qx 'STATUS=ok'
 
-if command -v gdbus >/dev/null 2>&1; then
+verify_attributes() {
+  local ITEMS FOUND_ITEM item_path LABEL ATTRS KEY_COUNT
   ITEMS="$(gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Items)"
   echo "GDBUS_DEFAULT_ITEMS=$ITEMS"
   FOUND_ITEM=0
@@ -75,7 +81,8 @@ if command -v gdbus >/dev/null 2>&1; then
   done
   [ "$FOUND_ITEM" -eq 1 ] || { echo 'Inspect item not found in /org/freedesktop/secrets/aliases/default!' >&2; exit 25; }
   echo 'GDBUS_ATTRIBUTES_VERIFIED=true'
-fi
+}
+verify_attributes
 
 # Two-way secret-tool interop when secret-tool is installed on PATH.
 if command -v secret-tool >/dev/null 2>&1; then
@@ -94,5 +101,26 @@ else
   echo 'SECRET_TOOL_SKIPPED=not-installed'
 fi
 
-run_bin aot --mode os-keychain --data-dir "$S5_DATA_DIR" --action delete --service "$INSPECT_SVC" --account "$INSPECT_ACCT" | grep -qx 'STATUS=deleted'
+# Leave the inspection item in this disposable keyring and lock the collection, not the D-Bus session.
+gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+  --method org.freedesktop.Secret.Service.Lock "['/org/freedesktop/secrets/aliases/default']" >/dev/null
+gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets/aliases/default \
+  --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked | grep -Fq '<true>'
+
+verify_delete_failure() {
+  local mode="$1" acct="$2" expected_rc="$3" status="$4"
+  local rc=0 output
+  output="$(run_bin "$mode" --mode os-keychain --data-dir "$S5_DATA_DIR" --action delete \
+    --service "$INSPECT_SVC" --account "$acct" 2>&1)" || rc=$?
+  if [[ "$rc" != "$expected_rc" || "$output" != *"STATUS=$status "* ]]; then
+    echo "Expected $mode delete for $acct to report $status ($expected_rc), got $rc: $output" >&2
+    exit 41
+  fi
+}
+
+for mode in jit aot; do
+  verify_delete_failure "$mode" "$INSPECT_ACCT" 3 unavailable
+  verify_delete_failure "$mode" missing-account 6 not_found
+done
+echo 'LOCKED_DELETE_OK=true'
 echo 'LINUX_S5_ALL_OK=true'

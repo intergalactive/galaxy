@@ -11,8 +11,11 @@ public class WindowsCredManagerBackend : IKeychainBackend {
     public prop Name string -> "windows-wincred"
 
     shared {
-        public func FormatTargetName(service string, account string) string ->
-            "galaxy:${service.Length}:$service:$account"
+        public func FormatTargetName(service string, account string) string {
+            // CredMan folds case, so represent both identifiers in a single-case alphabet.
+            let utf8 = UTF8Encoding(false, true)
+            return "galaxy.v1.${Convert.ToHexString(utf8.GetBytes(service))}.${Convert.ToHexString(utf8.GetBytes(account))}"
+        }
 
         public func MapWin32Error(errorCode int32, operation string, treatAllAsUnavailable bool, blobByteLength int32) KeychainResult {
             if operation == "put" &&

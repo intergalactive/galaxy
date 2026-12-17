@@ -110,17 +110,17 @@ public class LinuxKeychainTests {
     }
 
     @OsFact(TestOs.Linux, "Linux libsecret round-trip requires Linux with D-Bus and Secret Service daemon.")
-    public async func Linux_IsolatedDbusGnomeKeyring_RoundTripAttributesAndSecretToolInterop_JitAndNativeAot() Task {
+    public async func Linux_IsolatedDbusGnomeKeyring_RoundTripInteropAndLockedDelete_JitAndNativeAot() Task {
         let dbusRunSession = S5TestSecrets.FindOnPath("dbus-run-session")
         let gnomeKeyring = S5TestSecrets.FindOnPath("gnome-keyring-daemon")
+        let gdbus = S5TestSecrets.FindOnPath("gdbus")
         let requireSecretTool = Environment.GetEnvironmentVariable("GALAXY_S5_REQUIRE_SECRET_TOOL") == "1"
 
         // Never silently skip/pass when required Linux keyring daemon tools are absent.
         Assert.True(
-            dbusRunSession != nil && gnomeKeyring != nil,
-            "Linux Secret Service round-trip requires both 'dbus-run-session' and 'gnome-keyring-daemon' on PATH " +
-            "(dbus-run-session=${dbusRunSession ?? "<missing>"}, gnome-keyring-daemon=${gnomeKeyring ?? "<missing>"}). " +
-            "Install dbus-x11/dbus and gnome-keyring."
+            dbusRunSession != nil && gnomeKeyring != nil && gdbus != nil,
+            "Linux Secret Service round-trip requires 'dbus-run-session', 'gnome-keyring-daemon' and 'gdbus' on PATH. " +
+            "Install dbus-x11/dbus, gnome-keyring and libglib2.0-bin/glib."
         )
 
         let secretTool = S5TestSecrets.FindOnPath("secret-tool")
@@ -185,6 +185,7 @@ public class LinuxKeychainTests {
         let result = await ChildProcessRunner.RunAsync(options)
         let combined = result.StdoutUtf8 + "\n" + result.StderrUtf8
         Assert.True(result.ExitCode == 0, "Linux libsecret round-trip failed (exit=${result.ExitCode}):\n$combined")
+        Assert.Contains("LOCKED_DELETE_OK=true", result.StdoutUtf8, StringComparison.Ordinal)
         Assert.Contains("LINUX_S5_ALL_OK=true", result.StdoutUtf8, StringComparison.Ordinal)
         if secretTool != nil {
             Assert.Contains("SECRET_TOOL_LOOKUP_OK=true", result.StdoutUtf8, StringComparison.Ordinal)

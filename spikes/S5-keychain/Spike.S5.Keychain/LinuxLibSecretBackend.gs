@@ -15,6 +15,7 @@ internal shared class LinuxLibSecretRuntime {
     internal var GStrHashPtr nint = IntPtr.Zero
     internal var GStrEqualPtr nint = IntPtr.Zero
     internal var GFreePtr nint = IntPtr.Zero
+    internal var GObjectUnrefPtr nint = IntPtr.Zero
     internal var SchemaPtr nint = IntPtr.Zero
     internal var DefaultCollectionPtr nint = IntPtr.Zero
 
@@ -60,7 +61,10 @@ internal shared class LinuxLibSecretRuntime {
                !NativeLibrary.TryGetExport(glibHandle, "g_str_equal", out let strEqual) ||
                !NativeLibrary.TryGetExport(glibHandle, "g_free", out let gFree) ||
                !NativeLibrary.TryGetExport(glibHandle, "g_quark_to_string", out _) ||
-               !NativeLibrary.TryGetExport(gobjHandle, "g_object_unref", out _) ||
+               !NativeLibrary.TryGetExport(glibHandle, "g_list_free_full", out _) ||
+               !NativeLibrary.TryGetExport(gobjHandle, "g_object_unref", out let objectUnref) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_service_search_sync", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_item_get_locked", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_get_sync", out _) {
                 loadError = "Linux libsecret unavailable: required libsecret/GLib/GObject symbols are missing."
                 return false
@@ -102,6 +106,7 @@ internal shared class LinuxLibSecretRuntime {
             GStrHashPtr = strHash
             GStrEqualPtr = strEqual
             GFreePtr = gFree
+            GObjectUnrefPtr = objectUnref
             SchemaPtr = schemaMem
             DefaultCollectionPtr = defaultCollPtr
             succeeded = true
@@ -283,11 +288,44 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                 return ReadAndFreeGError(errorPtr, "delete", false)
             }
             if cleared == 0 {
-                return KeychainResult.NotFound("No secret matched for deletion in Linux libsecret for service='$service', account='$account'.")
+                return CheckUnclearedMatches(attrs, service, account)
             }
             return KeychainResult.Ok("Deleted secret from Linux libsecret.")
         } finally {
             LinuxGlibNative.HashTableUnref(attrs)
+        }
+    }
+
+    private func CheckUnclearedMatches(attrs nint, service string, account string) KeychainResult {
+        // clearv only deletes unlocked matches. Search the default service without unlocking or loading secrets.
+        var errorPtr nint = IntPtr.Zero
+        let items = LinuxLibSecretNative.SecretServiceSearchSync(
+            IntPtr.Zero,
+            LinuxLibSecretRuntime.SchemaPtr,
+            attrs,
+            KeychainNativeConstants.SecretSearchAll,
+            IntPtr.Zero,
+            out errorPtr
+        )
+        try {
+            if errorPtr != IntPtr.Zero {
+                return ReadAndFreeGError(errorPtr, "delete search", false)
+            }
+            if items == IntPtr.Zero {
+                return KeychainResult.NotFound("No secret matched for deletion in Linux libsecret for service='$service', account='$account'.")
+            }
+            // GList is three pointers: data (SecretItem*), next, prev.
+            var node = items
+            while node != IntPtr.Zero {
+                let item = Marshal.ReadIntPtr(node, 0)
+                if LinuxLibSecretNative.SecretItemGetLocked(item) != 0 {
+                    return KeychainResult.Unavailable("Linux libsecret cannot delete a locked item.")
+                }
+                node = Marshal.ReadIntPtr(node, IntPtr.Size)
+            }
+            return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret still has a matching item after delete.")
+        } finally {
+            LinuxGlibNative.ListFreeFull(items, LinuxLibSecretRuntime.GObjectUnrefPtr)
         }
     }
 
@@ -409,26 +447,26 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         }
 
         let detail = "Linux libsecret $operation failed (GError domain='$domainName'/$domain, code=$code): $message"
-        if treatAllAsUnavailable || IsUnavailableGError(domainName, code, message) {
+        if ClassifyGError(domainName, code, message, treatAllAsUnavailable) == KeychainStatus.Unavailable {
             return KeychainResult.Unavailable(detail, code)
         }
         return KeychainResult.Failed(KeychainStatus.Error, detail, code)
     }
 
-    private func IsUnavailableGError(domainName string, code int32, message string) bool {
-        // GLib/GIO/D-Bus/libsecret domain-based classification (consistent across probe/put/get/delete).
-        if string.Equals(domainName, "g-dbus-error-quark", StringComparison.Ordinal) ||
-           string.Equals(domainName, "g-io-error-quark", StringComparison.Ordinal) ||
-           string.Equals(domainName, "g-spawn-error-quark", StringComparison.Ordinal) {
-            return true
-        }
-        if string.Equals(domainName, "secret-error", StringComparison.Ordinal) {
-            // SECRET_ERROR_PROTOCOL (1), SECRET_ERROR_IS_LOCKED (2), SECRET_ERROR_NO_SESSION (4)
-            if code == 1 || code == 2 || code == 4 {
-                return true
+    shared {
+        public func ClassifyGError(domainName string, code int32, message string, treatAllAsUnavailable bool) KeychainStatus {
+            if domainName == "secret-error" {
+                // SECRET_ERROR_ALREADY_EXISTS = 4 is a conflict, even if the message mentions D-Bus.
+                if code == KeychainNativeConstants.SecretErrorAlreadyExists {
+                    return KeychainStatus.Error
+                }
+                if code == KeychainNativeConstants.SecretErrorProtocol || code == KeychainNativeConstants.SecretErrorIsLocked {
+                    return KeychainStatus.Unavailable
+                }
             }
-        }
-        return message.Contains("org.freedesktop.secrets", StringComparison.OrdinalIgnoreCase) ||
+            if treatAllAsUnavailable || domainName == "g-dbus-error-quark" ||
+               domainName == "g-io-error-quark" || domainName == "g-spawn-error-quark" ||
+               message.Contains("org.freedesktop.secrets", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("dbus", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("could not connect", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("Cannot autolaunch", StringComparison.OrdinalIgnoreCase) ||
@@ -437,13 +475,30 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                message.Contains("dismissed", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("ServiceUnknown", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("NoReply", StringComparison.OrdinalIgnoreCase) ||
-               message.Contains("connection", StringComparison.OrdinalIgnoreCase)
+               message.Contains("connection", StringComparison.OrdinalIgnoreCase) {
+                return KeychainStatus.Unavailable
+            }
+            return KeychainStatus.Error
+        }
     }
 }
 
 internal shared class LinuxLibSecretNative {
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_get_sync")
     internal func SecretServiceGetSync(flags int32, cancellable nint, out error nint) nint;
+
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_search_sync")
+    internal func SecretServiceSearchSync(
+        service nint,
+        schema nint,
+        attributes nint,
+        flags int32,
+        cancellable nint,
+        out error nint
+    ) nint;
+
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_item_get_locked")
+    internal func SecretItemGetLocked(item nint) int32;
 
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_storev_sync")
     internal func SecretPasswordStorevSync(
@@ -490,6 +545,9 @@ internal shared class LinuxGlibNative {
 
     @DllImport("libglib-2.0.so.0", EntryPoint: "g_hash_table_unref")
     internal func HashTableUnref(hashTable nint);
+
+    @DllImport("libglib-2.0.so.0", EntryPoint: "g_list_free_full")
+    internal func ListFreeFull(list nint, freeFunc nint);
 
     @DllImport("libglib-2.0.so.0", EntryPoint: "g_strdup")
     internal func Strdup(str nint) nint;

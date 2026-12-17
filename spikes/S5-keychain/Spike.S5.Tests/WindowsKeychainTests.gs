@@ -14,6 +14,62 @@ public class WindowsKeychainTests {
         this.fixture = fixture
     }
 
+    @OsFact(TestOs.Windows, "Case-only target differences require native Credential Manager.")
+    public async func Windows_CaseDistinctServiceAndAccount_AreIndependent_JitAndNativeAot() Task {
+        let binaries = await fixture.EnsureBuiltAsync()
+        for useAot in []bool{false, true} {
+            using let dataDir = TestTempDirectory("s5-win-case")
+            let token = Guid.NewGuid().ToString("N")
+            let targets = [](string, string, string){
+                ("svc.$token", "alice", "lowercase"),
+                ("svc.$token", "Alice", "different-account"),
+                ("Svc.$token", "alice", "different-service")
+            }
+            try {
+                for (service, account, secret) in targets {
+                    let put = await RunActionAsync(binaries, useAot, dataDir.Path, "put", service, account, secret)
+                    Assert.True(put.ExitCode == 0, put.StderrUtf8)
+                }
+                // Each remaining target must retain its own value after deletion of the preceding target.
+                for (service, account, secret) in targets {
+                    let read = await RunActionAsync(binaries, useAot, dataDir.Path, "get", service, account, nil)
+                    Assert.True(read.ExitCode == 0, read.StderrUtf8)
+                    Assert.Equal(secret, read.StdoutUtf8)
+                    let deleted = await RunActionAsync(binaries, useAot, dataDir.Path, "delete", service, account, nil)
+                    Assert.True(deleted.ExitCode == 0, deleted.StderrUtf8)
+                    let miss = await RunActionAsync(binaries, useAot, dataDir.Path, "get", service, account, nil)
+                    Assert.Equal(6, miss.ExitCode)
+                }
+            } finally {
+                for target in targets {
+                    let _ = await RunActionAsync(binaries, useAot, dataDir.Path, "delete", target.Item1, target.Item2, nil)
+                }
+            }
+            S5TestSecrets.AssertDirectoryCompletelyEmpty(dataDir.Path)
+        }
+    }
+
+    private func RunActionAsync(
+        binaries BuiltKeychainBinaries,
+        useAot bool,
+        dataDir string,
+        action string,
+        service string,
+        account string,
+        secret string?
+    ) Task[ChildProcessResult] {
+        let options = fixture.CreateInvocationOptions(
+            binaries,
+            useAot,
+            []string{"--mode", "os-keychain", "--data-dir", dataDir, "--action", action, "--service", service, "--account", account},
+            secret
+        )
+        if secret != nil {
+            options.Arguments.Add("--secret-stdin")
+        }
+        return ChildProcessRunner.RunAsync(options)
+    }
+
     @OsFact(TestOs.Windows, "Windows Credential Manager round-trip and 2560-byte blob-limit test runs only on Windows.")
     public async func Windows_CredentialManager_RoundTripAnd4KiBBlobLimit_JitAndNativeAot() Task {
         let binaries = await fixture.EnsureBuiltAsync()

@@ -128,6 +128,18 @@ public class MacOsSecurityBackend : IKeychainBackend {
 
     public prop Name string -> "macos-security"
 
+    shared {
+        public func DecodeUtf8SecretAndClear(buffer []uint8) KeychainResult {
+            try {
+                return KeychainResult.Found(UTF8Encoding(false, true).GetString(buffer))
+            } catch (DecoderFallbackException) {
+                return KeychainResult.Failed(KeychainStatus.Error, "macOS keychain secret is not valid UTF-8.")
+            } finally {
+                Array.Clear(buffer, 0, buffer.Length)
+            }
+        }
+    }
+
     public func Probe() KeychainResult {
         return ExecuteNonInteractive(() -> {
             let query = CreateBaseQuery(ProbeService, ProbeAccount, true)
@@ -220,9 +232,7 @@ public class MacOsSecurityBackend : IKeychainBackend {
                 }
                 let buffer = [length]uint8
                 Marshal.Copy(bytePtr, buffer, 0, length)
-                let decoded = Encoding.UTF8.GetString(buffer)
-                Array.Clear(buffer, 0, buffer.Length)
-                return KeychainResult.Found(decoded)
+                return DecodeUtf8SecretAndClear(buffer)
             } finally {
                 ReleaseCf(resultPtr)
                 ReleaseCf(query)

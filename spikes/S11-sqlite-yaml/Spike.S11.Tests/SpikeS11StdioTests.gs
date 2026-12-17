@@ -887,7 +887,7 @@ public class SpikeS11StdioTests {
         // 2. Fill remaining cap - 1 slots with queued timed queries.
         var nextId = 2
         for _ in 1 ... cap {
-            await session.WriteRpcRequestAsync(nextId, "db.query", "{\"sql\":\"SELECT 1;\",\"timeoutMs\":60000}", defaultTimeout)
+            await session.WriteRpcRequestAsync(nextId, "db.query", "{\"sql\":\"SELECT 1;\",\"timeoutMs\":30000}", defaultTimeout)
             nextId += 1
         }
 

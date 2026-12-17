@@ -52,12 +52,18 @@ must preserve the JSON-RPC classification and ordered writer in
   `result` may come last. A frame staged using reply headroom cannot admit
   a request or notification. A refused, fully buffered request (including
   an NDJSON line without a handler lease) validates the full envelope and
-  reads only the ID for `-32603`, without building a dispatch message or
-  using the streamed scanner's limits. A matched
-  result or error goes to dispatch; unmatched replies have no wire response.
+  copies only its validated ID into the owned `-32603` reply. This avoids
+  both the streamed scanner's limits and the JSON writer's string-value
+  limit. Lone surrogates are repaired in the copied token, and NDJSON
+  still escapes line separators. A matched result or error goes to
+  dispatch; unmatched replies have no wire response.
   If the aggregate has no room, the owner can explicitly fail a pending
   call identified by the drained reply without claiming it through
   successful-reply matching.
+
+The refusal envelope and NDJSON escaping can make a reply longer than
+the triggering line. Echoing an ID near the line limit therefore does
+not guarantee the reply fits the peer's line limit.
 
 ## Open contract question: refusals outside the scan window
 

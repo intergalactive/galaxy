@@ -233,18 +233,26 @@ public shared class JsonRpcClassifier {
 
     // JSON syntax has already been checked. Only touch unpaired escapes, not literal
     // backslashes or valid pairs, and keep the original bytes for lossless forwarding.
-    internal func SanitizeSurrogates(raw []uint8) []uint8 {
+    internal func SanitizeSurrogates(raw []uint8) []uint8 ->
+        SanitizeSurrogates(raw, 0, raw.Length, false)
+
+    internal func RepairInspectedIdInPlace(reply []uint8, start int32, length int32) {
+        let _ = SanitizeSurrogates(reply, start, length, true)
+    }
+
+    private func SanitizeSurrogates(raw []uint8, start int32, length int32, inPlace bool) []uint8 {
         var copy = raw
-        var offset = 0
-        while offset < raw.Length {
-            let slash = Array.IndexOf[uint8](raw, uint8('\\'), offset)
+        var offset = start
+        let end = start + length
+        while offset < end {
+            let slash = Array.IndexOf[uint8](raw, uint8('\\'), offset, end - offset)
             if slash < 0 { break }
             offset = slash + 2
             if raw[slash + 1] != uint8('u') { continue }
             offset = slash + 6
             let code = HexCodeUnit(ReadOnlySpan[uint8](raw), slash + 2)
             if code < 0xD800 || code > 0xDFFF { continue }
-            if code <= 0xDBFF && offset <= raw.Length - 6 &&
+            if code <= 0xDBFF && offset <= end - 6 &&
                 raw[offset] == uint8('\\') && raw[offset + 1] == uint8('u') {
                 let nextCode = HexCodeUnit(ReadOnlySpan[uint8](raw), offset + 2)
                 if nextCode >= 0xDC00 && nextCode <= 0xDFFF {
@@ -252,7 +260,7 @@ public shared class JsonRpcClassifier {
                     continue
                 }
             }
-            if Object.ReferenceEquals(copy, raw) { copy = raw.AsSpan().ToArray() }
+            if !inPlace && Object.ReferenceEquals(copy, raw) { copy = raw.AsSpan().ToArray() }
             copy[slash + 2] = uint8('F')
             copy[slash + 3] = uint8('F')
             copy[slash + 4] = uint8('F')

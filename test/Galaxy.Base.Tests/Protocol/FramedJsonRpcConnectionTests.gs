@@ -384,8 +384,9 @@ public class FramedJsonRpcConnectionTests {
             })
 
         let number = "1.152921504606846976e18"
+        let textId = "\"call\\u0020雪\\\"\\\\\\r\\n\u2028\u2029\\uD800\\uD83D\\uDE00\\\\uDC00\""
         await WriteText(pipe,
-            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"id\":\"example\"},\"id\":\"call\\u0020雪\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"id\":\"example\"},\"id\":$textId}\n" +
             "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$number}\n" +
             "{\"jsonrpc\":\"1.0\",\"method\":\"ping\",\"id\":2}\n" +
             "{\"jsonrpc\":\"2.0\",\"method\":\n" +
@@ -400,7 +401,9 @@ public class FramedJsonRpcConnectionTests {
 
         Assert.Equal(4, sink.Frames.Reader.Count)
         using let stringReply = await ReadReply(sink, FramingKind.Ndjson)
-        Assert.Equal("call 雪", stringReply.RootElement.GetProperty("id").GetString())
+        let echoed = stringReply.RootElement.GetProperty("id")
+        Assert.Equal("call 雪\"\\\r\n\u2028\u2029�😀\\uDC00", echoed.GetString())
+        Assert.Equal("\"call\\u0020雪\\\"\\\\\\r\\n\\u2028\\u2029\\uFFFD\\uD83D\\uDE00\\\\uDC00\"", echoed.GetRawText())
         using let numericReply = await ReadReply(sink, FramingKind.Ndjson)
         Assert.Equal(number, numericReply.RootElement.GetProperty("id").GetRawText())
         for reply in []JsonDocument{stringReply, numericReply} {
@@ -456,16 +459,15 @@ public class FramedJsonRpcConnectionTests {
         let retained = budget.RetainedBytes
         Assert.Equal(WireCharge(framing, handlerWire), retained)
         await WriteText(pipe, Notice(framing, "busy"))
-        for id in []string{"1152921504606846976", "\"client-雪\""} {
+        for id in []string{"1152921504606846976", "\"client\\u002d雪\""} {
             await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}"))
             using let refused = await ReadReply(sink, framing)
             using let expected = JsonDocument.Parse(id)
             let actual = refused.RootElement.GetProperty("id")
             if expected.RootElement.ValueKind == JsonValueKind.String {
                 Assert.Equal(expected.RootElement.GetString(), actual.GetString())
-            } else {
-                Assert.Equal(id, actual.GetRawText())
             }
+            Assert.Equal(id, actual.GetRawText())
             Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
         }
 

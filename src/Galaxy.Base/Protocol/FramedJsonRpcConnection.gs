@@ -36,6 +36,38 @@ public class InboundJsonRpcMessage : IDisposable {
 public class FramedJsonRpcConnection {
     private const DefaultReplyHeadroomBytes int64 = Limits.MaxRetainedRequestBytesPerConnection / 16
 
+    private data class RefusalEnvelope(Prefix ReadOnlyMemory[uint8], Suffix ReadOnlyMemory[uint8])
+
+    shared {
+        private let refusalEnvelope RefusalEnvelope = CreateRefusalEnvelope()
+
+        private func CreateRefusalEnvelope() RefusalEnvelope {
+            let buffer = ArrayBufferWriter[uint8]()
+            using let json = Utf8JsonWriter(buffer)
+            WriteErrorStart(json)
+            let start = int32(json.BytesCommitted) + json.BytesPending
+            json.WriteNullValue()
+            let end = int32(json.BytesCommitted) + json.BytesPending
+            WriteErrorEnd(json, RetainedBytesBudget.RejectionCode, RetainedBytesBudget.RejectionMessage)
+            json.Flush()
+            return RefusalEnvelope(buffer.WrittenMemory.Slice(0, start), buffer.WrittenMemory.Slice(end))
+        }
+
+        private func WriteErrorStart(json Utf8JsonWriter) {
+            json.WriteStartObject()
+            json.WriteString("jsonrpc", "2.0")
+            json.WritePropertyName("id")
+        }
+
+        private func WriteErrorEnd(json Utf8JsonWriter, code int32, message string) {
+            json.WriteStartObject("error")
+            json.WriteNumber("code", code)
+            json.WriteString("message", message)
+            json.WriteEndObject()
+            json.WriteEndObject()
+        }
+    }
+
     private let input PipeReader
     private let codec IFrameCodec
     private let sink IOutboundFrameSink
@@ -233,8 +265,7 @@ public class FramedJsonRpcConnection {
     private func RejectBuffered(kind EnvelopeKind, id ReadOnlyMemory[uint8]) {
         switch kind {
             case EnvelopeKind.Request {
-                using let token = JsonRpcClassifier.OpenInspectedId(id)
-                SendFailure(JsonRpcFailure(RetainedBytesBudget.RejectionCode, token.RootElement))
+                let _ = TrySend(BufferedRefusal(id))
             }
             case EnvelopeKind.Response or EnvelopeKind.ErrorResponse {
                 if !id.IsEmpty {
@@ -248,6 +279,19 @@ public class FramedJsonRpcConnection {
             case EnvelopeKind.Invalid { SendFailure(JsonRpcFailure(JsonRpcClassifier.InvalidRequestCode, default(JsonElement))) }
             default { }
         }
+    }
+
+    private func BufferedRefusal(validatedId ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
+        // Inspect validated this scalar in the full envelope. Copy it into the
+        // owned reply rather than passing it through the writer's string limit.
+        let start = refusalEnvelope.Prefix.Length
+        let end = start + validatedId.Length
+        let bytes = [end + refusalEnvelope.Suffix.Length]uint8
+        refusalEnvelope.Prefix.Span.CopyTo(bytes.AsSpan())
+        validatedId.Span.CopyTo(bytes.AsSpan(start))
+        JsonRpcClassifier.RepairInspectedIdInPlace(bytes, start, validatedId.Length)
+        refusalEnvelope.Suffix.Span.CopyTo(bytes.AsSpan(end))
+        return ReadOnlyMemory[uint8](bytes)
     }
 
     private func FinishRejected(scanner RejectedRpcEnvelope) {
@@ -326,16 +370,10 @@ public class FramedJsonRpcConnection {
     private func ErrorResponse(code int32, message string, id JsonElement) ReadOnlyMemory[uint8] {
         let buffer = ArrayBufferWriter[uint8]()
         using let json = Utf8JsonWriter(buffer)
-        json.WriteStartObject()
-        json.WriteString("jsonrpc", "2.0")
-        json.WritePropertyName("id")
+        WriteErrorStart(json)
         if id.ValueKind == JsonValueKind.Undefined { json.WriteNullValue() }
         else { id.WriteTo(json) }
-        json.WriteStartObject("error")
-        json.WriteNumber("code", code)
-        json.WriteString("message", message)
-        json.WriteEndObject()
-        json.WriteEndObject()
+        WriteErrorEnd(json, code, message)
         json.Flush()
         return buffer.WrittenMemory
     }

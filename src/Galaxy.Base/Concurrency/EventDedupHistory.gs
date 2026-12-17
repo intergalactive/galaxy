@@ -1,10 +1,11 @@
 package Galaxy.Base.Concurrency
 
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 
 public class EventDedupHistory {
-    public const DefaultCapacity int32 = 10_000
+    public const DefaultCapacity int32 = Limits.DeliveredEventDedupHistorySize
 
     private let gate object = Object()
     private let capacity int32

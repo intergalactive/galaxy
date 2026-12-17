@@ -154,6 +154,17 @@ public class S11ProcessSession : IDisposable {
         }
     }
 
+    public async func WaitForStdoutBytesAsync(timeout TimeSpan) Task {
+        using let timeoutCts = CancellationTokenSource(timeout)
+        let readResult = await stdoutReader.ReadAsync(timeoutCts.Token)
+        let hasBytes = !readResult.Buffer.IsEmpty
+        let start = readResult.Buffer.Start
+        stdoutReader.AdvanceTo(start, start)
+        if !hasBytes {
+            throw EndOfStreamException("Child stdout ended before the first write.")
+        }
+    }
+
     public func CloseStdin() {
         if Interlocked.Exchange(ref stdinClosed, 1) != 0 {
             return

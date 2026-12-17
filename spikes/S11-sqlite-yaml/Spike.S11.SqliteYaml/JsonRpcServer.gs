@@ -1,9 +1,11 @@
 package Spike.S11.SqliteYaml
 
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
+import System.Runtime.ExceptionServices
 import System.Text
 import System.Text.Encodings.Web
 import System.Text.Json
@@ -27,6 +29,7 @@ public class JsonRpcServer : IDisposable {
     private const BoundedErrorEnvelopeOverheadBytes int32 = 144
     public const MinOutboundBodyBytes int32 = 160
     public const DefaultMaxPendingDbOperations int32 = 32
+    private const MaxPendingReplies int32 = 256
 
     private let input Stream
     private let output Stream
@@ -135,7 +138,7 @@ public class JsonRpcServer : IDisposable {
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
-        let channelOptions = BoundedChannelOptions(256)
+        let channelOptions = BoundedChannelOptions(MaxPendingReplies)
         channelOptions.SingleReader = true
         channelOptions.SingleWriter = false
         channelOptions.FullMode = BoundedChannelFullMode.Wait
@@ -164,6 +167,7 @@ public class JsonRpcServer : IDisposable {
 
         var protocolFailed = false
         var writerFailed = false
+        var ingestionFailure ExceptionDispatchInfo? = nil
         var readInFlight = false
         try {
             while true {
@@ -183,15 +187,15 @@ public class JsonRpcServer : IDisposable {
                     break
                 }
 
-                let readResult = await readTask
                 readInFlight = false
+                let readResult = await readTask
                 var buffer = readResult.Buffer
 
                 while true {
                     let outcome = ContentLengthFramer.TryReadFrame(buffer)
                     if outcome.Status == FrameReadStatus.FrameReady {
                         buffer = outcome.Remaining
-                        await DispatchFrameAsync(outcome.Payload!!, dbQueue, outbound.Writer, connectionCts.Token)
+                        DispatchFrame(outcome.Payload!!, dbQueue, outbound.Writer, connectionCts.Token)
                     } else if outcome.Status == FrameReadStatus.ProtocolError {
                         protocolFailed = true
                         Console.Error.WriteLine("PROTOCOL_ERROR=${outcome.ErrorMessage ?? "invalid frame"}")
@@ -220,22 +224,18 @@ public class JsonRpcServer : IDisposable {
             }
         } catch (ChannelClosedException) {
             writerFailed = true
+        } catch (OutboundQueueFullException) {
+            writerFailed = true
+            Console.Error.WriteLine("WRITER_ERROR=Outbound reply queue limit ($MaxPendingReplies) exceeded.")
+        } catch (ex Exception) {
+            ingestionFailure = ExceptionDispatchInfo.Capture(ex)
         } finally {
-            if !readInFlight {
-                try {
-                    await pipeReader.CompleteAsync()
-                } catch (Exception) { }
-            }
-
             if writerFaultTcs.Task.IsCompleted {
                 writerFailed = true
             }
 
-            let isFatalAbort = writerFailed || protocolFailed || cancellationToken.IsCancellationRequested
+            let isFatalAbort = writerFailed || protocolFailed || ingestionFailure != nil || cancellationToken.IsCancellationRequested
             if isFatalAbort {
-                // Fatal abort (broken stdout, fatal framing error, or caller cancellation):
-                // cancel active SQLite ops immediately, purge queued DB ops without executing them,
-                // and abort stdout writes instead of draining remaining queued replies.
                 try {
                     connectionCts.Cancel()
                 } catch (ObjectDisposedException) { }
@@ -245,7 +245,15 @@ public class JsonRpcServer : IDisposable {
 
                 dbQueue.AbortAndDrain()
                 let _ = outbound.Writer.TryComplete()
+            }
 
+            if !readInFlight {
+                try {
+                    await pipeReader.CompleteAsync()
+                } catch (Exception) { }
+            }
+
+            if isFatalAbort {
                 try {
                     await dbExecutorTask
                 } catch (Exception) { }
@@ -306,27 +314,27 @@ public class JsonRpcServer : IDisposable {
             }
         }
 
+        ingestionFailure?.Throw()
         if writerFailed {
             return 1
         }
         return if protocolFailed { 2 } else { 0 }
     }
 
-    private async func DispatchFrameAsync(
+    private func DispatchFrame(
         payload []uint8,
         dbQueue DbWorkQueue,
         outboundWriter ChannelWriter[[]uint8],
         ct CancellationToken
-    ) Task {
+    ) {
         var doc JsonDocument? = nil
         try {
             doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
         } catch (ex JsonException) {
-            await EnqueueReplyAsync(
+            EnqueueReaderReply(
                 outboundWriter,
                 nil,
-                BuildErrorPayload(nil, ParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                ct
+                BuildErrorPayload(nil, ParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
             )
             return
         }
@@ -337,11 +345,10 @@ public class JsonRpcServer : IDisposable {
         try {
             let root = parsedDoc.RootElement
             if root.ValueKind != JsonValueKind.Object {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     nil,
-                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC message must be a JSON object.", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC message must be a JSON object.", nil, nil, nil, nil, nil)
                 )
                 return
             }
@@ -367,47 +374,43 @@ public class JsonRpcServer : IDisposable {
             if !root.TryGetProperty("jsonrpc", out let versionProp) ||
                versionProp.ValueKind != JsonValueKind.String ||
                !string.Equals(versionProp.GetString(), "2.0", StringComparison.Ordinal) {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC request must include \"jsonrpc\":\"2.0\".", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC request must include \"jsonrpc\":\"2.0\".", nil, nil, nil, nil, nil)
                 )
                 return
             }
 
             if !root.TryGetProperty("method", out let methodProp) || methodProp.ValueKind != JsonValueKind.String {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InvalidRequestCode, "Missing or non-string 'method' property.", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "Missing or non-string 'method' property.", nil, nil, nil, nil, nil)
                 )
                 return
             }
             let method = methodProp.GetString() ?? ""
             if method.Length == 0 {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC 'method' property must be non-empty.", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC 'method' property must be non-empty.", nil, nil, nil, nil, nil)
                 )
                 return
             }
 
             if invalidId {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     nil,
-                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a string, number, or null.", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a string, number, or null.", nil, nil, nil, nil, nil)
                 )
                 return
             }
 
             if oversizedId {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     nil,
                     BuildErrorPayload(
@@ -419,8 +422,7 @@ public class JsonRpcServer : IDisposable {
                         nil,
                         nil,
                         nil
-                    ),
-                    ct
+                    )
                 )
                 return
             }
@@ -433,7 +435,7 @@ public class JsonRpcServer : IDisposable {
                 if let id = reqId {
                     let res = PingResult()
                     let bytes = JsonSerializer.SerializeToUtf8Bytes(res, SpikeS11JsonContext.Relaxed.PingResult)
-                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                    EnqueueReaderReply(outboundWriter, id, BuildRawResultPayload(id, bytes))
                 }
                 return
             }
@@ -446,7 +448,7 @@ public class JsonRpcServer : IDisposable {
                 }
                 if !dbQueue.TryReserveSlot(true, out _) {
                     if let id = reqId {
-                        await EnqueueReplyAsync(
+                        EnqueueReaderReply(
                             outboundWriter,
                             id,
                             BuildErrorPayload(
@@ -458,8 +460,7 @@ public class JsonRpcServer : IDisposable {
                                 nil,
                                 nil,
                                 nil
-                            ),
-                            ct
+                            )
                         )
                     }
                     return
@@ -487,7 +488,7 @@ public class JsonRpcServer : IDisposable {
                 let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
                 if !dbQueue.TryReserveSlot(false, out _) {
                     if let id = reqId {
-                        await EnqueueReplyAsync(
+                        EnqueueReaderReply(
                             outboundWriter,
                             id,
                             BuildErrorPayload(
@@ -499,8 +500,7 @@ public class JsonRpcServer : IDisposable {
                                 nil,
                                 nil,
                                 nil
-                            ),
-                            ct
+                            )
                         )
                     }
                     return
@@ -536,7 +536,7 @@ public class JsonRpcServer : IDisposable {
                 // never retain SQL/parameters, linked cancellation sources, timers, or workers.
                 if !dbQueue.TryReserveSlot(false, out let hasPrecedingOpen) {
                     if let id = reqId {
-                        await EnqueueReplyAsync(
+                        EnqueueReaderReply(
                             outboundWriter,
                             id,
                             BuildErrorPayload(
@@ -548,8 +548,7 @@ public class JsonRpcServer : IDisposable {
                                 nil,
                                 nil,
                                 nil
-                            ),
-                            ct
+                            )
                         )
                     }
                     return
@@ -591,33 +590,32 @@ public class JsonRpcServer : IDisposable {
                 let yamlText = RequireStringParam(paramsObj, "yaml")
                 let parsed = YamlNodeReader.Parse(yamlText)
                 if let id = reqId {
-                    let bytes = JsonSerializer.SerializeToUtf8Bytes(parsed, SpikeS11JsonContext.Relaxed.YamlParseResult)
-                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                    AdmitReaderFrame(outboundWriter, EncodeYamlReply(id, parsed))
                 }
                 return
             }
 
             if let id = reqId {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     id,
-                    BuildErrorPayload(id, MethodNotFoundCode, "Method not found: '$method'.", nil, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(id, MethodNotFoundCode, "Method not found: '$method'.", nil, nil, nil, nil, nil)
                 )
             }
+        } catch (OutboundQueueFullException) {
+            rethrow
         } catch (ex InvalidRpcParamsException) {
             if !isNotification {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
                 )
             }
         } catch (ex SqliteOperationException) {
             if !isNotification {
                 let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
                     BuildErrorPayload(
@@ -629,53 +627,43 @@ public class JsonRpcServer : IDisposable {
                         ex.SqliteExtendedErrorCode,
                         ex.Interrupted,
                         nil
-                    ),
-                    ct
+                    )
                 )
             }
         } catch (ex ResponseSizeLimitExceededException) {
             if !isNotification {
-                await EnqueueReplyAsync(
-                    outboundWriter,
-                    idRawJson,
-                    BuildErrorPayload(idRawJson, InternalErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                    ct
-                )
+                AdmitReaderFrame(outboundWriter, EncodeBoundedFallbackError(idRawJson, InternalErrorCode, ex.Message))
             }
         } catch (ex YamlParseException) {
             if !isNotification {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, YamlParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, ex.Line),
-                    ct
+                    BuildErrorPayload(idRawJson, YamlParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, ex.Line)
                 )
             }
         } catch (ex JsonException) {
             if !isNotification {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
                 )
             }
         } catch (ex OperationCanceledException) {
             if !isNotification && !ct.IsCancellationRequested {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil)
                 )
             }
         } catch (ex Exception) {
             if !isNotification {
-                await EnqueueReplyAsync(
+                EnqueueReaderReply(
                     outboundWriter,
                     idRawJson,
-                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil),
-                    ct
+                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil)
                 )
             }
         }
@@ -892,6 +880,21 @@ public class JsonRpcServer : IDisposable {
         replyPayload []uint8,
         ct CancellationToken
     ) Task {
+        await outboundWriter.WriteAsync(EncodeReply(idRawJson, replyPayload), ct)
+    }
+
+    private func EnqueueReaderReply(outboundWriter ChannelWriter[[]uint8], idRawJson string?, replyPayload []uint8) {
+        AdmitReaderFrame(outboundWriter, EncodeReply(idRawJson, replyPayload))
+    }
+
+    private func AdmitReaderFrame(outboundWriter ChannelWriter[[]uint8], encodedFrame []uint8) {
+        // Never block framing on stalled stdout: a full reply queue aborts the connection.
+        if !outboundWriter.TryWrite(encodedFrame) {
+            throw OutboundQueueFullException()
+        }
+    }
+
+    private func EncodeReply(idRawJson string?, replyPayload []uint8) []uint8 {
         var encodedFrame ([]uint8)? = nil
         if !ContentLengthFramer.TryEncodeFrame(replyPayload, maxOutboundBodyBytes, out encodedFrame, out let sizeErr) {
             encodedFrame = EncodeBoundedFallbackError(
@@ -900,7 +903,7 @@ public class JsonRpcServer : IDisposable {
                 sizeErr ?? "Serialized response body exceeds maximum frame size."
             )
         }
-        await outboundWriter.WriteAsync(encodedFrame!!, ct)
+        return encodedFrame!!
     }
 
     private func EncodeBoundedFallbackError(
@@ -993,6 +996,20 @@ public class JsonRpcServer : IDisposable {
         writer.WriteEndObject()
         writer.Flush()
         return ms.ToArray()
+    }
+
+    private func EncodeYamlReply(idRawJson string, result YamlParseResult) []uint8 {
+        let body = BoundedBufferWriter(maxOutboundBodyBytes)
+        using let writer = Utf8JsonWriter(body, writerOptions)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        writer.WriteRawValue(idRawJson, true)
+        writer.WritePropertyName("result")
+        JsonSerializer.Serialize(writer, result, SpikeS11JsonContext.Relaxed.YamlParseResult)
+        writer.WriteEndObject()
+        writer.Flush()
+        return ContentLengthFramer.EncodeFrame(body.WrittenSpan())
     }
 
     private func BuildErrorPayload(
@@ -1094,6 +1111,55 @@ public class JsonRpcServer : IDisposable {
             return
         }
         dbHost.Dispose()
+    }
+}
+
+internal class OutboundQueueFullException : Exception { }
+
+internal class BoundedBufferWriter : IBufferWriter[uint8] {
+    private let maxBytes int32
+    private var buffer []uint8 = Array.Empty[uint8]()
+    private var written int32 = 0
+
+    public init(maxBytes int32) {
+        this.maxBytes = maxBytes
+    }
+
+    public func WrittenSpan() ReadOnlySpan[uint8] -> ReadOnlySpan[uint8](buffer, 0, written)
+
+    public func Advance(count int32) {
+        if count > maxBytes - written {
+            throw SizeLimitExceeded()
+        }
+        written += count
+    }
+
+    public func GetMemory(sizeHint int32) Memory[uint8] {
+        EnsureCapacity(sizeHint)
+        return Memory[uint8](buffer, written, buffer.Length - written)
+    }
+
+    public func GetSpan(sizeHint int32) Span[uint8] {
+        EnsureCapacity(sizeHint)
+        return Span[uint8](buffer, written, buffer.Length - written)
+    }
+
+    private func EnsureCapacity(sizeHint int32) {
+        let remaining = maxBytes - written
+        // Utf8JsonWriter requests 4 KiB growth blocks and can reserve up to 3 bytes
+        // per UTF-16 code unit. Bound the reservation separately from bytes committed.
+        let requested = Math.Max(1, sizeHint)
+        if remaining == 0 || requested > Math.Max(4096, 3 * remaining + 16) {
+            throw SizeLimitExceeded()
+        }
+        if requested > buffer.Length - written {
+            let capacity = Math.Max(written + requested, Math.Min(maxBytes, buffer.Length * 2))
+            Array.Resize[uint8](ref buffer, capacity)
+        }
+    }
+
+    private func SizeLimitExceeded() ResponseSizeLimitExceededException {
+        return ResponseSizeLimitExceededException("YAML response exceeds maximum frame size ($maxBytes bytes).")
     }
 }
 

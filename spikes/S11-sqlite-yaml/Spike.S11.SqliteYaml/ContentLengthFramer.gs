@@ -160,6 +160,15 @@ public shared class ContentLengthFramer {
         out frame ([]uint8)?,
         out errorMessage string?
     ) bool {
+        return TryEncodeFrame(ReadOnlySpan[uint8](body), maxBodyBytes, out frame, out errorMessage)
+    }
+
+    private func TryEncodeFrame(
+        body ReadOnlySpan[uint8],
+        maxBodyBytes int32,
+        out frame ([]uint8)?,
+        out errorMessage string?
+    ) bool {
         frame = nil
         errorMessage = nil
         if body.Length > maxBodyBytes {
@@ -171,14 +180,16 @@ public shared class ContentLengthFramer {
         let headerBytes = Encoding.ASCII.GetBytes(headerText)
         let encoded = [headerBytes.Length + body.Length]uint8
         Buffer.BlockCopy(headerBytes, 0, encoded, 0, headerBytes.Length)
-        if body.Length > 0 {
-            Buffer.BlockCopy(body, 0, encoded, headerBytes.Length, body.Length)
-        }
+        body.CopyTo(Span[uint8](encoded, headerBytes.Length, body.Length))
         frame = encoded
         return true
     }
 
     public func EncodeFrame(body []uint8) []uint8 {
+        return EncodeFrame(ReadOnlySpan[uint8](body))
+    }
+
+    internal func EncodeFrame(body ReadOnlySpan[uint8]) []uint8 {
         if !TryEncodeFrame(body, MaxBodyBytes, out let frame, out let err) {
             throw InvalidOperationException(err ?? "Outbound frame body exceeds maximum body size.")
         }

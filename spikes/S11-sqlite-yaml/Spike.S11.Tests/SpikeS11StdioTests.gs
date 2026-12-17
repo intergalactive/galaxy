@@ -1023,9 +1023,11 @@ public class SpikeS11StdioTests {
     }
 
     @Theory
-    @InlineData(S11RuntimeMode.Jit)
-    @InlineData(S11RuntimeMode.NativeAot)
-    public async func StalledOsStdoutPipe_FatalProtocolErrorCancelsDbAndExitsPromptly(mode S11RuntimeMode) Task {
+    @InlineData(S11RuntimeMode.Jit, false)
+    @InlineData(S11RuntimeMode.NativeAot, false)
+    @InlineData(S11RuntimeMode.Jit, true)
+    @InlineData(S11RuntimeMode.NativeAot, true)
+    public async func StalledOsStdoutPipe_FatalFramingOrOverloadCancelsDbPromptly(mode S11RuntimeMode, overflow bool) Task {
         using let dbTemp = TestTempDirectory("s11-stalled-os-stdout")
         let dbPath = dbTemp.ChildPath("stalled-os.db")
 
@@ -1038,28 +1040,104 @@ public class SpikeS11StdioTests {
         )
         Assert.True(session.ClockServer!!.WaitForClientConnected(TimeSpan.FromSeconds(15)))
 
-        // Keep stdout open without reading, emit a 1 MB reply to saturate the OS stdout pipe buffer,
-        // then start a 1-day recursive query and wait for its execution hook (proving id=1 already
-        // finished and pushed its 1 MB reply into the outbound writer).
+        // Wait for the writer to take the 1 MB reply, then stop reading so it cannot finish.
         await session.WriteRpcRequestAsync(1, "db.query", BuildJsonObject(("sql", "SELECT hex(zeroblob(500000));")), defaultTimeout)
+        await session.WaitForStdoutBytesAsync(defaultTimeout)
         let infiniteParams =
             "{\"sql\":\"WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT sum(x) FROM cnt\",\"timeoutMs\":86400000}"
         await session.WriteRpcRequestAsync(2, "db.query", infiniteParams, defaultTimeout)
         let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_EXECUTING=2", defaultTimeout)
         await session.WriteRpcRequestAsync(3, "db.exec", BuildJsonObject(("sql", "SELECT 1;")), defaultTimeout)
 
-        // Fatal malformed header must interrupt SQLite, abort the stalled OS stdout write, and exit promptly with code 2.
+        // Fill all 256 queued slots; the next header causes either framing failure or reply overload.
+        let ping = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}"))
+        using let batch = MemoryStream()
+        let count = if overflow { 257 } else { 256 }
+        for i in 0 ... count {
+            batch.Write(ping, 0, ping.Length)
+        }
+        let malformed = Encoding.ASCII.GetBytes("MalformedHeaderWithoutColon\r\n\r\n")
+        batch.Write(malformed, 0, malformed.Length)
         let wallWatch = Stopwatch.StartNew()
-        await session.WriteRawBytesAsync(Encoding.ASCII.GetBytes("MalformedHeaderWithoutColon\r\n\r\n"), TimeSpan.FromSeconds(5))
+        await session.WriteRawBytesAsync(batch.ToArray(), TimeSpan.FromSeconds(5))
 
         let exitSummary = await session.WaitForExitOnlyAsync(TimeSpan.FromSeconds(10))
         wallWatch.Stop()
-        Assert.Equal(2, exitSummary.ExitCode)
-        Assert.Contains("PROTOCOL_ERROR=", exitSummary.StderrText, StringComparison.Ordinal)
+        if overflow {
+            Assert.Equal(1, exitSummary.ExitCode)
+            Assert.Contains("WRITER_ERROR=Outbound reply queue limit", exitSummary.StderrText, StringComparison.Ordinal)
+        } else {
+            Assert.Equal(2, exitSummary.ExitCode)
+            Assert.Contains("PROTOCOL_ERROR=", exitSummary.StderrText, StringComparison.Ordinal)
+        }
         Assert.True(
             wallWatch.Elapsed < TimeSpan.FromSeconds(8),
-            "Stalled OS stdout + fatal framing error took too long to exit on $mode: ${wallWatch.Elapsed}."
+            "Stalled OS stdout took too long to abort on $mode: ${wallWatch.Elapsed}."
         )
+    }
+
+    @Fact
+    public async func StdinIOException_InterruptsActiveQueryAndSurfacesOriginalFailure() Task {
+        using let host = SqliteDatabaseHost()
+        let _ = host.Open(":memory:")
+        let stdin = Pipe()
+        using let stdout = MemoryStream()
+        using let server = JsonRpcServer(stdin.Reader.AsStream(), stdout, TimeProvider.System, host)
+        let limit = TimeSpan.FromSeconds(5)
+        using let cleanup = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let run = server.RunAsync(cleanup.Token)
+        let query = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"db.query\",\"params\":{\"sql\":\"WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT sum(x) FROM cnt\"}}"
+        ))
+        let _ = await stdin.Writer.WriteAsync(ReadOnlyMemory[uint8](query), cleanup.Token)
+
+        // SELECT 1 completes synchronously until the recursive query takes the connection gate.
+        let parameters = Array.Empty[DbParameterBinding]()
+        let started = Stopwatch.StartNew()
+        using let probeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cleanup.Token)
+        var probe = host.ExecAsync("SELECT 1;", parameters, probeCancellation.Token)
+        while probe.IsCompleted && started.Elapsed < limit {
+            let _ = await probe
+            await Task.Delay(10)
+            probe = host.ExecAsync("SELECT 1;", parameters, probeCancellation.Token)
+        }
+        Assert.False(probe.IsCompleted, "The recursive query did not acquire the database gate.")
+        probeCancellation.Cancel()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            let _ = await probe.WaitAsync(limit)
+        })
+
+        let failure = IOException("Simulated input failure.")
+        await stdin.Writer.CompleteAsync(failure)
+        let completed = await Task.WhenAny(run, Task.Delay(limit))
+        Assert.Same(run, completed)
+        let actual = await Assert.ThrowsAsync[IOException](async () -> {
+            let _ = await run
+        })
+        Assert.Same(failure, actual)
+        let recovery = host.ExecAsync("SELECT 1;", parameters, cleanup.Token)
+        let recovered = await Task.WhenAny(recovery, Task.Delay(limit))
+        Assert.Same(recovery, recovered)
+        let _ = await recovery
+    }
+
+    @Fact
+    public async func PendingDbQuery_DisposeWithoutExecutionLeavesDatabaseUsable() Task {
+        let host = SqliteDatabaseHost()
+        let limit = TimeSpan.FromSeconds(5)
+        try {
+            let _ = host.Open(":memory:")
+            let parameters = Array.Empty[DbParameterBinding]()
+            let abandoned = host.BeginQuery("SELECT 1;", parameters, 60_000L, TimeProvider.System, CancellationToken.None)
+            abandoned.Dispose()
+
+            let nextQuery = host.BeginQuery("SELECT 7;", parameters, 0L, TimeProvider.System, CancellationToken.None)
+            let reply = await host.ExecuteQueryToJsonUtf8Async(nextQuery, 1024, nil).WaitAsync(limit)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+            Assert.Equal(7L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
+        } finally {
+            await Task.Run(() -> host.Dispose()).WaitAsync(limit)
+        }
     }
 
     @Fact
@@ -1492,38 +1570,100 @@ public class SpikeS11StdioTests {
         let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Equal(0, exitCode)
 
-        let replies = List[[]uint8]()
+        let replies = Dictionary[string, JsonElement]()
         var seq = ReadOnlySequence[uint8](outputMs.ToArray())
         while seq.Length > 0L {
             let outcome = ContentLengthFramer.TryReadFrame(seq)
             Assert.Equal(FrameReadStatus.FrameReady, outcome.Status)
             let body = outcome.Payload!!
             Assert.True(body.Length <= cap, "Every outbound reply (${body.Length} bytes) must respect configured maxOutboundBodyBytes ($cap).")
-            replies.Add(body)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](body))
+            let response = doc.RootElement
+            replies.Add(response.GetProperty("id").GetRawText(), response.Clone())
             seq = outcome.Remaining
         }
 
         Assert.Equal(4, replies.Count)
 
         // 1. Huge string id rejected with bounded -32600 and id: null.
-        using let d0 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[0]))
-        Assert.Equal(JsonValueKind.Null, d0.RootElement.GetProperty("id").ValueKind)
-        Assert.Equal(JsonRpcServer.InvalidRequestCode, d0.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal(JsonRpcServer.InvalidRequestCode, replies["null"].GetProperty("error").GetProperty("code").GetInt32())
 
         // 2. Oversized query result with admitted id returns bounded -32603 preserving id.
-        using let d1 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[1]))
-        Assert.Equal("id-fit-1", d1.RootElement.GetProperty("id").GetString())
-        Assert.Equal(JsonRpcServer.InternalErrorCode, d1.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, replies["\"id-fit-1\""].GetProperty("error").GetProperty("code").GetInt32())
 
         // 3. Oversized error reply (huge method name) falls back to bounded -32603 preserving id.
-        using let d2 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[2]))
-        Assert.Equal(5, d2.RootElement.GetProperty("id").GetInt32())
-        Assert.Equal(JsonRpcServer.InternalErrorCode, d2.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, replies["5"].GetProperty("error").GetProperty("code").GetInt32())
 
         // 4. Subsequent normal ping succeeds cleanly on the same connection.
-        using let d3 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[3]))
-        Assert.Equal(42, d3.RootElement.GetProperty("id").GetInt32())
-        Assert.True(d3.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        Assert.True(replies["42"].GetProperty("result").GetProperty("pong").GetBoolean())
+    }
+
+    @Fact
+    public async func YamlReplyBudget_RejectsCompactSequenceWithoutAllocatingExpandedJson() Task {
+        let sequenceText = StringBuilder()
+        for i in 0 ... 24_000 {
+            let _ = sequenceText.Append("-\n")
+        }
+        let yaml = sequenceText.ToString()
+        let beforeParse = GC.GetTotalAllocatedBytes(true)
+        let _ = YamlNodeReader.Parse(yaml)
+        let parseBytes = GC.GetTotalAllocatedBytes(true) - beforeParse
+
+        let fittingScalar = String('x', 3800)
+        let compact = BuildJsonObject(("yaml", yaml))
+        let fitting = BuildJsonObject(("yaml", fittingScalar))
+        using let input = MemoryStream()
+        let oversized = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"yaml.parse\",\"params\":$compact}"
+        ))
+        let valid = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"yaml.parse\",\"params\":$fitting}"
+        ))
+        input.Write(oversized, 0, oversized.Length)
+        input.Write(valid, 0, valid.Length)
+        input.Position = 0L
+
+        using let host = SqliteDatabaseHost()
+        using let output = MemoryStream()
+        let cap = 4096
+        using let server = JsonRpcServer(input, output, TimeProvider.System, host, false, cap)
+        let beforeRun = GC.GetTotalAllocatedBytes(true)
+        let exit = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        let extraBytes = GC.GetTotalAllocatedBytes(true) - beforeRun - parseBytes
+        Assert.Equal(0, exit)
+        Assert.True(extraBytes < 1_000_000L, "Reply handling allocated $extraBytes bytes above the YAML parse.")
+
+        let error = ContentLengthFramer.TryReadFrame(ReadOnlySequence[uint8](output.ToArray()))
+        Assert.Equal(FrameReadStatus.FrameReady, error.Status)
+        Assert.True(error.Payload!!.Length <= cap)
+        using let failure = JsonDocument.Parse(ReadOnlyMemory[uint8](error.Payload!!))
+        Assert.Equal(1, failure.RootElement.GetProperty("id").GetInt32())
+        let rpcError = failure.RootElement.GetProperty("error")
+        Assert.Equal(JsonRpcServer.InternalErrorCode, rpcError.GetProperty("code").GetInt32())
+        Assert.Contains("YAML response exceeds maximum frame size", rpcError.GetProperty("message").GetString() ?? "", StringComparison.Ordinal)
+
+        let success = ContentLengthFramer.TryReadFrame(error.Remaining)
+        Assert.Equal(FrameReadStatus.FrameReady, success.Status)
+        Assert.True(success.Payload!!.Length <= cap)
+        using let reply = JsonDocument.Parse(ReadOnlyMemory[uint8](success.Payload!!))
+        Assert.Equal(2, reply.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(fittingScalar, reply.RootElement.GetProperty("result").GetProperty("root").GetProperty("value").GetString())
+        Assert.Equal(0L, success.Remaining.Length)
+    }
+
+    @Fact
+    public func YamlNodeReader_RejectsTooManyFlowItemsAndOversizedUtf8Scalars() {
+        let items = StringBuilder("[")
+        for i in 0 ... 33_000 {
+            let _ = items.Append("x,")
+        }
+        let yaml = items.Append("x]").ToString()
+        let nodes = Assert.Throws[YamlParseException](() -> { let _ = YamlNodeReader.Parse(yaml) })
+        Assert.Contains("node record limit", nodes.Message, StringComparison.Ordinal)
+
+        let oversizedScalar = String('\u0800', 350_000)
+        let bytes = Assert.Throws[YamlParseException](() -> { let _ = YamlNodeReader.Parse(oversizedScalar) })
+        Assert.Contains("scalar exceeds maximum byte size", bytes.Message, StringComparison.Ordinal)
     }
 
     @Theory

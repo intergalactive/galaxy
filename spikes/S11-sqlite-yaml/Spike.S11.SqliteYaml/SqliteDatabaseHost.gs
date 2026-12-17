@@ -68,7 +68,6 @@ public class PendingDbQuery : IDisposable {
     public prop Parameters []DbParameterBinding
     public prop TimeoutMs int64
     public prop ExpectedGeneration int64
-    internal var PreAcquiredGate bool
     internal var EnforceExpectedGeneration bool
     internal prop WaitCancellationToken CancellationToken -> waitCts.Token
 
@@ -84,7 +83,6 @@ public class PendingDbQuery : IDisposable {
         Parameters = parameters
         TimeoutMs = timeoutMs
         ExpectedGeneration = expectedGeneration
-        PreAcquiredGate = false
         EnforceExpectedGeneration = true
         waitCts = CancellationTokenSource.CreateLinkedTokenSource(connectionCt, hostCt)
         abortRegistration = waitCts.Token.Register(() -> OnWaitTokenCancelled())
@@ -379,9 +377,7 @@ public class SqliteDatabaseHost : IDisposable {
         }
     }
 
-    // Phase 1 (synchronous on the RPC reader loop): validate inputs, capture the active connection
-    // generation, bind the active sqlite3 handle immediately if the DB gate is free, and arm the
-    // injected TimeProvider timer before the server reads the next stdin frame.
+    // Phase 1 captures the connection generation and arms the timer without holding the DB gate.
     public func BeginQuery(
         sql string,
         parameters []DbParameterBinding,
@@ -389,37 +385,10 @@ public class SqliteDatabaseHost : IDisposable {
         clock TimeProvider,
         connectionCt CancellationToken
     ) PendingDbQuery {
-        if string.IsNullOrWhiteSpace(sql) {
-            throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
-        }
-        if timeoutMs < 0L || timeoutMs > int64(int32.MaxValue) {
-            throw InvalidRpcParamsException("Parameter 'timeoutMs' must be between 0 and ${int32.MaxValue}.")
-        }
-
-        let expectedGen = Volatile.Read(in connectionGeneration)
-        let pending = PendingDbQuery(sql, parameters, timeoutMs, expectedGen, connectionCt, hostCts.Token)
-        if timeoutMs > 0L && dbGate.Wait(0) {
-            pending.PreAcquiredGate = true
-            if let conn = connection {
-                if Volatile.Read(in connectionGeneration) == expectedGen {
-                    let _ = pending.TryBindHandle(conn.Handle)
-                }
-            }
-        }
-        try {
-            pending.ArmTimer(clock)
-        } catch (Exception) {
-            pending.Dispose()
-            if pending.PreAcquiredGate {
-                let _ = dbGate.Release()
-            }
-            rethrow
-        }
-        return pending
+        return BeginQueuedQuery(sql, parameters, timeoutMs, clock, connectionCt, true)
     }
 
-    // FIFO-queued variant used by JsonRpcServer where the dedicated DB executor guarantees
-    // strict admission order across db.open, db.exec, and db.query without pre-acquiring dbGate.
+    // The FIFO executor can defer generation fencing for queries queued behind a db.open.
     internal func BeginQueuedQuery(
         sql string,
         parameters []DbParameterBinding,
@@ -455,28 +424,26 @@ public class SqliteDatabaseHost : IDisposable {
         maxResultJsonBytes int32,
         onExecutionStarting Action?
     ) Task[[]uint8] {
-        var gateHeld = pending.PreAcquiredGate
+        var gateHeld = false
         try {
-            if !gateHeld {
-                try {
-                    await dbGate.WaitAsync(pending.WaitCancellationToken)
-                    gateHeld = true
-                } catch (OperationCanceledException) {
-                    if pending.WasTimedOut {
-                        throw SqliteOperationException(
-                            "SQLite query timed out while waiting for the database connection lock.",
-                            SqliteInterruptCode,
-                            SqliteInterruptCode,
-                            true
-                        )
-                    }
+            try {
+                await dbGate.WaitAsync(pending.WaitCancellationToken)
+                gateHeld = true
+            } catch (OperationCanceledException) {
+                if pending.WasTimedOut {
                     throw SqliteOperationException(
-                        "SQLite query was cancelled because the RPC connection closed.",
+                        "SQLite query timed out while waiting for the database connection lock.",
                         SqliteInterruptCode,
                         SqliteInterruptCode,
                         true
                     )
                 }
+                throw SqliteOperationException(
+                    "SQLite query was cancelled because the RPC connection closed.",
+                    SqliteInterruptCode,
+                    SqliteInterruptCode,
+                    true
+                )
             }
 
             ThrowIfDisposed()
@@ -485,7 +452,7 @@ public class SqliteDatabaseHost : IDisposable {
             } else {
                 RequireOpenConnectionLocked()
             }
-            if !pending.PreAcquiredGate && !pending.TryBindHandle(conn.Handle) {
+            if !pending.TryBindHandle(conn.Handle) {
                 throw SqliteOperationException(
                     "SQLite query interrupted before execution started.",
                     SqliteInterruptCode,

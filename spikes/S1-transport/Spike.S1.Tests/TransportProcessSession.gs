@@ -157,13 +157,20 @@ public class TransportProcessSession : IDisposable {
         } catch (Exception) { }
     }
 
+    public func CloseStdout() {
+        process.StandardOutput.Close()
+    }
+
     public async func WaitForCleanExitAsync(timeout TimeSpan) Task[TransportExitSummary] {
         CloseStdin()
         let eofFrame = await ReadNextFrameAsync(timeout)
         if eofFrame != nil {
             throw InvalidOperationException("Expected stdout EOF after closing stdin, but received an unexpected trailing frame.")
         }
+        return await WaitForExitAsync(timeout)
+    }
 
+    public async func WaitForExitAsync(timeout TimeSpan) Task[TransportExitSummary] {
         using let exitCts = CancellationTokenSource(timeout)
         await process.WaitForExitAsync(exitCts.Token)
         let stderrText = await stderrTask.WaitAsync(timeout)

@@ -365,6 +365,28 @@ public class TransportStdioTests {
         Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
     }
 
+    @Theory
+    @InlineData(TransportRuntimeMode.Jit)
+    @InlineData(TransportRuntimeMode.NativeAot)
+    public async func BrokenStdout_ExitsWithWriterErrorWhileStdinRemainsOpen(mode TransportRuntimeMode) Task {
+        let clock = ManualTimeProvider()
+        let timeout = TimeSpan.FromSeconds(10)
+        using let session = TransportProcessSession.Start(artifacts.GetClockHookInvocation(mode), artifacts.RepoRoot, clock)
+        Assert.True(session.ClockServer!!.WaitForClientConnected(timeout))
+
+        // The pong proves that the timer is armed. Its reply will fail without any further stdin traffic.
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildSleepRequestBody(1, 60000)), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(2, 2)), CancellationToken.None)
+        Assert.NotNull(await session.ReadNextFrameAsync(timeout))
+        session.CloseStdout()
+        clock.Advance(TimeSpan.FromSeconds(60))
+
+        let summary = await session.WaitForExitAsync(timeout)
+        Assert.Equal(1, summary.ExitCode)
+        Assert.Contains("WRITER_ERROR=", summary.StderrText)
+        Assert.Equal(1L, summary.ReportedOutboundFrames)
+    }
+
     @Fact
     public async func OutboundWriterFailure_UnblocksFullBoundedChannelAndShutsDownWithoutDeadlock() Task {
         // Queue more ping frames than OutboundChannelCapacity (256) so DispatchPayloadAsync

@@ -3,23 +3,25 @@
 - **Spike:** S1
 - **Overall Verdict:** `pass-with-workaround`
 - **Date (UTC):** 2026-12-17
-- **Target Branch / Commit:** `p00-03-spike-s1` (`1ac8d53d45d80ece669fdcccb92f127339e77387`)
-- **Primary CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1
+- **Target Branch / Commit:** `p00-03-spike-s1` (`1a6f1f1d6f12bf00f67e77907039a4c95573e9f5`)
+- **Primary CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1
 
 ## Target Verdicts
 
-All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests` suite (covering both JIT and NativeAOT `PublishAot=true` executables of `Spike.S1.Transport` with zero `IL2xxx`/`IL3xxx` warnings, plus async surface and compiler/analyzer probes).
+All eight native targets passed the 24 cases in `Spike.S1.Tests` at `1a6f1f1`. Each total includes JIT and NativeAOT (`PublishAot=true`) subprocess cases, async surface tests and compiler/analyzer probes. No transport publish emitted `IL2xxx`/`IL3xxx` warnings.
+
+The table does **not** cover the two producer-capacity cases added in `41d1181` ([26-case run](https://github.com/intergalactive/galaxy/actions/runs/50117217416)), or the subsequent broken-stdout/open-stdin regression (JIT and NativeAOT). The expanded suite passed 28/28 locally on `linux-x64`.
 
 | RID | Verdict | CI Run | Notes |
 | --- | --- | --- | --- |
-| `linux-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `ubuntu-24.04`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 86s. |
-| `linux-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `ubuntu-24.04-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 89s. |
-| `linux-musl-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 107s. |
-| `linux-musl-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 95s. |
-| `osx-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `macos-15-intel`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 123s. |
-| `osx-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `macos-15`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 34s. |
-| `win-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `windows-2025`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 137s. |
-| `win-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `windows-11-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 108s. |
+| `linux-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `ubuntu-24.04`; 24/24 passed. |
+| `linux-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `ubuntu-24.04-arm`; 24/24 passed. |
+| `linux-musl-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04`; 24/24 passed. |
+| `linux-musl-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04-arm`; 24/24 passed. |
+| `osx-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `macos-15-intel`; 24/24 passed. |
+| `osx-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `macos-15`; 24/24 passed. |
+| `win-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `windows-2025`; 24/24 passed. |
+| `win-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1 | Native `windows-11-arm`; 24/24 passed. |
 
 ## Transport Feasibility Summary
 
@@ -34,6 +36,7 @@ All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests
    - Advancing `ManualTimeProvider` by `60 s` completed an active `60 s` `sleep` in milliseconds; closing `stdin` with an uncancelled `sleep` cancelled the connection token and exited `0` promptly.
 4. **Outbound Writer Batching:**
    - One dedicated `TaskCreationOptions.LongRunning` writer drains a bounded `Channel<OutboundItem>` (capacity `256`) and coalesces up to `64` frames per batch into a reused buffer. It counts bytes and frames after a successful write, and flushes after a successful flush. A queued `stats` request takes its snapshot after the writer flushes all earlier replies.
+   - Redirected stdout uses an unbuffered `FileStream` because `Console.OpenStandardOutput()` suppresses broken-pipe errors. A writer failure cancels the wait for stdin, not just the underlying read, so the process can exit `1` without waiting for EOF.
    - The reader admits at most `256` concurrent `sleep` requests, including producers waiting to enqueue a reply. Excess requests get `-32000` if there is room; if the channel is also full, the spike rejects the request without retaining a reply and reports `DROPPED_OVERLOAD_REPLIES` on stderr at exit. Neither path waits ahead of `$/cancelRequest`.
 5. **Trim & NativeAOT Discipline:**
    - `Spike.S1.Transport.gsproj` sets `GalaxyEnforceProductAnalyzers=true` before `Sdk.props` (`IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`). Both Release and Debug (`GalaxyTestHooks=true`) NativeAOT publishes produced zero `IL2xxx`/`IL3xxx` warnings across all 8 targets using `JsonDocument` + `Utf8JsonWriter`.

@@ -94,11 +94,16 @@ public class TransportServer {
         )
 
         let frameReader = ContentLengthFrameReader()
+        var pendingRead Task[ReadResult]? = nil
         var protocolFailed = false
         var writerFailed = false
         try {
             while true {
-                let readResult = await pipeReader.ReadAsync(connectionCts.Token)
+                // Real stdin can ignore cancellation. Cancel the wait independently of the read.
+                let read = pipeReader.ReadAsync(connectionCts.Token).AsTask()
+                pendingRead = read
+                let readResult = await read.WaitAsync(connectionCts.Token)
+                pendingRead = nil
                 var buffer = readResult.Buffer
 
                 while true {
@@ -141,9 +146,10 @@ public class TransportServer {
         } catch (ChannelClosedException) {
             writerFailed = true
         } finally {
-            try {
-                await pipeReader.CompleteAsync()
-            } catch (Exception) { }
+            let cleanup = CompleteReaderAsync(pipeReader, pendingRead)
+            if pendingRead == nil {
+                await cleanup
+            }
 
             // Cancel any remaining non-cancelled in-flight requests so clean EOF shuts down promptly.
             try {
@@ -170,6 +176,18 @@ public class TransportServer {
             return 1
         }
         return if protocolFailed { 2 } else { 0 }
+    }
+
+    private async func CompleteReaderAsync(reader PipeReader, pendingRead Task[ReadResult]?) Task {
+        // An abandoned read still owns its buffers. Observe any late fault before releasing them.
+        if let read = pendingRead {
+            try {
+                let _ = await read
+            } catch (Exception) { }
+        }
+        try {
+            await reader.CompleteAsync()
+        } catch (Exception) { }
     }
 
     private async func DispatchPayloadAsync(

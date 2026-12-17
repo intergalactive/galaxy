@@ -70,6 +70,9 @@ internal class SafeUnixChildHandle : SafeHandleZeroOrMinusOneIsInvalid {
             try {
                 let _ = UnixPosixNative.Kill(-pid, UnixPosixNative.SigKill)
             } catch (Exception) { }
+            try {
+                let _ = UnixPosixNative.Kill(pid, UnixPosixNative.SigKill)
+            } catch (Exception) { }
             let _ = ChildProcessRunner.WaitPidLoop(pid)
         }
         return true
@@ -99,8 +102,10 @@ internal class UnixChildReservation : IDisposable {
         try {
             handle.DangerousAddRef(ref addedRef)
             // SafeHandle refcount guarantees waitpid() cannot reap pid while SIGKILL is in flight,
-            // so pid/pgid cannot have been recycled by the OS kernel.
+            // so pid/pgid cannot have been recycled by the OS kernel. Signal both -pid and +pid
+            // in case the child escaped its process group via setpgid().
             let _ = UnixPosixNative.Kill(-pid, UnixPosixNative.SigKill)
+            let _ = UnixPosixNative.Kill(pid, UnixPosixNative.SigKill)
         } catch (ObjectDisposedException) {
         } catch (Exception) {
         } finally {
@@ -722,6 +727,9 @@ public shared class ChildProcessRunner {
             } else if childPid > 1 {
                 try {
                     let _ = UnixPosixNative.Kill(-childPid, UnixPosixNative.SigKill)
+                } catch (Exception) { }
+                try {
+                    let _ = UnixPosixNative.Kill(childPid, UnixPosixNative.SigKill)
                 } catch (Exception) { }
                 let _ = WaitPidLoop(childPid)
                 KillTaggedDescendants(runId)

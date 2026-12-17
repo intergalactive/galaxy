@@ -204,17 +204,22 @@ public class ManualTimeProviderTests {
 
         using let t10 = clock.CreateTimer(
             (_) -> {
-                let creator = Task.Run(() -> {
-                    zeroTimer = clock.CreateTimer(
-                        (_) -> {
-                            let _ = Interlocked.Increment(ref crossThreadFired)
-                        },
-                        nil,
-                        TimeSpan.Zero,
-                        Timeout.InfiniteTimeSpan
-                    )
-                })
-                Assert.True(creator.Wait(2000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during active drain.")
+                let creator = Task.Factory.StartNew(
+                    () -> {
+                        zeroTimer = clock.CreateTimer(
+                            (_) -> {
+                                let _ = Interlocked.Increment(ref crossThreadFired)
+                            },
+                            nil,
+                            TimeSpan.Zero,
+                            Timeout.InfiniteTimeSpan
+                        )
+                    },
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                )
+                Assert.True(creator.Wait(5000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during active drain.")
             },
             nil,
             TimeSpan.FromSeconds(10),
@@ -266,17 +271,22 @@ public class ManualTimeProviderTests {
         using let sub = clock.SubscribeAdvance((_) -> {
             if !created {
                 created = true
-                let creator = Task.Run(() -> {
-                    zeroTimer = clock.CreateTimer(
-                        (_) -> {
-                            let _ = Interlocked.Increment(ref fired)
-                        },
-                        nil,
-                        TimeSpan.Zero,
-                        Timeout.InfiniteTimeSpan
-                    )
-                })
-                Assert.True(creator.Wait(2000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during listener dispatch.")
+                let creator = Task.Factory.StartNew(
+                    () -> {
+                        zeroTimer = clock.CreateTimer(
+                            (_) -> {
+                                let _ = Interlocked.Increment(ref fired)
+                            },
+                            nil,
+                            TimeSpan.Zero,
+                            Timeout.InfiniteTimeSpan
+                        )
+                    },
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                )
+                Assert.True(creator.Wait(5000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during listener dispatch.")
             }
         })
 
@@ -341,20 +351,30 @@ public class ManualTimeProviderTests {
 
             using let driver = clock.CreateTimer(
                 (_) -> {
-                    let t1 = Task.Run(() -> {
-                        createdZero = clock.CreateTimer(
-                            (_) -> {
-                                let _ = Interlocked.Increment(ref totalActualFires)
-                            },
-                            nil,
-                            TimeSpan.Zero,
-                            Timeout.InfiniteTimeSpan
-                        )
-                    })
-                    let t2 = Task.Run(() -> {
-                        let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
-                    })
-                    Assert.True(Task.WaitAll([]Task{t1, t2}, 3000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
+                    let t1 = Task.Factory.StartNew(
+                        () -> {
+                            createdZero = clock.CreateTimer(
+                                (_) -> {
+                                    let _ = Interlocked.Increment(ref totalActualFires)
+                                },
+                                nil,
+                                TimeSpan.Zero,
+                                Timeout.InfiniteTimeSpan
+                            )
+                        },
+                        CancellationToken.None,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default
+                    )
+                    let t2 = Task.Factory.StartNew(
+                        () -> {
+                            let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+                        },
+                        CancellationToken.None,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default
+                    )
+                    Assert.True(Task.WaitAll([]Task{t1, t2}, 5000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
                 },
                 nil,
                 TimeSpan.FromMilliseconds(5),

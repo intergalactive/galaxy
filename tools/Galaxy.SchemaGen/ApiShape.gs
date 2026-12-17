@@ -40,6 +40,18 @@ internal class ApiReferences {
         return position
     }
 
+    internal func CheckLocalTargets(errors List[string]) {
+        for entry in schemas {
+            let node = entry.Key
+            if node.TryGetProperty("$$ref", out let reference) && reference.ValueKind == JsonValueKind.String {
+                let text = reference.GetString()!!
+                if text.StartsWith('#') && Resolve(node, reference) == nil && UriReference.IsValid(text) {
+                    errors.Add("SG023 ${entry.Value.Path}/$$ref: unresolved local schema reference '$text'.")
+                }
+            }
+        }
+    }
+
     internal func Resolve(node JsonElement, reference JsonElement) JsonElement? {
         if reference.ValueKind != JsonValueKind.String {
             return nil

@@ -42,6 +42,34 @@ public class LintTests {
         fixture.Reject("SG005", "api.schema.json#/$group")
     }
 
+    @Fact
+    public func ServerAndSessionCannotShareAnIncomingWireName() {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("server", "session.send", "session.send", "stable", "core")
+        let _ = fixture.Leaf("session", "send", "session.send", "stable", "core")
+        fixture.Reject("SG005", "session/send")
+    }
+
+    @Fact
+    public func CallbackScopesCannotShareAnOutgoingWireName() {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("clientSession", "userInput.request", "userInput.request", "stable", "prompts")
+        let _ = fixture.Leaf("clientGlobal", "userInput.request", "userInput.request", "stable", "prompts")
+        fixture.Reject("SG005", "clientGlobal/userInput.request")
+    }
+
+    @Theory
+    @InlineData("bar")
+    @InlineData("params")
+    public func LeafCannotAlsoContainAnotherMethod(child string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "foo", "foo", "experimental", "server")
+        leaf[child] = JsonNode.Parse(
+            "{\"rpcMethod\":\"foo.$child\",\"description\":\"Nested\",\"feature\":\"foo\",\"stability\":\"experimental\",\"result\":{}}"
+        )
+        fixture.Reject("SG005", "server/foo/$child")
+    }
+
     @Theory
     @InlineData("rpcMethod", "", "SG006")
     @InlineData("rpcMethod", "\"ping2\"", "SG007")
@@ -84,7 +112,6 @@ public class LintTests {
     @Theory
     @InlineData("")
     @InlineData("{}")
-    @InlineData("{\"$$ref\":\"#/definitions/Unknown\"}")
     @InlineData("{\"$$ref\":\"#/definitions/JsonRpcError\"}")
     @InlineData("{\"$$ref\":\"#/definitions/Loop\"}")
     @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/RequestId\"}]}")
@@ -103,6 +130,7 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("#/definitions/Unknown")
     @InlineData("#/examples/0")
     @InlineData("#/title")
     @InlineData("#/definitions/Example/examples/0")
@@ -113,7 +141,34 @@ public class LintTests {
         leaf["params"]!!.AsObject()["$$ref"] = JsonNode.Parse("\"$pointer\"")
         fixture.Api["examples"] = JsonNode.Parse("[{\"properties\":{\"sessionId\":{}}}]")
         fixture.Api["definitions"]!!.AsObject()["Example"] = JsonNode.Parse("{\"examples\":[true],\"properties\":{}}")
-        fixture.Reject("SG011", "session/abort/params")
+        fixture.Save()
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.Equal(2, errors.Length)
+        Assert.Contains(errors, e -> e.StartsWith("SG011 api.schema.json#/session/abort/params/properties", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.StartsWith("SG023 api.schema.json#/session/abort/params/$$ref", StringComparison.Ordinal))
+    }
+
+    @Theory
+    @InlineData("server", "connect", "result", "core")
+    @InlineData("server", "session.create", "params", "core")
+    @InlineData("server", "session.resume", "result", "core")
+    @InlineData("session", "send", "result", "core")
+    @InlineData("clientSession", "userInput.request", "result", "prompts")
+    @InlineData("clientGlobal", "userInput.request", "params", "prompts")
+    public func DanglingApiReferenceReportsAuthoredLocation(group string, name string, part string, feature string) {
+        using let fixture = SchemaFixture()
+        let method = if group == "session" { "session.$name" } else { name }
+        let leaf = fixture.Leaf(group, name, method, "stable", feature)
+        leaf[part] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Missing\"}")
+        fixture.Reject("SG023", "$group/$name/$part/$$ref")
+    }
+
+    @Fact
+    public func ExperimentalCallbackChecksNestedReferences() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("clientSession", "hooks.invoke", "hooks.invoke", "experimental", "hooks")
+        leaf["params"]!!.AsObject()["properties"]!!.AsObject()["value"] = JsonNode.Parse("{\"$$ref\":\"#missing\"}")
+        fixture.Reject("SG023", "clientSession/hooks.invoke/params/properties/value/$$ref")
     }
 
     @Fact
@@ -237,6 +292,7 @@ public class LintTests {
 
     @Theory
     @InlineData("connect", "params", "purpose")
+    @InlineData("connect", "params", "previewMode")
     @InlineData("connect", "result", "preview")
     @InlineData("session.create", "params", "extra")
     @InlineData("session.resume", "params", "name")
@@ -253,7 +309,11 @@ public class LintTests {
     }
 
     @Theory
-    @InlineData("connect", "params", "other")
+    @InlineData("connect", "params", "token")
+    @InlineData("connect", "params", "clientInfo")
+    @InlineData("connect", "params", "supportedTaskKinds")
+    @InlineData("connect", "params", "encodings")
+    @InlineData("connect", "params", "experimental")
     @InlineData("connect", "result", "contractDigest")
     @InlineData("session.create", "params", "name")
     @InlineData("session.resume", "params", "continuePendingWork")
@@ -318,6 +378,18 @@ public class LintTests {
     @InlineData("type", "[\"integer\",\"integer\"]", "SG003")
     @InlineData("required", "[\"x\",\"x\"]", "SG003")
     @InlineData("items", "123", "SG003")
+    @InlineData("$$id", "\"http://[\"", "SG003")
+    @InlineData("$$id", "\"relative#fragment\"", "SG003")
+    @InlineData("$$id", "\"relative%0G\"", "SG003")
+    @InlineData("$$ref", "\"http://[not-ip]/x\"", "SG003")
+    @InlineData("$$ref", "\"https://a@b@host/x\"", "SG003")
+    @InlineData("$$ref", "\"//host:port/x\"", "SG003")
+    @InlineData("$$ref", "\"1bad:scheme\"", "SG003")
+    @InlineData("$$ref", "\"#/definitions/with space\"", "SG003")
+    @InlineData("$$ref", "\"bad\\n\"", "SG003")
+    @InlineData("$$ref", "\"bad%a\"", "SG003")
+    @InlineData("$$ref", "\"foo[bar]\"", "SG003")
+    @InlineData("$$ref", "\"other#bad#fragment\"", "SG003")
     @InlineData("minLength", "-1", "SG003")
     @InlineData("minLength", "1.0000000000000001", "SG003")
     @InlineData("minLength", "1e-500", "SG003")
@@ -336,6 +408,19 @@ public class LintTests {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"anyOf\":[{\"$key\":$value}]}")
         fixture.Reject(rule, "definitions/Foo/anyOf/0/$key")
+    }
+
+    @Theory
+    @InlineData("urn:example:contract")
+    @InlineData("../other/file%20name.json?x=1&y=a/b?#/definitions/X")
+    @InlineData("//name:pass@[2001:db8::1]:8080/schema")
+    @InlineData("https://[v1.ab:c]/schema")
+    @InlineData("file:///path/to/schema")
+    public func AcceptsUriReferencesWithoutFetchingThem(reference string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"$$id\":\"relative#\",\"$$ref\":\"$reference\"}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Fact
@@ -366,6 +451,7 @@ public class LintTests {
         cancel["notification"] = JsonNode.Parse("true")
         cancel["handling"] = JsonNode.Parse("\"engine\"")
         let _ = cancel.Remove("result")
+        fixture.Api["clientGlobal"]!!.AsObject()["$/cancelRequest"] = cancel.DeepClone()
         let create = fixture.Leaf("server", "session.create", "session.create", "stable", "core")
         create["handling"] = JsonNode.Parse("\"engine\"")
         create["access"] = JsonNode.Parse("{\"localAuthority\":true,\"ownerOnly\":false,\"noExtension\":true}")

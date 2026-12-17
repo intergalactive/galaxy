@@ -73,11 +73,15 @@ internal class SchemaRules {
                     valid = kind == JsonValueKind.Array
                 }
                 case "title" or "description" or "format" or "pattern" or "contentEncoding" or "contentMediaType" or
-                     "$$comment" or "$$recursiveRef" or "$$schema" or "$$ref" {
+                     "$$comment" or "$$recursiveRef" or "$$schema" {
                     valid = kind == JsonValueKind.String
                 }
-                case "$$id" {
-                    valid = kind == JsonValueKind.String && Regex.IsMatch(value.GetString()!!, "^[^#]*#?$")
+                case "$$id" or "$$ref" {
+                    valid = kind == JsonValueKind.String && UriReference.IsValid(value.GetString()!!)
+                    if valid && key == "$$id" {
+                        let text = value.GetString()!!
+                        valid = !text.Contains('#') || text.EndsWith('#')
+                    }
                 }
                 case "$$anchor" {
                     valid = kind == JsonValueKind.String && Regex.IsMatch(value.GetString()!!, "^[A-Za-z][-A-Za-z0-9.:_]*$")

@@ -14,9 +14,10 @@ feature or stability is.
 ## Decision
 
 Keep the protocol version in [`protocol-version.json`](../../schema/protocol-version.json),
-separate from the runtime build version. The three draft 2019-09 source
-documents start with shared definitions only. Owning slices add RPC leaves
-and event or diagnostic types.
+separate from the runtime build version. Lint and bundle generation reject
+versions without a rule set; only version 1 is supported. The three draft
+2019-09 source documents start with shared definitions only. Owning slices
+add RPC leaves and event or diagnostic types.
 
 [`Galaxy.SchemaGen`](../../tools/Galaxy.SchemaGen/) reads JSON without
 reflection. `lint` checks the three documents and, when present, the separate
@@ -31,10 +32,13 @@ runtime instances. Diagnostics include the source file and location:
 | SG011–SG014 | Session parameters, notification shape, visibility and engine handling |
 | SG015–SG018 | Feature namespace, known `x-feature`, protocol stability and access flags |
 | SG019–SG022 | `x-secret`, `x-extensible-enum`, `deprecated` and `x-stability` |
-| SG023 | Member stability on the four v1 partial surfaces and on experimental leaves |
+| SG023 | Local API reference targets; member stability on the four v1 partial surfaces and experimental leaves |
 
-Nested names and dotted keys map to the same wire path. Only `session`
-adds a `session.` prefix; `server`, `clientSession` and `clientGlobal` use
+Nested names and dotted keys map to the same wire path. A leaf cannot also
+be a namespace; use a separate dotted key for a nested method. Wire names
+must be unique across `server` and `session`, and independently across
+`clientSession` and `clientGlobal`. Only `session` adds a `session.` prefix;
+`server`, `clientSession` and `clientGlobal` use
 the path unchanged, including the literal `$/cancelRequest`. The
 [v1 table](../../tools/Galaxy.SchemaGen/ProtocolV1.gs) assigns a fixed
 feature to each stable surface. Other leaves are experimental. Their feature
@@ -45,11 +49,16 @@ option-only `session.github` and not-yet-authored namespaces) or an authored
 namespace. Engine handling is a separate explicit allowlist: `status.get`
 is engine-dispatched, while `sessions.open` is router-dispatched.
 
+`$id` and `$ref` must be RFC 3986 URI references; `$id` cannot contain a
+nonempty fragment. Resolve local API references after indexing all groups,
+using fragment pointers and named `$anchor` references in the enclosing
+`$id` resource. Only object or boolean schemas at known schema positions are
+targets, never annotations, examples or keyword containers. Report missing
+targets at the authored `$ref`, including in result schemas.
+
 Every `session` and `clientSession` leaf needs a `params` schema declaring
-`sessionId`. Resolve fragment pointers and named `$anchor` references in the
-enclosing `$id` resource. Only object or boolean schemas at known schema
-positions are targets, never annotations, examples or keyword containers.
-Reject missing or cyclic targets. An `allOf` component can supply the declaration;
+`sessionId`. Reject cyclic targets when checking this declaration.
+An `allOf` component can supply the declaration;
 `anyOf` and `oneOf` need it in every alternative unless a shared constraint
 already declares it. Neither nested objects nor conditional branches can
 supply an unconditional `sessionId`.
@@ -58,6 +67,8 @@ For `connect`, `session.create`, `session.resume` and `session.send`, the v1
 member table distinguishes stable top-level params and result properties from
 experimental additions, including members declared in `then`, `else` or
 `dependentSchemas`. Only additions must carry `x-stability: "experimental"`.
+The stable `connect` parameters are `token`, `clientInfo`, `supportedTaskKinds`,
+`encodings` and `experimental`. `purpose` and new parameters need the marker.
 Experimental leaves cannot declare stable members, even in nested schemas.
 
 Numeric keyword checks use the original decimal digits and exponent, without
@@ -87,8 +98,10 @@ version, with LF line endings and no timestamp.
 reference to `Galaxy.SchemaGen`, not an assembly or package dependency.
 The outer restore and build supply the host tool independently of the target
 RID. MSBuild invokes its DLL through `DOTNET_HOST_PATH` (or `dotnet` when
-unset), without another restore. `ContractSchemaBundle` exposes copies of
-the four embedded resources and runtime digest properties. Use these properties
+unset), without another restore. Design-time evaluations never invoke the
+generator and include only generated files that already exist.
+`ContractSchemaBundle` exposes copies of the four embedded resources and
+runtime digest properties. Use these properties
 for the loaded assembly; `ContractInfo` constants capture the compile-time version.
 
 ## Alternatives Considered

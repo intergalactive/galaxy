@@ -25,6 +25,9 @@ internal class SchemaInputs {
                !root.TryGetProperty("version", out let version) || version.ValueKind != JsonValueKind.Number ||
                !version.TryGetInt32(out let number) || number < 1 {
                 Errors.Add("SG004 $versionFile#/version: expected the sole field 'version' to be a positive integer.")
+            } else if number != 1 {
+                Errors.Add("SG004 $versionFile#/version: unsupported protocol version $number; only version 1 has lint rules.")
+                return
             } else {
                 Version = number
             }

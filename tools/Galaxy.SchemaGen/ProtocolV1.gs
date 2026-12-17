@@ -94,6 +94,10 @@ internal shared class ProtocolV1 {
         "reasoningEffort", "traceparent", "tracestate", "clientTurnId", "wait"
     }
 
+    private let ConnectParams HashSet[string] = HashSet[string](StringComparer.Ordinal) {
+        "token", "clientInfo", "supportedTaskKinds", "encodings", "experimental"
+    }
+
     private let ConnectResult HashSet[string] = HashSet[string](StringComparer.Ordinal) {
         "ok", "protocolVersion", "version", "taskKinds", "encoding", "framing", "features",
         "contractDigest", "runtimeConfiguration"
@@ -110,7 +114,7 @@ internal shared class ProtocolV1 {
             }
         }
         return switch method {
-            case "connect": name != "purpose"
+            case "connect": ConnectParams.Contains(name)
             case "session.create": CreateAndResumeParams.Contains(name) || name == "name"
             case "session.resume": CreateAndResumeParams.Contains(name) || name == "allowTranscriptRecovery" ||
                                    name == "disableResume" || name == "continuePendingWork"

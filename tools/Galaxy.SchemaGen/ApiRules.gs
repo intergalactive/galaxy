@@ -21,14 +21,18 @@ internal class ApiRules {
     internal func Check() {
         let rootPath = document.Path
         schemas.Check(api, rootPath, document)
+        let incoming = HashSet[string](StringComparer.Ordinal)
+        let outgoing = HashSet[string](StringComparer.Ordinal)
         for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
             if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
                 errors.Add("SG005 $rootPath/$group: required API group must be an object.")
             } else if group != "definitions" {
-                Walk(node, "$rootPath/$group", group, "", HashSet[string](StringComparer.Ordinal))
+                let seen = if group == "server" || group == "session" { incoming } else { outgoing }
+                Walk(node, "$rootPath/$group", group, "", seen)
             }
         }
         // Resolve only after all schema positions, including later API leaves, are indexed.
+        schemas.Api.CheckLocalTargets(errors)
         for check in pending {
             check()
         }
@@ -51,7 +55,7 @@ internal class ApiRules {
             }
             let method = if group == "session" { "session.$dotted" } else { dotted }
             if !seen.Add(method) {
-                errors.Add("SG005 $here: duplicate wire method '$method' in '$group'.")
+                errors.Add("SG005 $here: duplicate wire method '$method' in this direction.")
             }
             CheckLeaf(child, here, group, dotted, method)
         }
@@ -78,6 +82,17 @@ internal class ApiRules {
     }
 
     private func CheckLeaf(leaf JsonElement, path string, group string, dotted string, method string) {
+        for field in leaf.EnumerateObject() {
+            let known = switch field.Name {
+                case "rpcMethod" or "description" or "params" or "result" or "stability" or "feature" or
+                     "notification" or "visibility" or "handling" or "access" or "deprecated" or
+                     "x-feature" or "x-secret" or "x-extensible-enum" or "x-stability": true
+                default: false
+            }
+            if !known || (field.Value.ValueKind == JsonValueKind.Object && field.Value.TryGetProperty("rpcMethod", out _)) {
+                errors.Add("SG005 $path/${SchemaRules.Escape(field.Name)}: unexpected leaf field; use a separate dotted key for nested methods.")
+            }
+        }
         let rpcMethod = Text(leaf, "rpcMethod")
         if string.IsNullOrWhiteSpace(rpcMethod) {
             errors.Add("SG006 $path/rpcMethod: required non-empty string.")

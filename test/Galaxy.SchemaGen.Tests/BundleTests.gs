@@ -79,6 +79,17 @@ public class BundleTests {
     }
 
     @Fact
+    public func UnsupportedVersionCannotProduceABundle() {
+        using let fixture = SchemaFixture()
+        let output = Path.Combine(fixture.Dir, "generated")
+        File.WriteAllText(Path.Combine(fixture.Dir, "protocol-version.json"), "{\"version\":2}")
+        fixture.Reject("SG004", "protocol-version.json#/version")
+        let error = Assert.Single(SchemaBundle.Generate(fixture.Dir, BuildIdentity.Version, output))
+        Assert.StartsWith("SG004 protocol-version.json#/version", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
     public func RemoteIsLintedButNeverBundledOrHashed() {
         using let fixture = SchemaFixture()
         let output = Path.Combine(fixture.Dir, "generated")
@@ -116,6 +127,38 @@ public class BundleTests {
     }
 
     @Fact
+    public async func DesignTimeEvaluationOnlyIncludesExistingBundleFiles() Task {
+        using let temp = TestTempDirectory("contract-design")
+        let artifacts = temp.ChildPath("artifacts")
+        await RestoreAsync(artifacts)
+        let clean = await DesignTimeItemsAsync(artifacts, "true", "true")
+        Assert.DoesNotContain("ContractInfo.g.gs", clean, StringComparison.Ordinal)
+        Assert.DoesNotContain("bundle.json", clean, StringComparison.Ordinal)
+
+        let contract = Path.Combine(artifacts, "obj", "Galaxy.Contracts", "release", "contract")
+        let _ = Directory.CreateDirectory(contract)
+        File.WriteAllText(Path.Combine(contract, "ContractInfo.g.gs"), "")
+        File.WriteAllText(Path.Combine(contract, "bundle.json"), "{}")
+        let partial = await DesignTimeItemsAsync(artifacts, "false", "false")
+        Assert.Contains("ContractInfo.g.gs", partial, StringComparison.Ordinal)
+        Assert.Contains("bundle.json", partial, StringComparison.Ordinal)
+        Assert.DoesNotContain("api.schema.json", partial, StringComparison.Ordinal)
+    }
+
+    private async func DesignTimeItemsAsync(artifacts string, designTime string, building string) Task[string] {
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = RepoPaths.FindRepoRoot()
+        options.Arguments.AddRange([]string{
+            "msbuild", "src/Galaxy.Contracts/Galaxy.Contracts.gsproj", "-nr:false", "-t:_GenerateContractBundle",
+            "-p:ArtifactsPath=$artifacts", "-p:Configuration=Release", "-p:BuildProjectReferences=false",
+            "-p:DesignTimeBuild=$designTime", "-p:BuildingProject=$building", "-getItem:Compile,EmbeddedResource"
+        })
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "Design-time evaluation failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+        return result.StdoutUtf8
+    }
+
+    @Fact
     public async func CleanReleaseBuildsHaveIdenticalAssembliesAndEmbeddedBundles() Task {
         using let temp = TestTempDirectory("contract-builds")
         let artifacts = temp.ChildPath("artifacts")
@@ -126,7 +169,7 @@ public class BundleTests {
         Assert.Equal(Extract(Assembly.Load(first), "bundle.json"), Extract(Assembly.Load(second), "bundle.json"))
     }
 
-    private async func BuildAsync(artifacts string) Task[[]uint8] {
+    private async func RestoreAsync(artifacts string) Task {
         let project = "src/Galaxy.Contracts/Galaxy.Contracts.gsproj"
         let host = RepoPaths.ResolveDotnetPath()
         let restore = ChildProcessOptions(host)
@@ -135,7 +178,12 @@ public class BundleTests {
         let restored = await ChildProcessRunner.RunAsync(restore)
         Assert.True(restored.ExitCode == 0, "Restore failed:\n${restored.StdoutUtf8}\n${restored.StderrUtf8}")
         Assert.True(File.Exists(Path.Combine(artifacts, "obj", "Galaxy.SchemaGen", "project.assets.json")))
+    }
 
+    private async func BuildAsync(artifacts string) Task[[]uint8] {
+        await RestoreAsync(artifacts)
+        let project = "src/Galaxy.Contracts/Galaxy.Contracts.gsproj"
+        let host = RepoPaths.ResolveDotnetPath()
         let options = ChildProcessOptions(host)
         options.WorkingDirectory = RepoPaths.FindRepoRoot()
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"

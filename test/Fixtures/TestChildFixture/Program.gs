@@ -18,6 +18,12 @@ func Main(args[]string) int32 {
     if mode == "raw-bytes" {
         return RunRawBytes()
     }
+    if mode == "spam-lines" {
+        return RunSpamLines()
+    }
+    if mode == "sentinel-and-hang" {
+        return RunSentinelAndHang()
+    }
     if mode == "inspect-hooks" {
         return RunInspectHooks()
     }
@@ -62,6 +68,25 @@ func RunRawBytes() int32 {
     using let errStream = Console.OpenStandardError()
     errStream.Write(stderrBytes, 0, stderrBytes.Length)
     errStream.Flush()
+    return 0
+}
+
+func RunSpamLines() int32 {
+    let payload = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    for i in 0 ... 8000 {
+        Console.Out.Write("LINE-$i-$payload\n")
+    }
+    Console.Out.Flush()
+    return 0
+}
+
+func RunSentinelAndHang() int32 {
+    Console.Out.Write("SENTINEL_LINE_1\nSENTINEL_LINE_2\n")
+    Console.Out.Flush()
+    Console.Error.Write("SENTINEL_ERR\n")
+    Console.Error.Flush()
+    using let waitForever = ManualResetEventSlim(false)
+    waitForever.Wait()
     return 0
 }
 

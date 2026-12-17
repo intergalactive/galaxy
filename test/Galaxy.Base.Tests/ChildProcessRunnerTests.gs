@@ -156,10 +156,8 @@ public class ChildProcessRunnerTests {
             let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
             Assert.True(result.TimedOut)
 
-            if OperatingSystem.IsLinux() {
-                let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
-                Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout.")
-            }
+            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout across all OSes.")
         } finally {
             if orphanPid > 0 {
                 try {
@@ -222,10 +220,8 @@ public class ChildProcessRunnerTests {
             let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
             Assert.True(result.TimedOut)
 
-            if OperatingSystem.IsLinux() {
-                let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
-                Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout even with caller override.")
-            }
+            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            Assert.True(orphanDead, "Expected orphan descendant $orphanPid to be killed on timeout even with caller override.")
         } finally {
             if orphanPid > 0 {
                 try {
@@ -236,6 +232,78 @@ public class ChildProcessRunnerTests {
                 } catch (Exception) { }
             }
         }
+    }
+
+    @Fact
+    public async func OnStdoutLineCallbackThrows_FailsPromptlyWithoutDeadlockAndKillsChild() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-callback-fault")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("spam-lines")
+        options.OnStdoutLine = (_) -> {
+            throw InvalidOperationException("callback failed on first line")
+        }
+
+        var childPid = 0
+        using let running = ChildProcessRunner.Start(options)
+        childPid = running.ProcessId
+
+        let ex = await Assert.ThrowsAsync[InvalidOperationException](() ->
+            running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        )
+        Assert.Equal("callback failed on first line", ex.Message)
+
+        let childDead = await WaitForProcessExitAsync(childPid, TimeSpan.FromSeconds(10))
+        Assert.True(childDead, "Expected child process $childPid to be terminated after drain callback failure.")
+    }
+
+    @Fact
+    public async func Timeout_PreservesBufferedStdoutAndStderrSentinelBytes() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-timeout-buffered")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let clock = ManualTimeProvider()
+        let sentinelObserved = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let errObserved = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("sentinel-and-hang")
+        options.Timeout = TimeSpan.FromSeconds(10)
+        options.TimeProvider = clock
+        options.OnStdoutLine = (line string) -> {
+            if line == "SENTINEL_LINE_2" {
+                let _ = sentinelObserved.TrySetResult(true)
+            }
+        }
+        options.OnStderrLine = (line string) -> {
+            if line == "SENTINEL_ERR" {
+                let _ = errObserved.TrySetResult(true)
+            }
+        }
+
+        using let running = ChildProcessRunner.Start(options)
+        let _ = await sentinelObserved.Task.WaitAsync(TimeSpan.FromSeconds(30))
+        let _ = await errObserved.Task.WaitAsync(TimeSpan.FromSeconds(30))
+
+        clock.Advance(TimeSpan.FromSeconds(10))
+
+        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.True(result.TimedOut)
+        Assert.Equal("SENTINEL_LINE_1\nSENTINEL_LINE_2\n", result.StdoutUtf8)
+        Assert.Equal("SENTINEL_ERR\n", result.StderrUtf8)
+    }
+
+    @Fact
+    public func Win32JobObjectExtendedLimitInfo_HasExactAbiStructSize() {
+        let expected = if IntPtr.Size == 8 { 144 } else { 112 }
+        Assert.Equal(expected, ChildProcessRunner.GetWin32JobObjectExtendedLimitInfoSize())
     }
 
     @Fact

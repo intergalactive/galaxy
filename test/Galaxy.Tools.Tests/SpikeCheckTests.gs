@@ -360,8 +360,9 @@ public class SpikeCheckTests {
     @InlineData("ci/runners.md")
     @InlineData(".github/pull_request_template.md")
     public func CheckedMarkdownIsExcludedFromLightweightPaths(path string) {
-        let ci = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "ci.yml"))
-        let exceptions = Regex.Match(ci, "def lightweight\\(path\\):\\s+if ([^\\n]+):\\s+return False")
+        let classifier = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "ci", "classify_changes.py"))
+        let exceptions = Regex.Match(classifier, "def lightweight\\(path\\):\\s+if path in \\{([^}]+)\\}:\\s+return False")
+        Assert.True(exceptions.Success, "Missing lightweight exception set in ci/classify_changes.py.")
         Assert.Contains("\"$path\"", exceptions.Groups[1].Value, StringComparison.Ordinal)
     }
 

@@ -239,6 +239,128 @@ public class BuildIdentityTests {
         Assert.Contains("\"JsonSerializerIsReflectionEnabledByDefault\": \"false\"", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @Fact
+    public async func GalaxyBase_PartitionsIntermediateAndOutputPathsByBuildIdentity() Task {
+        let root = RepoPaths.FindRepoRoot()
+        let baseProject = Path.Combine(root, "src", "Galaxy.Base", "Galaxy.Base.gsproj")
+
+        // 1. Default layout (UseArtifactsOutput=false): distinct OutputPath and IntermediateOutputPath, shared BaseIntermediateOutputPath.
+        let (defaultInt, defaultOut, defaultBaseInt) = await QueryOutputPathsAsync(root, baseProject, []string{"-p:Configuration=Release"})
+        let (aotInt, aotOut, aotBaseInt) = await QueryOutputPathsAsync(
+            root,
+            baseProject,
+            []string{"-p:Configuration=Release", "-p:GalaxyBuildRid=linux-x64", "-p:GalaxyBuildForm=aot"}
+        )
+
+        Assert.Equal(defaultBaseInt, aotBaseInt)
+        Assert.NotEqual(defaultInt, aotInt)
+        Assert.NotEqual(defaultOut, aotOut)
+        Assert.Contains("id-linux-x64-aot", aotInt, StringComparison.Ordinal)
+        Assert.Contains("id-linux-x64-aot", aotOut, StringComparison.Ordinal)
+
+        // 2. Artifacts layout (UseArtifactsOutput=true): building both identities against the same ArtifactsPath
+        // keeps both BuildIdentity.g.gs and both Galaxy.Base.dll files separate without overwriting either.
+        using let temp = TestTempDirectory("identity-partition")
+        let sharedArtifacts = temp.ChildPath("shared-artifacts")
+
+        let (artDefInt, artDefOut, artDefBaseInt) = await QueryOutputPathsAsync(
+            root,
+            baseProject,
+            []string{"-p:Configuration=Release", "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=$sharedArtifacts"}
+        )
+        let (artAotInt, artAotOut, artAotBaseInt) = await QueryOutputPathsAsync(
+            root,
+            baseProject,
+            []string{
+                "-p:Configuration=Release",
+                "-p:UseArtifactsOutput=true",
+                "-p:ArtifactsPath=$sharedArtifacts",
+                "-p:GalaxyBuildRid=linux-x64",
+                "-p:GalaxyBuildForm=aot"
+            }
+        )
+
+        Assert.Equal(artDefBaseInt, artAotBaseInt)
+        Assert.NotEqual(artDefInt, artAotInt)
+        Assert.NotEqual(artDefOut, artAotOut)
+
+        await BuildGalaxyBaseAsync(root, baseProject, sharedArtifacts, Array.Empty[string]())
+        await BuildGalaxyBaseAsync(
+            root,
+            baseProject,
+            sharedArtifacts,
+            []string{"-p:GalaxyBuildRid=linux-x64", "-p:GalaxyBuildForm=aot"}
+        )
+
+        let defaultGenerated = Path.Combine(artDefInt, "BuildIdentity.g.gs")
+        let aotGenerated = Path.Combine(artAotInt, "BuildIdentity.g.gs")
+        Assert.True(File.Exists(defaultGenerated), "Expected default BuildIdentity.g.gs at '$defaultGenerated'.")
+        Assert.True(File.Exists(aotGenerated), "Expected AOT BuildIdentity.g.gs at '$aotGenerated'.")
+
+        let defaultSource = File.ReadAllText(defaultGenerated)
+        let aotSource = File.ReadAllText(aotGenerated)
+        Assert.Contains("public const Rid string = \"portable\"", defaultSource, StringComparison.Ordinal)
+        Assert.Contains("public const BuildForm string = \"jit\"", defaultSource, StringComparison.Ordinal)
+        Assert.Contains("public const Rid string = \"linux-x64\"", aotSource, StringComparison.Ordinal)
+        Assert.Contains("public const BuildForm string = \"aot\"", aotSource, StringComparison.Ordinal)
+
+        Assert.True(File.Exists(Path.Combine(artDefOut, "Galaxy.Base.dll")))
+        Assert.True(File.Exists(Path.Combine(artAotOut, "Galaxy.Base.dll")))
+    }
+
+    private async func QueryOutputPathsAsync(
+        repoRoot string,
+        projectPath string,
+        extraArgs []string
+    ) Task[(string, string, string)] {
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = repoRoot
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.Add("msbuild")
+        options.Arguments.Add(projectPath)
+        options.Arguments.Add("-nr:false")
+        options.Arguments.Add("--nologo")
+        for arg in extraArgs {
+            options.Arguments.Add(arg)
+        }
+        options.Arguments.Add("-getProperty:IntermediateOutputPath,OutputPath,BaseIntermediateOutputPath")
+
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "MSBuild query failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+
+        using let doc = JsonDocument.Parse(result.StdoutUtf8)
+        let props = doc.RootElement.GetProperty("Properties")
+        let intPath = props.GetProperty("IntermediateOutputPath").GetString() ?? ""
+        let outPath = props.GetProperty("OutputPath").GetString() ?? ""
+        let baseIntPath = props.GetProperty("BaseIntermediateOutputPath").GetString() ?? ""
+        return (intPath, outPath, baseIntPath)
+    }
+
+    private async func BuildGalaxyBaseAsync(
+        repoRoot string,
+        projectPath string,
+        artifactsDir string,
+        extraArgs []string
+    ) Task {
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = repoRoot
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.Add("build")
+        options.Arguments.Add(projectPath)
+        options.Arguments.Add("-c")
+        options.Arguments.Add("Release")
+        options.Arguments.Add("-nr:false")
+        options.Arguments.Add("--nologo")
+        options.Arguments.Add("-p:UseArtifactsOutput=true")
+        options.Arguments.Add("-p:ArtifactsPath=$artifactsDir")
+        for arg in extraArgs {
+            options.Arguments.Add(arg)
+        }
+
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "Galaxy.Base build failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+    }
+
     private async func RunGitRevParseHeadAsync(repoRoot string) ChildProcessResult {
         let options = ChildProcessOptions("git")
         options.WorkingDirectory = repoRoot

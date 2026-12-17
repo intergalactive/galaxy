@@ -111,6 +111,8 @@ function Publish-Executable {
     $repoRoot = (Get-Location).Path
     $aotRoot = Join-Path $repoRoot "out\publish-aot-$TargetRid"
     $r2rRoot = Join-Path $repoRoot "out\publish-r2r-$TargetRid"
+    $aotOut = Join-Path $aotRoot "out\$AssemblyName"
+    $r2rOut = Join-Path $r2rRoot "out\$AssemblyName"
 
     Write-Host "==> Publishing $AssemblyName ($TargetRid, aot)"
     dotnet publish $ProjectPath -c Release -r $TargetRid `
@@ -121,10 +123,11 @@ function Publish-Executable {
         "-p:GalaxyCiRunId=$CiRunId" `
         -p:UseArtifactsOutput=true `
         "-p:ArtifactsPath=$aotRoot" `
+        -o $aotOut `
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "NativeAOT publish failed for $AssemblyName ($TargetRid)" }
 
-    $aotSrc = Join-Path $aotRoot "publish\$ProjectDirName\release_$TargetRid\$AssemblyName.exe"
+    $aotSrc = Join-Path $aotOut "$AssemblyName.exe"
     $aotDst = Join-Path $AotDir "$AssemblyName-$TargetRid-aot.exe"
     if (-not (Test-Path $aotSrc)) { throw "Expected NativeAOT executable at $aotSrc" }
     Copy-Item -Path $aotSrc -Destination $aotDst -Force
@@ -142,10 +145,11 @@ function Publish-Executable {
         "-p:GalaxyCiRunId=$CiRunId" `
         -p:UseArtifactsOutput=true `
         "-p:ArtifactsPath=$r2rRoot" `
+        -o $r2rOut `
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "ReadyToRun publish failed for $AssemblyName ($TargetRid)" }
 
-    $r2rSrc = Join-Path $r2rRoot "publish\$ProjectDirName\release_$TargetRid\$AssemblyName.exe"
+    $r2rSrc = Join-Path $r2rOut "$AssemblyName.exe"
     $r2rDst = Join-Path $R2rDir "$AssemblyName-$TargetRid-r2r.exe"
     if (-not (Test-Path $r2rSrc)) { throw "Expected ReadyToRun executable at $r2rSrc" }
     Copy-Item -Path $r2rSrc -Destination $r2rDst -Force

@@ -83,6 +83,8 @@ publish_one() {
 
   local aot_root="$PWD/out/publish-aot-${TARGET_RID}"
   local r2r_root="$PWD/out/publish-r2r-${TARGET_RID}"
+  local aot_out="${aot_root}/out/${assembly_name}"
+  local r2r_out="${r2r_root}/out/${assembly_name}"
 
   echo "==> Publishing ${assembly_name} (${TARGET_RID}, aot)"
   dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
@@ -93,9 +95,10 @@ publish_one() {
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     -p:UseArtifactsOutput=true \
     -p:ArtifactsPath="$aot_root" \
+    -o "$aot_out" \
     --nologo
 
-  local aot_src="${aot_root}/publish/${project_dir_name}/release_${TARGET_RID}/${assembly_name}"
+  local aot_src="${aot_out}/${assembly_name}"
   local aot_dst="artifacts/bin/${TARGET_RID}/aot/${assembly_name}-${TARGET_RID}-aot"
   if [ ! -f "$aot_src" ]; then
     echo "ERROR: Expected NativeAOT executable at $aot_src" >&2
@@ -117,9 +120,10 @@ publish_one() {
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     -p:UseArtifactsOutput=true \
     -p:ArtifactsPath="$r2r_root" \
+    -o "$r2r_out" \
     --nologo
 
-  local r2r_src="${r2r_root}/publish/${project_dir_name}/release_${TARGET_RID}/${assembly_name}"
+  local r2r_src="${r2r_out}/${assembly_name}"
   local r2r_dst="artifacts/bin/${TARGET_RID}/r2r/${assembly_name}-${TARGET_RID}-r2r"
   if [ ! -f "$r2r_src" ]; then
     echo "ERROR: Expected ReadyToRun executable at $r2r_src" >&2

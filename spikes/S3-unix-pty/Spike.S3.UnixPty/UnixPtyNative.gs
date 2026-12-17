@@ -339,9 +339,17 @@ public shared class UnixPtyNative {
         return true
     }
 
+    public const DarwinPgrpOnly int32 = 2
+
     public func ListDarwinPids(mode int32, filterId int32) []int32 {
+        let _ = TryListDarwinPids(mode, filterId, out let pids)
+        return pids
+    }
+
+    internal func TryListDarwinPids(mode int32, filterId int32, out pids []int32) bool {
+        pids = Array.Empty[int32]()
         if !OperatingSystem.IsMacOS() {
-            return Array.Empty[int32]()
+            return false
         }
         let estimated = S3PtyShimNative.DarwinListPids(mode, filterId, IntPtr.Zero, 0)
         var capacity = Math.Max(64, estimated + 64)
@@ -350,22 +358,25 @@ public shared class UnixPtyNative {
             let buf = Marshal.AllocHGlobal(capacity * 4)
             try {
                 let count = S3PtyShimNative.DarwinListPids(mode, filterId, buf, capacity)
-                if count <= 0 {
-                    return Array.Empty[int32]()
+                if count < 0 {
+                    return false
                 }
-                if count < capacity || capacity >= maxCapacity {
-                    let pids = [count]int32
+                if count < capacity {
+                    pids = [count]int32
                     for i in 0 ... count {
                         pids[i] = Marshal.ReadInt32(buf, i * 4)
                     }
-                    return pids
+                    return true
                 }
             } finally {
                 Marshal.FreeHGlobal(buf)
             }
+            if capacity == maxCapacity {
+                break
+            }
             capacity = Math.Min(maxCapacity, capacity * 2)
         }
-        return Array.Empty[int32]()
+        return false
     }
 
     public func ResolveRealPath(path string) string {

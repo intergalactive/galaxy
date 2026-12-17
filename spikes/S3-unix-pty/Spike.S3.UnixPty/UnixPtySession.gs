@@ -357,13 +357,13 @@ public class UnixPtySession : IDisposable {
             KillOwnedProcesses(snapshotAfterGrace)
         }
         let exitStatus = await exitTcs.Task
-        let finalDescendants = FinishCleanup(false, out let killedAfterExit, out let surviving)
+        let finalDescendants = FinishCleanup(false, out let killedAfterExit, out let surviving, out let cleanupConfirmed)
         lock signalLock {
             if supervisorLost {
                 throw BuildReservationLossException()
             }
         }
-        if surviving.Length > 0 {
+        if !cleanupConfirmed {
             throw BuildCleanupException(exitStatus, surviving, finalDescendants)
         }
 
@@ -404,7 +404,8 @@ public class UnixPtySession : IDisposable {
                         // A former survivor may have handed off work since the snapshot.
                         // Stay in the TERM loop if the confirmation finds a live child.
                         let confirmed = RefreshTrackedDescendants()
-                        if confirmed.Length == current.Length && !HasAnyLiveMatchingDescendant(confirmed) {
+                        if confirmed.Length == current.Length && !HasAnyLiveMatchingDescendant(confirmed) &&
+                            CanConfirmReservedGroupEmptyLocked() {
                             ReleaseRootReservation()
                             if !supervisorLost {
                                 return confirmed
@@ -604,15 +605,17 @@ public class UnixPtySession : IDisposable {
     private func FinishCleanup(
         releaseReservationOnSurviving bool,
         out killedAfterExit bool,
-        out surviving []DescendantEntry
+        out surviving []DescendantEntry,
+        out cleanupConfirmed bool
     ) []DescendantEntry {
         lock signalLock {
             killedAfterExit = false
+            var confirmed = reaped
             let deadline = Stopwatch.StartNew()
             var descendants = RefreshTrackedDescendants()
             while !reaped && (!supervisorLost || useLinuxPidFd) && deadline.ElapsedMilliseconds < 2000L {
-                let live = HasAnyLiveMatchingDescendant(descendants)
-                if live {
+                let pending = HasAnyLiveMatchingDescendant(descendants) || !CanConfirmReservedGroupEmptyLocked()
+                if pending {
                     killedAfterExit = true
                     KillOwnedProcesses(descendants)
                     Thread.Sleep(10)
@@ -620,18 +623,37 @@ public class UnixPtySession : IDisposable {
                 // A survivor can fork and exit during a scan. Confirm the tracked
                 // set stopped growing after all known processes stopped running.
                 let refreshed = RefreshTrackedDescendants()
-                if !live && refreshed.Length == descendants.Length {
+                let settled = !pending && refreshed.Length == descendants.Length &&
+                    !HasAnyLiveMatchingDescendant(refreshed) && CanConfirmReservedGroupEmptyLocked()
+                descendants = refreshed
+                if settled {
+                    confirmed = true
                     break
                 }
-                descendants = refreshed
             }
-            descendants = RefreshTrackedDescendants()
             surviving = GetLiveMatchingDescendants(descendants)
-            if surviving.Length == 0 || releaseReservationOnSurviving {
+            cleanupConfirmed = confirmed && surviving.Length == 0
+            if cleanupConfirmed || releaseReservationOnSurviving {
                 ReleaseRootReservation()
             }
             return descendants
         }
+    }
+
+    private func CanConfirmReservedGroupEmptyLocked() bool {
+        if !OperatingSystem.IsMacOS() || reaped {
+            return true
+        }
+        // Check the group independently; doing per-PID reads here would reopen the handoff gap.
+        if !UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, reservedPgid, out let members) {
+            return false
+        }
+        for pid in members {
+            if pid > 1 && pid != rootPid {
+                return false
+            }
+        }
+        return true
     }
 
     private func BuildCleanupException(
@@ -639,6 +661,14 @@ public class UnixPtySession : IDisposable {
         surviving []DescendantEntry,
         captured []DescendantEntry
     ) PtyCleanupException {
+        if surviving.Length == 0 {
+            return PtyCleanupException(
+                "PTY teardown could not confirm descendant cleanup before the deadline.",
+                exitStatus,
+                surviving,
+                captured
+            )
+        }
         let items = List[string](surviving.Length)
         for entry in surviving {
             items.Add("pid=${entry.Pid} (start=${entry.StartTimeToken})")
@@ -690,9 +720,8 @@ public class UnixPtySession : IDisposable {
             }
             lock signalLock {
                 rootExitObserved = true
-                // A surviving member can fork and exit after this snapshot. Keep
-                // the root waitable to reserve its PID/PGID/SID until final cleanup.
-                if !haveStatus || releaseRequested || RefreshTrackedDescendants().Length == 0 {
+                // Publishing exit status does not establish that the group is empty.
+                if !haveStatus || releaseRequested {
                     if supervisorPid > 1 {
                         ReleaseSupervisorLocked()
                     } else {
@@ -1000,7 +1029,7 @@ public class UnixPtySession : IDisposable {
             } catch (Exception) { }
         }
 
-        let descendants = FinishCleanup(true, out _, out let liveSurvivors)
+        let descendants = FinishCleanup(true, out _, out let liveSurvivors, out _)
         if liveSurvivors.Length == 0 && descendants.Length > 0 {
             WaitForProcessesGoneBestEffort(descendants)
         }

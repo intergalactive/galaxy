@@ -538,9 +538,10 @@ S3_EXPORT int32_t s3_pty_darwin_list_pids(
         return -1;
     }
     int byte_cap = (int)(capacity * (int32_t)sizeof(int));
+    errno = 0;
     int bytes = proc_listpids(type, typeinfo, out_pids, byte_cap);
-    if (bytes <= 0) {
-        return 0;
+    if (bytes < 0 || (bytes == 0 && errno != 0)) {
+        return -1;
     }
     return (int32_t)(bytes / (int)sizeof(int));
 #else

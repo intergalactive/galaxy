@@ -1339,6 +1339,9 @@ public shared class SpikeS3AcceptanceChecks {
 
         using let session = UnixPtySession.Start(options)
         let _ = started.TrySetResult(session)
+        let token = ProcessTreeScanner.TryReadProcessStartTimeToken(session.ProcessId) ??
+            throw InvalidOperationException("The PTY root was not available before exit.")
+        let root = DescendantEntry(session.ProcessId, 0, token)
 
         // Also run a concurrent Process.Start() child WHILE the PTY child is alive and exiting.
         let managedWhileRunning = Task.Run(() -> RunManagedHelperProcess(sh, "echo during-pty"))
@@ -1366,6 +1369,14 @@ public shared class SpikeS3AcceptanceChecks {
             throw InvalidOperationException(
                 "Expected OnExit callback count 1 with code 42, got count=${Volatile.Read(in callbackCount)} code=${callbackStatus.ExitCode}."
             )
+        }
+        if !ProcessTreeScanner.IsProcessPresent(root.Pid) {
+            throw InvalidOperationException("Exit reporting released the root reservation before explicit teardown.")
+        }
+        let cleanup = await session.TeardownAsync(TimeSpan.FromSeconds(1)).WaitAsync(cts.Token)
+        if !cleanup.GracefulExit || !Object.ReferenceEquals(exitStatus, cleanup.ExitStatus) ||
+            ProcessTreeScanner.MatchesCapturedIdentity(root) {
+            throw InvalidOperationException("Explicit teardown did not release the reserved root and preserve its reported status.")
         }
     }
 

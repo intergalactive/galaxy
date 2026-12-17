@@ -45,7 +45,13 @@ internal class WindowsChecks {
             }
         }
         let printSize = "[Console]::WriteLine(('SIZE={0}x{1}' -f [Console]::WindowWidth, [Console]::WindowHeight))"
-        let script = "$printSize; [void][Console]::ReadLine(); [Console]::WriteLine(('x' * 16384)); $printSize"
+        // ConPTY processes input and resize signals on separate pipes. A line read
+        // acknowledges the input, not necessarily the preceding resize.
+        let script = "$printSize; [void][Console]::ReadLine(); [Console]::WriteLine(('x' * 16384)); " +
+                     "$$resize = [Diagnostics.Stopwatch]::StartNew(); " +
+                     "while ([Console]::WindowWidth -ne 97 -or [Console]::WindowHeight -ne 31) { " +
+                     "if ($$resize.ElapsedMilliseconds -ge 5000) { throw 'ConPTY resize timed out' }; " +
+                     "[Threading.Thread]::Sleep(15) }; $printSize"
         let args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script}
         using let session = WindowsSession(powershell, args, cwd, shellEnv, true)
         let _ = session.WaitFor("SIZE=120x40")
@@ -134,7 +140,7 @@ internal class WindowsChecks {
     internal func Handles() {
         // This probe runs in its own process, not xUnit's test host. Warm both
         // paths before sampling; do not force collection to mask ownership bugs.
-        for i in 0 ... 4 {
+        for i in 0 ... 40 {
             Echo(false)
             Echo(true)
         }

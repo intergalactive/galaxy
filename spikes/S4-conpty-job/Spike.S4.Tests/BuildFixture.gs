@@ -71,6 +71,10 @@ public class BuildFixture : IAsyncLifetime {
             let options = ChildProcessOptions(Path.Combine(artifacts, mode, "out", "$Name.exe"))
             options.WorkingDirectory = root
             options.Timeout = TimeSpan.FromMinutes(3)
+            if scenario == "handles" && mode == "jit" {
+                // Keep background tier promotion out of the exact process-wide handle measurement.
+                options.EnvironmentVariables["DOTNET_TieredCompilation"] = "0"
+            }
             options.Arguments.AddRange([]string{scenario, work})
             let log = await RunCheckedAsync(options)
             let arch = rid.Substring("win-".Length)

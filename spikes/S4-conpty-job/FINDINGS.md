@@ -72,7 +72,9 @@ executable on the host RID. The harness checks the reported architecture and
   and drains output across [console shutdown](https://learn.microsoft.com/windows/console/creating-a-pseudoconsole-session).
 - [Probes](Spike.S4.ConPtyJob/WindowsChecks.gs) require `cmd` echo, PowerShell
   output at 120×40 and 97×31 after resize, and matching cwd and raw UTF-16
-  environment via `GetEnvironmentStringsW` in both modes. The context child
+  environment via `GetEnvironmentStringsW` in both modes. Input and resize
+  travel on separate pipes, so after its 16 KiB write PowerShell polls both
+  dimensions every 15 ms for at most five seconds. The context child
   receives only `SystemRoot` and two probe variables. The piped child must
   report `GetConsoleWindow() == 0`; a [pseudoconsole](https://learn.microsoft.com/windows/console/getconsolewindow)
   may have a message-only HWND, so its window must not be visible.
@@ -81,8 +83,10 @@ executable on the host RID. The harness checks the reported architecture and
   uses injected time without enabling Release test hooks. The fake runner
   stays live at 4,999 ms and is cancelled and killed at 5,000 ms. The Windows
   probe advances the manual clock with elapsed time and checks both exits
-  before closing the job. A separate process warms both paths and requires
-  the exact same handle count after 100 cycles **per path**, without forced GC.
+  before closing the job. A separate process warms each path for 40 cycles
+  and requires the exact same handle count after 100 cycles **per path**,
+  without forced GC. Each session joins its dedicated output thread after
+  console shutdown. Only the JIT handle-count probe disables tiered compilation.
 
 ## Reproduce from the repository root
 

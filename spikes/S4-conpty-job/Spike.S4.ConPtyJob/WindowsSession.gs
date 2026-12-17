@@ -6,10 +6,10 @@ import System.Collections.Generic
 import System.ComponentModel
 import System.Diagnostics
 import System.IO
+import System.Runtime.ExceptionServices
 import System.Runtime.InteropServices
 import System.Text
 import System.Threading
-import System.Threading.Tasks
 
 // A single owner drives the session; only the output pump runs concurrently.
 internal class WindowsSession : IDisposable {
@@ -17,7 +17,8 @@ internal class WindowsSession : IDisposable {
     private let input PipePair
     private let output PipePair
     private let writer FileStream
-    private let drain Task
+    private let drain Thread
+    private var drainFailure ExceptionDispatchInfo? = nil
     private let text StringBuilder = StringBuilder()
     private var eof bool = false
     private var console SafePseudoConsoleHandle? = nil
@@ -40,7 +41,10 @@ internal class WindowsSession : IDisposable {
                 output = PipePair(false, !pty)
                 try {
                     writer = FileStream(input.Write, FileAccess.Write, 1, false)
-                    drain = Task.Run(() -> DrainOutput())
+                    // Do not let shared pool worker creation or retirement affect the handle census.
+                    drain = Thread(() -> DrainOutput())
+                    drain.IsBackground = true
+                    drain.Start()
                 } catch (Exception) {
                     output.Dispose()
                     rethrow
@@ -144,6 +148,8 @@ internal class WindowsSession : IDisposable {
                     Monitor.PulseAll(text)
                 }
             }
+        } catch (ex Exception) {
+            drainFailure = ExceptionDispatchInfo.Capture(ex)
         } finally {
             lock text {
                 eof = true
@@ -229,9 +235,10 @@ internal class WindowsSession : IDisposable {
         console?.Dispose()
         writer.Dispose()
         try {
-            if !drain.Wait(TimeSpan.FromSeconds(10)) {
+            if !drain.Join(TimeSpan.FromSeconds(10)) {
                 throw TimeoutException("Output pipe did not reach EOF after closing the session.")
             }
+            drainFailure?.Throw()
         } finally {
             input.Dispose()
             output.Dispose()

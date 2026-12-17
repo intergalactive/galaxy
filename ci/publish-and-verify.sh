@@ -35,8 +35,6 @@ fi
 
 echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | VersionPrefix: $VERSION_PREFIX | Version: $EFFECTIVE_VERSION | Commit: $COMMIT_SHA | CI Run: $CI_RUN_ID"
 
-mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
-
 if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Building Galaxy.slnx (Release)"
   dotnet build Galaxy.slnx -c Release \
@@ -75,6 +73,13 @@ if [ "$RUNNER_MODE" = "native" ]; then
     exit "$test_rc"
   fi
 fi
+
+if [ "${RUN_PUBLISH:-true}" = "false" ]; then
+  echo "==> Skipping executable publish and verification for ${TARGET_RID}."
+  exit 0
+fi
+
+mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
 
 publish_one() {
   local project_path="$1"

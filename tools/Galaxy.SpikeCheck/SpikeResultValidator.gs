@@ -59,11 +59,24 @@ public shared class SpikeResultValidator {
         expectedSpikeId string,
         runners RunnerRecord
     ) ([]ParsedSpikeResult, []string) {
+        return ParseAndValidateResultSet(resultFiles, expectedSpikeId, runners, "all")
+    }
+
+    public func ParseAndValidateResultSet(
+        resultFiles []string,
+        expectedSpikeId string,
+        runners RunnerRecord,
+        osScope string
+    ) ([]ParsedSpikeResult, []string) {
         let errors = List[string]()
         let parsedResults = List[ParsedSpikeResult]()
         let normalizedExpected = expectedSpikeId.Trim().ToUpperInvariant()
         if !SpikeCheckConstants.IsExactSpikeId(normalizedExpected) {
             errors.Add("Expected spike ID '$expectedSpikeId' must match 'S<digits>'.")
+            return (Array.Empty[ParsedSpikeResult](), errors.ToArray())
+        }
+        if !SpikeCheckConstants.IsValidOsScope(osScope) {
+            errors.Add("Invalid OS scope '$osScope'. Expected all, unix, or windows.")
             return (Array.Empty[ParsedSpikeResult](), errors.ToArray())
         }
 
@@ -81,6 +94,11 @@ public shared class SpikeResultValidator {
                 }
             }
             if let rid = parsed.Rid {
+                if !SpikeCheckConstants.IsInOsScope(rid, osScope) {
+                    errors.Add("$file: unexpected spike result for RID '$rid' outside OS scope '$osScope'.")
+                } else if parsed.Status == "not-run" && runners.Entries.TryGetValue(rid, out let entry) && entry.Mode == "native" {
+                    errors.Add("$file: native RID '$rid' in OS scope '$osScope' cannot record 'not-run'.")
+                }
                 if seenRids.TryGetValue(rid, out let existingFile) {
                     errors.Add(
                         "$file: duplicate spike result for RID '$rid' (already provided by '$existingFile')."
@@ -92,7 +110,7 @@ public shared class SpikeResultValidator {
         }
 
         for requiredRid in SpikeCheckConstants.RequiredRids {
-            if !seenRids.ContainsKey(requiredRid) {
+            if SpikeCheckConstants.IsInOsScope(requiredRid, osScope) && !seenRids.ContainsKey(requiredRid) {
                 errors.Add(
                     "Missing spike result for spike '$normalizedExpected' and required RID '$requiredRid'."
                 )

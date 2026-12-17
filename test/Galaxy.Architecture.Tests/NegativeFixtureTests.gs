@@ -377,6 +377,19 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         }
     }
 
+    @Fact
+    public func CoreRejectsTypeForwarders() {
+        using let temp = TestTempDirectory("core-forwarder")
+        let target = temp.ChildPath("Dependency.Payload.dll")
+        WritePayloadDependency(target, false)
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        WritePayloadForwarder(path, AssemblyName("Synthetic.Core"), AssemblyName.GetAssemblyName(target))
+
+        using let assembly = ManagedAssembly(path)
+        let errors = CoreExposure(assembly).Check(Array.Empty[string]())
+        Assert.Equal("Core cannot forward public type: Shared.Payload", Assert.Single(errors))
+    }
+
     private func WritePayloadDependency(path string, withContract bool) {
         let builder = PersistedAssemblyBuilder(AssemblyName(Path.GetFileNameWithoutExtension(path)), typeof(Object).Assembly)
         let module = builder.DefineDynamicModule(Path.GetFileName(path))

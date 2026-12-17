@@ -28,6 +28,7 @@ internal class CoreExposure {
         contractNames = ContractSignatureProvider(externals)
         try {
             CheckFriends()
+            CheckForwarders()
             for handle in reader.TypeDefinitions {
                 CollectCallableMembers(handle, reader.GetTypeDefinition(handle))
             }
@@ -73,6 +74,18 @@ internal class CoreExposure {
             let tier = LayeringRules.Classify(friend)
             if tier != Tier.External && tier != Tier.Core {
                 forbidden.Add("InternalsVisibleTo: $friend")
+            }
+        }
+    }
+
+    private func CheckForwarders() {
+        for handle in reader.ExportedTypes {
+            let exported = reader.GetExportedType(handle)
+            if exported.IsForwarder {
+                let ns = reader.GetString(exported.Namespace)
+                let name = reader.GetString(exported.Name)
+                let fullName = if ns.Length == 0 { name } else { "$ns.$name" }
+                forbidden.Add("Core cannot forward public type: $fullName")
             }
         }
     }

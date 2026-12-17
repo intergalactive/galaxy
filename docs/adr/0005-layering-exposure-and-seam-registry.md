@@ -38,9 +38,11 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
   open declaring signatures before applying closed generic arguments,
   preserving slot identity through inheritance and canonical assembly/type
   identity (including type-forwarder resolution) across definitions and
-  references. Resolve interface bindings across referenced assemblies,
-  including slots implemented by internal base types that grant Core friend
-  access.
+  references. Dependency facades may forward types, but Core itself may not
+  declare type forwarders: their target definitions and members are outside
+  the reviewed Core inventory. Resolve interface bindings across referenced
+  assemblies, including slots implemented by internal base types that grant
+  Core friend access.
   A renamed or `newslot` body reached this way exposes its own overrides;
   unrelated shadow slots and sibling classes do not inherit that exposure.
   Private interface helpers do not expose same-named class methods.

@@ -63,10 +63,12 @@ public class GenerationTests {
         Assert.Equal(string.Join("\n", before.Where(line -> line != comment)) + "\n", File.ReadAllText(proxies))
     }
 
-    @Fact
-    public async func GenerateTwiceProducesIdenticalSources() Task {
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func GenerateTwiceProducesIdenticalSources(production bool) Task {
         using let temp = TestTempDirectory("source")
-        let schema = Path.Combine(fixture, "schema")
+        let schema = Path.Combine(if production { RepoPaths.FindRepoRoot() } else { fixture }, "schema")
         let first = temp.ChildPath("first")
         let second = temp.ChildPath("second")
         let cli = typeof(ContractGenerator).Assembly.Location

@@ -15,6 +15,8 @@ public class NativeCatalogTests {
         let sdk = RepoPaths.ResolveDotnetPath()
         let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
         let jit = await FixtureTools.Run(sdk, []string{Path.Combine(managed, "SeamHost.dll")})
+        let router = await FixtureTools.Run(sdk, []string{Path.Combine(managed, "SeamHost.dll"), "--router"})
+        Assert.Contains("protocol router passed", router, StringComparison.Ordinal)
         let registrations = FeatureRegistrationCatalog.CreateRegistry().Registrations()
         Assert.NotEmpty(registrations)
         Assert.Equal(string.Join(Environment.NewLine, registrations) + Environment.NewLine, jit)
@@ -30,5 +32,7 @@ public class NativeCatalogTests {
         let executable = if OperatingSystem.IsWindows() { "SeamHost.exe" } else { "SeamHost" }
         let native = await FixtureTools.Run(Path.Combine(output, executable), Array.Empty[string]())
         Assert.Equal(jit, native)
+        let nativeRouter = await FixtureTools.Run(Path.Combine(output, executable), []string{"--router"})
+        Assert.Equal(router, nativeRouter)
     }
 }

@@ -154,6 +154,21 @@ func CheckTables() {
     Check(!typeof(SessionRpcProxy).GetMethod("SendAsync")!!.IsDefined(typeof(ExperimentalAttribute), false), "stable method")
 }
 
+func CheckNativeRouterTable() {
+    let table = NativeRouterTable.All
+    let history = table.Single(route -> route.WireName == "session.history.read")
+    Check(history.Scope == "session" && history.DeclaresParams &&
+        history.ImplementationPath.SequenceEqual([]string{"history", "read"}) &&
+        history.ImplementationNameOverride == "ReadHistory", "native route shape")
+    let send = table.Single(route -> route.WireName == "session.send")
+    Check(send.Access.OwnerOnly && send.Access.NoExtension && send.Access.LocalAuthority, "native route access")
+    let hidden = table.Single(route -> route.WireName == "hidden")
+    Check(hidden.Visibility == "internal" && hidden.Feature == "server" && hidden.Stability == "experimental", "internal metadata")
+    Check(table.Single(route -> route.WireName == "status.get").Handling == "engine", "engine declaration")
+    Check(table.Single(route -> route.WireName == "providerToken.acquire").Scope == "clientSession" &&
+        table.Single(route -> route.WireName == "host.event").Scope == "clientGlobal", "outbound declaration")
+}
+
 class RecordingTransport : IContractRpcTransport {
     public var LastMethod string = ""
     public var Id string = ""
@@ -310,6 +325,7 @@ func Main() {
     CheckNullRequestId()
     CheckUnions()
     CheckTables()
+    CheckNativeRouterTable()
     CheckSettledCancellation()
     CheckTransport()
     Console.WriteLine("contract fixture passed")

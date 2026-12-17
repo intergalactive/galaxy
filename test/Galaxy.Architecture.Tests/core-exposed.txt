@@ -1,3 +1,19 @@
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::CallbackFlags:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, Boolean>
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::Commands:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, [System.Text.Json]System.Text.Json.JsonElement>
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::ExternalTools:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, [System.Text.Json]System.Text.Json.JsonElement>
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::PendingCallbackOwnership:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<Int64, String>
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::Providers:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, [System.Text.Json]System.Text.Json.JsonElement>
+field Public, InitOnly Galaxy.Runtime.Core.ConnectionRegistry::Workflows:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, [System.Text.Json]System.Text.Json.JsonElement>
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::PathStyle:Galaxy.Runtime.Core.SessionPathStyle
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::StatePath:String
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolConnection::Registry:Galaxy.Runtime.Core.ConnectionRegistry
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolDispatch::EngineHandled:Boolean
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolDispatch::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolDispatch::Response:[System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolEngine::DirectConnection:Galaxy.Runtime.Core.ProtocolConnection
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolEngine::Features:[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolSession::LocalContext:Galaxy.Runtime.Core.LocalSessionContext
+field Public, InitOnly Galaxy.Runtime.Core.ProtocolSession::MirroredState:[System.Text.Json]System.Text.Json.JsonElement
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::AhpLauncher:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IAhpLauncher>
@@ -28,10 +44,28 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::SubagentOrchestration:G
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Telemetry:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ITelemetry>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::ToolHandlers:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IToolHandlers>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Vcs:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IVcs>
+field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.SessionPathStyle::value__:Int32
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Posix:Galaxy.Runtime.Core.SessionPathStyle
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Windows:Galaxy.Runtime.Core.SessionPathStyle
 method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
+method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandlers(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
+method Public Galaxy.Runtime.Core.LocalSessionContext::.ctor(String, Galaxy.Runtime.Core.SessionPathStyle):Void
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::.ctor():Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::DeclareLeafProvided(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterEngineHandled(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterInProcessSession(String, [System.Runtime]System.Func`4<Galaxy.Runtime.Core.ProtocolSession, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterOutbound(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterServer(String, [System.Runtime]System.Func`3<[System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSession(String, [System.Runtime]System.Func`4<Galaxy.Runtime.Core.ProtocolSession, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSessionWithContext(String, [System.Runtime]System.Func`5<Galaxy.Runtime.Core.ProtocolSession, Galaxy.Runtime.Core.LocalSessionContext, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.ProtocolConnection::Dispatch(String, [System.Text.Json]System.Text.Json.JsonElement, Galaxy.Runtime.Core.ProtocolSession, [System.Runtime]System.Threading.CancellationToken):Galaxy.Runtime.Core.ProtocolDispatch
+method Public Galaxy.Runtime.Core.ProtocolEngine::.ctor(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
+method Public Galaxy.Runtime.Core.ProtocolEngine::.ctor([System.Runtime]System.Collections.Generic.IReadOnlyList`1<[Galaxy.Contracts]Galaxy.Contracts.NativeContractRoute>, Galaxy.Runtime.Core.NativeHandlerRegistry):Void
+method Public Galaxy.Runtime.Core.ProtocolEngine::OpenTransportConnection(Boolean, Boolean):Galaxy.Runtime.Core.ProtocolConnection
+method Public Galaxy.Runtime.Core.ProtocolSession::.ctor(Galaxy.Runtime.Core.ProtocolConnection, [System.Text.Json]System.Text.Json.JsonElement, Galaxy.Runtime.Core.LocalSessionContext):Void
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_IsCompiledOut():Boolean
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_Provider():!0
 method Public Galaxy.Runtime.Core.SeamRegistry::.ctor():Void
@@ -47,6 +81,7 @@ property Galaxy.Runtime.Core.IExecutionTarget::Kind():String
 property Galaxy.Runtime.Core.IFeatureHook::FeatureId():String
 property Galaxy.Runtime.Core.SeamLookupResult`1::IsCompiledOut():Boolean
 property Galaxy.Runtime.Core.SeamLookupResult`1::Provider():!0
+type Public Galaxy.Runtime.Core.ConnectionRegistry : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.IAhpLauncher : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IAutopilot : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICatalogReader : Galaxy.Runtime.Core.IFeatureHook
@@ -76,10 +111,17 @@ type Public Galaxy.Runtime.Core.ISubagentOrchestration : Galaxy.Runtime.Core.IFe
 type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.LocalSessionContext : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
+type Public Galaxy.Runtime.Core.NativeHandlerRegistry : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ProtocolConnection : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ProtocolDispatch : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ProtocolEngine : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ProtocolSession : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SessionPathStyle : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object

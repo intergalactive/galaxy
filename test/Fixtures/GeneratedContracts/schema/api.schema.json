@@ -104,6 +104,7 @@
   "session": {
     "history.read": {
       "rpcMethod": "session.history.read", "description": "History", "stability": "experimental", "feature": "session.history",
+      "implName": "ReadHistory",
       "params": { "$ref": "#/definitions/SessionHistoryReadParams" }, "result": { "type": "object" }
     },
     "send": {

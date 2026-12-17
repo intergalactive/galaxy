@@ -39,6 +39,7 @@ public shared class ContractGenerator {
                 ["RpcTypes"] = rpc.Finish(),
                 ["SessionEvents"] = session.Finish(),
                 ["ContractTables"] = sdk.Tables(),
+                ["NativeRouter"] = NativeRouterEmitter.Emit(methods),
                 ["RpcProxies"] = sdk.Proxies(),
                 ["ClientHandlers"] = sdk.Handlers()
             }

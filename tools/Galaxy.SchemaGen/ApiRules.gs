@@ -97,7 +97,7 @@ internal class ApiRules {
         for field in leaf.EnumerateObject() {
             let known = switch field.Name {
                 case "rpcMethod" or "description" or "params" or "result" or "stability" or "feature" or
-                     "notification" or "visibility" or "handling" or "access" or "deprecated" or
+                     "notification" or "visibility" or "handling" or "access" or "deprecated" or "implName" or
                      "x-feature" or "x-secret" or "x-extensible-enum" or "x-stability": true
                 default: false
             }
@@ -165,6 +165,9 @@ internal class ApiRules {
         if leaf.TryGetProperty("handling", out _) &&
            (Text(leaf, "handling") != "engine" || !ProtocolV1.AllowsEngine(group, key)) {
             errors.Add("SG014 $path/handling: only 'engine' on an engine-handled surface is allowed.")
+        }
+        if leaf.TryGetProperty("implName", out _) && string.IsNullOrWhiteSpace(Text(leaf, "implName")) {
+            errors.Add("SG005 $path/implName: expected a non-empty implementation name.")
         }
         if leaf.TryGetProperty("access", out let access) {
             CheckAccess(access, "$path/access")

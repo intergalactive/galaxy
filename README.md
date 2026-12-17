@@ -6,7 +6,7 @@ Galaxy Agent Runtime.
 
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives (`OwnedTaskScope`, `DedicatedThreadFactory`, `DedicatedThreadNames`, P1–P10).
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, DTOs, JSON contexts, admission tables, proxies, and client handlers.
-- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core and typed seam registry (references `Galaxy.Base` only).
+- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, typed seam registry, and protocol router (references `Galaxy.Base` and `Galaxy.Contracts`).
 - `src/Galaxy.Runtime/` — Composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
@@ -49,4 +49,6 @@ automatically. `generate` writes an inspectable copy under the ignored
 `src/Galaxy.Contracts/Generated/` directory. See
 [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md) for lint and digests
 and [ADR-0007](docs/adr/0007-generated-contracts.md) for wire and SDK generation.
+See [ADR-0027](docs/adr/0027-generated-router-and-native-handler-registry.md)
+for native handler registration and route validation.
 

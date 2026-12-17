@@ -47,50 +47,74 @@ for exact equality by tests while accepting unknown wire strings verbatim.
 
 Extend [`UnionEmitter`](../../tools/Galaxy.SchemaGen/UnionEmitter.gs) and
 [`ContractSupport`](../../tools/Galaxy.SchemaGen/Templates/ContractSupport.gs)
-so every `SessionEvent` carries `RawData` (`JsonElement`) alongside its typed
-`Data` property, and `UnknownSessionEvent` additionally preserves the raw
-whole-record `RawElement` (`JsonElement`) and re-serializes its opaque payload
-unchanged.
+(refining [ADR-0007](0007-generated-contracts.md)'s event union serializer) so
+every `SessionEvent` carries `RawData` (`JsonElement`) alongside its typed
+`Data` view, and `UnknownSessionEvent` additionally preserves the raw
+whole-record `RawElement` (`JsonElement`):
 
-Expose reflection-free `JsonNode` transform helpers on `SessionEvent`
-(`ToDataNode`, `WithDataNode`, `TransformData`, `TransformDataObject`,
-`WithRawData`). Transforms work identically on known variants (re-binding the
-typed `Data` view alongside updated `RawData`) and on `UnknownSessionEvent`.
-Before handing raw JSON text to `JsonNode.Parse`, `ContractWire` replaces lone
-UTF-16 surrogate escapes with `\ufffd` while leaving `RawData` untouched when no
-`JsonNode` transform runs.
+- Deserialized and transformed known variants serialize `RawData` verbatim,
+  preserving unmodeled fields, key order, and original number/escape tokens
+  while still stripping private top-level envelope fields. Programmatically
+  constructed known variants without a pre-existing `RawData` serialize from
+  their typed `Data`.
+- `UnknownSessionEvent` writes `RawElement` verbatim when present, preserving
+  non-DTO key order and extra top-level envelope fields. When a `JsonNode`
+  transform edits an unknown event's `data`, `ContractWire.ReplacePropertyRaw`
+  replaces only `"data"` in place on the top-level JSON object.
+- Expose reflection-free `JsonNode` transform helpers on `SessionEvent`
+  (`ToDataNode`, `WithDataNode`, `TransformData`, `TransformDataObject`,
+  `WithRawData`). Typed deserialization (`ContractWire.Read`), payload
+  validation, and `ToDataNode` retry with lone UTF-16 surrogate escapes replaced
+  by `\ufffd` on strict parse failure while keeping untouched `RawData` intact.
 
-### 3. NativeAOT-safe per-type record checks
+### 3. NativeAOT-safe per-type record checks and unified integer parsing
 
 Add [`EventValidationEmitter`](../../tools/Galaxy.SchemaGen/EventValidationEmitter.gs)
 to emit `SessionEventValidation.g.gs` containing `SessionEventRecordValidator`.
 The validator inspects `JsonElement` directly with zero reflection and enforces:
 
 - missing required fields (at top level or inside nested objects/maps/arrays) -> `Invalid`;
-- wrong JSON value types (such as string or non-integer `version`), invalid
-  closed `enum` values, or `null` for non-nullable required fields -> `Invalid`;
+- wrong JSON value types, invalid closed `enum` values, or `null` for
+  non-nullable required fields -> `Invalid`;
+- exact `oneOf` single-match counting (`matches == 1`) distinct from `anyOf`
+  (`matches >= 1`);
+- unified 64-bit integer acceptance via `ContractValidation.IsInt64`/`IsUInt64`
+  paired with `ContractInt64Converter`/`ContractUInt64Converter` on the
+  source-generated JSON contexts, so integral JSON numbers such as `1.0` both
+  validate and bind consistently without altering `RawData`;
 - unknown extra fields at every level -> ignored (`Valid`);
 - explicit `null` for optional fields -> treated as absent (`Valid`);
 - unknown `x-extensible-enum` string values -> `Valid`;
 - unknown event types -> `UnknownType` (tolerated for forward compatibility).
 
 [`EventEnvelopeReader`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeReader.gs)
-invokes `SessionEventRecordValidator.ValidatePayload` during `Read` and exposes
-`Classify` implementing the normative `Keep` / `Skip` / `Invalid` record order.
+invokes `SessionEventRecordValidator.ValidatePayload` during `Read`, exposes
+`Classify` implementing the normative `Keep` / `Skip` / `Invalid` order, and
+records the event ID in the forward-cursor index only after full validation and
+materialization succeed so an `Invalid` record never pollutes cursor state.
 
-### 4. Required-field writer builders
+### 4. Required-field writer builders and nested assignment tracking
 
 Add [`EventBuilderEmitter`](../../tools/Galaxy.SchemaGen/EventBuilderEmitter.gs)
-to emit `SessionEventBuilders.g.gs` containing one `<Variant>Builder` per public
-event (inheriting `SessionEventBuilder`). Each builder tracks required-field
-assignment, exposes both a required-fields constructor and fluent `With*`
-setters (including string overloads for `x-extensible-enum` and nullable string
-enum fields), validates the resulting payload through
-`SessionEventRecordValidator`, and rejects pinned-ephemeral envelopes lacking
-`ephemeral: true`.
-[`EventEnvelopeWriter.CreateEvent`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
-validates and serializes the builder before advancing the parent chain, so an
-incomplete builder throws without mutating log state.
+to emit `SessionEventBuilders.g.gs` containing:
+
+- recursive `ValidateRequiredAssigned` checks backed by per-property assignment
+  flags on every generated `SessionEvents` DTO so omitted nested required value
+  or string fields (such as `SessionShutdownCodeChanges.linesAdded` or
+  `ModelMetricUsage.input`) are rejected instead of silently zero-filled while
+  explicit `0` succeeds;
+- fluent `<DtoName>Builder` classes for every nested object DTO (such as
+  `SessionShutdownCodeChangesBuilder`, `ModelMetricBuilder`,
+  `ModelMetricUsageBuilder`, `WorkingDirectoryContextBuilder`);
+- one `<Variant>Builder` per public event (inheriting `SessionEventBuilder`)
+  with required-fields constructors, fluent `With*` setters (including nested
+  builder and string overloads), full payload validation, and pinned-ephemeral
+  envelope enforcement.
+
+[`EventEnvelopeWriter`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
+validates known event payloads on both raw `Create`/`Bridge` and typed
+`CreateEvent` before emitting or advancing the parent chain, so invalid records
+are rejected without mutating `parentId`.
 
 ## Alternatives Considered
 

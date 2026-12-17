@@ -91,11 +91,12 @@ func CheckUnions() {
     let context = SessionEventsJsonContext.Default
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
-    let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
+    let unknownWire = prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}"
+    let unknown = JsonSerializer.Deserialize(unknownWire, context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2", "unknown event discriminator")
     Check(cast[UnknownSessionEvent](unknown).RawData.GetRawText() == raw, "opaque event data")
     let roundTrip = JsonSerializer.Serialize(unknown, context.SessionEvent)
-    Check(roundTrip == prefix + "\"type\":\"FuTure.V2\",\"data\":$raw}", "opaque event wire")
+    Check(roundTrip == unknownWire, "opaque unknown event raw element wire")
     Console.WriteLine(roundTrip)
     for tag in []string{"session.start", "new.event"} {
         let eventJson = prefix + "\"type\":\"$tag\",\"data\":{},\"checkpoint\":true}"
@@ -105,23 +106,28 @@ func CheckUnions() {
     for property in context.SessionEventEnvelope.Properties.Concat(context.MessageData.Properties) {
         Check(!property.Name.StartsWith("__galaxy", StringComparison.Ordinal), "private user.message member")
     }
+    let knownData = "{\"ignored\":2,\"text\":\"ok\",\"agentMode\":\"shell\",\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw}"
     let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"__galaxyOriginatingMessageId\":\"private\"," +
-        "\"__galaxyNonObjectiveContinuationCount\":2,\"data\":{\"ignored\":2,\"text\":\"ok\",\"agentMode\":\"shell\"," +
-        "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
+        "\"__galaxyNonObjectiveContinuationCount\":2,\"data\":$knownData,\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
     Check(known is UserMessageEvent && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
     Check(known.RawData.GetProperty("ignored").GetInt32() == 2, "raw data kept beside typed view")
-    Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
-          "{\"text\":\"ok\",\"agentMode\":\"shell\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown and private fields")
+    Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":$knownData,\"ephemeral\":false}", "known event preserves raw payload and strips private envelope fields")
+    Check(JsonSerializer.Serialize(cast[UserMessageEvent](known).Data, context.MessageData) ==
+          "{\"text\":\"ok\",\"agentMode\":\"shell\",\"details\":{\"n\":7},\"raw\":$raw}", "typed payload view omits unknown fields")
 
     // JsonNode transforms on both known and UnknownSessionEvent events (NativeAOT-safe).
     let transformedUnknown = unknown.TransformDataObject(obj -> {
         obj["added"] = "v2"
     })
     Check(transformedUnknown is UnknownSessionEvent && transformedUnknown.RawData.GetProperty("added").GetString() == "v2", "unknown JsonNode transform")
+    let transformedUnknownWire = JsonSerializer.Serialize(transformedUnknown, context.SessionEvent)
+    Check(transformedUnknownWire.Contains("\"ignored\":true,\"data\":", StringComparison.Ordinal) &&
+          transformedUnknownWire.EndsWith(",\"type\":\"FuTure.V2\"}", StringComparison.Ordinal), "unknown transform preserves top-level fields and key order")
     let transformedKnown = known.TransformDataObject(obj -> {
         obj["text"] = "rewritten"
     })
     Check(transformedKnown is UserMessageEvent && cast[UserMessageEvent](transformedKnown).Data.Text == "rewritten", "known JsonNode transform")
+    Check(JsonSerializer.Serialize(transformedKnown, context.SessionEvent).Contains("\"ignored\":2", StringComparison.Ordinal), "known transform preserves unmodeled payload fields")
 
     // NativeAOT-safe generated record checks and required-field writer builders.
     Check(SessionEventRecordValidator.IsKnownType("user.message") && !SessionEventRecordValidator.IsKnownType("FuTure.V2"), "known type table")

@@ -43,24 +43,84 @@ public open class SessionEventBuilder {
 }
 
 internal shared class ContractValidation {
-    internal func IsInteger(value JsonElement) bool {
+    internal func IsInt64(value JsonElement) bool {
         if value.ValueKind != JsonValueKind.Number {
             return false
         }
-        if value.TryGetInt64(out _) || value.TryGetUInt64(out _) {
+        if value.TryGetInt64(out _) {
             return true
         }
         if value.TryGetDecimal(out let number) {
-            return decimal.Truncate(number) == number
+            return decimal.Truncate(number) == number &&
+                number >= decimal(int64.MinValue) &&
+                number <= decimal(int64.MaxValue)
         }
-        if value.TryGetDouble(out let floating) {
-            return !double.IsNaN(floating) && !double.IsInfinity(floating) && double.IsInteger(floating)
+        return false
+    }
+
+    internal func IsUInt64(value JsonElement) bool {
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        if value.TryGetUInt64(out _) {
+            return true
+        }
+        if value.TryGetDecimal(out let number) {
+            return decimal.Truncate(number) == number &&
+                number >= 0m &&
+                number <= decimal(uint64.MaxValue)
         }
         return false
     }
 
     internal func IsBoolean(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
+}
+
+// Accept integral JSON numbers (including forms such as 1.0 or 1e2) consistently
+// with JSON Schema integer validation while staying lossless over 64-bit bounds.
+public class ContractInt64Converter : JsonConverter[int64] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) int64 {
+        if reader.TokenType != JsonTokenType.Number {
+            throw JsonException("Expected 64-bit signed integer JSON number.")
+        }
+        if reader.TryGetInt64(out let value) {
+            return value
+        }
+        if reader.TryGetDecimal(out let number) &&
+           decimal.Truncate(number) == number &&
+           number >= decimal(int64.MinValue) &&
+           number <= decimal(int64.MaxValue) {
+            return int64(number)
+        }
+        throw JsonException("Expected 64-bit signed integer value.")
+    }
+
+    public override func Write(writer Utf8JsonWriter, value int64, options JsonSerializerOptions) {
+        writer.WriteNumberValue(value)
+    }
+}
+
+public class ContractUInt64Converter : JsonConverter[uint64] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) uint64 {
+        if reader.TokenType != JsonTokenType.Number {
+            throw JsonException("Expected 64-bit unsigned integer JSON number.")
+        }
+        if reader.TryGetUInt64(out let value) {
+            return value
+        }
+        if reader.TryGetDecimal(out let number) &&
+           decimal.Truncate(number) == number &&
+           number >= 0m &&
+           number <= decimal(uint64.MaxValue) {
+            return uint64(number)
+        }
+        throw JsonException("Expected 64-bit unsigned integer value.")
+    }
+
+    public override func Write(writer Utf8JsonWriter, value uint64, options JsonSerializerOptions) {
+        writer.WriteNumberValue(value)
+    }
 }
 
 @JsonConverter(typeof(ContractOptionalMoneyConverter))
@@ -109,12 +169,59 @@ internal shared class ContractWire {
         return cast[JsonTypeInfo[T]](options.GetTypeInfo(typeof(T)))
     }
 
-    internal func Read[T](raw JsonElement, info JsonTypeInfo[T]) T {
-        let value = JsonSerializer.Deserialize(raw.GetRawText(), info)
-        if value == nil {
-            throw JsonException("Expected non-null contract payload.")
+    internal func Read[T](raw JsonElement, info JsonTypeInfo[T]) T ->
+        DeserializeWithSurrogateFallback(raw.GetRawText(), info)
+
+    internal func DeserializeWithSurrogateFallback[T](text string, info JsonTypeInfo[T]) T {
+        try {
+            let value = JsonSerializer.Deserialize(text, info)
+            if value == nil {
+                throw JsonException("Expected non-null contract payload.")
+            }
+            return value!!
+        } catch (JsonException) {
+            if !text.Contains("\\u", StringComparison.Ordinal) { rethrow }
+            let sanitized = SanitizeLoneSurrogates(text)
+            if sanitized == text { rethrow }
+            let fallback = JsonSerializer.Deserialize(sanitized, info)
+            if fallback == nil {
+                throw JsonException("Expected non-null contract payload.")
+            }
+            return fallback!!
+        } catch (InvalidOperationException) {
+            if !text.Contains("\\u", StringComparison.Ordinal) { rethrow }
+            let sanitized = SanitizeLoneSurrogates(text)
+            if sanitized == text { rethrow }
+            let fallback = JsonSerializer.Deserialize(sanitized, info)
+            if fallback == nil {
+                throw JsonException("Expected non-null contract payload.")
+            }
+            return fallback!!
         }
-        return value!!
+    }
+
+    internal func ReplacePropertyRaw(obj JsonElement, propertyName string, newValue JsonElement) JsonElement {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStartObject()
+        var replaced = false
+        for prop in obj.EnumerateObject() {
+            writer.WritePropertyName(prop.Name)
+            if prop.Name == propertyName {
+                writer.WriteRawValue(newValue.GetRawText())
+                replaced = true
+            } else {
+                writer.WriteRawValue(prop.Value.GetRawText())
+            }
+        }
+        if !replaced {
+            writer.WritePropertyName(propertyName)
+            writer.WriteRawValue(newValue.GetRawText())
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        using let doc = JsonDocument.Parse(stream.ToArray())
+        return doc.RootElement.Clone()
     }
 
     internal func ToJsonNode(element JsonElement) JsonNode? {
@@ -126,7 +233,7 @@ internal shared class ContractWire {
         return JsonNode.Parse(safe)
     }
 
-    private func SanitizeLoneSurrogates(raw string) string {
+    internal func SanitizeLoneSurrogates(raw string) string {
         var sb StringBuilder? = nil
         var inString = false
         var i = 0

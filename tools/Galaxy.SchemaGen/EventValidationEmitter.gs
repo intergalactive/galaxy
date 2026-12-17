@@ -39,20 +39,34 @@ internal class EventValidationEmitter {
 
         source.Line("    public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult {")
         source.Line("        try {")
-        if allCases.Count > 0 {
-            source.Line("            return switch tag {")
-            for tag, _ in allCases {
-                let fn = "ValidateEvent_${Identifier(tag)}"
-                source.Line("                case ${Quote(tag)}: Wrap($fn(data, \"data\"))")
-            }
-            source.Line("                default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
-            source.Line("            }")
-        } else {
-            source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
-        }
+        source.Line("            return ValidatePayloadCore(tag, data)")
         source.Line("        } catch (InvalidOperationException) {")
+        source.Line("            let raw = data.GetRawText()")
+        source.Line("            if raw.Contains(\"\\\\u\", StringComparison.Ordinal) {")
+        source.Line("                let sanitized = ContractWire.SanitizeLoneSurrogates(raw)")
+        source.Line("                if sanitized != raw {")
+        source.Line("                    try {")
+        source.Line("                        using let doc = JsonDocument.Parse(sanitized)")
+        source.Line("                        return ValidatePayloadCore(tag, doc.RootElement)")
+        source.Line("                    } catch (InvalidOperationException) { }")
+        source.Line("                }")
+        source.Line("            }")
         source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, \"Invalid string encoding in event payload.\")")
         source.Line("        }")
+        source.Line("    }\n")
+
+        source.Line("    private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {")
+        if allCases.Count > 0 {
+            source.Line("        return switch tag {")
+            for tag, _ in allCases {
+                let fn = "ValidateEvent_${Identifier(tag)}"
+                source.Line("            case ${Quote(tag)}: Wrap($fn(data, \"data\"))")
+            }
+            source.Line("            default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
+            source.Line("        }")
+        } else {
+            source.Line("        return SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
+        }
         source.Line("    }\n")
 
         source.Line("    private func Wrap(error string?) SessionEventValidationResult {")
@@ -150,18 +164,28 @@ internal class EventValidationEmitter {
             }
         }
 
-        for keyword in []string{"oneOf", "anyOf"} {
-            let branches = Field(schema, keyword)
-            if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() > 0 {
-                let checks = List[string]()
-                for branch in branches.EnumerateArray() {
-                    let sub = QueueNode(branch)
-                    checks.Add("$sub(value, path) != nil")
-                }
-                source.Line("        if ${string.Join(" && ", checks)} {")
-                source.Line("            return \"Value at '\" + path + \"' does not match any permitted schema alternative.\"")
-                source.Line("        }")
+        let oneOfBranches = Field(schema, "oneOf")
+        if oneOfBranches.ValueKind == JsonValueKind.Array && oneOfBranches.GetArrayLength() > 0 {
+            source.Line("        var oneOfMatches = 0")
+            for branch in oneOfBranches.EnumerateArray() {
+                let sub = QueueNode(branch)
+                source.Line("        if $sub(value, path) == nil { oneOfMatches++ }")
             }
+            source.Line("        if oneOfMatches != 1 {")
+            source.Line("            return \"Value at '\" + path + \"' must match exactly one schema alternative (matched \" + oneOfMatches.ToString(CultureInfo.InvariantCulture) + \").\"")
+            source.Line("        }")
+        }
+
+        let anyOfBranches = Field(schema, "anyOf")
+        if anyOfBranches.ValueKind == JsonValueKind.Array && anyOfBranches.GetArrayLength() > 0 {
+            let checks = List[string]()
+            for branch in anyOfBranches.EnumerateArray() {
+                let sub = QueueNode(branch)
+                checks.Add("$sub(value, path) != nil")
+            }
+            source.Line("        if ${string.Join(" && ", checks)} {")
+            source.Line("            return \"Value at '\" + path + \"' does not match any permitted schema alternative.\"")
+            source.Line("        }")
         }
 
         EmitTypeCheck(schema)
@@ -176,10 +200,11 @@ internal class EventValidationEmitter {
     }
 
     private func EmitTypeCheck(schema JsonElement) {
+        let isUnsigned = Text(schema, "format") == "uint64" || Text(schema, "x-type") == "uint64"
         let typeProp = Field(schema, "type")
         if typeProp.ValueKind == JsonValueKind.String {
             let expected = typeProp.GetString()!!
-            let check = TypePredicate(expected, "value")
+            let check = TypePredicate(expected, "value", isUnsigned)
             if check != "" {
                 source.Line("        if !($check) { return \"Expected $expected at '\" + path + \"'.\" }")
             }
@@ -191,7 +216,7 @@ internal class EventValidationEmitter {
             for item in typeProp.EnumerateArray() {
                 if item.ValueKind == JsonValueKind.String {
                     let t = item.GetString()!!
-                    let pred = TypePredicate(t, "value")
+                    let pred = TypePredicate(t, "value", isUnsigned)
                     if pred != "" {
                         preds.Add("($pred)")
                         names.Add(t)
@@ -219,12 +244,12 @@ internal class EventValidationEmitter {
         }
     }
 
-    private func TypePredicate(schemaType string, expr string) string {
+    private func TypePredicate(schemaType string, expr string, isUnsigned bool) string {
         return switch schemaType {
             case "object": "$expr.ValueKind == JsonValueKind.Object"
             case "array": "$expr.ValueKind == JsonValueKind.Array"
             case "string": "$expr.ValueKind == JsonValueKind.String"
-            case "integer": "ContractValidation.IsInteger($expr)"
+            case "integer": if isUnsigned { "ContractValidation.IsUInt64($expr)" } else { "ContractValidation.IsInt64($expr)" }
             case "number": "$expr.ValueKind == JsonValueKind.Number"
             case "boolean": "ContractValidation.IsBoolean($expr)"
             case "null": "$expr.ValueKind == JsonValueKind.Null"
@@ -377,7 +402,8 @@ internal class EventValidationEmitter {
             let typeProp = Field(propSchema, "type")
             if typeProp.ValueKind == JsonValueKind.String {
                 let t = typeProp.GetString()!!
-                let pred = TypePredicate(t, valueVar)
+                let isUnsigned = Text(propSchema, "format") == "uint64" || Text(propSchema, "x-type") == "uint64"
+                let pred = TypePredicate(t, valueVar, isUnsigned)
                 if pred != "" {
                     source.Line("${indent}if !($pred) { return \"Expected $t at '\" + $pathExpr + \"'.\" }")
                     return

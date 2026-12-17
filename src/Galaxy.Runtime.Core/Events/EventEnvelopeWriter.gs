@@ -63,6 +63,14 @@ public class EventEnvelopeWriter {
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
         }
+        // Validate known event payloads before emitting or advancing the parent chain.
+        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
+            throw ArgumentException(
+                "Invalid payload for event '$tag': ${payloadValidation.Reason ?? "schema validation failed"}",
+                "data"
+            )
+        }
         let pinned = SessionEventPersistence.IsAlwaysEphemeral(tag) || tag == "assistant.reasoning"
         let envelope = SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if pinned { true } else { ephemeral }, AgentId: agentId,

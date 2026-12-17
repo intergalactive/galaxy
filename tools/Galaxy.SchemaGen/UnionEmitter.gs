@@ -85,8 +85,16 @@ internal partial class WireEmitter {
         if let shape = envelopeShape {
             source.Line("    public let Envelope SessionEventEnvelope")
             source.Line("    public let Type string")
-            source.Line("    public let RawData JsonElement")
-            source.Line("    internal init($arg, tag string, rawData JsonElement) {\n        Envelope = envelope\n        Type = tag\n        RawData = rawData.Clone()\n    }")
+            source.Line("    internal let hasRawData bool")
+            source.Line("    private let rawData JsonElement")
+            source.Line("    public prop RawData JsonElement {\n        get {\n            if hasRawData { return rawData }\n            return SerializeTypedData()\n        }\n    }")
+            source.Line("    internal init($arg, tag string, rawData JsonElement, hasRaw bool) {\n        Envelope = envelope\n        Type = tag\n        this.rawData = if hasRaw { rawData.Clone() } else { default(JsonElement) }\n        hasRawData = hasRaw\n    }")
+            source.Line("    internal func SerializeTypedData() JsonElement {")
+            source.Line("        return switch this {")
+            for tag, variant in variants {
+                source.Line("            case item is $variant: JsonSerializer.SerializeToElement(item.Data, $context.Default.${payloads[tag]})")
+            }
+            source.Line("            case unknown is Unknown$name: unknown.rawData\n        }\n    }")
             source.Line("    public func ToDataNode() JsonNode? -> ContractWire.ToJsonNode(RawData)")
             source.Line("    public func WithDataNode(node JsonNode?) $name -> WithRawData(ContractWire.ToJsonElement(node))")
             source.Line("    public func TransformData(transform Func[JsonNode?, JsonNode?]) $name {")
@@ -119,7 +127,7 @@ internal partial class WireEmitter {
             for tag, variant in variants {
                 source.Line("            case _ is $variant: $variant(nextEnvelope, ContractWire.Read(cloned, $context.Default.${payloads[tag]}), cloned)")
             }
-            source.Line("            case _ is Unknown$name: Unknown$name(nextEnvelope, cloned, JsonSerializer.SerializeToElement(nextEnvelope, $context.Default.SessionEventEnvelope))\n        }\n    }")
+            source.Line("            case unknown is Unknown$name: Unknown$name(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, \"data\", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, $context.Default.SessionEventEnvelope) })\n        }\n    }")
         } else {
             source.Line("    public let Kind string")
             source.Line("    internal init($arg) { Kind = kind }")
@@ -131,8 +139,8 @@ internal partial class WireEmitter {
             source.Line("public class $variant : $name {")
             source.Line("    public let Data $payload")
             if events {
-                source.Line("    public init(${prefix}data $payload) : base(envelope, ${Quote(tag)}, if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, $context.Default.$payload) }) { Data = data }")
-                source.Line("    public init(${prefix}data $payload, rawData JsonElement) : base(envelope, ${Quote(tag)}, rawData) { Data = data }\n}\n")
+                source.Line("    public init(${prefix}data $payload) : base(envelope, ${Quote(tag)}, envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }")
+                source.Line("    public init(${prefix}data $payload, rawData JsonElement) : base(envelope, ${Quote(tag)}, rawData, true) { Data = data }\n}\n")
             } else {
                 source.Line("    public init(${prefix}data $payload) : base(${Quote(tag)}) { Data = data }\n}\n")
             }
@@ -140,8 +148,8 @@ internal partial class WireEmitter {
         source.Line("public class Unknown$name : $name {")
         if events {
             source.Line("    public let RawElement JsonElement")
-            source.Line("    public init($arg, rawData JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = default(JsonElement) }")
-            source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = rawElement.Clone() }\n}\n")
+            source.Line("    public init($arg, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }")
+            source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = rawElement.Clone() }\n}\n")
         } else {
             source.Line("    public let RawData JsonElement")
             source.Line("    public init($arg, rawData JsonElement) : base(kind) { RawData = rawData.Clone() }\n}\n")
@@ -151,7 +159,7 @@ internal partial class WireEmitter {
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
         if events {
             source.Line("        let rawRecord = JsonElement.ParseValue(ref reader)")
-            source.Line("        let envelope = JsonSerializer.Deserialize(rawRecord.GetRawText(), $context.Default.SessionEventEnvelope) ?? throw JsonException()")
+            source.Line("        let envelope = ContractWire.DeserializeWithSurrogateFallback(rawRecord.GetRawText(), $context.Default.SessionEventEnvelope)")
             source.Line("        let raw = envelope.Data")
             source.Line("        let tag = envelope.Type")
             source.Line("        if raw.ValueKind == JsonValueKind.Undefined { throw JsonException(\"Missing event data.\") }")
@@ -186,12 +194,15 @@ internal partial class WireEmitter {
         source.Line("    }")
         source.Line("    public override func Write(writer Utf8JsonWriter, value $name, options JsonSerializerOptions) {")
         if let shape = envelopeShape {
+            source.Line("        if value is Unknown$name {")
+            source.Line("            let unknown = cast[Unknown$name](value)")
+            source.Line("            if unknown.RawElement.ValueKind != JsonValueKind.Undefined {")
+            source.Line("                writer.WriteRawValue(unknown.RawElement.GetRawText())")
+            source.Line("                return")
+            source.Line("            }")
+            source.Line("        }")
             source.Line("        let envelope = value.Envelope")
-            source.Line("        let data = switch value {")
-            for tag, variant in variants {
-                source.Line("            case item is $variant: JsonSerializer.SerializeToElement(item.Data, $context.Default.${payloads[tag]})")
-            }
-            source.Line("            case unknown is Unknown$name: unknown.RawData\n        }")
+            source.Line("        let data = if value.hasRawData { value.RawData } else { value.SerializeTypedData() }")
             let copy = List[string]()
             for wire in shape.Fields.Keys {
                 let member = Identifier(wire)

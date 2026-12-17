@@ -255,13 +255,13 @@
     "ModelMetricUsage": {
       "type": "object",
       "description": "Cumulative token counts for a model.",
-      "required": ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"],
+      "required": ["input", "output", "cacheRead", "cacheWrite"],
       "properties": {
-        "inputTokens": { "type": "integer" },
-        "outputTokens": { "type": "integer" },
-        "cacheReadTokens": { "type": "integer" },
-        "cacheWriteTokens": { "type": "integer" },
-        "reasoningTokens": { "type": "integer" }
+        "input": { "type": "integer" },
+        "output": { "type": "integer" },
+        "cacheRead": { "type": "integer" },
+        "cacheWrite": { "type": "integer" },
+        "reasoning": { "type": "integer" }
       }
     },
     "ModelMetric": {

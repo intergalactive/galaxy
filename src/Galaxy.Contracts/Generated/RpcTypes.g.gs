@@ -88,7 +88,7 @@ public partial class LifecycleDiagnostic {
 }
 
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
-    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})
+    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(JsonRpcError))
 @JsonSerializable(typeof(LifecycleDiagnostic))

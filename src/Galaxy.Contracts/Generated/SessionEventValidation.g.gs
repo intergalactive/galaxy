@@ -24,21 +24,35 @@ public shared class SessionEventRecordValidator {
 
     public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult {
         try {
-            return switch tag {
-                case "assistant.idle": Wrap(ValidateEvent_AssistantIdle(data, "data"))
-                case "session.error": Wrap(ValidateEvent_SessionError(data, "data"))
-                case "session.holder_registered": Wrap(ValidateEvent_SessionHolderRegistered(data, "data"))
-                case "session.idle": Wrap(ValidateEvent_SessionIdle(data, "data"))
-                case "session.info": Wrap(ValidateEvent_SessionInfo(data, "data"))
-                case "session.resume": Wrap(ValidateEvent_SessionResume(data, "data"))
-                case "session.run_settled": Wrap(ValidateEvent_SessionRunSettled(data, "data"))
-                case "session.shutdown": Wrap(ValidateEvent_SessionShutdown(data, "data"))
-                case "session.start": Wrap(ValidateEvent_SessionStart(data, "data"))
-                case "session.warning": Wrap(ValidateEvent_SessionWarning(data, "data"))
-                default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)
-            }
+            return ValidatePayloadCore(tag, data)
         } catch (InvalidOperationException) {
+            let raw = data.GetRawText()
+            if raw.Contains("\\u", StringComparison.Ordinal) {
+                let sanitized = ContractWire.SanitizeLoneSurrogates(raw)
+                if sanitized != raw {
+                    try {
+                        using let doc = JsonDocument.Parse(sanitized)
+                        return ValidatePayloadCore(tag, doc.RootElement)
+                    } catch (InvalidOperationException) { }
+                }
+            }
             return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, "Invalid string encoding in event payload.")
+        }
+    }
+
+    private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {
+        return switch tag {
+            case "assistant.idle": Wrap(ValidateEvent_AssistantIdle(data, "data"))
+            case "session.error": Wrap(ValidateEvent_SessionError(data, "data"))
+            case "session.holder_registered": Wrap(ValidateEvent_SessionHolderRegistered(data, "data"))
+            case "session.idle": Wrap(ValidateEvent_SessionIdle(data, "data"))
+            case "session.info": Wrap(ValidateEvent_SessionInfo(data, "data"))
+            case "session.resume": Wrap(ValidateEvent_SessionResume(data, "data"))
+            case "session.run_settled": Wrap(ValidateEvent_SessionRunSettled(data, "data"))
+            case "session.shutdown": Wrap(ValidateEvent_SessionShutdown(data, "data"))
+            case "session.start": Wrap(ValidateEvent_SessionStart(data, "data"))
+            case "session.warning": Wrap(ValidateEvent_SessionWarning(data, "data"))
+            default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)
         }
     }
 
@@ -137,7 +151,7 @@ public shared class SessionEventRecordValidator {
                 if !(opt_7.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "stack" + "'." }
             }
             if value.TryGetProperty("statusCode", out let opt_8) && opt_8.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_8)) { return "Expected integer at '" + path + "." + "statusCode" + "'." }
+                if !(ContractValidation.IsInt64(opt_8)) { return "Expected integer at '" + path + "." + "statusCode" + "'." }
             }
             if value.TryGetProperty("providerCallId", out let opt_9) && opt_9.ValueKind != JsonValueKind.Null {
                 if !(opt_9.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "providerCallId" + "'." }
@@ -214,9 +228,9 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("eventCount", out let req_1) {
                 return "Missing required field '" + path + "." + "eventCount" + "'."
             }
-            if !(ContractValidation.IsInteger(req_1)) { return "Expected integer at '" + path + "." + "eventCount" + "'." }
+            if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "eventCount" + "'." }
             if value.TryGetProperty("eventsFileSizeBytes", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_2)) { return "Expected integer at '" + path + "." + "eventsFileSizeBytes" + "'." }
+                if !(ContractValidation.IsInt64(opt_2)) { return "Expected integer at '" + path + "." + "eventsFileSizeBytes" + "'." }
             }
             if value.TryGetProperty("sessionWasActive", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_3)) { return "Expected boolean at '" + path + "." + "sessionWasActive" + "'." }
@@ -290,11 +304,11 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("totalApiDurationMs", out let req_1) {
                 return "Missing required field '" + path + "." + "totalApiDurationMs" + "'."
             }
-            if !(ContractValidation.IsInteger(req_1)) { return "Expected integer at '" + path + "." + "totalApiDurationMs" + "'." }
+            if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "totalApiDurationMs" + "'." }
             if !value.TryGetProperty("sessionStartTime", out let req_2) {
                 return "Missing required field '" + path + "." + "sessionStartTime" + "'."
             }
-            if !(ContractValidation.IsInteger(req_2)) { return "Expected integer at '" + path + "." + "sessionStartTime" + "'." }
+            if !(ContractValidation.IsInt64(req_2)) { return "Expected integer at '" + path + "." + "sessionStartTime" + "'." }
             if !value.TryGetProperty("codeChanges", out let req_3) {
                 return "Missing required field '" + path + "." + "codeChanges" + "'."
             }
@@ -316,19 +330,19 @@ public shared class SessionEventRecordValidator {
                 if !(opt_8.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "currentModel" + "'." }
             }
             if value.TryGetProperty("currentTokens", out let opt_9) && opt_9.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_9)) { return "Expected integer at '" + path + "." + "currentTokens" + "'." }
+                if !(ContractValidation.IsInt64(opt_9)) { return "Expected integer at '" + path + "." + "currentTokens" + "'." }
             }
             if value.TryGetProperty("systemTokens", out let opt_10) && opt_10.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_10)) { return "Expected integer at '" + path + "." + "systemTokens" + "'." }
+                if !(ContractValidation.IsInt64(opt_10)) { return "Expected integer at '" + path + "." + "systemTokens" + "'." }
             }
             if value.TryGetProperty("conversationTokens", out let opt_11) && opt_11.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_11)) { return "Expected integer at '" + path + "." + "conversationTokens" + "'." }
+                if !(ContractValidation.IsInt64(opt_11)) { return "Expected integer at '" + path + "." + "conversationTokens" + "'." }
             }
             if value.TryGetProperty("toolDefinitionsTokens", out let opt_12) && opt_12.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_12)) { return "Expected integer at '" + path + "." + "toolDefinitionsTokens" + "'." }
+                if !(ContractValidation.IsInt64(opt_12)) { return "Expected integer at '" + path + "." + "toolDefinitionsTokens" + "'." }
             }
             if value.TryGetProperty("eventsFileSizeBytes", out let opt_13) && opt_13.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_13)) { return "Expected integer at '" + path + "." + "eventsFileSizeBytes" + "'." }
+                if !(ContractValidation.IsInt64(opt_13)) { return "Expected integer at '" + path + "." + "eventsFileSizeBytes" + "'." }
             }
             if value.TryGetProperty("accountingSnapshot", out let opt_14) && opt_14.ValueKind != JsonValueKind.Null {
                 if let err = ValidateDef_AccountingSnapshot(opt_14, path + "." + "accountingSnapshot") { return err }
@@ -356,7 +370,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("version", out let req_1) {
                 return "Missing required field '" + path + "." + "version" + "'."
             }
-            if !(ContractValidation.IsInteger(req_1)) { return "Expected integer at '" + path + "." + "version" + "'." }
+            if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "version" + "'." }
             if !value.TryGetProperty("producer", out let req_2) {
                 return "Missing required field '" + path + "." + "producer" + "'."
             }
@@ -511,11 +525,11 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("linesAdded", out let req_0) {
                 return "Missing required field '" + path + "." + "linesAdded" + "'."
             }
-            if !(ContractValidation.IsInteger(req_0)) { return "Expected integer at '" + path + "." + "linesAdded" + "'." }
+            if !(ContractValidation.IsInt64(req_0)) { return "Expected integer at '" + path + "." + "linesAdded" + "'." }
             if !value.TryGetProperty("linesRemoved", out let req_1) {
                 return "Missing required field '" + path + "." + "linesRemoved" + "'."
             }
-            if !(ContractValidation.IsInteger(req_1)) { return "Expected integer at '" + path + "." + "linesRemoved" + "'." }
+            if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "linesRemoved" + "'." }
             if !value.TryGetProperty("filesModified", out let req_2) {
                 return "Missing required field '" + path + "." + "filesModified" + "'."
             }
@@ -528,10 +542,10 @@ public shared class SessionEventRecordValidator {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if value.TryGetProperty("totalApiDurationMs", out let opt_0) && opt_0.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_0)) { return "Expected integer at '" + path + "." + "totalApiDurationMs" + "'." }
+                if !(ContractValidation.IsInt64(opt_0)) { return "Expected integer at '" + path + "." + "totalApiDurationMs" + "'." }
             }
             if value.TryGetProperty("totalUserRequests", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_1)) { return "Expected integer at '" + path + "." + "totalUserRequests" + "'." }
+                if !(ContractValidation.IsInt64(opt_1)) { return "Expected integer at '" + path + "." + "totalUserRequests" + "'." }
             }
             if value.TryGetProperty("modelMetrics", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
                 if let err = ValidateNode_16(opt_2, path + "." + "modelMetrics") { return err }
@@ -570,8 +584,11 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_3(value JsonElement, path string) string? {
-        if ValidateNode_18(value, path) != nil && ValidateNode_19(value, path) != nil {
-            return "Value at '" + path + "' does not match any permitted schema alternative."
+        var oneOfMatches = 0
+        if ValidateNode_18(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_19(value, path) == nil { oneOfMatches++ }
+        if oneOfMatches != 1 {
+            return "Value at '" + path + "' must match exactly one schema alternative (matched " + oneOfMatches.ToString(CultureInfo.InvariantCulture) + ")."
         }
         return nil
     }
@@ -653,8 +670,11 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_13(value JsonElement, path string) string? {
-        if ValidateNode_22(value, path) != nil && ValidateNode_23(value, path) != nil {
-            return "Value at '" + path + "' does not match any permitted schema alternative."
+        var oneOfMatches = 0
+        if ValidateNode_22(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_23(value, path) == nil { oneOfMatches++ }
+        if oneOfMatches != 1 {
+            return "Value at '" + path + "' must match exactly one schema alternative (matched " + oneOfMatches.ToString(CultureInfo.InvariantCulture) + ")."
         }
         return nil
     }
@@ -709,7 +729,7 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_20(value JsonElement, path string) string? {
-        if !(ContractValidation.IsInteger(value)) { return "Expected integer at '" + path + "'." }
+        if !(ContractValidation.IsInt64(value)) { return "Expected integer at '" + path + "'." }
         return nil
     }
 
@@ -771,7 +791,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("count", out let req_0) {
                 return "Missing required field '" + path + "." + "count" + "'."
             }
-            if !(ContractValidation.IsInteger(req_0)) { return "Expected integer at '" + path + "." + "count" + "'." }
+            if !(ContractValidation.IsInt64(req_0)) { return "Expected integer at '" + path + "." + "count" + "'." }
             if value.TryGetProperty("cost", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.Number) { return "Expected number at '" + path + "." + "cost" + "'." }
             }
@@ -782,24 +802,24 @@ public shared class SessionEventRecordValidator {
     private func ValidateDef_ModelMetricUsage(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
-            if !value.TryGetProperty("inputTokens", out let req_0) {
-                return "Missing required field '" + path + "." + "inputTokens" + "'."
+            if !value.TryGetProperty("input", out let req_0) {
+                return "Missing required field '" + path + "." + "input" + "'."
             }
-            if !(ContractValidation.IsInteger(req_0)) { return "Expected integer at '" + path + "." + "inputTokens" + "'." }
-            if !value.TryGetProperty("outputTokens", out let req_1) {
-                return "Missing required field '" + path + "." + "outputTokens" + "'."
+            if !(ContractValidation.IsInt64(req_0)) { return "Expected integer at '" + path + "." + "input" + "'." }
+            if !value.TryGetProperty("output", out let req_1) {
+                return "Missing required field '" + path + "." + "output" + "'."
             }
-            if !(ContractValidation.IsInteger(req_1)) { return "Expected integer at '" + path + "." + "outputTokens" + "'." }
-            if !value.TryGetProperty("cacheReadTokens", out let req_2) {
-                return "Missing required field '" + path + "." + "cacheReadTokens" + "'."
+            if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "output" + "'." }
+            if !value.TryGetProperty("cacheRead", out let req_2) {
+                return "Missing required field '" + path + "." + "cacheRead" + "'."
             }
-            if !(ContractValidation.IsInteger(req_2)) { return "Expected integer at '" + path + "." + "cacheReadTokens" + "'." }
-            if !value.TryGetProperty("cacheWriteTokens", out let req_3) {
-                return "Missing required field '" + path + "." + "cacheWriteTokens" + "'."
+            if !(ContractValidation.IsInt64(req_2)) { return "Expected integer at '" + path + "." + "cacheRead" + "'." }
+            if !value.TryGetProperty("cacheWrite", out let req_3) {
+                return "Missing required field '" + path + "." + "cacheWrite" + "'."
             }
-            if !(ContractValidation.IsInteger(req_3)) { return "Expected integer at '" + path + "." + "cacheWriteTokens" + "'." }
-            if value.TryGetProperty("reasoningTokens", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsInteger(opt_4)) { return "Expected integer at '" + path + "." + "reasoningTokens" + "'." }
+            if !(ContractValidation.IsInt64(req_3)) { return "Expected integer at '" + path + "." + "cacheWrite" + "'." }
+            if value.TryGetProperty("reasoning", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
+                if !(ContractValidation.IsInt64(opt_4)) { return "Expected integer at '" + path + "." + "reasoning" + "'." }
             }
         }
         return nil

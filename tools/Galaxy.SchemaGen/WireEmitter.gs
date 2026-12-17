@@ -105,7 +105,7 @@ internal partial class WireEmitter {
         // gsgen 0.6.85 emits invalid fast-path calls for nullable converter-backed
         // properties. Generate explicit type metadata for both read and write.
         source.Line("@JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,")
-        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})")
+        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})")
         source.Line("@JsonSerializable(typeof(JsonElement))")
         for name in registered {
             source.Line("@JsonSerializable(typeof($name))")
@@ -198,16 +198,28 @@ internal partial class WireEmitter {
                 wire, member, kind, typeName, required, isExtensibleEnum, isNullableStringElement, isValueType
             ))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
+            let literal = StringLiteral(schema)
+            let value = if required && kind == "string" && literal != "" { Quote(literal) } else { initial }
+            let trackAssigned = context == "SessionEventsJsonContext" && name != "SessionEventEnvelope" && required
+            if trackAssigned {
+                members.Add("    private var _v_$member $typeName")
+                members.Add("    internal var _has$member bool")
+            }
             members.Add("    @JsonPropertyName(${Quote(wire)})")
             members.Add("    @JsonPropertyOrder(${order.ToString(CultureInfo.InvariantCulture)})")
             if !required {
                 let condition = if raw || optionalNull { "WhenWritingDefault" } else { "WhenWritingNull" }
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
-            members.Add("    public prop $member $typeName\n")
-            let literal = StringLiteral(schema)
-            let value = if required && kind == "string" && literal != "" { Quote(literal) } else { initial }
-            initializers.Add("        $member = $value")
+            if trackAssigned {
+                members.Add("    public prop $member $typeName {\n        get -> _v_$member\n        set {\n            _v_$member = value\n            _has$member = true\n        }\n    }\n")
+                initializers.Add("        _v_$member = $value")
+                let assignedByDefault = if kind == "string" && literal != "" { "true" } else { "false" }
+                initializers.Add("        _has$member = $assignedByDefault")
+            } else {
+                members.Add("    public prop $member $typeName\n")
+                initializers.Add("        $member = $value")
+            }
             order++
         }
         if shape.HasExtensionData {

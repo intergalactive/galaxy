@@ -148,9 +148,17 @@ public class SessionRemediationConverter : JsonConverter[SessionRemediation] {
 }
 
 public partial class WorkingDirectoryContext {
+    private var _v_Cwd string
+    internal var _hasCwd bool
     @JsonPropertyName("cwd")
     @JsonPropertyOrder(0)
-    public prop Cwd string
+    public prop Cwd string {
+        get -> _v_Cwd
+        set {
+            _v_Cwd = value
+            _hasCwd = true
+        }
+    }
 
     @JsonPropertyName("gitRoot")
     @JsonPropertyOrder(1)
@@ -193,7 +201,8 @@ public partial class WorkingDirectoryContext {
     public prop PendingGitContext bool?
 
     public init() {
-        Cwd = ""
+        _v_Cwd = ""
+        _hasCwd = false
         GitRoot = nil
         Repository = nil
         HostType = nil
@@ -206,49 +215,111 @@ public partial class WorkingDirectoryContext {
 }
 
 public partial class ResponsesReasoning {
+    private var _v_Model string
+    internal var _hasModel bool
     @JsonPropertyName("model")
     @JsonPropertyOrder(0)
-    public prop Model string
+    public prop Model string {
+        get -> _v_Model
+        set {
+            _v_Model = value
+            _hasModel = true
+        }
+    }
 
+    private var _v_InitialEffort string
+    internal var _hasInitialEffort bool
     @JsonPropertyName("initialEffort")
     @JsonPropertyOrder(1)
-    public prop InitialEffort string
+    public prop InitialEffort string {
+        get -> _v_InitialEffort
+        set {
+            _v_InitialEffort = value
+            _hasInitialEffort = true
+        }
+    }
 
+    private var _v_Effort string
+    internal var _hasEffort bool
     @JsonPropertyName("effort")
     @JsonPropertyOrder(2)
-    public prop Effort string
+    public prop Effort string {
+        get -> _v_Effort
+        set {
+            _v_Effort = value
+            _hasEffort = true
+        }
+    }
 
     public init() {
-        Model = ""
-        InitialEffort = ""
-        Effort = ""
+        _v_Model = ""
+        _hasModel = false
+        _v_InitialEffort = ""
+        _hasInitialEffort = false
+        _v_Effort = ""
+        _hasEffort = false
     }
 }
 
 public partial class SessionShutdownCodeChanges {
+    private var _v_LinesAdded int64
+    internal var _hasLinesAdded bool
     @JsonPropertyName("linesAdded")
     @JsonPropertyOrder(0)
-    public prop LinesAdded int64
+    public prop LinesAdded int64 {
+        get -> _v_LinesAdded
+        set {
+            _v_LinesAdded = value
+            _hasLinesAdded = true
+        }
+    }
 
+    private var _v_LinesRemoved int64
+    internal var _hasLinesRemoved bool
     @JsonPropertyName("linesRemoved")
     @JsonPropertyOrder(1)
-    public prop LinesRemoved int64
+    public prop LinesRemoved int64 {
+        get -> _v_LinesRemoved
+        set {
+            _v_LinesRemoved = value
+            _hasLinesRemoved = true
+        }
+    }
 
+    private var _v_FilesModified List[string]?
+    internal var _hasFilesModified bool
     @JsonPropertyName("filesModified")
     @JsonPropertyOrder(2)
-    public prop FilesModified List[string]?
+    public prop FilesModified List[string]? {
+        get -> _v_FilesModified
+        set {
+            _v_FilesModified = value
+            _hasFilesModified = true
+        }
+    }
 
     public init() {
-        LinesAdded = default(int64)
-        LinesRemoved = default(int64)
-        FilesModified = nil
+        _v_LinesAdded = default(int64)
+        _hasLinesAdded = false
+        _v_LinesRemoved = default(int64)
+        _hasLinesRemoved = false
+        _v_FilesModified = nil
+        _hasFilesModified = false
     }
 }
 
 public partial class ModelMetricRequests {
+    private var _v_Count int64
+    internal var _hasCount bool
     @JsonPropertyName("count")
     @JsonPropertyOrder(0)
-    public prop Count int64
+    public prop Count int64 {
+        get -> _v_Count
+        set {
+            _v_Count = value
+            _hasCount = true
+        }
+    }
 
     @JsonPropertyName("cost")
     @JsonPropertyOrder(1)
@@ -256,54 +327,109 @@ public partial class ModelMetricRequests {
     public prop Cost decimal?
 
     public init() {
-        Count = default(int64)
+        _v_Count = default(int64)
+        _hasCount = false
         Cost = nil
     }
 }
 
 public partial class ModelMetricUsage {
-    @JsonPropertyName("inputTokens")
+    private var _v_Input int64
+    internal var _hasInput bool
+    @JsonPropertyName("input")
     @JsonPropertyOrder(0)
-    public prop InputTokens int64
+    public prop Input int64 {
+        get -> _v_Input
+        set {
+            _v_Input = value
+            _hasInput = true
+        }
+    }
 
-    @JsonPropertyName("outputTokens")
+    private var _v_Output int64
+    internal var _hasOutput bool
+    @JsonPropertyName("output")
     @JsonPropertyOrder(1)
-    public prop OutputTokens int64
+    public prop Output int64 {
+        get -> _v_Output
+        set {
+            _v_Output = value
+            _hasOutput = true
+        }
+    }
 
-    @JsonPropertyName("cacheReadTokens")
+    private var _v_CacheRead int64
+    internal var _hasCacheRead bool
+    @JsonPropertyName("cacheRead")
     @JsonPropertyOrder(2)
-    public prop CacheReadTokens int64
+    public prop CacheRead int64 {
+        get -> _v_CacheRead
+        set {
+            _v_CacheRead = value
+            _hasCacheRead = true
+        }
+    }
 
-    @JsonPropertyName("cacheWriteTokens")
+    private var _v_CacheWrite int64
+    internal var _hasCacheWrite bool
+    @JsonPropertyName("cacheWrite")
     @JsonPropertyOrder(3)
-    public prop CacheWriteTokens int64
+    public prop CacheWrite int64 {
+        get -> _v_CacheWrite
+        set {
+            _v_CacheWrite = value
+            _hasCacheWrite = true
+        }
+    }
 
-    @JsonPropertyName("reasoningTokens")
+    @JsonPropertyName("reasoning")
     @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop ReasoningTokens int64?
+    public prop Reasoning int64?
 
     public init() {
-        InputTokens = default(int64)
-        OutputTokens = default(int64)
-        CacheReadTokens = default(int64)
-        CacheWriteTokens = default(int64)
-        ReasoningTokens = nil
+        _v_Input = default(int64)
+        _hasInput = false
+        _v_Output = default(int64)
+        _hasOutput = false
+        _v_CacheRead = default(int64)
+        _hasCacheRead = false
+        _v_CacheWrite = default(int64)
+        _hasCacheWrite = false
+        Reasoning = nil
     }
 }
 
 public partial class ModelMetric {
+    private var _v_Requests ModelMetricRequests?
+    internal var _hasRequests bool
     @JsonPropertyName("requests")
     @JsonPropertyOrder(0)
-    public prop Requests ModelMetricRequests?
+    public prop Requests ModelMetricRequests? {
+        get -> _v_Requests
+        set {
+            _v_Requests = value
+            _hasRequests = true
+        }
+    }
 
+    private var _v_Usage ModelMetricUsage?
+    internal var _hasUsage bool
     @JsonPropertyName("usage")
     @JsonPropertyOrder(1)
-    public prop Usage ModelMetricUsage?
+    public prop Usage ModelMetricUsage? {
+        get -> _v_Usage
+        set {
+            _v_Usage = value
+            _hasUsage = true
+        }
+    }
 
     public init() {
-        Requests = nil
-        Usage = nil
+        _v_Requests = nil
+        _hasRequests = false
+        _v_Usage = nil
+        _hasUsage = false
     }
 }
 
@@ -370,25 +496,65 @@ public partial class AccountingSnapshot {
 }
 
 public partial class SessionStartData {
+    private var _v_SessionId string
+    internal var _hasSessionId bool
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
-    public prop SessionId string
+    public prop SessionId string {
+        get -> _v_SessionId
+        set {
+            _v_SessionId = value
+            _hasSessionId = true
+        }
+    }
 
+    private var _v_Version int64
+    internal var _hasVersion bool
     @JsonPropertyName("version")
     @JsonPropertyOrder(1)
-    public prop Version int64
+    public prop Version int64 {
+        get -> _v_Version
+        set {
+            _v_Version = value
+            _hasVersion = true
+        }
+    }
 
+    private var _v_Producer string
+    internal var _hasProducer bool
     @JsonPropertyName("producer")
     @JsonPropertyOrder(2)
-    public prop Producer string
+    public prop Producer string {
+        get -> _v_Producer
+        set {
+            _v_Producer = value
+            _hasProducer = true
+        }
+    }
 
+    private var _v_GalaxyVersion string
+    internal var _hasGalaxyVersion bool
     @JsonPropertyName("galaxyVersion")
     @JsonPropertyOrder(3)
-    public prop GalaxyVersion string
+    public prop GalaxyVersion string {
+        get -> _v_GalaxyVersion
+        set {
+            _v_GalaxyVersion = value
+            _hasGalaxyVersion = true
+        }
+    }
 
+    private var _v_StartTime string
+    internal var _hasStartTime bool
     @JsonPropertyName("startTime")
     @JsonPropertyOrder(4)
-    public prop StartTime string
+    public prop StartTime string {
+        get -> _v_StartTime
+        set {
+            _v_StartTime = value
+            _hasStartTime = true
+        }
+    }
 
     @JsonPropertyName("selectedModel")
     @JsonPropertyOrder(5)
@@ -456,11 +622,16 @@ public partial class SessionStartData {
     public prop DetachedFromSpawningParentSessionId string?
 
     public init() {
-        SessionId = ""
-        Version = default(int64)
-        Producer = ""
-        GalaxyVersion = ""
-        StartTime = ""
+        _v_SessionId = ""
+        _hasSessionId = false
+        _v_Version = default(int64)
+        _hasVersion = false
+        _v_Producer = ""
+        _hasProducer = false
+        _v_GalaxyVersion = ""
+        _hasGalaxyVersion = false
+        _v_StartTime = ""
+        _hasStartTime = false
         SelectedModel = nil
         ProviderId = nil
         ReasoningEffort = nil
@@ -478,13 +649,29 @@ public partial class SessionStartData {
 }
 
 public partial class SessionResumeData {
+    private var _v_ResumeTime string
+    internal var _hasResumeTime bool
     @JsonPropertyName("resumeTime")
     @JsonPropertyOrder(0)
-    public prop ResumeTime string
+    public prop ResumeTime string {
+        get -> _v_ResumeTime
+        set {
+            _v_ResumeTime = value
+            _hasResumeTime = true
+        }
+    }
 
+    private var _v_EventCount int64
+    internal var _hasEventCount bool
     @JsonPropertyName("eventCount")
     @JsonPropertyOrder(1)
-    public prop EventCount int64
+    public prop EventCount int64 {
+        get -> _v_EventCount
+        set {
+            _v_EventCount = value
+            _hasEventCount = true
+        }
+    }
 
     @JsonPropertyName("eventsFileSizeBytes")
     @JsonPropertyOrder(2)
@@ -562,8 +749,10 @@ public partial class SessionResumeData {
     public prop RuntimeInstanceId string?
 
     public init() {
-        ResumeTime = ""
-        EventCount = default(int64)
+        _v_ResumeTime = ""
+        _hasResumeTime = false
+        _v_EventCount = default(int64)
+        _hasEventCount = false
         EventsFileSizeBytes = nil
         SessionWasActive = nil
         ContinuePendingWork = nil
@@ -583,9 +772,17 @@ public partial class SessionResumeData {
 }
 
 public partial class SessionShutdownData {
+    private var _v_ShutdownType string
+    internal var _hasShutdownType bool
     @JsonPropertyName("shutdownType")
     @JsonPropertyOrder(0)
-    public prop ShutdownType string
+    public prop ShutdownType string {
+        get -> _v_ShutdownType
+        set {
+            _v_ShutdownType = value
+            _hasShutdownType = true
+        }
+    }
 
     @JsonPropertyName("runtimeInstanceId")
     @JsonPropertyOrder(1)
@@ -597,21 +794,53 @@ public partial class SessionShutdownData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ErrorReason string?
 
+    private var _v_TotalApiDurationMs int64
+    internal var _hasTotalApiDurationMs bool
     @JsonPropertyName("totalApiDurationMs")
     @JsonPropertyOrder(3)
-    public prop TotalApiDurationMs int64
+    public prop TotalApiDurationMs int64 {
+        get -> _v_TotalApiDurationMs
+        set {
+            _v_TotalApiDurationMs = value
+            _hasTotalApiDurationMs = true
+        }
+    }
 
+    private var _v_SessionStartTime int64
+    internal var _hasSessionStartTime bool
     @JsonPropertyName("sessionStartTime")
     @JsonPropertyOrder(4)
-    public prop SessionStartTime int64
+    public prop SessionStartTime int64 {
+        get -> _v_SessionStartTime
+        set {
+            _v_SessionStartTime = value
+            _hasSessionStartTime = true
+        }
+    }
 
+    private var _v_CodeChanges SessionShutdownCodeChanges?
+    internal var _hasCodeChanges bool
     @JsonPropertyName("codeChanges")
     @JsonPropertyOrder(5)
-    public prop CodeChanges SessionShutdownCodeChanges?
+    public prop CodeChanges SessionShutdownCodeChanges? {
+        get -> _v_CodeChanges
+        set {
+            _v_CodeChanges = value
+            _hasCodeChanges = true
+        }
+    }
 
+    private var _v_ModelMetrics Dictionary[string, ModelMetric]?
+    internal var _hasModelMetrics bool
     @JsonPropertyName("modelMetrics")
     @JsonPropertyOrder(6)
-    public prop ModelMetrics Dictionary[string, ModelMetric]?
+    public prop ModelMetrics Dictionary[string, ModelMetric]? {
+        get -> _v_ModelMetrics
+        set {
+            _v_ModelMetrics = value
+            _hasModelMetrics = true
+        }
+    }
 
     @JsonPropertyName("agentMetrics")
     @JsonPropertyOrder(7)
@@ -669,13 +898,18 @@ public partial class SessionShutdownData {
     public prop ToolUsageRequestIds List[string]?
 
     public init() {
-        ShutdownType = ""
+        _v_ShutdownType = ""
+        _hasShutdownType = false
         RuntimeInstanceId = nil
         ErrorReason = nil
-        TotalApiDurationMs = default(int64)
-        SessionStartTime = default(int64)
-        CodeChanges = nil
-        ModelMetrics = nil
+        _v_TotalApiDurationMs = default(int64)
+        _hasTotalApiDurationMs = false
+        _v_SessionStartTime = default(int64)
+        _hasSessionStartTime = false
+        _v_CodeChanges = nil
+        _hasCodeChanges = false
+        _v_ModelMetrics = nil
+        _hasModelMetrics = false
         AgentMetrics = nil
         CurrentModel = nil
         CurrentTokens = nil
@@ -731,17 +965,35 @@ public partial class SessionRunSettledData {
 }
 
 public partial class SessionHolderRegisteredData {
+    private var _v_RuntimeInstanceId string
+    internal var _hasRuntimeInstanceId bool
     @JsonPropertyName("runtimeInstanceId")
     @JsonPropertyOrder(0)
-    public prop RuntimeInstanceId string
+    public prop RuntimeInstanceId string {
+        get -> _v_RuntimeInstanceId
+        set {
+            _v_RuntimeInstanceId = value
+            _hasRuntimeInstanceId = true
+        }
+    }
 
+    private var _v_Shared bool
+    internal var _hasShared bool
     @JsonPropertyName("shared")
     @JsonPropertyOrder(1)
-    public prop Shared bool
+    public prop Shared bool {
+        get -> _v_Shared
+        set {
+            _v_Shared = value
+            _hasShared = true
+        }
+    }
 
     public init() {
-        RuntimeInstanceId = ""
-        Shared = default(bool)
+        _v_RuntimeInstanceId = ""
+        _hasRuntimeInstanceId = false
+        _v_Shared = default(bool)
+        _hasShared = false
     }
 }
 
@@ -757,13 +1009,29 @@ public partial class AssistantIdleData {
 }
 
 public partial class SessionErrorData {
+    private var _v_ErrorType SessionErrorType?
+    internal var _hasErrorType bool
     @JsonPropertyName("errorType")
     @JsonPropertyOrder(0)
-    public prop ErrorType SessionErrorType?
+    public prop ErrorType SessionErrorType? {
+        get -> _v_ErrorType
+        set {
+            _v_ErrorType = value
+            _hasErrorType = true
+        }
+    }
 
+    private var _v_Message string
+    internal var _hasMessage bool
     @JsonPropertyName("message")
     @JsonPropertyOrder(1)
-    public prop Message string
+    public prop Message string {
+        get -> _v_Message
+        set {
+            _v_Message = value
+            _hasMessage = true
+        }
+    }
 
     @JsonPropertyName("errorCode")
     @JsonPropertyOrder(2)
@@ -816,8 +1084,10 @@ public partial class SessionErrorData {
     public prop OriginatingMessageId string?
 
     public init() {
-        ErrorType = nil
-        Message = ""
+        _v_ErrorType = nil
+        _hasErrorType = false
+        _v_Message = ""
+        _hasMessage = false
         ErrorCode = nil
         ProviderErrorCode = nil
         ProviderErrorType = nil
@@ -832,13 +1102,29 @@ public partial class SessionErrorData {
 }
 
 public partial class SessionWarningData {
+    private var _v_WarningType SessionWarningType?
+    internal var _hasWarningType bool
     @JsonPropertyName("warningType")
     @JsonPropertyOrder(0)
-    public prop WarningType SessionWarningType?
+    public prop WarningType SessionWarningType? {
+        get -> _v_WarningType
+        set {
+            _v_WarningType = value
+            _hasWarningType = true
+        }
+    }
 
+    private var _v_Message string
+    internal var _hasMessage bool
     @JsonPropertyName("message")
     @JsonPropertyOrder(1)
-    public prop Message string
+    public prop Message string {
+        get -> _v_Message
+        set {
+            _v_Message = value
+            _hasMessage = true
+        }
+    }
 
     @JsonPropertyName("originatingMessageId")
     @JsonPropertyOrder(2)
@@ -856,8 +1142,10 @@ public partial class SessionWarningData {
     public prop Remediation SessionRemediation?
 
     public init() {
-        WarningType = nil
-        Message = ""
+        _v_WarningType = nil
+        _hasWarningType = false
+        _v_Message = ""
+        _hasMessage = false
         OriginatingMessageId = nil
         Url = nil
         Remediation = nil
@@ -865,13 +1153,29 @@ public partial class SessionWarningData {
 }
 
 public partial class SessionInfoData {
+    private var _v_InfoType SessionInfoType?
+    internal var _hasInfoType bool
     @JsonPropertyName("infoType")
     @JsonPropertyOrder(0)
-    public prop InfoType SessionInfoType?
+    public prop InfoType SessionInfoType? {
+        get -> _v_InfoType
+        set {
+            _v_InfoType = value
+            _hasInfoType = true
+        }
+    }
 
+    private var _v_Message string
+    internal var _hasMessage bool
     @JsonPropertyName("message")
     @JsonPropertyOrder(1)
-    public prop Message string
+    public prop Message string {
+        get -> _v_Message
+        set {
+            _v_Message = value
+            _hasMessage = true
+        }
+    }
 
     @JsonPropertyName("url")
     @JsonPropertyOrder(2)
@@ -889,8 +1193,10 @@ public partial class SessionInfoData {
     public prop ResponsesReasoning ResponsesReasoning?
 
     public init() {
-        InfoType = nil
-        Message = ""
+        _v_InfoType = nil
+        _hasInfoType = false
+        _v_Message = ""
+        _hasMessage = false
         Url = nil
         Tip = nil
         ResponsesReasoning = nil
@@ -949,11 +1255,34 @@ public partial class SessionEventEnvelope {
 public sealed partial class SessionEvent {
     public let Envelope SessionEventEnvelope
     public let Type string
-    public let RawData JsonElement
-    internal init(envelope SessionEventEnvelope, tag string, rawData JsonElement) {
+    internal let hasRawData bool
+    private let rawData JsonElement
+    public prop RawData JsonElement {
+        get {
+            if hasRawData { return rawData }
+            return SerializeTypedData()
+        }
+    }
+    internal init(envelope SessionEventEnvelope, tag string, rawData JsonElement, hasRaw bool) {
         Envelope = envelope
         Type = tag
-        RawData = rawData.Clone()
+        this.rawData = if hasRaw { rawData.Clone() } else { default(JsonElement) }
+        hasRawData = hasRaw
+    }
+    internal func SerializeTypedData() JsonElement {
+        return switch this {
+            case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
+            case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
+            case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
+            case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
+            case item is SessionInfoEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionInfoData)
+            case item is SessionResumeEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionResumeData)
+            case item is SessionRunSettledEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionRunSettledData)
+            case item is SessionShutdownEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionShutdownData)
+            case item is SessionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionStartData)
+            case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
+            case unknown is UnknownSessionEvent: unknown.rawData
+        }
     }
     public func ToDataNode() JsonNode? -> ContractWire.ToJsonNode(RawData)
     public func WithDataNode(node JsonNode?) SessionEvent -> WithRawData(ContractWire.ToJsonElement(node))
@@ -983,81 +1312,81 @@ public sealed partial class SessionEvent {
             case _ is SessionShutdownEvent: SessionShutdownEvent(nextEnvelope, ContractWire.Read(cloned, SessionEventsJsonContext.Default.SessionShutdownData), cloned)
             case _ is SessionStartEvent: SessionStartEvent(nextEnvelope, ContractWire.Read(cloned, SessionEventsJsonContext.Default.SessionStartData), cloned)
             case _ is SessionWarningEvent: SessionWarningEvent(nextEnvelope, ContractWire.Read(cloned, SessionEventsJsonContext.Default.SessionWarningData), cloned)
-            case _ is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope))
+            case unknown is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, "data", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope) })
         }
     }
 }
 
 public class AssistantIdleEvent : SessionEvent {
     public let Data AssistantIdleData
-    public init(envelope SessionEventEnvelope, data AssistantIdleData) : base(envelope, "assistant.idle", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIdleData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data AssistantIdleData) : base(envelope, "assistant.idle", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) { Data = data }
 }
 
 public class SessionErrorEvent : SessionEvent {
     public let Data SessionErrorData
-    public init(envelope SessionEventEnvelope, data SessionErrorData) : base(envelope, "session.error", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionErrorData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionErrorData, rawData JsonElement) : base(envelope, "session.error", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionErrorData) : base(envelope, "session.error", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionErrorData, rawData JsonElement) : base(envelope, "session.error", rawData, true) { Data = data }
 }
 
 public class SessionHolderRegisteredEvent : SessionEvent {
     public let Data SessionHolderRegisteredData
-    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData) : base(envelope, "session.holder_registered", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionHolderRegisteredData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData, rawData JsonElement) : base(envelope, "session.holder_registered", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData) : base(envelope, "session.holder_registered", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData, rawData JsonElement) : base(envelope, "session.holder_registered", rawData, true) { Data = data }
 }
 
 public class SessionIdleEvent : SessionEvent {
     public let Data SessionIdleData
-    public init(envelope SessionEventEnvelope, data SessionIdleData) : base(envelope, "session.idle", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionIdleData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionIdleData, rawData JsonElement) : base(envelope, "session.idle", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionIdleData) : base(envelope, "session.idle", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionIdleData, rawData JsonElement) : base(envelope, "session.idle", rawData, true) { Data = data }
 }
 
 public class SessionInfoEvent : SessionEvent {
     public let Data SessionInfoData
-    public init(envelope SessionEventEnvelope, data SessionInfoData) : base(envelope, "session.info", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionInfoData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionInfoData, rawData JsonElement) : base(envelope, "session.info", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionInfoData) : base(envelope, "session.info", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionInfoData, rawData JsonElement) : base(envelope, "session.info", rawData, true) { Data = data }
 }
 
 public class SessionResumeEvent : SessionEvent {
     public let Data SessionResumeData
-    public init(envelope SessionEventEnvelope, data SessionResumeData) : base(envelope, "session.resume", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionResumeData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionResumeData, rawData JsonElement) : base(envelope, "session.resume", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionResumeData) : base(envelope, "session.resume", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionResumeData, rawData JsonElement) : base(envelope, "session.resume", rawData, true) { Data = data }
 }
 
 public class SessionRunSettledEvent : SessionEvent {
     public let Data SessionRunSettledData
-    public init(envelope SessionEventEnvelope, data SessionRunSettledData) : base(envelope, "session.run_settled", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionRunSettledData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionRunSettledData, rawData JsonElement) : base(envelope, "session.run_settled", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionRunSettledData) : base(envelope, "session.run_settled", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionRunSettledData, rawData JsonElement) : base(envelope, "session.run_settled", rawData, true) { Data = data }
 }
 
 public class SessionShutdownEvent : SessionEvent {
     public let Data SessionShutdownData
-    public init(envelope SessionEventEnvelope, data SessionShutdownData) : base(envelope, "session.shutdown", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionShutdownData, rawData JsonElement) : base(envelope, "session.shutdown", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionShutdownData) : base(envelope, "session.shutdown", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionShutdownData, rawData JsonElement) : base(envelope, "session.shutdown", rawData, true) { Data = data }
 }
 
 public class SessionStartEvent : SessionEvent {
     public let Data SessionStartData
-    public init(envelope SessionEventEnvelope, data SessionStartData) : base(envelope, "session.start", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionStartData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionStartData, rawData JsonElement) : base(envelope, "session.start", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionStartData) : base(envelope, "session.start", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionStartData, rawData JsonElement) : base(envelope, "session.start", rawData, true) { Data = data }
 }
 
 public class SessionWarningEvent : SessionEvent {
     public let Data SessionWarningData
-    public init(envelope SessionEventEnvelope, data SessionWarningData) : base(envelope, "session.warning", if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionWarningData) }) { Data = data }
-    public init(envelope SessionEventEnvelope, data SessionWarningData, rawData JsonElement) : base(envelope, "session.warning", rawData) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionWarningData) : base(envelope, "session.warning", envelope.Data, envelope.Data.ValueKind != JsonValueKind.Undefined) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionWarningData, rawData JsonElement) : base(envelope, "session.warning", rawData, true) { Data = data }
 }
 
 public class UnknownSessionEvent : SessionEvent {
     public let RawElement JsonElement
-    public init(envelope SessionEventEnvelope, rawData JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = default(JsonElement) }
-    public init(envelope SessionEventEnvelope, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = rawElement.Clone() }
+    public init(envelope SessionEventEnvelope, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }
+    public init(envelope SessionEventEnvelope, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = rawElement.Clone() }
 }
 
 public class SessionEventConverter : JsonConverter[SessionEvent] {
     public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionEvent {
         let rawRecord = JsonElement.ParseValue(ref reader)
-        let envelope = JsonSerializer.Deserialize(rawRecord.GetRawText(), SessionEventsJsonContext.Default.SessionEventEnvelope) ?? throw JsonException()
+        let envelope = ContractWire.DeserializeWithSurrogateFallback(rawRecord.GetRawText(), SessionEventsJsonContext.Default.SessionEventEnvelope)
         let raw = envelope.Data
         let tag = envelope.Type
         if raw.ValueKind == JsonValueKind.Undefined { throw JsonException("Missing event data.") }
@@ -1077,27 +1406,22 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         }
     }
     public override func Write(writer Utf8JsonWriter, value SessionEvent, options JsonSerializerOptions) {
-        let envelope = value.Envelope
-        let data = switch value {
-            case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
-            case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
-            case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
-            case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
-            case item is SessionInfoEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionInfoData)
-            case item is SessionResumeEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionResumeData)
-            case item is SessionRunSettledEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionRunSettledData)
-            case item is SessionShutdownEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionShutdownData)
-            case item is SessionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionStartData)
-            case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
-            case unknown is UnknownSessionEvent: unknown.RawData
+        if value is UnknownSessionEvent {
+            let unknown = cast[UnknownSessionEvent](value)
+            if unknown.RawElement.ValueKind != JsonValueKind.Undefined {
+                writer.WriteRawValue(unknown.RawElement.GetRawText())
+                return
+            }
         }
+        let envelope = value.Envelope
+        let data = if value.hasRawData { value.RawData } else { value.SerializeTypedData() }
         let wire = SessionEventEnvelope{Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
         JsonSerializer.Serialize(writer, wire, SessionEventsJsonContext.Default.SessionEventEnvelope)
     }
 }
 
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
-    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})
+    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(AccountingSnapshot))
 @JsonSerializable(typeof(AgentMetric))

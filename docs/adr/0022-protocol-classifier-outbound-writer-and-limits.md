@@ -13,24 +13,28 @@ on the runtime core.
 ## Decision
 
 - Keep the primitives in `Galaxy.Base.Protocol`. Decoders pass one UTF-8 body
-  to `JsonRpcClassifier`. The classifier validates UTF-8 and JSON syntax,
-  repairs only unpaired surrogate escapes for typed reads, and retains the
-  original bytes separately. Its JSON tree keeps property order, exact
-  numeric text, and missing versus explicit null values. Only the dispatch
-  view of `params` treats null as missing.
+  to `JsonRpcClassifier`. A streaming reader validates UTF-8, JSON syntax,
+  and the envelope before allocating a document. The accepted message owns
+  the document and its original UTF-8 backing buffer; dispatch disposes the
+  message when finished. Unpaired surrogate escapes alone require a
+  repaired copy for typed reads. The tree keeps property order, exact numeric
+  text, and missing versus explicit null values. Only the dispatch view of
+  `params` treats null as missing.
 - Reject batch arrays and malformed envelopes with a null-id invalid request;
   syntax errors produce a null-id parse error. On each connection,
-  `RuntimeRequestIds` allocates increasing positive IDs and atomically claims
-  a matched response once. A stray response is `Unknown`, not a reply.
+  `RuntimeRequestIds` allocates increasing positive IDs. Only a response with
+  exactly one result or well-formed error can claim an ID, and only once.
+  A stray response is `Unknown`, not a reply.
 - A connection starts one `OutboundFrameWriter` in its owner's
   `OwnedTaskScope`. Producers transfer immutable bodies through `TryEnqueue`;
   the writer alone encodes, writes, and flushes once per batch of at most
   `Limits.MaxFramesPerWriteWake` frames. Completing the queue drains it;
   cancellation stops delivery. `IFrameEncoder` selects the framing and
   `IOutboundFrameSink` hands off complete frames to a host callback or stream.
-- `StreamFrameSink` resumes at the committed byte offset, with retry delays
-  and inactivity deadlines on the injected `TimeProvider`. Positive progress
-  refreshes the deadline; zero-byte writes do not. A stalled write or flush
+- `StreamFrameSink` writes bounded chunks and resumes at the committed byte
+  offset, with retry delays and inactivity deadlines on the injected
+  `TimeProvider`. Completed chunks and positive partial writes refresh the
+  deadline; zero-byte writes do not. A stalled write or flush
   stops only its writer and calls the connection owner's fatal callback.
   That owner is responsible for closing the transport. Cancellation of
   abandoned I/O is requested without waiting for the peer or its callbacks.

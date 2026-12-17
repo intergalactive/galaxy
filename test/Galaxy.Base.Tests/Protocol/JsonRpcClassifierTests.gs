@@ -15,8 +15,13 @@ public class JsonRpcClassifierTests {
     @InlineData("{\"jsonrpc\":2.0,\"method\":\"m\"}")
     @InlineData("{\"jsonrpc\":null,\"method\":\"m\"}")
     @InlineData("{\"method\":\"m\",\"id\":13}")
+    @InlineData("{\"jsonrpc\":\"1.0\",\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":1}")
+    @InlineData("{\"jsonrpc\":\"2.0\",\"\\u006asonrpc\":\"2.0\",\"method\":\"m\",\"id\":1}")
     @InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":null}")
     @InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":{}}")
+    @InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":1.5}")
+    @InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":9223372036854775807.1}")
+    @InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":1e-1}")
     @InlineData("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":false}")
     @InlineData("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":0.0e2}")
     @InlineData("{\"jsonrpc\":\"2.0\",\"result\":null}")
@@ -26,11 +31,65 @@ public class JsonRpcClassifierTests {
         Assert.Equal(JsonValueKind.Null, invalid.Failure.Id.ValueKind)
     }
 
+    @Theory
+    @InlineData("[", "]")
+    @InlineData("{\"result\":[", "],\"jsonrpc\":\"1.0\",\"id\":1}")
+    @InlineData("{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":[", "]}")
+    public func RejectedLargeBodiesDoNotAllocateAJsonTree(prefix string, suffix string) {
+        let head = Encoding.UTF8.GetBytes(prefix)
+        let tail = Encoding.UTF8.GetBytes(suffix)
+        let count = 1024 * 1024
+        let bytes = [head.Length + 2 * count + 1 + tail.Length]uint8
+        head.CopyTo(bytes, 0)
+        for i in 0 ... count {
+            bytes[head.Length + 2 * i] = uint8('0')
+            bytes[head.Length + 2 * i + 1] = uint8(',')
+        }
+        bytes[head.Length + 2 * count] = uint8('0')
+        tail.CopyTo(bytes, head.Length + 2 * count + 1)
+
+        let small = Assert.IsType[InvalidRequest](Classify(prefix + "0" + suffix))
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let classified = JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](bytes))
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+        Assert.Same(small, classified)
+        Assert.InRange(allocated, 0L, 128L * 1024L)
+    }
+
+    @Fact
+    public func AcceptedBodyRetainsOneOwnedUtf8Snapshot() {
+        let head = Encoding.UTF8.GetBytes(" \n{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"unknown\":\"")
+        let tail = Encoding.UTF8.GetBytes("\"}\r\n")
+        let length = 2 * 1024 * 1024
+        let bytes = [head.Length + length + tail.Length]uint8
+        head.CopyTo(bytes, 0)
+        bytes.AsSpan(head.Length, length).Fill(uint8('x'))
+        tail.CopyTo(bytes, head.Length + length)
+
+        // Warm the metadata pool so the budget measures backing buffers, not cold rentals.
+        {
+            using let warm = JsonDocument.Parse(ReadOnlyMemory[uint8](bytes))
+            let _ = warm.RootElement.ValueKind
+        }
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let classified = JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](bytes))
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+        using let message = Assert.IsType[Notification](classified).Message
+        Assert.InRange(allocated, 0L, int64(bytes.Length) + 128L * 1024L)
+        Assert.Equal(bytes.Length, message.RawUtf8.Length)
+        Assert.True(message.RawUtf8.Span.SequenceEqual(ReadOnlySpan[uint8](bytes)))
+        bytes[head.Length] = uint8('y')
+        Assert.Equal(uint8('x'), message.RawUtf8.Span[head.Length])
+        Assert.Equal(JsonValueKind.String, message.Body.GetProperty("unknown").ValueKind)
+    }
+
     @Fact
     public func InvalidJsonAndInvalidUtf8AreParseErrors() {
         let malformed = Assert.IsType[ParseError](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"\\uD800\""))
         Assert.Equal(-32700, malformed.Failure.Code)
         Assert.Equal(JsonValueKind.Null, malformed.Failure.Id.ValueKind)
+        Assert.IsType[ParseError](Classify("[0,"))
+        Assert.IsType[ParseError](Classify("{\"jsonrpc\":\"1.0\"} garbage"))
 
         let bytes = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"unknown\":\"X\"}")
         bytes[Array.IndexOf[uint8](bytes, uint8('X'))] = 0xff
@@ -41,26 +100,27 @@ public class JsonRpcClassifierTests {
 
     @Fact
     public func LoneEscapesAreReplacedForTypedDecodingButOriginalBodyRemainsExact() {
-        let body = "{\"jsonrpc\":\"2.0\",\"method\":\"\\uD800\",\"id\":\"id\\uDfff\",\"params\":{\"\\uD8a0\":\"\\uDc00\",\"pair\":\"\\uD83D\\uDE00\",\"literal\":\"\\\\uD800\"}}"
+        let body = "{\"jsonrpc\":\"2\\u002e0\",\"j\\uD800srpc\":0,\"meth\\u006fd\":\"\\uD800\",\"id\":\"id\\uDfff\",\"params\":{\"\\uD8a0\":\"\\uDc00\",\"pair\":\"\\uD83D\\uDE00\",\"literal\":\"\\\\uD800\"}}"
         let request = Assert.IsType[Request](Classify(body))
+        using let message = request.Message
         Assert.Equal("�", request.Method)
-        Assert.Equal("id�", request.Message.Id.GetString())
-        let parameters = request.Message.Parameters.Value
+        Assert.Equal("id�", message.Id.GetString())
+        let parameters = message.Parameters.Value
         Assert.Equal("�", parameters.GetProperty("�").GetString())
         Assert.Equal("😀", parameters.GetProperty("pair").GetString())
         Assert.Equal("\\uD800", parameters.GetProperty("literal").GetString())
-        Assert.Equal(body, Encoding.UTF8.GetString(request.Message.RawUtf8.Span))
+        Assert.Equal(body, Encoding.UTF8.GetString(message.RawUtf8.Span))
     }
 
     @Fact
     public func IntegerBitsPropertyOrderAndNullSurviveRoundTrip() {
         let body = "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":1152921504606846976,\"params\":{\"z\":9223372036854775807,\"b\":-9223372036854775808,\"a\":18446744073709551615,\"n\":null}}"
         let bytes = Encoding.UTF8.GetBytes(body)
-        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](bytes)))
+        using let message = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](bytes))).Message
         Array.Clear(bytes)
-        Assert.Equal(1L << 60, request.Message.Id.GetInt64())
-        Assert.Equal("1152921504606846976", request.Message.Id.GetRawText())
-        let parameters = request.Message.Parameters.Value
+        Assert.Equal(1L << 60, message.Id.GetInt64())
+        Assert.Equal("1152921504606846976", message.Id.GetRawText())
+        let parameters = message.Parameters.Value
         Assert.Equal(int64.MaxValue, parameters.GetProperty("z").GetInt64())
         Assert.Equal(int64.MinValue, parameters.GetProperty("b").GetInt64())
         Assert.Equal(uint64.MaxValue, parameters.GetProperty("a").GetUInt64())
@@ -68,22 +128,35 @@ public class JsonRpcClassifierTests {
         Assert.Equal(JsonValueKind.Null, explicitNull.ValueKind)
         Assert.False(parameters.TryGetProperty("missing", out _))
         Assert.Equal([]string{"z", "b", "a", "n"}, parameters.EnumerateObject().Select(p -> p.Name).ToArray())
-        Assert.Equal(body, request.Message.Body.GetRawText())
-        Assert.Equal(body, Encoding.UTF8.GetString(request.Message.RawUtf8.Span))
+        Assert.Equal(body, message.Body.GetRawText())
+        Assert.Equal(body, Encoding.UTF8.GetString(message.RawUtf8.Span))
+    }
+
+    @Theory
+    @InlineData("9223372036854775807")
+    @InlineData("18446744073709551615")
+    @InlineData("1152921504606846976")
+    @InlineData("92233720368547758070e-1")
+    @InlineData("1.20e1")
+    public func ExactIntegerIdsKeepTheirWireSpelling(id string) {
+        using let message = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":" + id + "}")).Message
+        Assert.Equal(id, message.Id.GetRawText())
     }
 
     @Fact
     public func AbsentAndNullParamsHaveTheSameDispatchValue() {
         let absent = Assert.IsType[Notification](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\"}"))
         let explicit = Assert.IsType[Notification](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":null}"))
+        using let absentMessage = absent.Message
+        using let explicitMessage = explicit.Message
         Assert.Equal(absent.Method, explicit.Method)
-        Assert.False(absent.Message.Parameters.HasValue)
-        Assert.False(explicit.Message.Parameters.HasValue)
-        Assert.False(absent.Message.Body.TryGetProperty("params", out _))
-        Assert.Equal(JsonValueKind.Null, explicit.Message.Body.GetProperty("params").ValueKind)
+        Assert.False(absentMessage.Parameters.HasValue)
+        Assert.False(explicitMessage.Parameters.HasValue)
+        Assert.False(absentMessage.Body.TryGetProperty("params", out _))
+        Assert.Equal(JsonValueKind.Null, explicitMessage.Body.GetProperty("params").ValueKind)
 
-        let positional = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":\"x\",\"params\":[]}"))
-        Assert.Equal(JsonValueKind.Array, positional.Message.Parameters.Value.ValueKind)
+        using let positional = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":\"x\",\"params\":[]}")).Message
+        Assert.Equal(JsonValueKind.Array, positional.Parameters.Value.ValueKind)
     }
 
     @Fact
@@ -94,22 +167,44 @@ public class JsonRpcClassifierTests {
         Assert.Equal(1L, RuntimeRequestIds().Allocate())
         Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":14,\"result\":null}", ids.TryAcceptResponse))
         Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":null}", ids.TryAcceptResponse))
-        Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-1}}", ids.TryAcceptResponse))
+        Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-1,\"message\":\"failure\"}}", ids.TryAcceptResponse))
 
         let result = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}"
-        let response = Assert.IsType[Response](Classify(result, ids.TryAcceptResponse))
-        Assert.Equal(JsonValueKind.Null, response.Message.Body.GetProperty("result").ValueKind)
+        using let response = Assert.IsType[Response](Classify(result, ids.TryAcceptResponse)).Message
+        Assert.Equal(JsonValueKind.Null, response.Body.GetProperty("result").ValueKind)
         Assert.IsType[Unknown](Classify(result, ids.TryAcceptResponse))
 
-        let error = Assert.IsType[ErrorResponse](Classify("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-1}}", ids.TryAcceptResponse))
-        Assert.Equal(2L, error.Message.Id.GetInt64())
-        Assert.Equal(-1, error.Message.Body.GetProperty("error").GetProperty("code").GetInt32())
+        using let error = Assert.IsType[ErrorResponse](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"data\":{\"nested\":[null]},\"code\":-1,\"message\":\"failure\"}}",
+            ids.TryAcceptResponse)).Message
+        Assert.Equal(2L, error.Id.GetInt64())
+        Assert.Equal(-1, error.Body.GetProperty("error").GetProperty("code").GetInt32())
         Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"other\":0}"))
 
         let removed = ids.Allocate()
         Assert.Equal(3L, removed)
         Assert.True(ids.TryRemove(removed))
         Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null}", ids.TryAcceptResponse))
+    }
+
+    @Theory
+    @InlineData("\"result\":null,\"error\":{\"code\":-1,\"message\":\"failure\"}")
+    @InlineData("\"result\":null,\"error\":null")
+    @InlineData("\"error\":{\"code\":-1}")
+    @InlineData("\"error\":{\"code\":-1.5,\"message\":\"failure\"}")
+    @InlineData("\"error\":{\"code\":-1,\"message\":null}")
+    public func MalformedResponseDoesNotClaimItsPendingId(replyFields string) {
+        let ids = RuntimeRequestIds()
+        Assert.Equal(1L, ids.Allocate())
+        let invalid = Assert.IsType[InvalidRequest](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":1," + replyFields + "}", ids.TryAcceptResponse))
+        Assert.Equal(-32600, invalid.Failure.Code)
+        Assert.Equal(JsonValueKind.Null, invalid.Failure.Id.ValueKind)
+
+        using let response = Assert.IsType[Response](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"ok\"}", ids.TryAcceptResponse)).Message
+        Assert.Equal("ok", response.Body.GetProperty("result").GetString())
+        Assert.False(ids.TryRemove(1L))
     }
 
     private func Classify(body string, accept Func[JsonElement, bool]? = nil) JsonRpcClassification ->

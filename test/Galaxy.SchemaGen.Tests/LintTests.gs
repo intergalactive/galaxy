@@ -77,8 +77,44 @@ public class LintTests {
     public func SessionScopedParametersRequireSessionId(group string, name string, method string, feature string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf(group, name, method, "stable", feature)
-        leaf["params"] = JsonNode.Parse("{\"properties\":{\"value\":{\"type\":\"number\"}}}")
+        leaf["params"] = JsonNode.Parse("{\"properties\":{\"prompt\":{\"type\":\"string\"}}}")
         fixture.Reject("SG011", "$group/$name/params/properties")
+    }
+
+    @Theory
+    @InlineData("")
+    @InlineData("{}")
+    @InlineData("{\"$$ref\":\"#/definitions/Unknown\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/JsonRpcError\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/Loop\"}")
+    @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/RequestId\"}]}")
+    @InlineData("{\"anyOf\":[{\"properties\":{\"sessionId\":{}}}, {}]}")
+    @InlineData("{\"oneOf\":[{}, {\"properties\":{\"sessionId\":{}}}]}")
+    public func SessionParamsMustResolveAndDeclareSessionId(schema string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        if schema == "" {
+            let _ = leaf.Remove("params")
+        } else {
+            leaf["params"] = JsonNode.Parse(schema)
+        }
+        fixture.Api["definitions"]!!.AsObject()["Loop"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Loop\"}")
+        fixture.Reject("SG011", "session/abort/params")
+    }
+
+    @Theory
+    @InlineData("{\"$$ref\":\"#/definitions/Params\"}")
+    @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/Params\"}]}")
+    @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Params\"}, {\"$$ref\":\"#/definitions/Params\"}]}")
+    @InlineData("{\"oneOf\":[{\"properties\":{\"sessionId\":{}}}, {\"$$ref\":\"#/definitions/Params\"}]}")
+    public func CallbackSessionIdCanComeFromComposedLocalPointers(schema string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("clientSession", "userInput.request", "userInput.request", "stable", "prompts")
+        leaf["params"] = JsonNode.Parse(schema)
+        fixture.Api["definitions"]!!.AsObject()["Params"] = JsonNode.Parse("{\"$$ref\":\"#/$$defs/Session~1~0/anyOf/0\"}")
+        fixture.Api["$$defs"] = JsonNode.Parse("{\"Session/~\":{\"anyOf\":[{\"properties\":{\"sessionId\":{}}}]}}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Theory
@@ -112,6 +148,83 @@ public class LintTests {
         let leaf = fixture.Leaf("clientGlobal", "hooks.invoke", "hooks.invoke", "experimental", "hooks")
         leaf["handling"] = JsonNode.Parse("\"engine\"")
         fixture.Reject("SG014", "clientGlobal/hooks.invoke/handling")
+    }
+
+    @Fact
+    public func EngineHandlesStatusButNotSessionsOpen() {
+        using let fixture = SchemaFixture()
+        let status = fixture.Leaf("server", "status.get", "status.get", "stable", "core")
+        status["handling"] = JsonNode.Parse("\"engine\"")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        let openSessions = fixture.Leaf("server", "sessions.open", "sessions.open", "stable", "core")
+        openSessions["handling"] = JsonNode.Parse("\"engine\"")
+        fixture.Reject("SG014", "server/sessions.open/handling")
+    }
+
+    @Fact
+    public func CatalogFeaturesDoNotRequireAnAuthoredMethod() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["Option"] = JsonNode.Parse("{\"x-feature\":\"session.github\"}")
+        definitions["Future"] = JsonNode.Parse("{\"x-feature\":\"session.canvas\"}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        definitions["Unknown"] = JsonNode.Parse("{\"x-feature\":\"bogus.feature\"}")
+        fixture.Reject("SG016", "definitions/Unknown/x-feature")
+    }
+
+    @Theory
+    @InlineData("connect", "params", "purpose")
+    @InlineData("connect", "result", "preview")
+    @InlineData("session.create", "params", "extra")
+    @InlineData("session.resume", "params", "name")
+    @InlineData("session.send", "result", "sessionId")
+    public func UnlistedMembersRequireExperimentalMarker(method string, part string, name string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", method, method, "stable", "core")
+        let member = JsonNode.Parse("{\"properties\":{\"$name\":{}}}")!!.AsObject()
+        leaf[part] = member
+        fixture.Reject("SG023", "$method/$part/properties/$name")
+        member["properties"]!!.AsObject()[name] = JsonNode.Parse("{\"x-stability\":\"experimental\"}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
+    @InlineData("connect", "params", "other")
+    @InlineData("connect", "result", "contractDigest")
+    @InlineData("session.create", "params", "name")
+    @InlineData("session.resume", "params", "continuePendingWork")
+    @InlineData("session.resume", "result", "workspacePath")
+    @InlineData("session.send", "params", "clientTurnId")
+    @InlineData("session.send", "result", "messageId")
+    public func StableMembersCannotBeDemoted(method string, part string, name string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", method, method, "stable", "core")
+        leaf[part] = JsonNode.Parse("{\"properties\":{\"$name\":{\"x-stability\":\"experimental\"}}}")
+        fixture.Reject("SG023", "$method/$part/properties/$name")
+    }
+
+    @Fact
+    public func MemberRulesApplyToComposedAndReferencedParams() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "send", "session.send", "stable", "core")
+        leaf["params"] = JsonNode.Parse("{\"allOf\":[{\"properties\":{\"sessionId\":{}}},{\"$$ref\":\"#/definitions/Options\"}]}")
+        fixture.Api["definitions"]!!.AsObject()["Options"] = JsonNode.Parse("{\"properties\":{\"preview\":{}}}")
+        fixture.Reject("SG023", "#/definitions/Options/properties/preview")
+    }
+
+    @Theory
+    @InlineData("{\"x-stability\":\"stable\"}")
+    @InlineData("{\"properties\":{\"nested\":{\"items\":{\"x-stability\":\"stable\"}}}}")
+    @InlineData("{\"$$ref\":\"#/definitions/Shared\"}")
+    public func ExperimentalLeavesCannotDeclareStableMembers(result string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf["result"] = JsonNode.Parse(result)
+        fixture.Api["definitions"]!!.AsObject()["Shared"] = JsonNode.Parse("{\"x-stability\":\"stable\"}")
+        fixture.Reject("SG023", "server/preview/result")
     }
 
     @Theory

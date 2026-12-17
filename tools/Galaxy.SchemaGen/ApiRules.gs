@@ -5,15 +5,17 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal class ApiRules {
+    private let api JsonElement
     private let errors List[string]
     private let schemas SchemaRules
 
-    internal init(errors List[string], schemas SchemaRules) {
+    internal init(api JsonElement, errors List[string], schemas SchemaRules) {
+        this.api = api
         this.errors = errors
         this.schemas = schemas
     }
 
-    internal func Check(api JsonElement, path string) {
+    internal func Check(path string) {
         for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
             if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
                 errors.Add("SG005 $path/$group: required API group must be an object.")
@@ -94,17 +96,20 @@ internal class ApiRules {
             errors.Add("SG015 $path/feature: expected '$expected' for '$method'.")
         }
 
+        let sessionScoped = group == "session" || group == "clientSession"
+        let experimentalApi JsonElement? = if stability == "experimental" { api } else { nil }
         if leaf.TryGetProperty("params", out let parameters) {
-            schemas.Check(parameters, "$path/params")
-            if (group == "session" || group == "clientSession") &&
-               parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("properties", out let properties) &&
-               properties.ValueKind == JsonValueKind.Object && !properties.TryGetProperty("sessionId", out _) {
-                errors.Add("SG011 $path/params/properties: missing 'sessionId'.")
-            }
+            schemas.Check(parameters, "$path/params", experimentalApi)
+        }
+        if sessionScoped || stable {
+            ApiShape(api, errors, method, "params").Check(parameters, "$path/params", sessionScoped)
         }
         let hasResult = leaf.TryGetProperty("result", out let result)
         if hasResult {
-            schemas.Check(result, "$path/result")
+            schemas.Check(result, "$path/result", experimentalApi)
+            if stable {
+                ApiShape(api, errors, method, "result").Check(result, "$path/result", false)
+            }
         }
         let hasFlag = leaf.TryGetProperty("notification", out let flag)
         let notification = flag.ValueKind == JsonValueKind.True
@@ -127,7 +132,7 @@ internal class ApiRules {
         if leaf.TryGetProperty("access", out let access) {
             CheckAccess(access, "$path/access")
         }
-        schemas.CheckAnnotations(leaf, path)
+        schemas.CheckAnnotations(leaf, path, experimentalApi)
     }
 
     private func CheckAccess(access JsonElement, path string) {

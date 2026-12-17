@@ -8,7 +8,8 @@ import System.Text.RegularExpressions
 internal class SchemaRules {
     private let errors List[string]
     private let features Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    internal let KnownFeatures HashSet[string] = HashSet[string](ProtocolV1.StableFeatures.Values, StringComparer.Ordinal)
+    private let experimentalRefs HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal let KnownFeatures HashSet[string] = HashSet[string](ProtocolV1.FeatureCatalog, StringComparer.Ordinal)
 
     internal init(errors List[string]) {
         this.errors = errors
@@ -21,7 +22,7 @@ internal class SchemaRules {
     }
 
     // Follow schema-valued keywords, not instance data (e.g. examples or properties named "deprecated").
-    internal func Check(node JsonElement, path string) {
+    internal func Check(node JsonElement, path string, experimentalApi JsonElement?) {
         if IsBoolean(node) {
             return
         }
@@ -29,7 +30,7 @@ internal class SchemaRules {
             errors.Add("SG003 $path: expected a schema object or boolean.")
             return
         }
-        CheckAnnotations(node, path)
+        CheckAnnotations(node, path, experimentalApi)
         for field in node.EnumerateObject() {
             let key = field.Name
             let value = field.Value
@@ -39,21 +40,21 @@ internal class SchemaRules {
             switch key {
                 case "properties" or "patternProperties" or "definitions" or "$$defs" or "dependentSchemas" or
                      "dependencies" or "dependentRequired" or "$$vocabulary" {
-                    valid = CheckMap(key, value, here)
+                    valid = CheckMap(key, value, here, experimentalApi)
                 }
                 case "allOf" or "anyOf" or "oneOf" {
-                    valid = CheckSchemaArray(value, here)
+                    valid = CheckSchemaArray(value, here, experimentalApi)
                 }
                 case "items" {
                     if kind == JsonValueKind.Array {
-                        valid = CheckSchemaArray(value, here)
+                        valid = CheckSchemaArray(value, here, experimentalApi)
                     } else {
-                        Check(value, here)
+                        Check(value, here, experimentalApi)
                     }
                 }
                 case "additionalItems" or "additionalProperties" or "unevaluatedItems" or "unevaluatedProperties" or
                      "contains" or "propertyNames" or "not" or "if" or "then" or "else" or "contentSchema" {
-                    Check(value, here)
+                    Check(value, here, experimentalApi)
                 }
                 case "type" {
                     valid = IsType(value) || StringList(value, false, true)
@@ -65,8 +66,14 @@ internal class SchemaRules {
                     valid = kind == JsonValueKind.Array
                 }
                 case "title" or "description" or "format" or "pattern" or "contentEncoding" or "contentMediaType" or
-                     "$$comment" or "$$ref" or "$$recursiveRef" or "$$schema" {
+                     "$$comment" or "$$recursiveRef" or "$$schema" {
                     valid = kind == JsonValueKind.String
+                }
+                case "$$ref" {
+                    valid = kind == JsonValueKind.String
+                    if valid && experimentalApi != nil {
+                        CheckExperimentalReference(experimentalApi, value.GetString()!!, path)
+                    }
                 }
                 case "$$id" {
                     valid = kind == JsonValueKind.String && Regex.IsMatch(value.GetString()!!, "^[^#]*#?$")
@@ -94,7 +101,7 @@ internal class SchemaRules {
         }
     }
 
-    private func CheckMap(key string, value JsonElement, path string) bool {
+    private func CheckMap(key string, value JsonElement, path string, experimentalApi JsonElement?) bool {
         if value.ValueKind != JsonValueKind.Object {
             return false
         }
@@ -109,19 +116,19 @@ internal class SchemaRules {
                     errors.Add("SG003 $here: expected an array of unique strings.")
                 }
             } else {
-                Check(item.Value, here)
+                Check(item.Value, here, experimentalApi)
             }
         }
         return true
     }
 
-    private func CheckSchemaArray(value JsonElement, path string) bool {
+    private func CheckSchemaArray(value JsonElement, path string, experimentalApi JsonElement?) bool {
         if value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 {
             return false
         }
         var index = 0
         for item in value.EnumerateArray() {
-            Check(item, "$path/$index")
+            Check(item, "$path/$index", experimentalApi)
             index++
         }
         return true
@@ -151,7 +158,7 @@ internal class SchemaRules {
         return true
     }
 
-    internal func CheckAnnotations(node JsonElement, path string) {
+    internal func CheckAnnotations(node JsonElement, path string, experimentalApi JsonElement?) {
         if node.TryGetProperty("x-feature", out let feature) {
             features["$path/x-feature"] = if feature.ValueKind == JsonValueKind.String { feature.GetString()!! } else { "" }
         }
@@ -164,9 +171,21 @@ internal class SchemaRules {
         if node.TryGetProperty("deprecated", out let deprecated) && !IsBoolean(deprecated) {
             errors.Add("SG021 $path/deprecated: expected a boolean.")
         }
-        if node.TryGetProperty("x-stability", out let stability) &&
-           (stability.ValueKind != JsonValueKind.String || (stability.GetString() != "stable" && stability.GetString() != "experimental")) {
-            errors.Add("SG022 $path/x-stability: expected 'stable' or 'experimental'.")
+        if node.TryGetProperty("x-stability", out let stability) {
+            if stability.ValueKind != JsonValueKind.String || (stability.GetString() != "stable" && stability.GetString() != "experimental") {
+                errors.Add("SG022 $path/x-stability: expected 'stable' or 'experimental'.")
+            } else if experimentalApi != nil && stability.GetString() == "stable" {
+                errors.Add("SG023 $path/x-stability: experimental leaves cannot declare stable members.")
+            }
+        }
+    }
+
+    private func CheckExperimentalReference(root JsonElement, pointer string, path string) {
+        if !experimentalRefs.Add(pointer) {
+            return
+        }
+        if let target = ApiShape.Resolve(root, pointer) {
+            Check(target, "$path -> $pointer", root)
         }
     }
 

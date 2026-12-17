@@ -401,7 +401,8 @@ public shared class UnixPtyNative {
         applyOomScoreAdj bool,
         out pid int32,
         out supervisorPid int32,
-        out supervisorChannel int32
+        out supervisorChannel int32,
+        out rootPidFd int32
     ) int32 {
         return S3PtyShimNative.Spawn(
             execPath,
@@ -416,7 +417,8 @@ public shared class UnixPtyNative {
             if applyOomScoreAdj { 1 } else { 0 },
             out pid,
             out supervisorPid,
-            out supervisorChannel
+            out supervisorChannel,
+            out rootPidFd
         )
     }
 
@@ -482,7 +484,8 @@ internal shared class S3PtyShimNative {
         applyOomScoreAdj int32,
         out pid int32,
         out supervisorPid int32,
-        out supervisorChannel int32
+        out supervisorChannel int32,
+        out rootPidFd int32
     ) int32;
 }
 

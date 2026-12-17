@@ -30,19 +30,21 @@ public shared class ProcessTreeScanner {
 
     // Captures descendants reachable from rootPid as well as any surviving members of processGroupId
     // or sessionId (and their subtrees) from a single process-table snapshot. Caller must hold the
-    // root's reap lock so rootPid/processGroupId/sessionId cannot be recycled during the scan.
+    // root reservation, or omit the group/session seeds and verify the live root independently.
     internal func CaptureSessionDescendantsDeepestFirst(
         rootPid int32,
         processGroupId int32,
         sessionId int32?,
         sessionStart string?,
         tracked []DescendantEntry,
-        adoptionRootPid int32 = -1
+        adoptionRootPid int32 = -1,
+        isRootStillBound Func[bool]? = nil
     ) []DescendantEntry {
         return CaptureVerifiedDescendants(
             rootPid, processGroupId, sessionId, sessionStart, tracked,
             () -> ReadProcessSnapshot(),
-            (entry DescendantEntry) -> MatchesCapturedIdentity(entry),
+            (entry DescendantEntry) ->
+                MatchesCapturedIdentity(entry) && (entry.Pid != rootPid || isRootStillBound == nil || isRootStillBound()),
             adoptionRootPid
         )
     }

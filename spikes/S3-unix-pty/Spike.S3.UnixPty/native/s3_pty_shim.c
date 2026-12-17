@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #ifdef __linux__
+#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -261,19 +262,127 @@ S3_EXPORT int32_t s3_pty_set_process_group(int32_t group) {
 }
 
 #ifdef __linux__
-static int send_value(int fd, int32_t value) {
-    size_t sent = 0;
-    while (sent < sizeof(value)) {
-        ssize_t n = send(fd, (const uint8_t *)&value + sent, sizeof(value) - sent, MSG_NOSIGNAL);
+static int send_value(int fd, int32_t value, int pidfd) {
+    union {
+        struct cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int))];
+    } control = {0};
+    struct iovec vec = { .iov_base = &value, .iov_len = sizeof(value) };
+    struct msghdr msg = { .msg_iov = &vec, .msg_iovlen = 1 };
+    if (pidfd >= 0) {
+        msg.msg_control = control.bytes;
+        msg.msg_controllen = sizeof(control.bytes);
+        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(pidfd));
+        memcpy(CMSG_DATA(cmsg), &pidfd, sizeof(pidfd));
+    }
+    ssize_t n;
+    do {
+        n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(value);
+}
+
+static int receive_command(int fd, int32_t *pid, int32_t *pidfd) {
+    union {
+        struct cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int))];
+    } control;
+    struct iovec vec = { .iov_base = pid, .iov_len = sizeof(*pid) };
+    struct msghdr msg = {
+        .msg_iov = &vec, .msg_iovlen = 1,
+        .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
+    };
+    ssize_t n;
+    do {
+        n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+    } while (n < 0 && errno == EINTR);
+    if (n <= 0) {
+        return 0;
+    }
+
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    int received = -1;
+    if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET &&
+        cmsg->cmsg_type == SCM_RIGHTS && cmsg->cmsg_len == CMSG_LEN(sizeof(received))) {
+        memcpy(&received, CMSG_DATA(cmsg), sizeof(received));
+    }
+    if (n != (ssize_t)sizeof(*pid) || (msg.msg_flags & MSG_TRUNC) || *pid <= 1) {
+        if (received >= 0) {
+            close(received);
+        }
+        return 0;
+    }
+    *pidfd = received;
+    return 1;
+}
+
+static void reap_child_nohang(pid_t child) {
+    while (waitpid(child, NULL, WNOHANG) < 0 && errno == EINTR) {
+    }
+}
+
+static int observe_root_exit(pid_t root, int32_t *status) {
+    for (;;) {
+        siginfo_t info;
+        if (waitid(P_ALL, 0, &info, WEXITED | WNOWAIT) != 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return 0;
+        }
+        if (info.si_pid == root) {
+            return s3_pty_wait_status(&info, (int32_t)root, status) == 0;
+        }
+        reap_child_nohang(info.si_pid);
+    }
+}
+
+static void reap_adopted_children(pid_t root) {
+    /* P_ALL can keep returning the reserved zombie. Enumerate direct children
+     * instead and wait on each non-root PID, including jobs in other sessions. */
+    int fd = open("/proc/thread-self/children", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    pid_t child = 0;
+    char buf[256];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) {
             continue;
         }
         if (n <= 0) {
-            return 0;
+            break;
         }
-        sent += (size_t)n;
+        for (ssize_t i = 0; i < n; ++i) {
+            if (buf[i] >= '0' && buf[i] <= '9') {
+                child = child * 10 + (buf[i] - '0');
+            } else {
+                if (child > 1 && child != root) {
+                    reap_child_nohang(child);
+                }
+                child = 0;
+            }
+        }
     }
-    return 1;
+    close(fd);
+    if (child > 1 && child != root) {
+        reap_child_nohang(child);
+    }
+}
+
+static void wait_for_release(pid_t root, int channel) {
+    struct pollfd release = { .fd = channel, .events = POLLIN };
+    for (;;) {
+        reap_adopted_children(root);
+        int rc = poll(&release, 1, 25);
+        if (rc > 0 || (rc < 0 && errno != EINTR)) {
+            return;
+        }
+    }
 }
 
 static _Noreturn void supervise_command(pid_t pid, int channel) {
@@ -285,21 +394,19 @@ static _Noreturn void supervise_command(pid_t pid, int channel) {
         }
     }
 
-    if (close_err != 0 || !send_value(channel, (int32_t)pid)) {
+    // Open while this process still owns the child's wait state; the host
+    // never has to open a pidfd from a potentially stale PID.
+    int pidfd = close_err == 0 ? s3_pty_pidfd_open((int32_t)pid) : -1;
+    int started = close_err == 0 && send_value(channel, (int32_t)pid, pidfd);
+    if (pidfd >= 0) {
+        close(pidfd);
+    }
+    if (!started) {
         (void)kill(pid, SIGKILL);
     } else {
-        siginfo_t info;
-        int rc;
-        do {
-            rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
-        } while (rc < 0 && errno == EINTR);
-
         int32_t status;
-        if (rc == 0 && s3_pty_wait_status(&info, (int32_t)pid, &status) == 0 &&
-            send_value(channel, status)) {
-            // EOF from the host releases the command's PID and its PGID/SID.
-            char ignored;
-            (void)read_exact(channel, &ignored, sizeof(ignored));
+        if (observe_root_exit(pid, &status) && send_value(channel, status, -1)) {
+            wait_for_release(pid, channel);
         }
     }
 
@@ -422,7 +529,8 @@ S3_EXPORT int32_t s3_pty_spawn(
     int32_t apply_oom_score_adj,
     int32_t *out_pid,
     int32_t *out_supervisor_pid,
-    int32_t *out_channel
+    int32_t *out_channel,
+    int32_t *out_pidfd
 ) {
     if (exec_path == NULL || argv == NULL || envp == NULL || slave_path == NULL) {
         return EINVAL;
@@ -430,6 +538,7 @@ S3_EXPORT int32_t s3_pty_spawn(
     *out_pid = 0;
     *out_supervisor_pid = 0;
     *out_channel = -1;
+    *out_pidfd = -1;
 
     int nonblocking_err = s3_pty_set_nonblocking(master_fd);
     if (nonblocking_err != 0) {
@@ -461,7 +570,7 @@ S3_EXPORT int32_t s3_pty_spawn(
 
 #ifdef __linux__
     int channel[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) {
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel) != 0) {
         int err = errno;
         close(errpipe[0]);
         close(errpipe[1]);
@@ -606,7 +715,7 @@ S3_EXPORT int32_t s3_pty_spawn(
 
 #ifdef __linux__
     int32_t command_pid;
-    if (got == 0 && read_exact(channel[0], &command_pid, sizeof(command_pid)) == sizeof(command_pid)) {
+    if (got == 0 && receive_command(channel[0], &command_pid, out_pidfd)) {
         *out_pid = command_pid;
         *out_supervisor_pid = (int32_t)pid;
         *out_channel = channel[0];

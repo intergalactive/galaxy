@@ -35,6 +35,13 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Equal("True", FindAssemblyMetadata(asm, "IsAotCompatible"))
     }
 
+    @Fact
+    public func KernelIdentityProperties_CannotBeReassignedByCallers() {
+        let sessionType = typeof(UnixPtySession)
+        Assert.False(sessionType.GetProperty("ProcessId")!!.CanWrite)
+        Assert.False(sessionType.GetProperty("ProcessGroupId")!!.CanWrite)
+    }
+
     @OsFact(TestOs.Unix, "Unix @LibraryImport PTY bindings require Linux or macOS.")
     public func Jit_LibraryImportBindings_SetLastErrorUtf8AndWinSizeRoundTrip() {
         using let temp = TestTempDirectory("s3-jit-libimport")
@@ -257,16 +264,31 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
-    public async func Jit_DisposeReapsAdoptedZombieWithoutLiveDescendants() Task {
-        using let temp = TestTempDirectory("s3-jit-zombie")
-        await SpikeS3AcceptanceChecks.VerifyDisposeReapsZombieAsync(temp.Path)
+    public async func Jit_SupervisorReapsAdoptedChildrenBeforeAndAfterRootExit() Task {
+        using let temp = TestTempDirectory("s3-jit-reap-adopted")
+        await SpikeS3AcceptanceChecks.VerifyLinuxReapsAdoptedChildrenAsync(temp.Path)
     }
 
     @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
-    public async func Aot_DisposeReapsAdoptedZombieWithoutLiveDescendants() Task {
-        using let temp = TestTempDirectory("s3-aot-zombie")
-        let result = await aotFixture.RunAotCommandAsync("--verify-dispose-zombie", temp.Path)
-        Assert.Contains("PASS:dispose-zombie", result.StdoutUtf8, StringComparison.Ordinal)
+    public async func Aot_SupervisorReapsAdoptedChildrenBeforeAndAfterRootExit() Task {
+        using let temp = TestTempDirectory("s3-aot-reap-adopted")
+        let result = await aotFixture.RunAotCommandAsync("--verify-reap-adopted-children", temp.Path)
+        Assert.Contains("PASS:reap-adopted-children", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Emergency root cleanup uses a Linux pidfd.")
+    public async func Jit_SupervisorLossFaultsMonitorAndTerminatesRoot() Task {
+        using let temp = TestTempDirectory("s3-jit-supervisor-loss")
+        await SpikeS3AcceptanceChecks.VerifyLinuxSupervisorLossAsync(
+            temp.Path, RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll")}
+        )
+    }
+
+    @OsFact(TestOs.Linux, "Emergency root cleanup uses a Linux pidfd.")
+    public async func Aot_SupervisorLossFaultsMonitorAndTerminatesRoot() Task {
+        using let temp = TestTempDirectory("s3-aot-supervisor-loss")
+        let result = await aotFixture.RunAotCommandAsync("--verify-supervisor-loss", temp.Path)
+        Assert.Contains("PASS:supervisor-loss", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
     @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
@@ -297,6 +319,21 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         using let temp = TestTempDirectory("s3-aot-escaped-stdio-root")
         let result = await aotFixture.RunAotCommandAsync("--verify-escaped-stdio-root", temp.Path)
         Assert.Contains("PASS:escaped-stdio-root", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Reserved-PID signaling requires Linux or macOS.")
+    public async func Jit_EscapedStdioRootWithoutPidFd_ReceivesSigtermAndExitsGracefully() Task {
+        using let temp = TestTempDirectory("s3-jit-cooperative-stdio-root")
+        await SpikeS3AcceptanceChecks.VerifyCooperativeStdioRootOutsideGroupAsync(
+            temp.Path, RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll")}
+        )
+    }
+
+    @OsFact(TestOs.Unix, "Reserved-PID signaling requires Linux or macOS.")
+    public async func Aot_EscapedStdioRootWithoutPidFd_ReceivesSigtermAndExitsGracefully() Task {
+        using let temp = TestTempDirectory("s3-aot-cooperative-stdio-root")
+        let result = await aotFixture.RunAotCommandAsync("--verify-cooperative-stdio-root", temp.Path)
+        Assert.Contains("PASS:cooperative-stdio-root", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
     @Fact

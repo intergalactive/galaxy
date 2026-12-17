@@ -93,6 +93,8 @@ public class UnixPtySession : IDisposable {
     private let timeProvider TimeProvider
     private let onOutputChunk Action[string]?
     private let onExit Action[PtyExitStatus]?
+    private let rootPid int32
+    private let reservedPgid int32
     private let sessionId int32?
     private let sessionStart string?
     private let useLinuxPidFd bool
@@ -105,27 +107,31 @@ public class UnixPtySession : IDisposable {
     private var masterFdClosing bool = false
     private var masterFdInFlight int32 = 0
     private var keepAliveSlaveFd int32
+    private var rootPidFd int32
+    private var rootTermSent bool = false
     private var rootExitObserved bool = false
     private var releaseRequested bool = false
     private var reaped bool = false
+    private var supervisorLost bool = false
     private var exitReported int32 = 0
     private var exitReportCount int32 = 0
     private var disposed int32 = 0
     private var readerTask Task
     private var reaperTask Task
 
-    public prop ProcessId int32
-    public prop ProcessGroupId int32
+    public prop ProcessId int32 -> rootPid
+    public prop ProcessGroupId int32 -> reservedPgid
     public prop SlavePath string
     public prop ParentOomScoreAdj int32?
     public prop TargetChildOomScoreAdj int32?
     public prop ExitReportCount int32 -> Volatile.Read(in exitReportCount)
-    public prop HasExited bool -> exitTcs.Task.IsCompleted
+    public prop HasExited bool -> exitTcs.Task.IsCompletedSuccessfully
 
     private init(
         pid int32,
         supervisorPid int32,
         supervisorChannel int32,
+        rootPidFd int32,
         launchTime string?,
         acquireControllingTerminal bool,
         disableLinuxPidFd bool,
@@ -139,13 +145,14 @@ public class UnixPtySession : IDisposable {
         onExit Action[PtyExitStatus]?,
         beforeInitialTeardownSignal Action[UnixPtySession]?
     ) {
-        ProcessId = pid
-        ProcessGroupId = pid
+        rootPid = pid
+        reservedPgid = pid
         sessionId = if acquireControllingTerminal { pid } else { nil }
         sessionStart = ProcessTreeScanner.TryReadProcessStartTimeToken(pid) ?? launchTime
-        this.useLinuxPidFd = !disableLinuxPidFd && LinuxPidFdAvailable()
+        this.useLinuxPidFd = !disableLinuxPidFd && rootPidFd >= 0 && S3PtyShimNative.PidFdSendSignal(rootPidFd, 0) == 0
         this.supervisorPid = supervisorPid
         this.supervisorChannel = supervisorChannel
+        this.rootPidFd = rootPidFd
         SlavePath = slavePath
         this.masterFd = masterFd
         this.keepAliveSlaveFd = keepAliveSlaveFd
@@ -321,7 +328,7 @@ public class UnixPtySession : IDisposable {
             for entry in initialDescendants {
                 groupSignaled[DescendantIdentityKey(entry)] = entry
             }
-            SignalReservedGroup(UnixPtyNative.SigTerm)
+            SignalInitialReservedTerm()
         }
 
         let graceElapsedTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -363,10 +370,10 @@ public class UnixPtySession : IDisposable {
         groupSignaled Dictionary[string, DescendantEntry],
         graceElapsedTask Task[bool]
     ) Task {
-        if !HasExited && !graceElapsedTask.IsCompleted {
+        if !exitTcs.Task.IsCompleted && !graceElapsedTask.IsCompleted {
             let _ = await Task.WhenAny(exitTcs.Task, Task.Delay(20), graceElapsedTask)
         }
-        while !graceElapsedTask.IsCompleted {
+        while !graceElapsedTask.IsCompleted && !exitTcs.Task.IsFaulted {
             let current = RefreshTrackedDescendants()
             if useLinuxPidFd {
                 SignalTermByIdentity(current)
@@ -391,8 +398,8 @@ public class UnixPtySession : IDisposable {
             for entry in descendants {
                 SignalTermOnceLocked(entry)
             }
-            if !reaped && !rootExitObserved && sessionStart != nil {
-                SignalTermOnceLocked(DescendantEntry(ProcessId, 0, sessionStart))
+            if !reaped && !supervisorLost && !rootExitObserved && !rootTermSent && rootPidFd >= 0 {
+                rootTermSent = S3PtyShimNative.PidFdSendSignal(rootPidFd, UnixPtyNative.SigTerm) == 0
             }
         }
     }
@@ -426,13 +433,19 @@ public class UnixPtySession : IDisposable {
     private func DescendantIdentityKey(entry DescendantEntry) string -> "${entry.Pid}:${entry.StartTimeToken}"
 
     private func RefreshTrackedDescendants() []DescendantEntry {
-        // The waitpid lock protects both the kernel reservation and the tracked set.
+        // After supervisor loss only pidfd-verified root ancestry and previously tracked
+        // identities are safe; the numeric PGID, SID and supervisor PID are no longer reserved.
         lock signalLock {
+            let reserved = !reaped && !supervisorLost
+            let hasBoundRootIdentity = supervisorLost && rootPidFd >= 0
             let captured = ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(
-                if reaped { -1 } else { ProcessId },
-                ProcessGroupId, sessionId, sessionStart,
+                if reserved || hasBoundRootIdentity { rootPid } else { -1 },
+                if reserved { reservedPgid } else { -1 },
+                if reserved { sessionId } else { nil },
+                sessionStart,
                 List[DescendantEntry](trackedDescendants.Values).ToArray(),
-                if reaped { -1 } else { supervisorPid }
+                if reserved { supervisorPid } else { -1 },
+                if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil }
             )
             for entry in captured {
                 if entry.Pid <= 1 || entry.Pid == ProcessId || string.IsNullOrEmpty(entry.StartTimeToken) {
@@ -531,8 +544,23 @@ public class UnixPtySession : IDisposable {
     private func SignalReservedGroup(sig int32) {
         lock signalLock {
             // WNOWAIT keeps this PGID reserved even after the root exits.
-            if !reaped && ProcessGroupId > 1 {
-                let _ = UnixPtyNative.Kill(-ProcessGroupId, sig)
+            if !reaped && !supervisorLost && reservedPgid > 1 {
+                let _ = UnixPtyNative.Kill(-reservedPgid, sig)
+            }
+        }
+    }
+
+    private func SignalInitialReservedTerm() {
+        lock signalLock {
+            if reaped || supervisorLost {
+                return
+            }
+            let rootOutsideGroup = !rootExitObserved &&
+                ProcessTreeScanner.TryReadProcessGroupAndStartTime(rootPid, out let pgid, out let isZombie, out _) &&
+                !isZombie && pgid != reservedPgid
+            SignalReservedGroup(UnixPtyNative.SigTerm)
+            if rootOutsideGroup {
+                let _ = UnixPtyNative.Kill(rootPid, UnixPtyNative.SigTerm)
             }
         }
     }
@@ -541,8 +569,10 @@ public class UnixPtySession : IDisposable {
         lock signalLock {
             SignalReservedGroup(UnixPtyNative.SigKill)
             // Stdio-only roots may move to another process group.
-            if !reaped {
-                let _ = UnixPtyNative.Kill(ProcessId, UnixPtyNative.SigKill)
+            if rootPidFd >= 0 && (useLinuxPidFd || supervisorLost) {
+                let _ = S3PtyShimNative.PidFdSendSignal(rootPidFd, UnixPtyNative.SigKill)
+            } else if !reaped && !supervisorLost {
+                let _ = UnixPtyNative.Kill(rootPid, UnixPtyNative.SigKill)
             }
             if useLinuxPidFd {
                 for entry in descendants {
@@ -630,7 +660,12 @@ public class UnixPtySession : IDisposable {
         try {
             var rawStatus = 0
             var haveStatus = if supervisorPid > 1 {
-                S3PtyShimNative.ReadSupervisedStatus(supervisorChannel, out rawStatus) == 0
+                let readError = S3PtyShimNative.ReadSupervisedStatus(supervisorChannel, out rawStatus)
+                if readError != 0 {
+                    HandleSupervisorLoss()
+                    return
+                }
+                true
             } else {
                 ObserveDirectChildExit(out rawStatus)
             }
@@ -661,6 +696,43 @@ public class UnixPtySession : IDisposable {
             if supervisorPid > 1 {
                 let _ = WaitForChild(supervisorPid, out _)
             }
+        }
+    }
+
+    private func HandleSupervisorLoss() {
+        var rootStopped = false
+        lock signalLock {
+            supervisorLost = true
+            CloseFdDirect(supervisorChannel)
+            KillOwnedProcesses(RefreshTrackedDescendants())
+            if rootPidFd >= 0 {
+                let rc = PollRootPidFd(2000, out let revents)
+                let exitEvents = int32(UnixPtyNative.PollIn) | int32(UnixPtyNative.PollHup)
+                rootStopped = rc > 0 && (int32(revents) & exitEvents) != 0
+            }
+        }
+        CloseFdAtomic(ref keepAliveSlaveFd)
+        let detail = if rootStopped { "The emergency pidfd confirmed root termination." } else {
+            "Emergency cleanup could not confirm root termination."
+        }
+        let _ = exitTcs.TrySetException(IOException(
+            "Linux PTY supervisor $supervisorPid closed the channel without a complete exit status for root $rootPid. $detail"
+        ))
+    }
+
+    private func PollRootPidFd(timeoutMs int32, out revents int16) int32 {
+        var pfd = default(UnixPollFd)
+        pfd.Fd = rootPidFd
+        pfd.Events = UnixPtyNative.PollIn
+        let timer = Stopwatch.StartNew()
+        var remaining = timeoutMs
+        for {
+            let rc = UnixPtyNative.Poll(ref pfd, nuint(1), remaining)
+            revents = pfd.Revents
+            if rc >= 0 || remaining == 0 || Marshal.GetLastPInvokeError() != UnixPtyNative.EIntr {
+                return rc
+            }
+            remaining = int32(Math.Max(0L, int64(timeoutMs) - timer.ElapsedMilliseconds))
         }
     }
 
@@ -913,6 +985,9 @@ public class UnixPtySession : IDisposable {
         try {
             let _ = reaperTask.Wait(2000)
         } catch (Exception) { }
+        lock signalLock {
+            CloseFdAtomic(ref rootPidFd)
+        }
         try {
             readerStopCts.Dispose()
         } catch (Exception) { }
@@ -1057,7 +1132,8 @@ public class UnixPtySession : IDisposable {
                     applyOom,
                     out let childPid,
                     out let supervisorPid,
-                    out let supervisorChannel
+                    out let supervisorChannel,
+                    out let rootPidFd
                 )
                 if spawnRc != 0 {
                     throw InvalidOperationException("s3_pty_spawn('${options.FileName}') failed with errno $spawnRc.")
@@ -1072,6 +1148,7 @@ public class UnixPtySession : IDisposable {
                     childPid,
                     supervisorPid,
                     supervisorChannel,
+                    rootPidFd,
                     launchTime,
                     options.AcquireControllingTerminal,
                     options.DisableLinuxPidFd,

@@ -42,9 +42,18 @@ public shared class SpikeS3AcceptanceChecks {
         }
 
         // 2. Verify StringMarshalling.Utf8 via @LibraryImport realpath.
-        let resolved = UnixPtyNative.ResolveRealPath(workingDir)
-        if string.IsNullOrWhiteSpace(resolved) || !Directory.Exists(resolved) {
-            throw InvalidOperationException("ResolveRealPath('$workingDir') returned invalid path '$resolved'.")
+        let canonicalBase = UnixPtyNative.ResolveRealPath(Path.GetFullPath(workingDir))
+        let unicodeName = "s3-café-π-${Guid.NewGuid():N}"
+        let canonical = Directory.CreateDirectory(Path.Combine(canonicalBase, unicodeName)).FullName
+        let uncanonicalized = "$canonicalBase/./$unicodeName"
+        try {
+            let resolved = UnixPtyNative.ResolveRealPath(uncanonicalized)
+            // Darwin filesystems can return decomposed Unicode spelling.
+            if resolved == uncanonicalized || resolved.Normalize() != canonical.Normalize() {
+                throw InvalidOperationException("ResolveRealPath('$uncanonicalized') returned '$resolved', expected '$canonical'.")
+            }
+        } finally {
+            Directory.Delete(canonical)
         }
 
         // 3. Verify atomic O_CLOEXEC on posix_openpt/open plus grantpt/unlockpt/ptsname[_r]/ioctl(TIOCSWINSZ -> TIOCGWINSZ) at 120x40.
@@ -823,13 +832,12 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    private func StartGatedDescendant(workingDir string, spawnGrandchild bool) UnixPtySession {
+    private func StartGatedDescendant(workingDir string) UnixPtySession {
         let options = UnixPtyOptions("/bin/sh", workingDir)
         options.AcquireControllingTerminal = !OperatingSystem.IsMacOS()
         options.Arguments.Add("-c")
-        let fork = if spawnGrandchild { "sleep 30 & echo $! > grandchild; " } else { "" }
         options.Arguments.Add(
-            "trap '' TERM HUP; (while [ ! -f release ]; do sleep 0.02; done; " + fork +
+            "trap '' TERM HUP; (while [ ! -f release ]; do sleep 0.02; done; sleep 30 & echo $! > grandchild; " +
             "exit 0) </dev/null >/dev/null 2>&1 & echo CHILD_PID=$!; echo CHILD_DONE; exit 7"
         )
         return UnixPtySession.Start(options)
@@ -852,18 +860,11 @@ public shared class SpikeS3AcceptanceChecks {
         if ProcessTreeScanner.IsMatchingProcessLive(child) {
             throw TimeoutException("The intermediate child $pid did not exit before teardown.")
         }
-        if OperatingSystem.IsLinux() {
-            let supervisor = GetLinuxSupervisorPid(session)
-            if !ProcessTreeScanner.TryReadLinuxProcStat(pid, out let state, out let ppid, out _) ||
-                state != 'Z' || ppid != supervisor {
-                throw InvalidOperationException("Expected zombie $pid to be adopted by supervisor $supervisor before cleanup.")
-            }
-        }
         return child
     }
 
     public async func VerifyReparentedGrandchildAsync(workingDir string, disposeOnly bool) Task {
-        using let session = StartGatedDescendant(workingDir, true)
+        using let session = StartGatedDescendant(workingDir)
         let child = await ReleaseAfterRootExitAsync(session, workingDir)
         let pid = int32.Parse(File.ReadAllText(Path.Combine(workingDir, "grandchild")).Trim())
         let token = ProcessTreeScanner.TryReadProcessStartTimeToken(pid)
@@ -896,12 +897,54 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    public async func VerifyDisposeReapsZombieAsync(workingDir string) Task {
-        using let session = StartGatedDescendant(workingDir, false)
-        let zombie = await ReleaseAfterRootExitAsync(session, workingDir)
+    public async func VerifyLinuxReapsAdoptedChildrenAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.Arguments.Add("-c")
+        let gates = []string{"before", "after"}
+        let helpers = gates.Select(gate ->
+            "( (while [ ! -f $gate ]; do sleep 0.02; done) </dev/null >/dev/null 2>&1 & echo $gate=$!); "
+        )
+        options.Arguments.Add("trap '' HUP; " + string.Concat(helpers) + "echo HELPERS_READY; read stop; exit 7")
+        using let session = UnixPtySession.Start(options)
+        let output = await session.WaitForOutputAsync("HELPERS_READY", TimeSpan.FromSeconds(5))
+        let supervisor = GetLinuxSupervisorPid(session)
+        let children = List[DescendantEntry]()
+        for gate in gates {
+            let pid = ParseTaggedPid(output, "$gate=")
+            if !ProcessTreeScanner.TryReadLinuxProcStat(pid, out let state, out let ppid, out let token) ||
+                state == 'Z' || ppid != supervisor {
+                throw InvalidOperationException("Expected helper $pid to be live and adopted by supervisor $supervisor.")
+            }
+            children.Add(DescendantEntry(pid, 1, token))
+        }
+
+        await ReleaseAndRequireReapedAsync(workingDir, "before", children[0])
+        if session.HasExited {
+            throw InvalidOperationException("The root exited before its first helper was reaped.")
+        }
+        session.WriteToMaster(System.Text.Encoding.UTF8.GetBytes("stop\n"))
+        let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        if !ProcessTreeScanner.IsMatchingProcessLive(children[1]) {
+            throw InvalidOperationException("The second helper did not survive root exit to exercise the reservation wait.")
+        }
+        await ReleaseAndRequireReapedAsync(workingDir, "after", children[1])
+        if status.ExitCode != 7 || !ProcessTreeScanner.IsZombie(session.ProcessId) {
+            throw InvalidOperationException("The supervisor did not preserve the root's waitable status: $status.")
+        }
         session.Dispose()
-        if ProcessTreeScanner.MatchesCapturedIdentity(zombie) || ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
-            throw InvalidOperationException("Dispose left an adopted zombie or its reserved root unreaped.")
+        if ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+            throw InvalidOperationException("Dispose did not release and reap the reserved root.")
+        }
+    }
+
+    private async func ReleaseAndRequireReapedAsync(workingDir string, gate string, child DescendantEntry) Task {
+        File.WriteAllText(Path.Combine(workingDir, gate), "")
+        let timer = Stopwatch.StartNew()
+        while ProcessTreeScanner.MatchesCapturedIdentity(child) && timer.ElapsedMilliseconds < 3000L {
+            await Task.Delay(10)
+        }
+        if ProcessTreeScanner.MatchesCapturedIdentity(child) {
+            throw InvalidOperationException("Supervisor left adopted helper ${child.Pid} present during the '$gate' wait.")
         }
     }
 
@@ -911,6 +954,61 @@ public shared class SpikeS3AcceptanceChecks {
             throw InvalidOperationException("Expected command ${session.ProcessId} to have a separate supervisor.")
         }
         return ppid
+    }
+
+    public async func VerifyLinuxSupervisorLossAsync(workingDir string, executable string, prefix []string) Task {
+        if !UnixPtySession.LinuxPidFdAvailable() {
+            return
+        }
+        // Reap the orphan in an outer test supervisor rather than relying on container PID 1.
+        let options = HelperOptions(workingDir, executable, prefix, "--lose-supervisor", workingDir)
+        using let host = UnixPtySession.Start(options)
+        let status = await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let output = await host.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        if status.ExitCode != 0 {
+            throw InvalidOperationException("Supervisor-loss helper failed:\n$output")
+        }
+        let pid = ParseTaggedPid(output, "CLEANED_ROOT=")
+        let _ = await host.TeardownAsync(TimeSpan.FromSeconds(2)).WaitAsync(TimeSpan.FromSeconds(5))
+        if ProcessTreeScanner.IsProcessPresent(pid) {
+            throw InvalidOperationException("The outer test supervisor did not reap orphan $pid.")
+        }
+    }
+
+    internal async func LoseSupervisorAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.DisableLinuxPidFd = true
+        options.Arguments.Add("-c")
+        options.Arguments.Add("trap '' TERM HUP; echo ROOT_READY; read stop")
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        let supervisor = GetLinuxSupervisorPid(session)
+        let token = ProcessTreeScanner.TryReadProcessStartTimeToken(session.ProcessId) ??
+            throw InvalidOperationException("The PTY root was not running before supervisor shutdown.")
+        if UnixPtyNative.Kill(supervisor, UnixPtyNative.SigKill) != 0 {
+            throw InvalidOperationException("Could not stop the test supervisor $supervisor.")
+        }
+        try {
+            let _ = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            throw InvalidOperationException("The supervisor's death was reported as command exit.")
+        } catch (ex IOException) {
+            if !ex.Message.Contains("without a complete exit status", StringComparison.Ordinal) {
+                rethrow
+            }
+        }
+        try {
+            let _ = await session.TeardownAsync(TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5))
+            throw InvalidOperationException("Teardown reported success after supervisor loss.")
+        } catch (ex IOException) {
+            if !ex.Message.Contains("without a complete exit status", StringComparison.Ordinal) {
+                rethrow
+            }
+        }
+        if session.HasExited || session.ExitReportCount != 0 ||
+            ProcessTreeScanner.IsMatchingProcessLive(DescendantEntry(session.ProcessId, 0, token)) {
+            throw InvalidOperationException("Supervisor loss published an exit or left the command root running.")
+        }
+        Console.WriteLine("CLEANED_ROOT=${session.ProcessId}")
     }
 
     public async func VerifyLinuxOrphanIsolationAsync(workingDir string, executable string, prefix []string) Task {
@@ -995,14 +1093,37 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    internal func HoldOutsideGroup(group int32) {
+    public async func VerifyCooperativeStdioRootOutsideGroupAsync(workingDir string, executable string, prefix []string) Task {
+        if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(Environment.ProcessId, out let hostGroup, out _, out _) {
+            throw InvalidOperationException("Could not read the host's group.")
+        }
+        let options = HelperOptions(workingDir, executable, prefix, "--cooperate-outside-group", hostGroup.ToString())
+        options.AcquireControllingTerminal = false
+        options.DisableLinuxPidFd = true
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("OUTSIDE_GROUP_READY", TimeSpan.FromSeconds(5))
+        if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(session.ProcessId, out let group, out _, out _) ||
+            group != hostGroup || group == session.ProcessGroupId {
+            throw InvalidOperationException("The cooperative stdio-only root did not leave its original group.")
+        }
+        let result = await session.TeardownAsync(TimeSpan.FromSeconds(2)).WaitAsync(TimeSpan.FromSeconds(5))
+        if !result.GracefulExit || result.ForcedKillSent || result.ExitStatus.ExitCode != 0 {
+            throw InvalidOperationException("Expected the escaped root to exit gracefully on SIGTERM, got $result.")
+        }
+    }
+
+    internal func HoldOutsideGroup(group int32, exitOnTerm bool) {
         let err = S3PtyShimNative.SetProcessGroup(group)
         if err != 0 {
             throw InvalidOperationException("setpgid(0, $group) failed with errno $err.")
         }
-        using let registration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true })
+        var termReceived = 0
+        using let registration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> {
+            ctx.Cancel = true
+            let _ = Interlocked.Exchange(ref termReceived, 1)
+        })
         Console.WriteLine("OUTSIDE_GROUP_READY")
-        while !File.Exists("stop") {
+        while !(exitOnTerm && Volatile.Read(in termReceived) != 0) && !File.Exists("stop") {
             Thread.Sleep(20)
         }
     }
@@ -1241,9 +1362,18 @@ func Main(args []string) int32 {
                 Console.WriteLine("PASS:dispose-grandchild")
                 return 0
             }
-            case "--verify-dispose-zombie" {
-                SpikeS3AcceptanceChecks.VerifyDisposeReapsZombieAsync(workDir).GetAwaiter().GetResult()
-                Console.WriteLine("PASS:dispose-zombie")
+            case "--verify-reap-adopted-children" {
+                SpikeS3AcceptanceChecks.VerifyLinuxReapsAdoptedChildrenAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:reap-adopted-children")
+                return 0
+            }
+            case "--verify-supervisor-loss" {
+                SpikeS3AcceptanceChecks.VerifyLinuxSupervisorLossAsync(workDir, Environment.ProcessPath!!, Array.Empty[string]()).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:supervisor-loss")
+                return 0
+            }
+            case "--lose-supervisor" {
+                SpikeS3AcceptanceChecks.LoseSupervisorAsync(workDir).GetAwaiter().GetResult()
                 return 0
             }
             case "--verify-orphan-isolation" {
@@ -1261,7 +1391,16 @@ func Main(args []string) int32 {
                 return 0
             }
             case "--hold-outside-group" {
-                SpikeS3AcceptanceChecks.HoldOutsideGroup(int32.Parse(args[1]))
+                SpikeS3AcceptanceChecks.HoldOutsideGroup(int32.Parse(args[1]), false)
+                return 0
+            }
+            case "--verify-cooperative-stdio-root" {
+                SpikeS3AcceptanceChecks.VerifyCooperativeStdioRootOutsideGroupAsync(workDir, Environment.ProcessPath!!, Array.Empty[string]()).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:cooperative-stdio-root")
+                return 0
+            }
+            case "--cooperate-outside-group" {
+                SpikeS3AcceptanceChecks.HoldOutsideGroup(int32.Parse(args[1]), true)
                 return 0
             }
             case "--verify-sigchld-once" {

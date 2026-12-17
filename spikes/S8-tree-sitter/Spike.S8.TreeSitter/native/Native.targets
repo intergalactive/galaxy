@@ -1,0 +1,54 @@
+<Project>
+  <PropertyGroup>
+    <_S8Rid>$(NETCoreSdkRuntimeIdentifier)</_S8Rid>
+    <_S8Mode Condition="'$(PublishAot)' == 'true'">static</_S8Mode>
+    <_S8Mode Condition="'$(PublishAot)' != 'true'">shared</_S8Mode>
+    <_S8Native>$(IntermediateOutputPath)s8-$(_S8Rid)/$(_S8Mode)/</_S8Native>
+    <_S8Archives>$(MSBuildProjectDirectory)/obj/s8-archives</_S8Archives>
+    <_S8Build>$(MSBuildThisFileDirectory)</_S8Build>
+    <_S8Shared>libs8_tree_sitter.so</_S8Shared>
+    <_S8Shared Condition="$([MSBuild]::IsOSPlatform('OSX'))">libs8_tree_sitter.dylib</_S8Shared>
+    <_S8Shared Condition="'$(OS)' == 'Windows_NT'">s8_tree_sitter.dll</_S8Shared>
+    <_S8Static>libs8_tree_sitter.a</_S8Static>
+    <_S8Static Condition="'$(OS)' == 'Windows_NT'">s8_tree_sitter.lib</_S8Static>
+    <_S8Output Condition="'$(PublishAot)' == 'true'">$(_S8Static)</_S8Output>
+    <_S8Output Condition="'$(PublishAot)' != 'true'">$(_S8Shared)</_S8Output>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_S8Source Include="core" Owner="tree-sitter" Repo="tree-sitter" Subtree="lib"
+               Commit="a1e07467b9bcfffe154936c496450ef0f7c0e80a"
+               Sha256="aafd4a7b39f592a9c55fa5967050550306ea60d083ecc1bd1b20009fd37ccfa2" />
+    <_S8Source Include="bash" Owner="tree-sitter" Repo="tree-sitter-bash" Subtree="src"
+               Commit="a06c2e4415e9bc0346c6b86d401879ffb44058f7"
+               Sha256="879e8951ea2cc82455407e3eda0293319657ec53e83191e0fb5a67430d10d804" />
+    <_S8Source Include="powershell" Owner="airbus-cert" Repo="tree-sitter-powershell" Subtree="src"
+               Commit="65ea6919e816a7ac142acec7ee72757f89db8439"
+               Sha256="ce077de1a8537476750152afa984346a65519b7b795348cc8fb7f1e0e28e4a4a" />
+    <_S8BuildInput Include="$(_S8Build)*" />
+    <DirectPInvoke Include="s8_tree_sitter" Condition="'$(PublishAot)' == 'true'" />
+    <NativeLibrary Include="$(_S8Native)$(_S8Static)" Condition="'$(PublishAot)' == 'true'" />
+    <Content Include="$(_S8Native)$(_S8Shared)" Link="$(_S8Shared)"
+             CopyToOutputDirectory="PreserveNewest" Condition="'$(PublishAot)' != 'true'" />
+    <Content Include="$(_S8Native)core/LICENSE" Link="licenses/tree-sitter.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(_S8Native)bash/LICENSE" Link="licenses/tree-sitter-bash.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(_S8Native)powershell/LICENSE" Link="licenses/tree-sitter-powershell.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="_S8BuildNative" BeforeTargets="AssignTargetPaths;IlcCompile;LinkNative"
+          Inputs="@(_S8BuildInput)" Outputs="$(_S8Native)$(_S8Output)">
+    <Error Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(_S8Rid)'"
+           Text="S8 requires a native runner: requested $(RuntimeIdentifier), host $(_S8Rid)." />
+    <MakeDir Directories="$(_S8Archives);@(_S8Source->'$(_S8Native)%(Identity)')" />
+    <DownloadFile SourceUrl="https://codeload.github.com/%(_S8Source.Owner)/%(_S8Source.Repo)/tar.gz/%(_S8Source.Commit)"
+                  DestinationFolder="$(_S8Archives)" DestinationFileName="%(_S8Source.Commit).tgz"
+                  Condition="!Exists('$(_S8Archives)/%(_S8Source.Commit).tgz')" />
+    <VerifyFileHash File="$(_S8Archives)/%(_S8Source.Commit).tgz" Hash="%(_S8Source.Sha256)" />
+    <Exec WorkingDirectory="$(_S8Native)"
+          Command="tar -xzf &quot;$(_S8Archives)/%(_S8Source.Commit).tgz&quot; -C %(_S8Source.Identity) --strip-components 1 %(_S8Source.Repo)-%(_S8Source.Commit)/%(_S8Source.Subtree) %(_S8Source.Repo)-%(_S8Source.Commit)/LICENSE" />
+    <Exec WorkingDirectory="$(_S8Native)" Condition="'$(OS)' != 'Windows_NT'"
+          Command="sh &quot;$(_S8Build)build.sh&quot; $(_S8Output)" />
+    <Exec WorkingDirectory="$(_S8Native)" Condition="'$(OS)' == 'Windows_NT'"
+          Command="call &quot;$(_S8Build)build.cmd&quot; $(_S8Output) $(_S8Rid)" />
+  </Target>
+</Project>

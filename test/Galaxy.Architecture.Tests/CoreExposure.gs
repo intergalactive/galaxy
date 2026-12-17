@@ -611,7 +611,7 @@ internal class CoreExposure {
             hasVisible = true
             for methodHandle in targetDef.GetMethods() {
                 let method = targetReader.GetMethodDefinition(methodHandle)
-                if (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) ||
+                if (method.Attributes & (MethodAttributes.Static | MethodAttributes.Virtual | MethodAttributes.Final)) != MethodAttributes.Virtual ||
                    !IsExternallyAccessibleMethod(method.Attributes) {
                     continue
                 }

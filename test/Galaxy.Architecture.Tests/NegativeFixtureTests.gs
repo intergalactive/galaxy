@@ -459,14 +459,17 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         return metadata.AddMemberReference(parent, metadata.GetOrAddString("Apply"), metadata.GetOrAddBlob(signature))
     }
 
-    @Fact
-    public func PrivateInterfaceHelperDoesNotExposeSameNamedClassMethod() {
+    @Theory
+    @InlineData(MethodAttributes.Private)
+    @InlineData(MethodAttributes.Public)
+    @InlineData(MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot)
+    public func NonSlotInterfaceHelperDoesNotExposeSameNamedClassMethod(attributes MethodAttributes) {
         using let temp = TestTempDirectory("interface-helper")
         let path = temp.ChildPath("Synthetic.Core.dll")
         let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
         let module = builder.DefineDynamicModule("Synthetic.Core.dll")
         let contract = module.DefineType("Fixture.IHelper", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
-        let helper = contract.DefineMethod("Helper", MethodAttributes.Private, typeof(Void), Type.EmptyTypes)
+        let helper = contract.DefineMethod("Helper", attributes, typeof(Void), Type.EmptyTypes)
         helper.GetILGenerator().Emit(OpCodes.Ret)
         let _ = contract.CreateType()
 

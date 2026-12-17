@@ -18,7 +18,7 @@ internal class CoreExposure {
     private let forbidden List[string] = List[string]()
     private let explicitBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
     private let explicitSlotsByType Dictionary[TypeDefinitionHandle, HashSet[string]] = Dictionary[TypeDefinitionHandle, HashSet[string]]()
-    private let hiddenInterfaceBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
+    private let hiddenCallableBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
     private let hiddenVisibleTypes HashSet[TypeDefinitionHandle] = HashSet[TypeDefinitionHandle]()
     internal let Entries SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
 
@@ -35,7 +35,7 @@ internal class CoreExposure {
             for handle in reader.TypeDefinitions {
                 let definition = reader.GetTypeDefinition(handle)
                 if !Visible(reader, definition) {
-                    CollectHiddenInterfaceImplementations(handle, definition)
+                    CollectHiddenCallableMembers(handle, definition)
                 }
             }
             for handle in reader.TypeDefinitions {
@@ -251,7 +251,8 @@ internal class CoreExposure {
         return default
     }
 
-    // Private bodies and non-visible implementations can be called through visible interface slots in MethodImpl.
+    // Private bodies and non-visible implementations can be called through visible interface
+    // or visible base-class slots in MethodImpl.
     private func CollectExplicitImplementations(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
         let ownerContext = GenericTypeContext(definition)
         for handle in definition.GetMethodImplementations() {
@@ -259,41 +260,135 @@ internal class CoreExposure {
             let declaration = implementation.MethodDeclaration
             let contract = if declaration.Kind == HandleKind.MethodDefinition {
                 EntityHandle(reader.GetMethodDefinition(MethodDefinitionHandle(declaration)).GetDeclaringType())
-            } else {
+            } else if declaration.Kind == HandleKind.MemberReference {
                 reader.GetMemberReference(MemberReferenceHandle(declaration)).Parent
+            } else {
+                continue
             }
-            if !VisibleInterface(reader, contract) {
+            let isVisibleInterface = VisibleInterface(reader, contract)
+            let isVisibleBaseSlot = !isVisibleInterface && IsExternallyCallableBaseDeclaration(declaration, ownerContext)
+            if !isVisibleInterface && !isVisibleBaseSlot {
                 continue
             }
             let body = ResolveLocalMethodBody(implementation.MethodBody, ownerContext)
             if !body.IsNil {
                 let _ = explicitBodies.Add(body)
+                let bodyOwner = reader.GetMethodDefinition(body).GetDeclaringType()
+                if !Visible(reader, reader.GetTypeDefinition(bodyOwner)) {
+                    let _ = hiddenVisibleTypes.Add(bodyOwner)
+                }
             }
             if !Visible(reader, definition) {
                 let _ = hiddenVisibleTypes.Add(typeHandle)
             }
-            if declaration.Kind == HandleKind.MethodDefinition {
-                let declMethod = reader.GetMethodDefinition(MethodDefinitionHandle(declaration))
-                let contractName = contractNames.DefinitionTypeName(reader, reader.GetTypeDefinition(declMethod.GetDeclaringType()))
-                let methodName = reader.GetString(declMethod.Name)
-                let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
-                RecordExplicitSlot(typeHandle, "$contractName::$methodName$signature")
-            } else if declaration.Kind == HandleKind.MemberReference {
-                let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
-                if let decoded = DecodeTypeTarget(reader, declRef.Parent, ownerContext) {
-                    let methodName = reader.GetString(declRef.Name)
-                    let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
-                    RecordExplicitSlot(typeHandle, "${decoded.ContractName}::$methodName$signature")
+            if isVisibleInterface {
+                if declaration.Kind == HandleKind.MethodDefinition {
+                    let declMethod = reader.GetMethodDefinition(MethodDefinitionHandle(declaration))
+                    let contractName = contractNames.DefinitionTypeName(reader, reader.GetTypeDefinition(declMethod.GetDeclaringType()))
+                    let methodName = reader.GetString(declMethod.Name)
+                    let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
+                    RecordExplicitSlot(typeHandle, "$contractName::$methodName$signature")
+                } else if declaration.Kind == HandleKind.MemberReference {
+                    let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
+                    if let decoded = DecodeTypeTarget(reader, declRef.Parent, ownerContext) {
+                        let methodName = reader.GetString(declRef.Name)
+                        let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
+                        RecordExplicitSlot(typeHandle, "${decoded.ContractName}::$methodName$signature")
+                    }
                 }
             }
         }
     }
 
-    private func CollectHiddenInterfaceImplementations(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
+    private func IsExternallyAccessibleMethod(attributes MethodAttributes) bool {
+        let access = attributes & MethodAttributes.MemberAccessMask
+        return access == MethodAttributes.Public ||
+               access == MethodAttributes.Family ||
+               access == MethodAttributes.FamORAssem
+    }
+
+    private func IsUniversalRuntimeBase(contractName string) bool {
+        return contractName == "System.Object" ||
+               contractName == "System.ValueType" ||
+               contractName == "System.Enum" ||
+               contractName == "System.Delegate" ||
+               contractName == "System.MulticastDelegate"
+    }
+
+    private func IsExternallyCallableBaseDeclaration(declaration EntityHandle, ownerContext ImmutableArray[string]) bool {
+        if declaration.Kind == HandleKind.MethodDefinition {
+            let declMethod = reader.GetMethodDefinition(MethodDefinitionHandle(declaration))
+            let declType = reader.GetTypeDefinition(declMethod.GetDeclaringType())
+            if (declType.Attributes & TypeAttributes.Interface) != TypeAttributes(0) {
+                return false
+            }
+            if (declMethod.Attributes & MethodAttributes.Virtual) == MethodAttributes(0) ||
+               (declMethod.Attributes & MethodAttributes.Static) != MethodAttributes(0) {
+                return false
+            }
+            if Visible(reader, declType) {
+                return IsExternallyAccessibleMethod(declMethod.Attributes)
+            }
+            if (declMethod.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                return false
+            }
+            let declContext = GenericTypeContext(declType)
+            let methodName = reader.GetString(declMethod.Name)
+            let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, declContext))
+            return OverridesVisibleBaseSlot(reader, declType, declContext, methodName, signature)
+        }
+        if declaration.Kind == HandleKind.MemberReference {
+            let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
+            let decoded = DecodeTypeTarget(reader, declRef.Parent, ownerContext)
+            if decoded == nil {
+                return false
+            }
+            var targetReader = reader
+            var targetHandle TypeDefinitionHandle = default
+            if decoded.Handle.Kind == HandleKind.TypeDefinition {
+                targetHandle = TypeDefinitionHandle(decoded.Handle)
+            } else if decoded.Handle.Kind == HandleKind.TypeReference {
+                if let resolved = externals.Resolve(reader, TypeReferenceHandle(decoded.Handle)) {
+                    targetReader = resolved.Assembly.Metadata
+                    targetHandle = resolved.Handle
+                } else {
+                    return true
+                }
+            } else {
+                return false
+            }
+
+            let targetDef = targetReader.GetTypeDefinition(targetHandle)
+            if (targetDef.Attributes & TypeAttributes.Interface) != TypeAttributes(0) {
+                return false
+            }
+            let methodName = reader.GetString(declRef.Name)
+            let expectedSig = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
+            let matched = FindVirtualMethod(targetReader, targetDef, decoded.TypeArguments, methodName, expectedSig)
+            if !matched.IsNil {
+                let declMethod = targetReader.GetMethodDefinition(matched)
+                if Visible(targetReader, targetDef) {
+                    return IsExternallyAccessibleMethod(declMethod.Attributes)
+                }
+                if (declMethod.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                    return false
+                }
+            }
+            return OverridesVisibleBaseSlot(targetReader, targetDef, decoded.TypeArguments, methodName, expectedSig)
+        }
+        return false
+    }
+
+    private func CollectHiddenCallableMembers(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
         if (definition.Attributes & TypeAttributes.Interface) != TypeAttributes(0) {
             return
         }
 
+        CollectHiddenInterfaceImplementations(typeHandle, definition)
+        CollectHiddenBaseOverrides(typeHandle, definition)
+    }
+
+    private func CollectHiddenInterfaceImplementations(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
         let visited = HashSet[string](StringComparer.Ordinal)
         let slots = List[InterfaceSlot]()
         var hasVisibleInterface = false
@@ -323,9 +418,7 @@ internal class CoreExposure {
             if decodedBase == nil {
                 break
             }
-            let baseName = decodedBase.ContractName
-            if baseName == "System.Object" || baseName == "System.ValueType" || baseName == "System.Enum" ||
-               baseName == "System.Delegate" || baseName == "System.MulticastDelegate" || baseName == "System.Attribute" {
+            if IsUniversalRuntimeBase(decodedBase.ContractName) {
                 break
             }
             if decodedBase.Handle.Kind == HandleKind.TypeDefinition {
@@ -362,7 +455,7 @@ internal class CoreExposure {
                 let matched = FindImplicitMethod(step.Definition, step.Context, slot, stepDepth < slot.DeclaringDepth)
                 if !matched.IsNil {
                     if !Visible(reader, step.Definition) {
-                        let _ = hiddenInterfaceBodies.Add(matched)
+                        let _ = hiddenCallableBodies.Add(matched)
                     }
                     break
                 }
@@ -376,10 +469,163 @@ internal class CoreExposure {
                 if access == MethodAttributes.Public &&
                    (method.Attributes & MethodAttributes.Virtual) != MethodAttributes(0) &&
                    (method.Attributes & MethodAttributes.Static) == MethodAttributes(0) {
-                    let _ = hiddenInterfaceBodies.Add(methodHandle)
+                    let _ = hiddenCallableBodies.Add(methodHandle)
                 }
             }
         }
+    }
+
+    private func CollectHiddenBaseOverrides(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
+        if definition.BaseType.IsNil {
+            return
+        }
+
+        let ownerContext = GenericTypeContext(definition)
+        if HasNonUniversalVisibleBase(reader, definition, ownerContext) {
+            let _ = hiddenVisibleTypes.Add(typeHandle)
+        }
+
+        for methodHandle in definition.GetMethods() {
+            let method = reader.GetMethodDefinition(methodHandle)
+            let access = method.Attributes & MethodAttributes.MemberAccessMask
+            if access == MethodAttributes.Private ||
+               (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) ||
+               (method.Attributes & MethodAttributes.Virtual) == MethodAttributes(0) ||
+               (method.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                continue
+            }
+            let methodName = reader.GetString(method.Name)
+            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, ownerContext))
+            if OverridesVisibleBaseSlot(reader, definition, ownerContext, methodName, signature) {
+                let _ = hiddenCallableBodies.Add(methodHandle)
+                let _ = hiddenVisibleTypes.Add(typeHandle)
+            }
+        }
+    }
+
+    private func HasNonUniversalVisibleBase(
+        startReader MetadataReader,
+        startDef TypeDefinition,
+        startContext ImmutableArray[string]
+    ) bool {
+        var currentReader = startReader
+        var currentDef = startDef
+        var currentContext = startContext
+
+        for _ in 0 ... 64 {
+            if currentDef.BaseType.IsNil {
+                return false
+            }
+            let decodedBase = DecodeTypeTarget(currentReader, currentDef.BaseType, currentContext)
+            if decodedBase == nil {
+                return false
+            }
+            if IsUniversalRuntimeBase(decodedBase.ContractName) {
+                return false
+            }
+            if decodedBase.Handle.Kind == HandleKind.TypeDefinition {
+                currentDef = currentReader.GetTypeDefinition(TypeDefinitionHandle(decodedBase.Handle))
+                currentContext = decodedBase.TypeArguments
+            } else if decodedBase.Handle.Kind == HandleKind.TypeReference {
+                let resolved = externals.Resolve(currentReader, TypeReferenceHandle(decodedBase.Handle))
+                if resolved == nil {
+                    return true
+                }
+                currentReader = resolved.Assembly.Metadata
+                currentDef = currentReader.GetTypeDefinition(resolved.Handle)
+                currentContext = decodedBase.TypeArguments
+            } else {
+                return false
+            }
+            if Visible(currentReader, currentDef) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func OverridesVisibleBaseSlot(
+        startReader MetadataReader,
+        startDef TypeDefinition,
+        startContext ImmutableArray[string],
+        methodName string,
+        normalizedSignature string
+    ) bool {
+        var currentReader = startReader
+        var currentDef = startDef
+        var currentContext = startContext
+
+        for _ in 0 ... 64 {
+            if currentDef.BaseType.IsNil {
+                return false
+            }
+            let decodedBase = DecodeTypeTarget(currentReader, currentDef.BaseType, currentContext)
+            if decodedBase == nil {
+                return false
+            }
+
+            if decodedBase.Handle.Kind == HandleKind.TypeDefinition {
+                currentDef = currentReader.GetTypeDefinition(TypeDefinitionHandle(decodedBase.Handle))
+                currentContext = decodedBase.TypeArguments
+            } else if decodedBase.Handle.Kind == HandleKind.TypeReference {
+                let resolved = externals.Resolve(currentReader, TypeReferenceHandle(decodedBase.Handle))
+                if resolved == nil {
+                    // Fail closed if an external base type cannot be resolved.
+                    return true
+                }
+                currentReader = resolved.Assembly.Metadata
+                currentDef = currentReader.GetTypeDefinition(resolved.Handle)
+                currentContext = decodedBase.TypeArguments
+            } else {
+                return false
+            }
+
+            let isVisibleBase = Visible(currentReader, currentDef)
+            let matched = FindVirtualMethod(currentReader, currentDef, currentContext, methodName, normalizedSignature)
+            if !matched.IsNil {
+                let baseMethod = currentReader.GetMethodDefinition(matched)
+                if isVisibleBase && IsExternallyAccessibleMethod(baseMethod.Attributes) {
+                    return true
+                }
+                if (baseMethod.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private func FindVirtualMethod(
+        metadata MetadataReader,
+        definition TypeDefinition,
+        context ImmutableArray[string],
+        methodName string,
+        normalizedSignature string
+    ) MethodDefinitionHandle {
+        var reuseMatch MethodDefinitionHandle = default
+        for handle in definition.GetMethods() {
+            let method = metadata.GetMethodDefinition(handle)
+            let access = method.Attributes & MethodAttributes.MemberAccessMask
+            if access == MethodAttributes.Private ||
+               (method.Attributes & MethodAttributes.Virtual) == MethodAttributes(0) ||
+               (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) {
+                continue
+            }
+            if metadata.GetString(method.Name) != methodName {
+                continue
+            }
+            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, context))
+            if signature != normalizedSignature {
+                continue
+            }
+            if (method.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
+                return handle
+            }
+            if reuseMatch.IsNil {
+                reuseMatch = handle
+            }
+        }
+        return reuseMatch
     }
 
     private func BuildLocalBaseChain(typeHandle TypeDefinitionHandle, definition TypeDefinition) List[LocalBaseStep] {
@@ -500,13 +746,12 @@ internal class CoreExposure {
         if handle.IsNil {
             return false
         }
-        let access = reader.GetMethodDefinition(handle).Attributes & MethodAttributes.MemberAccessMask
-        return access == MethodAttributes.Public || access == MethodAttributes.Family ||
-               access == MethodAttributes.FamORAssem || explicitBodies.Contains(handle)
+        return IsExternallyAccessibleMethod(reader.GetMethodDefinition(handle).Attributes) ||
+               explicitBodies.Contains(handle)
     }
 
     private func HiddenCallable(handle MethodDefinitionHandle) bool {
-        return !handle.IsNil && (explicitBodies.Contains(handle) || hiddenInterfaceBodies.Contains(handle))
+        return !handle.IsNil && (explicitBodies.Contains(handle) || hiddenCallableBodies.Contains(handle))
     }
 
     private func TypeEntry(definition TypeDefinition) string {

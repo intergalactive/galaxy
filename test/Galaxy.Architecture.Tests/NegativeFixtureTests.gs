@@ -1,10 +1,13 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
+import Galaxy.Base
 import Galaxy.Testing.Common
 import System
 import System.IO
 import System.Linq
+import System.Reflection
+import System.Reflection.Emit
 import System.Threading.Tasks
 import Xunit
 
@@ -132,14 +135,126 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public func InternalBaseClassOverridesRejectMutatorsWithoutInterfaces() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        let joined = string.Join("\n", errors)
+
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalToStringMutator::ToString():String", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalToStringMutator::Equals(Object):Boolean", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalToStringMutator::GetHashCode():Int32", errors)
+        Assert.Contains("ProcessGlobalMutator: type NotPublic Fixture.InternalTypeMutatorToString : [System.Runtime]System.Object", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalBaseOverrideMutator::Act():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Family Fixture.InternalBaseOverrideMutator::Protect():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: property Fixture.InternalBaseOverrideMutator::Label():String", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalTransitiveBaseMutator::Act():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalClockMutator::GetUtcNow():[System.Runtime]System.DateTimeOffset", errors)
+
+        Assert.DoesNotContain("InternalHook(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("InternalVirtual(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unrelated(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalCleanToString", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalBaseMiddle", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalOnlyVirtualBase", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalOnlyVirtualDerived", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted:", joined, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func MethodImplBaseClassOverridesRejectMutatorsOnHiddenTypes() {
+        using let temp = TestTempDirectory("methodimpl-base")
+        let dllPath = Path.Combine(temp.Path, "Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let mutatorCtor = typeof(ProcessGlobalMutatorAttribute).GetConstructor(Type.EmptyTypes)!!
+        let mutatorAttr = CustomAttributeBuilder(mutatorCtor, Array.Empty[object?]())
+
+        let visibleBase = module.DefineType("Fixture.VisibleBase", TypeAttributes.Public | TypeAttributes.Class)
+        let baseAct = visibleBase.DefineMethod(
+            "Act",
+            MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+            typeof(Void),
+            Type.EmptyTypes
+        )
+        baseAct.GetILGenerator().Emit(OpCodes.Ret)
+        let baseInternal = visibleBase.DefineMethod(
+            "InternalOnly",
+            MethodAttributes.Assembly | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+            typeof(Void),
+            Type.EmptyTypes
+        )
+        baseInternal.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = visibleBase.CreateType()
+
+        let hiddenObjectOverride = module.DefineType("Fixture.HiddenObjectMethodImpl", TypeAttributes.NotPublic | TypeAttributes.Class)
+        let secretToString = hiddenObjectOverride.DefineMethod(
+            "SecretToString",
+            MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Final | MethodAttributes.HideBySig,
+            typeof(string),
+            Type.EmptyTypes
+        )
+        secretToString.SetCustomAttribute(mutatorAttr)
+        let toStringIl = secretToString.GetILGenerator()
+        toStringIl.Emit(OpCodes.Ldstr, "mutated")
+        toStringIl.Emit(OpCodes.Ret)
+        hiddenObjectOverride.DefineMethodOverride(secretToString, typeof(Object).GetMethod("ToString")!!)
+        let _ = hiddenObjectOverride.CreateType()
+
+        let hiddenBaseOverride = module.DefineType("Fixture.HiddenBaseMethodImpl", TypeAttributes.NotPublic | TypeAttributes.Class, visibleBase)
+        let secretAct = hiddenBaseOverride.DefineMethod(
+            "SecretAct",
+            MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Final | MethodAttributes.HideBySig,
+            typeof(Void),
+            Type.EmptyTypes
+        )
+        secretAct.SetCustomAttribute(mutatorAttr)
+        secretAct.GetILGenerator().Emit(OpCodes.Ret)
+        hiddenBaseOverride.DefineMethodOverride(secretAct, baseAct)
+
+        let secretInternal = hiddenBaseOverride.DefineMethod(
+            "SecretInternal",
+            MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Final | MethodAttributes.HideBySig,
+            typeof(Void),
+            Type.EmptyTypes
+        )
+        secretInternal.SetCustomAttribute(mutatorAttr)
+        secretInternal.GetILGenerator().Emit(OpCodes.Ret)
+        hiddenBaseOverride.DefineMethodOverride(secretInternal, baseInternal)
+        let _ = hiddenBaseOverride.CreateType()
+
+        builder.Save(dllPath)
+
+        using let assembly = ManagedAssembly(dllPath)
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        let joined = string.Join("\n", errors)
+
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.HiddenObjectMethodImpl::SecretToString():String", errors)
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.HiddenBaseMethodImpl::SecretAct():Void", errors)
+        Assert.DoesNotContain("SecretInternal(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted:", joined, StringComparison.Ordinal)
+
+        let entries = string.Join("\n", exposure.Entries)
+        Assert.Contains("type Public Fixture.VisibleBase", entries, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.HiddenObjectMethodImpl", entries, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.HiddenBaseMethodImpl", entries, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func InternalVisibleInterfaceImplementationsAreExcludedFromAllowlist() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
         let unlisted = string.Join("\n", exposure.Check(Array.Empty[string]()))
 
         Assert.Contains("Unlisted: type Public Fixture.VisibleFactory", unlisted, StringComparison.Ordinal)
+        Assert.Contains("Unlisted: type Public Fixture.VisibleBase", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Fixture.InternalClean", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalCleanToString", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Fixture.InternalVisibleBase", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalBaseMiddle", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalOnlyVirtualBase", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalOnlyVirtualDerived", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalImplicit", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted: method Public Fixture.InternalImplicit", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalExplicit", unlisted, StringComparison.Ordinal)
@@ -147,6 +262,13 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalInherited", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalDerivedMutator", unlisted, StringComparison.Ordinal)
         Assert.DoesNotContain("Unlisted: type NestedPrivate Fixture.VisibleFactory+NestedPrivateMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalToStringMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: method Public Fixture.InternalToStringMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalTypeMutatorToString", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalBaseOverrideMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: method Public Fixture.InternalBaseOverrideMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalTransitiveBaseMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalClockMutator", unlisted, StringComparison.Ordinal)
     }
 
     @Fact

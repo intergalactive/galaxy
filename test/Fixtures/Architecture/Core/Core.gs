@@ -167,6 +167,76 @@ internal class InternalClean : IVisible {
     }
 }
 
+public open class VisibleBase {
+    public open func Act() { }
+    protected open func Protect() { }
+    public open prop Label string -> "visible-base"
+    internal open func InternalHook() { }
+}
+
+internal class InternalToStringMutator {
+    @ProcessGlobalMutator
+    public override func ToString() string -> "mutated-to-string"
+
+    @ProcessGlobalMutator
+    public override func Equals(other object?) bool -> false
+
+    @ProcessGlobalMutator
+    public override func GetHashCode() int32 -> 0
+
+    @ProcessGlobalMutator
+    public func Unrelated() { }
+}
+
+@ProcessGlobalMutator
+internal class InternalTypeMutatorToString {
+    public override func ToString() string -> "type-mutated"
+}
+
+internal class InternalCleanToString {
+    public override func ToString() string -> "clean-to-string"
+}
+
+internal class InternalBaseOverrideMutator : VisibleBase {
+    @ProcessGlobalMutator
+    public override func Act() { }
+
+    @ProcessGlobalMutator
+    protected override func Protect() { }
+
+    @ProcessGlobalMutator
+    public override prop Label string -> "mutated-label"
+
+    @ProcessGlobalMutator
+    internal override func InternalHook() { }
+
+    @ProcessGlobalMutator
+    public func Unrelated() { }
+}
+
+internal open class InternalBaseMiddle : VisibleBase {
+    public open override func Act() { }
+}
+
+internal class InternalTransitiveBaseMutator : InternalBaseMiddle {
+    @ProcessGlobalMutator
+    public override func Act() { }
+}
+
+internal open class InternalOnlyVirtualBase {
+    public open func InternalVirtual() { }
+}
+
+internal class InternalOnlyVirtualDerived : InternalOnlyVirtualBase {
+    @ProcessGlobalMutator
+    public override func InternalVirtual() { }
+}
+
+internal class InternalClockMutator : TimeProvider {
+    @ProcessGlobalMutator
+    public override func GetUtcNow() DateTimeOffset -> DateTimeOffset.UnixEpoch
+}
+
 public shared class VisibleFactory {
     private class NestedPrivateMutator : IVisible {
         public func Read() int32 -> 42
@@ -188,4 +258,9 @@ public shared class VisibleFactory {
     public func CreateDerived() IVisible -> InternalDerivedMutator()
     public func CreateNestedPrivate() IVisible -> NestedPrivateMutator()
     public func CreateClean() IVisible -> InternalClean()
+    public func CreateToStringMutator() object -> InternalToStringMutator()
+    public func CreateCleanToString() object -> InternalCleanToString()
+    public func CreateBaseOverrideMutator() VisibleBase -> InternalBaseOverrideMutator()
+    public func CreateTransitiveBaseMutator() VisibleBase -> InternalTransitiveBaseMutator()
+    public func CreateClockMutator() TimeProvider -> InternalClockMutator()
 }

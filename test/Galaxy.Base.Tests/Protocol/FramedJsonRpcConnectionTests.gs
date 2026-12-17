@@ -368,6 +368,54 @@ public class FramedJsonRpcConnectionTests {
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 
+    @Fact
+    public async func BufferedNdjsonWithoutLeaseValidatesRowsAndRefusesWithTheirIds() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let pending = RuntimeRequestIds()
+        let replyId = pending.Allocate()
+        let settled = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, sink, tasks, clock,
+            () -> {}, RetainedBytesBudget(0L), _ -> throw InvalidOperationException("No reply can be admitted."),
+            failUnbufferedResponse: id -> {
+                if pending.TryAcceptResponse(id) { settled.SetResult(id.GetInt64()) }
+            })
+
+        let number = "1.152921504606846976e18"
+        await WriteText(pipe,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"id\":\"example\"},\"id\":\"call\\u0020雪\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$number}\n" +
+            "{\"jsonrpc\":\"1.0\",\"method\":\"ping\",\"id\":2}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\n" +
+            Notice(FramingKind.Ndjson, "ready") +
+            "{\"jsonrpc\":\"2.0\",\"id\":$replyId,\"result\":true}\n")
+        pipe.Writer.Complete()
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let running = connection.RunAsync(_ -> throw InvalidOperationException("No message can be dispatched."), CancellationToken.None)
+        // Even these short, preloaded rows would allocate large scratch buffers if sent to the streamed scanner.
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0L, 128L * 1024L)
+        await running
+
+        Assert.Equal(4, sink.Frames.Reader.Count)
+        using let stringReply = await ReadReply(sink, FramingKind.Ndjson)
+        Assert.Equal("call 雪", stringReply.RootElement.GetProperty("id").GetString())
+        using let numericReply = await ReadReply(sink, FramingKind.Ndjson)
+        Assert.Equal(number, numericReply.RootElement.GetProperty("id").GetRawText())
+        for reply in []JsonDocument{stringReply, numericReply} {
+            let error = reply.RootElement.GetProperty("error")
+            Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+            Assert.Equal(RetainedBytesBudget.RejectionMessage, error.GetProperty("message").GetString())
+        }
+        using let invalid = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(invalid, -32600)
+        using let malformed = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(malformed, -32700)
+        Assert.True(settled.Task.IsCompletedSuccessfully)
+        Assert.Equal(replyId, await settled.Task)
+    }
+
     @Theory
     @InlineData(FramingKind.ContentLength)
     @InlineData(FramingKind.Ndjson)

@@ -51,15 +51,25 @@ public shared class JsonRpcClassifier {
         return Classify(utf8, Inspect(utf8), tryAcceptResponse)
     }
 
-    internal func Inspect(utf8 ReadOnlyMemory[uint8]) EnvelopeKind {
+    internal func Inspect(utf8 ReadOnlyMemory[uint8]) EnvelopeKind -> Inspect(utf8, out _)
+
+    // The returned token borrows the input; no body copy or document is needed.
+    internal func Inspect(utf8 ReadOnlyMemory[uint8], out id ReadOnlyMemory[uint8]) EnvelopeKind {
+        id = ReadOnlyMemory[uint8].Empty
         try {
             let _ = strictUtf8.GetCharCount(utf8.Span)
-            return ScanEnvelope(utf8.Span)
+            return ScanEnvelope(utf8, out id)
         } catch (JsonException) {
             return EnvelopeKind.Malformed
         } catch (DecoderFallbackException) {
             return EnvelopeKind.Malformed
         }
+    }
+
+    internal func OpenInspectedId(id ReadOnlyMemory[uint8]) JsonDocument {
+        let input = id.Span.IndexOf(uint8('\\')) < 0 ?
+            id : ReadOnlyMemory[uint8](SanitizeSurrogates(id.ToArray()))
+        return JsonDocument.Parse(input)
     }
 
     internal func Classify(utf8 ReadOnlyMemory[uint8], kind EnvelopeKind,
@@ -97,8 +107,9 @@ public shared class JsonRpcClassifier {
         }
     }
 
-    private func ScanEnvelope(utf8 ReadOnlySpan[uint8]) EnvelopeKind {
-        var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: int32.MaxValue})
+    private func ScanEnvelope(utf8 ReadOnlyMemory[uint8], out id ReadOnlyMemory[uint8]) EnvelopeKind {
+        id = ReadOnlyMemory[uint8].Empty
+        var reader = Utf8JsonReader(utf8.Span, JsonReaderOptions{MaxDepth: int32.MaxValue})
         if !reader.Read() { throw JsonException("Expected a JSON body.") }
         if reader.TokenType != JsonTokenType.StartObject {
             reader.Skip()
@@ -107,10 +118,17 @@ public shared class JsonRpcClassifier {
         }
 
         let shape = RpcEnvelopeShape()
+        var idStart = 0
+        var idLength = 0
         while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
             let member = GetMember(reader.ValueSpan)
             let _ = reader.Read()
             shape.Record(member, reader.TokenType, reader.ValueSpan)
+            if member == RpcMember.Id &&
+               (reader.TokenType == JsonTokenType.String || reader.TokenType == JsonTokenType.Number) {
+                idStart = int32(reader.TokenStartIndex)
+                idLength = int32(reader.BytesConsumed) - idStart
+            }
             if member == RpcMember.Error {
                 shape.ValidError = ReadErrorObject(ref reader)
             } else {
@@ -118,7 +136,11 @@ public shared class JsonRpcClassifier {
             }
         }
         let _ = reader.Read()
-        return shape.Kind
+        let kind = shape.Kind
+        if kind == EnvelopeKind.Request || kind == EnvelopeKind.Response || kind == EnvelopeKind.ErrorResponse {
+            id = utf8.Slice(idStart, idLength)
+        }
+        return kind
     }
 
     private func ReadErrorObject(ref reader Utf8JsonReader) bool {

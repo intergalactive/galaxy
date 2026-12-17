@@ -193,13 +193,13 @@ public class FramedJsonRpcConnection {
                                cancellationToken CancellationToken) {
         let reservation = admission != nil ? admission.TakeReservation() :
             BufferReservation.TryReserve(frame.WireLength, budget, replyHeadroomBytes)
-        if reservation == nil {
-            RejectBuffered(frame.Body)
-            return
-        }
-        var lease IDisposable? = reservation.Lease
+        var lease = reservation?.Lease
         try {
-            let kind = JsonRpcClassifier.Inspect(frame.Body)
+            let kind = JsonRpcClassifier.Inspect(frame.Body, out let id)
+            if reservation == nil || (reservation.ReplyOnly && kind == EnvelopeKind.Request) {
+                RejectBuffered(kind, id)
+                return
+            }
             if reservation.ReplyOnly && kind == EnvelopeKind.Notification { return }
             let classification = JsonRpcClassifier.Classify(frame.Body, kind, tryAcceptResponse)
             let message JsonRpcMessage? = switch classification {
@@ -210,11 +210,6 @@ public class FramedJsonRpcConnection {
                 default: nil
             }
             if let accepted = message {
-                if reservation.ReplyOnly && kind == EnvelopeKind.Request {
-                    using let rejected = accepted
-                    SendFailure(JsonRpcFailure(RetainedBytesBudget.RejectionCode, rejected.Id))
-                    return
-                }
                 let owned = InboundJsonRpcMessage(classification, accepted, reservation.Lease, HandlerFinished)
                 let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
@@ -235,10 +230,24 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func RejectBuffered(body ReadOnlyMemory[uint8]) {
-        let scanner = RejectedRpcEnvelope()
-        scanner.Feed(ReadOnlySequence[uint8](body), true)
-        FinishRejected(scanner)
+    private func RejectBuffered(kind EnvelopeKind, id ReadOnlyMemory[uint8]) {
+        switch kind {
+            case EnvelopeKind.Request {
+                using let token = JsonRpcClassifier.OpenInspectedId(id)
+                SendFailure(JsonRpcFailure(RetainedBytesBudget.RejectionCode, token.RootElement))
+            }
+            case EnvelopeKind.Response or EnvelopeKind.ErrorResponse {
+                if !id.IsEmpty {
+                    if let fail = failUnbufferedResponse {
+                        using let token = JsonRpcClassifier.OpenInspectedId(id)
+                        fail.Invoke(token.RootElement)
+                    }
+                }
+            }
+            case EnvelopeKind.Malformed { SendFailure(JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement))) }
+            case EnvelopeKind.Invalid { SendFailure(JsonRpcFailure(JsonRpcClassifier.InvalidRequestCode, default(JsonElement))) }
+            default { }
+        }
     }
 
     private func FinishRejected(scanner RejectedRpcEnvelope) {

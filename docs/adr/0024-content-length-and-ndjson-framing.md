@@ -50,8 +50,10 @@ must preserve the JSON-RPC classification and ordered writer in
   response hooks, ordinary admission can use the full budget.
   Content-Length provisionally reserves before reading because `id` and
   `result` may come last. A frame staged using reply headroom cannot admit
-  a request or notification. A buffered request uses its classified ID in
-  the `-32603` refusal, without the streamed scanner's limits. A matched
+  a request or notification. A refused, fully buffered request (including
+  an NDJSON line without a handler lease) validates the full envelope and
+  reads only the ID for `-32603`, without building a dispatch message or
+  using the streamed scanner's limits. A matched
   result or error goes to dispatch; unmatched replies have no wire response.
   If the aggregate has no room, the owner can explicitly fail a pending
   call identified by the drained reply without claiming it through

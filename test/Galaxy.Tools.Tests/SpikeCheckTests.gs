@@ -1,0 +1,355 @@
+package Galaxy.Tools.Tests
+
+import Galaxy.Testing.Common
+import Galaxy.Tools.SpikeCheck
+import System
+import System.IO
+import System.Threading.Tasks
+import Xunit
+
+public class SpikeCheckTests {
+    private const SampleCiRun string = "https://github.com/intergalactive/galaxy/actions/runs/123456789"
+
+    private const FixtureRunnersMarkdown string =
+        "# CI Runner Record\n\n" +
+        "## Target Matrix\n\n" +
+        "| RID | Mode | Runner | Substitute Host | Notes |\n" +
+        "| --- | --- | --- | --- | --- |\n" +
+        "| `linux-x64` | `native` | `ubuntu-24.04` | — | Native Linux x64. |\n" +
+        "| `linux-arm64` | `cross-build-only` | `ubuntu-24.04` | `ubuntu-24.04` | No arm64 hosted runner. |\n" +
+        "| `linux-musl-x64` | `native` | `ubuntu-24.04 (alpine:3.21)` | — | Native musl container. |\n" +
+        "| `linux-musl-arm64` | `cross-build-only` | `ubuntu-24.04` | `ubuntu-24.04` | No arm64 hosted runner. |\n" +
+        "| `osx-x64` | `native` | `macos-15-intel` | — | Native macOS x64. |\n" +
+        "| `osx-arm64` | `native` | `macos-15` | — | Native macOS arm64. |\n" +
+        "| `win-x64` | `native` | `windows-2025` | — | Native Windows x64. |\n" +
+        "| `win-arm64` | `cross-build-only` | `windows-2025` | `windows-2025` | No arm64 Windows runner. |\n"
+
+    @Fact
+    public func RepositoryRunnerRecord_IsValidAndCoversAllEightTargets() {
+        let root = RepoPaths.FindRepoRoot()
+        let runnersPath = Path.Combine(root, "ci", "runners.md")
+        let record = RunnerRecordParser.ParseFile(runnersPath)
+
+        Assert.True(record.IsValid, string.Join("\n", record.Errors))
+        Assert.Equal(8, record.Entries.Count)
+        for rid in SpikeCheckConstants.RequiredRids {
+            Assert.True(record.Entries.ContainsKey(rid), "Missing '$rid' in ci/runners.md.")
+        }
+    }
+
+    @Fact
+    public func ValidVerdictWithGsharpGap_PassesValidation() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        Assert.True(runners.IsValid)
+
+        let verdict =
+            "# S1: NativeAOT Startup Latency\n\n" +
+            "- **Spike:** S1\n\n" +
+            "## Target Verdicts\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `pass` | $SampleCiRun | Measured 18ms. |\n" +
+            "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `linux-musl-x64` | `pass` | $SampleCiRun | Measured 19ms. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `osx-x64` | `pass-with-workaround` | $SampleCiRun | Used explicit linker flag. |\n" +
+            "| `osx-arm64` | `pass` | $SampleCiRun | Measured 14ms. |\n" +
+            "| `win-x64` | `pass` | $SampleCiRun | Measured 25ms. |\n" +
+            "| `win-arm64` | `not-run` | — | Cross-build only. |\n\n" +
+            "## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| Example trim attribute forwarding | DavidObando/gsharp#7001 | P01.02 | Workaround documented. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Empty(errors)
+    }
+
+    @Fact
+    public func ValidFailVerdictWithOwnerDecisionAndBlockedPhases_PassesValidation() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        Assert.True(runners.IsValid)
+
+        let verdict =
+            "# S2: Protocol Serialization\n\n" +
+            "- **Spike:** S2\n" +
+            "- **Owner Decision:** Switch to explicit Utf8JsonWriter framing until source generator parity lands.\n" +
+            "- **Blocked Phases:** P02.01, P03\n\n" +
+            "## Target Verdicts\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `fail` | $SampleCiRun | Source generator crash. |\n" +
+            "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s2/VERDICT.md", "s2", runners)
+        Assert.Empty(errors)
+    }
+
+    @Fact
+    public func RejectsGsharpGapMissingUpstreamIssue() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice |\n" +
+            "| --- | --- | --- |\n" +
+            "| Missing issue link | TBD | P01.03 |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("DavidObando/gsharp", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsGsharpGapMissingWaitingSlice() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice |\n" +
+            "| --- | --- | --- |\n" +
+            "| Missing waiting slice | https://github.com/DavidObando/gsharp/issues/7002 | soon |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("Pnn.mm", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsNonNotRunRowMissingCiRunLink() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict =
+            "# S1: Missing CI URL\n\n" +
+            "- **Spike:** S1\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `pass` | local run | Missing Actions URL. |\n" +
+            "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("CI run URL", StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("S3")
+    @InlineData("S4")
+    @InlineData("S5")
+    public func RejectsPassOnCrossBuildOnlyTargetForS3S4S5(spikeId string) {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict(spikeId, "pass")
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/$spikeId/VERDICT.md", spikeId, runners)
+        Assert.Contains(
+            errors,
+            e -> e.Contains("cross-build-only", StringComparison.Ordinal) &&
+                 e.Contains("linux-arm64", StringComparison.Ordinal)
+        )
+
+        let workaroundVerdict = BuildBaseVerdict(spikeId, "pass-with-workaround")
+        let workaroundErrors = VerdictValidator.ValidateMarkdown(workaroundVerdict, "spikes/$spikeId/VERDICT.md", spikeId, runners)
+        Assert.Contains(
+            workaroundErrors,
+            e -> e.Contains("cross-build-only", StringComparison.Ordinal) &&
+                 e.Contains("linux-arm64", StringComparison.Ordinal)
+        )
+    }
+
+    @Fact
+    public func RejectsMalformedRunnerRecordMissingRidOrSubstituteHost() {
+        let badRunners =
+            "| RID | Mode | Runner | Substitute Host | Notes |\n" +
+            "| --- | --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `native` | `ubuntu-24.04` | — | OK. |\n" +
+            "| `linux-arm64` | `cross-build-only` | `ubuntu-24.04` | — | Missing substitute host. |\n"
+
+        let record = RunnerRecordParser.ParseMarkdown(badRunners, "bad-runners.md")
+        Assert.False(record.IsValid)
+        Assert.Contains(record.Errors, e -> e.Contains("substitute host", StringComparison.OrdinalIgnoreCase))
+        Assert.Contains(record.Errors, e -> e.Contains("missing required target RID 'win-x64'", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsInvalidVerdictToken() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict =
+            "# S1: Bad Verdict Token\n\n" +
+            "- **Spike:** S1\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `passed` | $SampleCiRun | Invalid token. |\n" +
+            "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("invalid verdict 'passed'", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsMissingTargetRid() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict =
+            "# S1: Missing RID\n\n" +
+            "- **Spike:** S1\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `pass` | $SampleCiRun | OK. |\n" +
+            "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("missing target verdict row for RID 'win-arm64'", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsFailVerdictMissingOwnerDecisionOrBlockedPhases() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict =
+            "# S2: Unowned Failure\n\n" +
+            "- **Spike:** S2\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `fail` | $SampleCiRun | Failed. |\n" +
+            "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s2/VERDICT.md", "s2", runners)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func ValidatesSpikeResultJsonSchemaAndRejectsInvalidResults() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+
+        let validPass =
+            "{\n" +
+            "  \"spikeId\": \"S5\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"pass\",\n" +
+            "  \"runUrl\": \"$SampleCiRun\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"elapsedMs\": 42 }\n" +
+            "}"
+        Assert.Empty(SpikeResultValidator.ValidateJson(validPass, "valid-pass.json", runners))
+
+        let validNotRun =
+            "{\n" +
+            "  \"spikeId\": \"S5\",\n" +
+            "  \"rid\": \"win-arm64\",\n" +
+            "  \"runnerMode\": \"cross-build-only\",\n" +
+            "  \"status\": \"not-run\",\n" +
+            "  \"runUrl\": \"\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": {}\n" +
+            "}"
+        Assert.Empty(SpikeResultValidator.ValidateJson(validNotRun, "valid-not-run.json", runners))
+
+        let invalidCrossPass =
+            "{\n" +
+            "  \"spikeId\": \"S5\",\n" +
+            "  \"rid\": \"win-arm64\",\n" +
+            "  \"runnerMode\": \"cross-build-only\",\n" +
+            "  \"status\": \"pass\",\n" +
+            "  \"runUrl\": \"$SampleCiRun\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": {}\n" +
+            "}"
+        let crossErrors = SpikeResultValidator.ValidateJson(invalidCrossPass, "bad-cross.json", runners)
+        Assert.Contains(crossErrors, e -> e.Contains("cross-build-only", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public async func CliValidatesFixtureDirectoryAndJsonResultEndToEnd() Task {
+        using let temp = TestTempDirectory("spikecheck-cli")
+        let runnersPath = temp.ChildPath("runners.md")
+        let spikesDir = temp.ChildPath("spikes")
+        let s5Dir = Path.Combine(spikesDir, "s5-sandbox")
+        let _ = Directory.CreateDirectory(s5Dir)
+        let verdictPath = Path.Combine(s5Dir, "VERDICT.md")
+        let resultPath = temp.ChildPath("result.json")
+
+        File.WriteAllText(runnersPath, FixtureRunnersMarkdown)
+        File.WriteAllText(verdictPath, BuildBaseVerdict("S5", "not-run"))
+        File.WriteAllText(
+            resultPath,
+            "{\n" +
+            "  \"spikeId\": \"S5\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"pass\",\n" +
+            "  \"runUrl\": \"$SampleCiRun\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"ok\": true }\n" +
+            "}\n"
+        )
+
+        let toolDll = typeof(SpikeCheckRunner).Assembly.Location
+
+        let passOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        passOpts.Arguments.Add(toolDll)
+        passOpts.Arguments.Add("--runners-file")
+        passOpts.Arguments.Add(runnersPath)
+        passOpts.Arguments.Add("--spikes-dir")
+        passOpts.Arguments.Add(spikesDir)
+        passOpts.Arguments.Add("--check-result")
+        passOpts.Arguments.Add(resultPath)
+        let passRes = await ChildProcessRunner.RunAsync(passOpts)
+        Assert.True(passRes.ExitCode == 0, "Expected exit 0:\n${passRes.StdoutUtf8}\n${passRes.StderrUtf8}")
+
+        // Now record 'pass' for S5 on cross-build-only linux-arm64 and verify CLI rejects it.
+        File.WriteAllText(verdictPath, BuildBaseVerdict("S5", "pass"))
+        let failOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        failOpts.Arguments.Add(toolDll)
+        failOpts.Arguments.Add("--runners-file")
+        failOpts.Arguments.Add(runnersPath)
+        failOpts.Arguments.Add("--spikes-dir")
+        failOpts.Arguments.Add(spikesDir)
+        let failRes = await ChildProcessRunner.RunAsync(failOpts)
+        Assert.Equal(1, failRes.ExitCode)
+        Assert.Contains("cross-build-only", failRes.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    private func BuildBaseVerdict(spikeId string, linuxArm64Verdict string) string {
+        let armCi = if linuxArm64Verdict == "not-run" { "—" } else { SampleCiRun }
+        return "# $spikeId: Fixture Verdict\n\n" +
+               "- **Spike:** $spikeId\n\n" +
+               "## Target Verdicts\n\n" +
+               "| RID | Verdict | CI Run | Notes |\n" +
+               "| --- | --- | --- | --- |\n" +
+               "| `linux-x64` | `pass` | $SampleCiRun | OK. |\n" +
+               "| `linux-arm64` | `$linuxArm64Verdict` | $armCi | Cross-build target. |\n" +
+               "| `linux-musl-x64` | `pass` | $SampleCiRun | OK. |\n" +
+               "| `linux-musl-arm64` | `not-run` | — | Cross-build target. |\n" +
+               "| `osx-x64` | `pass` | $SampleCiRun | OK. |\n" +
+               "| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n" +
+               "| `win-x64` | `pass` | $SampleCiRun | OK. |\n" +
+               "| `win-arm64` | `not-run` | — | Cross-build target. |\n"
+    }
+}

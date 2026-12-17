@@ -1,0 +1,211 @@
+package Galaxy.Tools.SpikeCheck
+
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.RegularExpressions
+
+public data class RunnerEntry(
+    Rid string,
+    Mode string,
+    Runner string,
+    SubstituteHost string,
+    Notes string
+)
+
+public data class RunnerRecord(
+    Entries Dictionary[string, RunnerEntry],
+    Errors []string
+) {
+    public prop IsValid bool -> Errors.Length == 0
+}
+
+public data class SpikeCheckReport(
+    RunnersFile string,
+    VerdictFilesChecked int32,
+    ResultFilesChecked int32,
+    Errors []string
+) {
+    public prop IsSuccess bool -> Errors.Length == 0
+}
+
+public shared class SpikeCheckConstants {
+    public let RequiredRids []string = []string{
+        "linux-x64",
+        "linux-arm64",
+        "linux-musl-x64",
+        "linux-musl-arm64",
+        "osx-x64",
+        "osx-arm64",
+        "win-x64",
+        "win-arm64"
+    }
+
+    public let ValidVerdicts []string = []string{
+        "pass",
+        "pass-with-workaround",
+        "fail",
+        "not-run"
+    }
+
+    public let NativeRequiredSpikes []string = []string{
+        "S3",
+        "S4",
+        "S5"
+    }
+
+    private let actionsRunUrlRegex Regex = Regex(
+        "https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/(?:job|attempts)/[0-9]+)?",
+        RegexOptions.CultureInvariant
+    )
+
+    private let gsharpIssueUrlRegex Regex = Regex(
+        "https://github\\.com/DavidObando/gsharp/issues/[0-9]+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+    )
+
+    private let gsharpIssueRefRegex Regex = Regex(
+        "\\bDavidObando/gsharp#[0-9]+\\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+    )
+
+    private let waitingSliceRegex Regex = Regex(
+        "\\bP[0-9]{2}\\.[0-9]{2}\\b",
+        RegexOptions.CultureInvariant
+    )
+
+    private let phaseOrSliceRegex Regex = Regex(
+        "\\bP[0-9]{2}(?:\\.[0-9]{2})?\\b",
+        RegexOptions.CultureInvariant
+    )
+
+    private let spikeIdRegex Regex = Regex(
+        "\\bS[0-9]+\\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+    )
+
+    public func IsKnownRid(rid string) bool {
+        return RequiredRids.Contains(rid, StringComparer.Ordinal)
+    }
+
+    public func IsValidVerdict(verdict string) bool {
+        return ValidVerdicts.Contains(verdict, StringComparer.Ordinal)
+    }
+
+    public func RequiresNativeExecution(spikeId string) bool {
+        return NativeRequiredSpikes.Contains(spikeId, StringComparer.OrdinalIgnoreCase)
+    }
+
+    public func ContainsValidCiRunUrl(text string) bool {
+        if string.IsNullOrWhiteSpace(text) {
+            return false
+        }
+        return actionsRunUrlRegex.IsMatch(text)
+    }
+
+    public func ContainsUpstreamGsharpIssue(text string) bool {
+        if string.IsNullOrWhiteSpace(text) {
+            return false
+        }
+        return gsharpIssueUrlRegex.IsMatch(text) || gsharpIssueRefRegex.IsMatch(text)
+    }
+
+    public func ContainsWaitingSliceId(text string) bool {
+        if string.IsNullOrWhiteSpace(text) {
+            return false
+        }
+        return waitingSliceRegex.IsMatch(text)
+    }
+
+    public func ContainsPhaseOrSliceId(text string) bool {
+        if string.IsNullOrWhiteSpace(text) {
+            return false
+        }
+        return phaseOrSliceRegex.IsMatch(text)
+    }
+
+    public func TryExtractSpikeId(text string) string? {
+        if string.IsNullOrWhiteSpace(text) {
+            return nil
+        }
+        let m = spikeIdRegex.Match(text)
+        if !m.Success {
+            return nil
+        }
+        return m.Value.ToUpperInvariant()
+    }
+
+    public func IsExactSpikeId(text string) bool {
+        if string.IsNullOrWhiteSpace(text) {
+            return false
+        }
+        let trimmed = text.Trim()
+        let m = spikeIdRegex.Match(trimmed)
+        return m.Success && m.Index == 0 && m.Length == trimmed.Length
+    }
+
+    public func CleanCell(raw string) string {
+        var value = raw.Trim()
+        if value.Length >= 2 && value.StartsWith("`", StringComparison.Ordinal) && value.EndsWith("`", StringComparison.Ordinal) {
+            value = value.Substring(1, value.Length - 2).Trim()
+        }
+        return value
+    }
+
+    public func IsPlaceholder(text string) bool {
+        let cleaned = CleanCell(text).Trim()
+        if cleaned.Length == 0 {
+            return true
+        }
+        let lower = cleaned.ToLowerInvariant()
+        return lower == "-" ||
+               lower == "--" ||
+               lower == "—" ||
+               lower == "–" ||
+               lower == "none" ||
+               lower == "n/a" ||
+               lower == "na" ||
+               lower == "tbd" ||
+               lower == "todo"
+    }
+
+    public func SplitMarkdownTableRow(line string) []string {
+        var trimmed = line.Trim()
+        if trimmed.StartsWith("|", StringComparison.Ordinal) {
+            trimmed = trimmed.Substring(1)
+        }
+        if trimmed.EndsWith("|", StringComparison.Ordinal) {
+            trimmed = trimmed.Substring(0, trimmed.Length - 1)
+        }
+        let parts = trimmed.Split('|')
+        let result = [parts.Length]string
+        for i in 0 ... parts.Length {
+            result[i] = parts[i].Trim()
+        }
+        return result
+    }
+
+    public func IsMarkdownTableSeparator(cells []string) bool {
+        if cells.Length == 0 {
+            return false
+        }
+        for cell in cells {
+            let trimmed = cell.Trim()
+            if trimmed.Length == 0 {
+                return false
+            }
+            var dashCount = 0
+            for ch in trimmed {
+                if ch == '-' {
+                    dashCount += 1
+                } else if ch != ':' {
+                    return false
+                }
+            }
+            if dashCount < 3 {
+                return false
+            }
+        }
+        return true
+    }
+}

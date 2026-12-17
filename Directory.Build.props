@@ -1,7 +1,32 @@
 <Project>
 
+  <Import Project="$(MSBuildThisFileDirectory)version.props" />
+
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
+    <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(GalaxyVersionSuffix)' != ''">$(GalaxyVersionSuffix)</VersionSuffix>
+    <GalaxyFullVersion Condition="'$(VersionSuffix)' != ''">$(VersionPrefix)-$(VersionSuffix)</GalaxyFullVersion>
+    <GalaxyFullVersion Condition="'$(VersionSuffix)' == ''">$(VersionPrefix)</GalaxyFullVersion>
+    <Version Condition="'$(Version)' == ''">$(GalaxyFullVersion)</Version>
+
+    <GalaxyOrganizationName>intergalactive</GalaxyOrganizationName>
+    <GalaxyPackageName>Galaxy</GalaxyPackageName>
+
+    <_GalaxyBuildRidWasExplicit Condition="'$(GalaxyBuildRid)' != ''">true</_GalaxyBuildRidWasExplicit>
+    <GalaxyBuildRid Condition="'$(GalaxyBuildRid)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</GalaxyBuildRid>
+    <_GalaxyEffectiveRid Condition="'$(GalaxyBuildRid)' != ''">$(GalaxyBuildRid)</_GalaxyEffectiveRid>
+    <_GalaxyEffectiveRid Condition="'$(_GalaxyEffectiveRid)' == ''">portable</_GalaxyEffectiveRid>
+
+    <_GalaxyEffectiveBuildForm Condition="'$(GalaxyBuildForm)' != ''">$(GalaxyBuildForm)</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishAot)' == 'true'">aot</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishReadyToRun)' == 'true'">r2r</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == ''">jit</_GalaxyEffectiveBuildForm>
+
+    <_GalaxyEffectiveCiRunId Condition="'$(GalaxyCiRunId)' != ''">$(GalaxyCiRunId)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GalaxyBuildRunId)' != ''">$(GalaxyBuildRunId)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GITHUB_RUN_ID)' != ''">$(GITHUB_RUN_ID)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == ''">local</_GalaxyEffectiveCiRunId>
+
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <DebugType>portable</DebugType>

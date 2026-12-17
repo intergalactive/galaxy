@@ -1,0 +1,14 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>IdentityProbe</AssemblyName>
+    <RootNamespace>Galaxy.Tools.IdentityProbe</RootNamespace>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+</Project>

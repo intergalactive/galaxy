@@ -1,0 +1,130 @@
+package Galaxy.Tools.SpikeCheck
+
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.Text.Json
+
+public shared class SpikeResultValidator {
+    public func ValidateFile(jsonPath string, runners RunnerRecord?) []string {
+        if !File.Exists(jsonPath) {
+            return []string{"Spike result JSON file does not exist: '$jsonPath'."}
+        }
+        let content = File.ReadAllText(jsonPath)
+        return ValidateJson(content, jsonPath, runners)
+    }
+
+    public func ValidateJson(json string, sourceName string, runners RunnerRecord?) []string {
+        let errors = List[string]()
+
+        try {
+            using let doc = JsonDocument.Parse(json)
+            let root = doc.RootElement
+            if root.ValueKind != JsonValueKind.Object {
+                errors.Add("$sourceName: root JSON value must be an object.")
+                return errors.ToArray()
+            }
+
+            let spikeId = ReadRequiredString(root, "spikeId", sourceName, errors)
+            let rid = ReadRequiredString(root, "rid", sourceName, errors)
+            let runnerMode = ReadRequiredString(root, "runnerMode", sourceName, errors)
+            let status = ReadRequiredString(root, "status", sourceName, errors)
+            let _ = ReadRequiredString(root, "commit", sourceName, errors)
+            let timestamp = ReadRequiredString(root, "timestampUtc", sourceName, errors)
+
+            if spikeId != nil && !SpikeCheckConstants.IsExactSpikeId(spikeId) {
+                errors.Add("$sourceName: 'spikeId' ('$spikeId') must match 'S<digits>'.")
+            }
+
+            if rid != nil && !SpikeCheckConstants.IsKnownRid(rid) {
+                errors.Add("$sourceName: 'rid' ('$rid') is not one of the 8 known target RIDs.")
+            }
+
+            if runnerMode != nil && runnerMode != "native" && runnerMode != "cross-build-only" {
+                errors.Add("$sourceName: 'runnerMode' ('$runnerMode') must be 'native' or 'cross-build-only'.")
+            }
+
+            if status != nil && !SpikeCheckConstants.IsValidVerdict(status) {
+                errors.Add("$sourceName: 'status' ('$status') must be one of: pass, pass-with-workaround, fail, not-run.")
+            }
+
+            if timestamp != nil {
+                if !DateTimeOffset.TryParse(
+                    timestamp,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out _
+                ) {
+                    errors.Add("$sourceName: 'timestampUtc' ('$timestamp') is not a valid ISO-8601 timestamp.")
+                }
+            }
+
+            var runUrl string? = nil
+            if root.TryGetProperty("runUrl", out let runUrlProp) {
+                if runUrlProp.ValueKind == JsonValueKind.String {
+                    runUrl = runUrlProp.GetString()
+                } else if runUrlProp.ValueKind != JsonValueKind.Null {
+                    errors.Add("$sourceName: 'runUrl' must be a string or null.")
+                }
+            }
+
+            if status != nil && status != "not-run" {
+                if runUrl == nil || !SpikeCheckConstants.ContainsValidCiRunUrl(runUrl) {
+                    errors.Add("$sourceName: non-not-run spike result ('$status') must include a valid GitHub Actions 'runUrl'.")
+                }
+            }
+
+            if !root.TryGetProperty("metrics", out let metricsProp) {
+                errors.Add("$sourceName: missing required property 'metrics'.")
+            } else if metricsProp.ValueKind != JsonValueKind.Object {
+                errors.Add("$sourceName: 'metrics' must be a JSON object.")
+            }
+
+            if let r = runners {
+                if rid != nil && runnerMode != nil && r.Entries.TryGetValue(rid, out let expected) {
+                    if expected.Mode != runnerMode {
+                        errors.Add(
+                            "$sourceName: 'runnerMode' ('$runnerMode') for '$rid' does not match ci/runners.md ('${expected.Mode}')."
+                        )
+                    }
+                }
+            }
+
+            if spikeId != nil && runnerMode == "cross-build-only" && status != nil {
+                if SpikeCheckConstants.RequiresNativeExecution(spikeId) &&
+                   (status == "pass" || status == "pass-with-workaround") {
+                    errors.Add(
+                        "$sourceName: spike $spikeId must not record '$status' on cross-build-only target '${rid ?? ""}'."
+                    )
+                }
+            }
+        } catch (ex JsonException) {
+            errors.Add("$sourceName: invalid JSON: ${ex.Message}")
+        }
+
+        return errors.ToArray()
+    }
+
+    private func ReadRequiredString(
+        root JsonElement,
+        propertyName string,
+        sourceName string,
+        errors List[string]
+    ) string? {
+        if !root.TryGetProperty(propertyName, out let prop) {
+            errors.Add("$sourceName: missing required property '$propertyName'.")
+            return nil
+        }
+        if prop.ValueKind != JsonValueKind.String {
+            errors.Add("$sourceName: property '$propertyName' must be a string.")
+            return nil
+        }
+        let value = prop.GetString()?.Trim() ?? ""
+        if value.Length == 0 {
+            errors.Add("$sourceName: property '$propertyName' must be non-empty.")
+            return nil
+        }
+        return value
+    }
+}

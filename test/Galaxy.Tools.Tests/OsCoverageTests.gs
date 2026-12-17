@@ -1,0 +1,201 @@
+package Galaxy.Tools.Tests
+
+import Galaxy.Testing.Common
+import Galaxy.Tools.OsCoverage
+import System
+import System.IO
+import System.Threading.Tasks
+import Xunit
+
+public class OsCoverageTests {
+    private const TrxNs string = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"
+
+    @Fact
+    public func FailsWhenLinuxOnlyTestIsOsGatedSkippedOnEveryLeg() {
+        using let temp = TestTempDirectory("os-cov-uncovered")
+        let macTrx = temp.ChildPath("results-osx-arm64.trx")
+        let winTrx = temp.ChildPath("results-win-x64.trx")
+
+        File.WriteAllText(
+            macTrx,
+            BuildTrx(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                "<TestRun xmlns=\"$TrxNs\">\n" +
+                "  <Results>\n" +
+                "    <UnitTestResult testId=\"1\" testName=\"Galaxy.Tests.LinuxOnlyFact\" outcome=\"NotExecuted\">\n" +
+                "      <Output><ErrorInfo><Message>[os-gated:Linux] Requires Linux kernel.</Message></ErrorInfo></Output>\n" +
+                "    </UnitTestResult>\n" +
+                "    <UnitTestResult testId=\"2\" testName=\"Galaxy.Tests.MacOnlyFact\" outcome=\"Passed\" />\n" +
+                "  </Results>\n" +
+                "</TestRun>\n"
+            )
+        )
+
+        File.WriteAllText(
+            winTrx,
+            BuildTrx(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                "<TestRun xmlns=\"$TrxNs\">\n" +
+                "  <Results>\n" +
+                "    <UnitTestResult testId=\"1\" testName=\"Galaxy.Tests.LinuxOnlyFact\" outcome=\"NotExecuted\">\n" +
+                "      <Output><StdOut>[os-gated:Linux] Requires Linux kernel.</StdOut></Output>\n" +
+                "    </UnitTestResult>\n" +
+                "    <UnitTestResult testId=\"2\" testName=\"Galaxy.Tests.MacOnlyFact\" outcome=\"NotExecuted\">\n" +
+                "      <Output><ErrorInfo><Message>[os-gated:MacOS] Requires macOS.</Message></ErrorInfo></Output>\n" +
+                "    </UnitTestResult>\n" +
+                "  </Results>\n" +
+                "</TestRun>\n"
+            )
+        )
+
+        let report = OsCoverageChecker.AnalyzePaths([]string{temp.Path})
+        Assert.False(report.IsSuccess)
+        Assert.Equal(2, report.TrxFileCount)
+        Assert.Single(report.CoveredTests)
+        Assert.Equal("Galaxy.Tests.MacOnlyFact", report.CoveredTests[0].TestKey)
+        Assert.Single(report.UncoveredTests)
+        Assert.Equal("Galaxy.Tests.LinuxOnlyFact", report.UncoveredTests[0].TestKey)
+
+        let formatted = OsCoverageChecker.FormatReport(report)
+        Assert.Contains("Galaxy.Tests.LinuxOnlyFact", formatted, StringComparison.Ordinal)
+        Assert.Contains("[os-gated:Linux]", formatted, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func PassesWhenEveryOsGatedTestExecutesOnAtLeastOneLegIncludingTheories() {
+        using let temp = TestTempDirectory("os-cov-covered")
+        let linuxTrx = temp.ChildPath("results-linux-x64.trx")
+        let macTrx = temp.ChildPath("results-osx-arm64.trx")
+        let winTrx = temp.ChildPath("results-win-x64.trx")
+
+        File.WriteAllText(
+            linuxTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"t-linux\" testName=\"Galaxy.Tests.LinuxOnly\" outcome=\"Passed\" />\n" +
+            "    <UnitTestResult testId=\"t-mac\" testName=\"Galaxy.Tests.MacOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:MacOS] macOS only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-win\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-unix-1\" testName=\"Galaxy.Tests.UnixTheory(value: 1)\" outcome=\"Passed\" />\n" +
+            "    <UnitTestResult testId=\"t-unix-2\" testName=\"Galaxy.Tests.UnixTheory(value: 2)\" outcome=\"Passed\" />\n" +
+            "  </Results>\n" +
+            "  <TestDefinitions>\n" +
+            "    <UnitTest id=\"t-unix-1\" name=\"Galaxy.Tests.UnixTheory(value: 1)\">\n" +
+            "      <TestMethod className=\"Galaxy.Tests\" name=\"UnixTheory\" />\n" +
+            "    </UnitTest>\n" +
+            "    <UnitTest id=\"t-unix-2\" name=\"Galaxy.Tests.UnixTheory(value: 2)\">\n" +
+            "      <TestMethod className=\"Galaxy.Tests\" name=\"UnixTheory\" />\n" +
+            "    </UnitTest>\n" +
+            "  </TestDefinitions>\n" +
+            "</TestRun>\n"
+        )
+
+        File.WriteAllText(
+            macTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"t-linux\" testName=\"Galaxy.Tests.LinuxOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Linux] Linux only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-mac\" testName=\"Galaxy.Tests.MacOnly\" outcome=\"Passed\" />\n" +
+            "    <UnitTestResult testId=\"t-win\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-unix-1\" testName=\"Galaxy.Tests.UnixTheory(value: 1)\" outcome=\"Passed\" />\n" +
+            "  </Results>\n" +
+            "</TestRun>\n"
+        )
+
+        File.WriteAllText(
+            winTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"t-linux\" testName=\"Galaxy.Tests.LinuxOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Linux] Linux only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-mac\" testName=\"Galaxy.Tests.MacOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:MacOS] macOS only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"t-win\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"Failed\" />\n" +
+            "    <UnitTestResult testId=\"t-unix\" testName=\"Galaxy.Tests.UnixTheory\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Unix] Unix only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "  </Results>\n" +
+            "  <TestDefinitions>\n" +
+            "    <UnitTest id=\"t-unix\" name=\"Galaxy.Tests.UnixTheory\">\n" +
+            "      <TestMethod className=\"Galaxy.Tests\" name=\"UnixTheory\" />\n" +
+            "    </UnitTest>\n" +
+            "  </TestDefinitions>\n" +
+            "</TestRun>\n"
+        )
+
+        let report = OsCoverageChecker.AnalyzePaths([]string{temp.Path})
+        Assert.True(report.IsSuccess, OsCoverageChecker.FormatReport(report))
+        Assert.Equal(3, report.TrxFileCount)
+        Assert.Equal(4, report.CoveredTests.Length)
+        Assert.Empty(report.UncoveredTests)
+    }
+
+    @Fact
+    public func FailsWhenNoTrxFilesAreFound() {
+        using let temp = TestTempDirectory("os-cov-empty")
+        let report = OsCoverageChecker.AnalyzePaths([]string{temp.Path})
+        Assert.False(report.IsSuccess)
+        Assert.NotEmpty(report.Errors)
+    }
+
+    @Fact
+    public async func CliReturnsNonZeroForUncoveredTestAndZeroWhenCovered() Task {
+        using let temp = TestTempDirectory("os-cov-cli")
+        let leg1 = temp.ChildPath("leg1.trx")
+        let leg2 = temp.ChildPath("leg2.trx")
+
+        File.WriteAllText(
+            leg1,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"1\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "  </Results>\n" +
+            "</TestRun>\n"
+        )
+
+        let toolDll = typeof(OsCoverageChecker).Assembly.Location
+
+        let failOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        failOpts.Arguments.Add(toolDll)
+        failOpts.Arguments.Add("--trx-dir")
+        failOpts.Arguments.Add(temp.Path)
+        let failResult = await ChildProcessRunner.RunAsync(failOpts)
+        Assert.Equal(1, failResult.ExitCode)
+        Assert.Contains("Galaxy.Tests.WindowsOnly", failResult.StderrUtf8, StringComparison.Ordinal)
+
+        File.WriteAllText(
+            leg2,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"1\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"Passed\" />\n" +
+            "  </Results>\n" +
+            "</TestRun>\n"
+        )
+
+        let passOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        passOpts.Arguments.Add(toolDll)
+        passOpts.Arguments.Add("--trx-dir")
+        passOpts.Arguments.Add(temp.Path)
+        let passResult = await ChildProcessRunner.RunAsync(passOpts)
+        Assert.Equal(0, passResult.ExitCode)
+        Assert.Contains("1 covered OS-gated test(s)", passResult.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    private func BuildTrx(xml string) string -> xml
+}

@@ -1,9 +1,91 @@
 <Project>
 
+  <!-- Propagate effective target RID through _MSBuildProjectReferenceExistent right
+       after PrepareProjectReferences and right before ResolveProjectReferences so
+       every direct and transitive edge passes the exact same global property set
+       and MSBuild builds Galaxy.Base exactly once even when -p:GalaxyBuildRid is
+       not passed explicitly alongside -r <rid>. -->
+  <Target Name="_GalaxyPropagateBuildRidToReferences"
+          DependsOnTargets="PrepareProjectReferences"
+          BeforeTargets="ResolveProjectReferences"
+          Condition="'$(_GalaxyEffectiveRid)' != 'portable' and '$(_GalaxyBuildRidWasExplicit)' != 'true' and '$(MSBuildRestoreSessionId)' == ''">
+    <ItemGroup>
+      <_MSBuildProjectReferenceExistent Update="@(_MSBuildProjectReferenceExistent)">
+        <AdditionalProperties>GalaxyBuildRid=$(_GalaxyEffectiveRid)</AdditionalProperties>
+      </_MSBuildProjectReferenceExistent>
+    </ItemGroup>
+  </Target>
+
   <Target Name="_RejectGalaxyTestHooksInRelease"
           BeforeTargets="CoreCompile"
           Condition="'$(Configuration)' == 'Release' and '$(GalaxyTestHooks)' == 'true'">
     <Error Text="GalaxyTestHooks cannot be enabled in Release builds." />
   </Target>
 
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Galaxy.Base'">
+    <_GalaxyBuildIdentityFile>$(IntermediateOutputPath)BuildIdentity.g.gs</_GalaxyBuildIdentityFile>
+  </PropertyGroup>
+
+  <Target Name="_GalaxyGenerateBuildIdentity"
+          BeforeTargets="_GsharpPartitionForeignCompile;CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'Galaxy.Base'">
+    <PropertyGroup>
+      <_GalaxyResolvedCommit Condition="'$(GalaxyGitCommit)' != ''">$(GalaxyGitCommit)</_GalaxyResolvedCommit>
+      <_GalaxyResolvedCommit Condition="'$(_GalaxyResolvedCommit)' == '' and '$(GITHUB_SHA)' != ''">$(GITHUB_SHA)</_GalaxyResolvedCommit>
+    </PropertyGroup>
+
+    <Exec Condition="'$(_GalaxyResolvedCommit)' == ''"
+          Command="git -c &quot;safe.directory=*&quot; rev-parse HEAD"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          StandardErrorImportance="Low"
+          IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_GalaxyGitRevParseOutput" />
+      <Output TaskParameter="ExitCode" PropertyName="_GalaxyGitExitCode" />
+    </Exec>
+
+    <PropertyGroup>
+      <_GalaxyResolvedCommit Condition="'$(_GalaxyResolvedCommit)' == '' and '$(_GalaxyGitExitCode)' == '0' and '$(_GalaxyGitRevParseOutput)' != ''">$(_GalaxyGitRevParseOutput.Trim())</_GalaxyResolvedCommit>
+      <_GalaxyResolvedCommit Condition="'$(_GalaxyResolvedCommit)' == ''">unknown</_GalaxyResolvedCommit>
+
+      <_GalaxyOrgEsc>$([System.String]::Copy('$(GalaxyOrganizationName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyOrgEsc>
+      <_GalaxyPkgEsc>$([System.String]::Copy('$(GalaxyPackageName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyPkgEsc>
+      <_GalaxyVerPrefixEsc>$([System.String]::Copy('$(VersionPrefix)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyVerPrefixEsc>
+      <_GalaxyVerFullEsc>$([System.String]::Copy('$(GalaxyFullVersion)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyVerFullEsc>
+      <_GalaxyCommitEsc>$([System.String]::Copy('$(_GalaxyResolvedCommit)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyCommitEsc>
+      <_GalaxyRidEsc>$([System.String]::Copy('$(_GalaxyEffectiveRid)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyRidEsc>
+      <_GalaxyFormEsc>$([System.String]::Copy('$(_GalaxyEffectiveBuildForm)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyFormEsc>
+      <_GalaxyCiRunIdEsc>$([System.String]::Copy('$(_GalaxyEffectiveCiRunId)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyCiRunIdEsc>
+
+      <_GalaxyBuildIdentitySource>// &lt;auto-generated/&gt;
+package Galaxy.Base
+
+public shared class BuildIdentity {
+    public const OrganizationName string = &quot;$(_GalaxyOrgEsc)&quot;
+    public const PackageName string = &quot;$(_GalaxyPkgEsc)&quot;
+    public const VersionPrefix string = &quot;$(_GalaxyVerPrefixEsc)&quot;
+    public const Version string = &quot;$(_GalaxyVerFullEsc)&quot;
+    public const Commit string = &quot;$(_GalaxyCommitEsc)&quot;
+    public const Rid string = &quot;$(_GalaxyRidEsc)&quot;
+    public const BuildForm string = &quot;$(_GalaxyFormEsc)&quot;
+    public const CiRunId string = &quot;$(_GalaxyCiRunIdEsc)&quot;
+}</_GalaxyBuildIdentitySource>
+    </PropertyGroup>
+
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile Lines="$(_GalaxyBuildIdentitySource)"
+                      File="$(_GalaxyBuildIdentityFile)"
+                      Overwrite="True"
+                      WriteOnlyWhenDifferent="True" />
+
+    <ItemGroup>
+      <Compile Remove="$(_GalaxyBuildIdentityFile)" />
+      <Compile Include="$(_GalaxyBuildIdentityFile)" />
+      <FileWrites Include="$(_GalaxyBuildIdentityFile)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
+

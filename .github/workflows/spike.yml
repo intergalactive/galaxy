@@ -1,0 +1,366 @@
+name: Spike Matrix
+
+on:
+  workflow_call:
+    inputs:
+      spike_id:
+        description: "Spike identifier (e.g. S1, S3, S5)."
+        required: true
+        type: string
+      project_path:
+        description: "Repository-relative path to the spike .gsproj."
+        required: true
+        type: string
+      run_mode:
+        description: "Execution mode: 'test' (dotnet test) or 'run' (dotnet run)."
+        required: false
+        default: "test"
+        type: string
+      test_filter:
+        description: "Optional dotnet test --filter expression."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  MSBUILDDISABLENODEREUSE: "1"
+
+jobs:
+  run-spike:
+    name: ${{ inputs.spike_id }} / ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os_family: linux
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: false
+          - rid: linux-arm64
+            os_family: linux
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: false
+          - rid: linux-musl-x64
+            os_family: linux-musl
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: true
+          - rid: linux-musl-arm64
+            os_family: linux-musl
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: true
+          - rid: osx-x64
+            os_family: macos
+            runner: macos-15-intel
+            runner_mode: native
+            alpine: false
+          - rid: osx-arm64
+            os_family: macos
+            runner: macos-15
+            runner_mode: native
+            alpine: false
+          - rid: win-x64
+            os_family: windows
+            runner: windows-2025
+            runner_mode: native
+            alpine: false
+          - rid: win-arm64
+            os_family: windows
+            runner: windows-11-arm
+            runner_mode: native
+            alpine: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        if: ${{ !matrix.alpine }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Install Linux NativeAOT prerequisites
+        if: ${{ matrix.os_family == 'linux' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+
+      - name: Run spike and emit JSON result (Unix)
+        if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
+        shell: bash
+        env:
+          SPIKE_ID: ${{ inputs.spike_id }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+          RUN_MODE: ${{ inputs.run_mode }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/spike-results
+          start_sec="$(date -u +%s)"
+          status="not-run"
+          exit_code=0
+
+          if [ "$RUNNER_MODE" = "native" ]; then
+            set +e
+            if [ "$RUN_MODE" = "run" ]; then
+              dotnet run --project "$PROJECT_PATH" -c Release
+              exit_code=$?
+            else
+              if [ -n "$TEST_FILTER" ]; then
+                dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" --nologo
+              else
+                dotnet test "$PROJECT_PATH" -c Release --nologo
+              fi
+              exit_code=$?
+            fi
+            set -e
+            if [ "$exit_code" -eq 0 ]; then
+              status="pass"
+            else
+              status="fail"
+            fi
+          else
+            dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
+            status="not-run"
+          fi
+
+          end_sec="$(date -u +%s)"
+          elapsed_sec="$((end_sec - start_sec))"
+          ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
+
+          cat > "$result_file" <<EOF
+          {
+            "spikeId": "${SPIKE_ID}",
+            "rid": "${TARGET_RID}",
+            "runnerMode": "${RUNNER_MODE}",
+            "status": "${status}",
+            "runUrl": "${RUN_URL}",
+            "commit": "${COMMIT_SHA}",
+            "timestampUtc": "${ts_utc}",
+            "metrics": {
+              "elapsedSeconds": ${elapsed_sec},
+              "exitCode": ${exit_code}
+            }
+          }
+          EOF
+
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --runners-file ci/runners.md \
+            --check-result "$result_file"
+
+          if [ "$exit_code" -ne 0 ]; then
+            exit "$exit_code"
+          fi
+
+      - name: Run spike and emit JSON result (Alpine musl container)
+        if: ${{ matrix.alpine }}
+        shell: bash
+        env:
+          SPIKE_ID: ${{ inputs.spike_id }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+          RUN_MODE: ${{ inputs.run_mode }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e CI=true \
+            -e GITHUB_ACTIONS=true \
+            -e GITHUB_SHA="$COMMIT_SHA" \
+            -e GITHUB_RUN_ID="${{ github.run_id }}" \
+            -e SPIKE_ID="$SPIKE_ID" \
+            -e PROJECT_PATH="$PROJECT_PATH" \
+            -e RUN_MODE="$RUN_MODE" \
+            -e TEST_FILTER="$TEST_FILTER" \
+            -e TARGET_RID="$TARGET_RID" \
+            -e RUNNER_MODE="$RUNNER_MODE" \
+            -e RUN_URL="$RUN_URL" \
+            -e COMMIT_SHA="$COMMIT_SHA" \
+            -e HOST_UID="$HOST_UID" \
+            -e HOST_GID="$HOST_GID" \
+            alpine:3.21 sh -euxc '
+              apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              export DOTNET_ROOT=/usr/local/dotnet
+              export PATH="/usr/local/dotnet:$PATH"
+              mkdir -p artifacts/spike-results
+              start_sec="$(date -u +%s)"
+              status="not-run"
+              exit_code=0
+
+              if [ "$RUNNER_MODE" = "native" ]; then
+                set +e
+                if [ "$RUN_MODE" = "run" ]; then
+                  dotnet run --project "$PROJECT_PATH" -c Release
+                  exit_code=$?
+                else
+                  if [ -n "$TEST_FILTER" ]; then
+                    dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" --nologo
+                  else
+                    dotnet test "$PROJECT_PATH" -c Release --nologo
+                  fi
+                  exit_code=$?
+                fi
+                set -e
+                if [ "$exit_code" -eq 0 ]; then
+                  status="pass"
+                else
+                  status="fail"
+                fi
+              else
+                dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
+                status="not-run"
+              fi
+
+              end_sec="$(date -u +%s)"
+              elapsed_sec="$((end_sec - start_sec))"
+              ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
+
+              cat > "$result_file" <<EOF
+          {
+            "spikeId": "${SPIKE_ID}",
+            "rid": "${TARGET_RID}",
+            "runnerMode": "${RUNNER_MODE}",
+            "status": "${status}",
+            "runUrl": "${RUN_URL}",
+            "commit": "${COMMIT_SHA}",
+            "timestampUtc": "${ts_utc}",
+            "metrics": {
+              "elapsedSeconds": ${elapsed_sec},
+              "exitCode": ${exit_code}
+            }
+          }
+          EOF
+
+              rc=0
+              dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+                --runners-file ci/runners.md \
+                --check-result "$result_file" || rc=$?
+              chown -R "$HOST_UID:$HOST_GID" artifacts 2>/dev/null || true
+              if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+              exit "$exit_code"
+            '
+
+      - name: Run spike and emit JSON result (Windows)
+        if: ${{ matrix.os_family == 'windows' }}
+        shell: pwsh
+        env:
+          SPIKE_ID: ${{ inputs.spike_id }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+          RUN_MODE: ${{ inputs.run_mode }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "artifacts\spike-results" | Out-Null
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $status = "not-run"
+          $exitCode = 0
+
+          if ($env:RUNNER_MODE -eq "native") {
+              if ($env:RUN_MODE -eq "run") {
+                  dotnet run --project $env:PROJECT_PATH -c Release
+                  $exitCode = $LASTEXITCODE
+              } else {
+                  if (-not [string]::IsNullOrWhiteSpace($env:TEST_FILTER)) {
+                      dotnet test $env:PROJECT_PATH -c Release --filter $env:TEST_FILTER --nologo
+                  } else {
+                      dotnet test $env:PROJECT_PATH -c Release --nologo
+                  }
+                  $exitCode = $LASTEXITCODE
+              }
+              $status = if ($exitCode -eq 0) { "pass" } else { "fail" }
+          } else {
+              dotnet build $env:PROJECT_PATH -c Release -r $env:TARGET_RID --nologo
+              if ($LASTEXITCODE -ne 0) { throw "Cross-build failed with exit code $LASTEXITCODE" }
+              $status = "not-run"
+          }
+
+          $sw.Stop()
+          $resultFile = "artifacts\spike-results\spike-$($env:SPIKE_ID)-$($env:TARGET_RID).json"
+          $payload = [ordered]@{
+              spikeId      = $env:SPIKE_ID
+              rid          = $env:TARGET_RID
+              runnerMode   = $env:RUNNER_MODE
+              status       = $status
+              runUrl       = $env:RUN_URL
+              commit       = $env:COMMIT_SHA
+              timestampUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              metrics      = [ordered]@{
+                  elapsedSeconds = [int][Math]::Round($sw.Elapsed.TotalSeconds)
+                  exitCode       = $exitCode
+              }
+          }
+          $payload | ConvertTo-Json -Depth 5 | Set-Content -Path $resultFile -Encoding utf8
+
+          dotnet run --project tools\Galaxy.SpikeCheck\Galaxy.SpikeCheck.gsproj -c Release -- `
+              --runners-file ci\runners.md `
+              --check-result $resultFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Upload spike JSON result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ inputs.spike_id }}-${{ matrix.rid }}
+          path: artifacts/spike-results/spike-${{ inputs.spike_id }}-${{ matrix.rid }}.json
+          if-no-files-found: error
+          retention-days: 14
+
+  validate-verdicts:
+    name: validate-verdicts
+    needs: run-spike
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Download spike JSON results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: spike-${{ inputs.spike_id }}-*
+          path: spike-results
+
+      - name: Validate spike results and verdicts with galaxy-spikecheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--repo-root .)
+          while IFS= read -r -d '' file; do
+            args+=(--check-result "$file")
+          done < <(find spike-results -type f -name '*.json' -print0 | sort -z)
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- "${args[@]}"

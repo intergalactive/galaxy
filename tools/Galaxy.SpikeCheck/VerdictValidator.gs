@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text.RegularExpressions
 
 public data class VerdictTargetRow(
     SourceName string,
@@ -190,6 +191,10 @@ public shared class VerdictValidator {
         // 2. Validate G# Gaps tables (and any bullet entries under a G# Gaps section).
         ValidateGsharpGaps(lines, fencedMask, tables, sourceName, errors)
 
+        if spikeId == "S7" || dirSpikeId == "S7" {
+            ValidateBuildForm(lines, fencedMask, sourceName, errors)
+        }
+
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
         if anyFail {
             let ownerDecision = ExtractFieldOrSectionValue(lines, fencedMask, []string{"owner decision"})
@@ -206,6 +211,59 @@ public shared class VerdictValidator {
         }
 
         return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
+    }
+
+    private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) {
+        let commonAssets = ExtractFieldValue(lines, fencedMask, []string{"included assets"}) ?? ""
+        let memoryPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:[kmgt]i?b|b|bytes)\\b"
+        let latencyPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:ns|us|µs|ms|s|milliseconds?|seconds?)\\b"
+        for form in []string{"aot", "r2r"} {
+            let size = ExtractFieldValue(lines, fencedMask, []string{"$form binary size", "$form size"}) ?? ""
+            if !Regex.IsMatch(size, memoryPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires $form binary size with units.")
+            }
+            let assets = (commonAssets + " " + size).ToUpperInvariant()
+            if !Regex.IsMatch(assets, "\\bS8\\s*[-–—]\\s*S10\\b") {
+                for asset in []string{"S8", "S9", "S10"} {
+                    if !Regex.IsMatch(assets, "\\b$asset\\b") {
+                        errors.Add("$source: S7 $form binary size must include $asset assets.")
+                    }
+                }
+            }
+        }
+
+        for names in [][]string{
+            []string{"start", "cold start", "cold-start latency"},
+            []string{"rss", "resident memory"},
+            []string{"warnings", "trim/aot warnings"},
+            []string{"icu", "icu requirements"},
+            []string{"asset layout"}
+        } {
+            let value = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "")
+            let field = names[0]
+            let allowNone = (field == "warnings" || field == "icu") && value.ToLowerInvariant() == "none"
+            if field == "start" && !Regex.IsMatch(value, latencyPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires cold start latency with units.")
+            } else if field == "rss" && !Regex.IsMatch(value, memoryPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires RSS with units.")
+            } else if SpikeCheckConstants.IsPlaceholder(value) && !allowNone {
+                errors.Add("$source: S7 requires a recorded '$field' value.")
+            }
+        }
+
+        for id in []string{"S1", "S2", "S11", "S8", "S9", "S10"} {
+            let key = id.ToLowerInvariant()
+            let names = []string{"$key aot verdict", "$key aot", "aot verdict $key"}
+            let verdict = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "")
+            if !SpikeCheckConstants.IsValidVerdict(verdict.ToLowerInvariant()) {
+                errors.Add("$source: S7 requires an explicit $id AOT verdict (pass, pass-with-workaround, fail or not-run).")
+            }
+        }
+        let recommendation = ExtractFieldValue(lines, fencedMask, []string{"recommended form"}) ?? ""
+        let form = SpikeCheckConstants.CleanCell(recommendation).ToLowerInvariant()
+        if form != "aot" && form != "r2r" {
+            errors.Add("$source: S7 requires Recommended Form: aot or r2r.")
+        }
     }
 
     private func IsFailVerdictValue(raw string) bool {

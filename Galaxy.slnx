@@ -8,6 +8,11 @@
     <File Path="test.runsettings" />
     <File Path="version.props" />
   </Folder>
+  <Folder Name="/bench/">
+    <File Path="bench/report.schema.json" />
+    <Project Path="bench/Galaxy.Bench/Galaxy.Bench.gsproj" Type="C#" />
+    <Project Path="bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj" Type="C#" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
@@ -25,6 +30,7 @@
     <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>
 </Solution>

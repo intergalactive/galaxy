@@ -18,14 +18,17 @@ import Xunit
 internal class BlockingAfterPayloadReadStream : Stream {
     private let initialData []uint8
     private var offset int32 = 0
-    private let releaseGate ManualResetEventSlim = ManualResetEventSlim(false)
+    private let releaseGate TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let blocked TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+    public prop Blocked Task -> blocked.Task
 
     public init(initialData []uint8) {
         this.initialData = initialData
     }
 
     public func Release() {
-        releaseGate.Set()
+        let _ = releaseGate.TrySetResult()
     }
 
     public override prop CanRead bool -> true
@@ -48,7 +51,8 @@ internal class BlockingAfterPayloadReadStream : Stream {
             this.offset += toCopy
             return toCopy
         }
-        releaseGate.Wait()
+        let _ = blocked.TrySetResult()
+        releaseGate.Task.GetAwaiter().GetResult()
         return 0
     }
 
@@ -72,8 +76,7 @@ internal class BlockingAfterPayloadReadStream : Stream {
 
     protected override func Dispose(disposing bool) {
         if disposing {
-            releaseGate.Set()
-            releaseGate.Dispose()
+            Release()
         }
         base.Dispose(disposing)
     }
@@ -830,6 +833,38 @@ public class SpikeS2StdioTests {
         } finally {
             blockingStdin.Release()
         }
+    }
+
+    @Fact
+    public async func CallerCancellation_BlockedStdinAndHealthyStdout_ExitsPromptlyWithCode0() Task {
+        let ping = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
+        using let stdin = BlockingAfterPayloadReadStream(ContentLengthFramer.EncodeFrame(ping))
+        using let stdout = MemoryStream()
+        using let caller = CancellationTokenSource()
+        let timeout = TimeSpan.FromSeconds(5)
+        let run = JsonRpcServer(stdin, stdout).RunAsync(caller.Token)
+        try {
+            await stdin.Blocked.WaitAsync(timeout)
+            caller.Cancel()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+            Assert.Contains("\"pong\":true", Encoding.UTF8.GetString(stdout.ToArray()), StringComparison.Ordinal)
+        } finally {
+            stdin.Release()
+        }
+    }
+
+    @Fact
+    public func JsonFidelity_ProgrammaticLoneSurrogateKeys_PreserveEscapesAndNestedValues() {
+        let obj = JsonObject()
+        let nested = JsonObject()
+        nested["low" + string([]char{char(0xDC00)})] = JsonValue.Create(uint64.MaxValue)
+        obj[string([]char{char(0xD800)})] = nested
+        obj["\\uD800"] = nil
+
+        Assert.Equal(
+            "{\"\\uD800\":{\"low\\uDC00\":18446744073709551615},\"\\\\uD800\":null}",
+            Encoding.UTF8.GetString(JsonFidelityCodec.WriteNodeToUtf8Bytes(obj))
+        )
     }
 
     @Fact

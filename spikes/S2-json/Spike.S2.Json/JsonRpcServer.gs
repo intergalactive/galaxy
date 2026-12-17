@@ -67,11 +67,10 @@ public class JsonRpcServer {
         let outbound = Channel.CreateBounded[[]uint8](channelOptions)
 
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-        let writerFaultTcs = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let pipeReader = PipeReader.Create(input)
 
         let writerTask = Task.Factory.StartNew(
-            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts, writerFaultTcs),
+            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts),
             CancellationToken.None,
             TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
             TaskScheduler.Default
@@ -79,32 +78,16 @@ public class JsonRpcServer {
 
         var protocolFailed = false
         var writerFailed = false
-        var readInFlight = false
+        var pendingRead Task[ReadResult]? = nil
         try {
             while true {
-                if writerFaultTcs.Task.IsCompleted {
-                    writerFailed = true
-                    break
-                }
-
-                // Race PipeReader.ReadAsync against writerFaultTcs so a writer fault terminates
-                // promptly even when Console.OpenStandardInput() is parked in a blocking OS read.
+                // Both caller cancellation and writer failure must interrupt the wait
+                // even if the underlying stdin read ignores the token.
+                connectionCts.Token.ThrowIfCancellationRequested()
                 let readTask = pipeReader.ReadAsync(connectionCts.Token).AsTask()
-                readInFlight = true
-                let completed = await Task.WhenAny(readTask, writerFaultTcs.Task)
-                if object.ReferenceEquals(completed, writerFaultTcs.Task) {
-                    writerFailed = true
-                    let _ = readTask.ContinueWith(
-                        (t) -> { let _ = t.Exception },
-                        CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    )
-                    break
-                }
-
-                let readResult = await readTask
-                readInFlight = false
+                pendingRead = readTask
+                let readResult = await readTask.WaitAsync(connectionCts.Token)
+                pendingRead = nil
                 var buffer = readResult.Buffer
 
                 while true {
@@ -146,16 +129,15 @@ public class JsonRpcServer {
                 }
             }
         } catch (OperationCanceledException) {
-            if !cancellationToken.IsCancellationRequested || writerFaultTcs.Task.IsCompleted {
+            if !cancellationToken.IsCancellationRequested {
                 writerFailed = true
             }
         } catch (ChannelClosedException) {
             writerFailed = true
         } finally {
-            if !readInFlight {
-                try {
-                    await pipeReader.CompleteAsync()
-                } catch (Exception) { }
+            let cleanup = CompleteReaderAsync(pipeReader, pendingRead)
+            if pendingRead == nil {
+                await cleanup
             }
             try {
                 connectionCts.Cancel()
@@ -173,6 +155,18 @@ public class JsonRpcServer {
             return 1
         }
         return if protocolFailed { 2 } else { 0 }
+    }
+
+    private async func CompleteReaderAsync(reader PipeReader, pendingRead Task[ReadResult]?) Task {
+        // A detached read still owns the pipe buffers. Observe any late fault before releasing them.
+        if let read = pendingRead {
+            try {
+                let _ = await read
+            } catch (Exception) { }
+        }
+        try {
+            await reader.CompleteAsync()
+        } catch (Exception) { }
     }
 
     private func HandleRequest(payload []uint8) RequestDispatchOutcome {
@@ -545,8 +539,7 @@ public class JsonRpcServer {
         outputStream Stream,
         reader ChannelReader[[]uint8],
         writer ChannelWriter[[]uint8],
-        connectionCts CancellationTokenSource,
-        writerFaultTcs TaskCompletionSource[Exception]
+        connectionCts CancellationTokenSource
     ) {
         try {
             for {
@@ -562,7 +555,6 @@ public class JsonRpcServer {
         } catch (OperationCanceledException) {
         } catch (ex Exception) {
             let _ = writer.TryComplete(ex)
-            let _ = writerFaultTcs.TrySetResult(ex)
             try {
                 connectionCts.Cancel()
             } catch (ObjectDisposedException) { }

@@ -211,6 +211,15 @@ public shared class JsonFidelityCodec {
         }
 
         if node is JsonObject obj {
+            // Utf8JsonWriter has no raw property-name API. Buffer only objects whose
+            // programmatic keys would otherwise be normalized to U+FFFD.
+            for kv in obj {
+                if ContainsUnpairedUtf16Surrogate(kv.Key) {
+                    let encoded = WriteKeyedObjectUtf8[JsonNode?](obj, WriteNodeToUtf8Bytes)
+                    writer.WriteRawValue(ReadOnlySpan[uint8](encoded), true)
+                    return
+                }
+            }
             writer.WriteStartObject()
             for kv in obj {
                 writer.WritePropertyName(kv.Key)
@@ -692,6 +701,13 @@ public shared class JsonFidelityCodec {
     }
 
     public func WriteStringKeyedObjectUtf8(entries Dictionary[string, string]) []uint8 {
+        return WriteKeyedObjectUtf8[string](entries, EncodeStringLiteralUtf8)
+    }
+
+    private func WriteKeyedObjectUtf8[T](
+        entries IEnumerable[KeyValuePair[string, T]],
+        encodeValue Func[T, []uint8]
+    ) []uint8 {
         using let ms = MemoryStream()
         ms.WriteByte(uint8('{'))
         var first = true
@@ -703,7 +719,7 @@ public shared class JsonFidelityCodec {
             let keyLiteral = EncodeStringLiteralUtf8(kv.Key)
             ms.Write(keyLiteral, 0, keyLiteral.Length)
             ms.WriteByte(uint8(':'))
-            let valLiteral = EncodeStringLiteralUtf8(kv.Value)
+            let valLiteral = encodeValue(kv.Value)
             ms.Write(valLiteral, 0, valLiteral.Length)
         }
         ms.WriteByte(uint8('}'))

@@ -13,18 +13,36 @@ internal shared class RpcErrors {
         }
         if code == -32020 {
             if let payload = data {
-                if payload.ValueKind == JsonValueKind.Object &&
-                    payload.TryGetProperty("method", out let method) && method.ValueKind == JsonValueKind.String {
-                    if !payload.TryGetProperty("field", out let field) {
-                        return ExperimentalNotEnabledException(method.GetString()!!, Array.Empty[string]())
-                    }
-                    if field.ValueKind == JsonValueKind.String {
-                        return ExperimentalNotEnabledException(method.GetString()!!, []string{field.GetString()!!})
-                    }
+                if let experimental = TryMapExperimental(payload) {
+                    return experimental
                 }
             }
         }
         return GalaxyRpcException(code, message, data)
+    }
+
+    private func TryMapExperimental(payload JsonElement) ExperimentalNotEnabledException? {
+        if payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("method", out let rawMethod) {
+            return nil
+        }
+        guard let method = DecodeString(rawMethod) else { return nil }
+        if !payload.TryGetProperty("field", out let rawField) {
+            return ExperimentalNotEnabledException(method, Array.Empty[string]())
+        }
+        guard let field = DecodeString(rawField) else { return nil }
+        return ExperimentalNotEnabledException(method, []string{field})
+    }
+
+    private func DecodeString(value JsonElement) string? {
+        if value.ValueKind != JsonValueKind.String {
+            return nil
+        }
+        try {
+            return value.GetString()
+        } catch (InvalidOperationException) {
+            // JSON can parse successfully but contain an unpaired surrogate in a string token.
+            return nil
+        }
     }
 
     // The protocol has no generic timeout code; this deadline is observed by the SDK.

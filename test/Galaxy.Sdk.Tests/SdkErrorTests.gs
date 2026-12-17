@@ -42,6 +42,8 @@ public class SdkErrorTests {
     @Theory
     @InlineData(-32602, "{\"large\":1152921504606846976}")
     @InlineData(-32020, "{\"method\":\"session.create\",\"field\":42}")
+    @InlineData(-32020, "{\"method\":\"\\uD800\"}")
+    @InlineData(-32020, "{\"method\":\"session.create\",\"field\":\"\\uD800\"}")
     @InlineData(-32001, "null")
     public func UnmappedWireErrorsPreserveCodeAndDataBeyondTheJsonDocumentLifetime(code int32, json string) {
         let mapped = MapGenericError(code, json)

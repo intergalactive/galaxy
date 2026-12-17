@@ -3,6 +3,7 @@ package Galaxy.Sdk
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 
 internal class ClientConfiguration {
     internal prop Options GalaxyClientOptions { get; }
@@ -22,6 +23,7 @@ internal class ClientConfiguration {
             }
 
             let connection = source.Connection ?? RuntimeConnection.ForStdio()
+            let env = OptionCollections.SnapshotEnv(source.Env)
             let snapshot = GalaxyClientOptions{
                 DataDirectory: source.DataDirectory,
                 ConfigSources: OptionCollections.CopyList(source.ConfigSources),
@@ -32,9 +34,7 @@ internal class ClientConfiguration {
                 SessionIdleTimeoutSeconds: source.SessionIdleTimeoutSeconds,
                 RuntimeMemoryLimitBytes: source.RuntimeMemoryLimitBytes,
                 Experimental: source.Experimental,
-                Connection: connection,
                 WorkingDirectory: source.WorkingDirectory,
-                Env: OptionCollections.CopyEnv(source.Env),
                 ApplicationName: source.ApplicationName,
                 ApplicationVersion: source.ApplicationVersion,
                 IntegrationName: source.IntegrationName,
@@ -42,7 +42,8 @@ internal class ClientConfiguration {
             }
             let problems = List[string]()
             ValidateLaunchOptions(snapshot, connection.OwnsRuntime, problems)
-            ValidateConnection(connection, snapshot.Env != nil, problems)
+            ValidateEnv(env, "Env", problems)
+            ValidateConnection(connection, env != nil, problems)
             var address RuntimeAddress? = nil
             if connection.Kind == RuntimeConnectionKind.Uri {
                 address = RuntimeAddress.Parse(connection.Url)
@@ -53,7 +54,10 @@ internal class ClientConfiguration {
             if problems.Count != 0 {
                 throw GalaxyClientOptionsException(problems)
             }
-            return ClientConfiguration(snapshot, connection, address)
+            let validatedConnection = connection.WithValidatedEnv()
+            snapshot.Connection = validatedConnection
+            snapshot.Env = OptionCollections.FreezeValidatedEnv(env)
+            return ClientConfiguration(snapshot, validatedConnection, address)
         }
 
         private func ValidateLaunchOptions(options GalaxyClientOptions, ownsRuntime bool, problems List[string]) {
@@ -125,7 +129,6 @@ internal class ClientConfiguration {
                     problems.Add("WorkingDirectory must be a non-empty path without NUL characters.")
                 }
             }
-            ValidateEnv(options.Env, "Env", problems)
         }
 
         private func ValidateConnection(connection RuntimeConnection, hasClientEnv bool, problems List[string]) {
@@ -145,10 +148,10 @@ internal class ClientConfiguration {
                     }
                 }
             }
-            if hasClientEnv && connection.Env != nil {
+            if hasClientEnv && connection.EnvEntries != nil {
                 problems.Add("Env and Connection.Env cannot both be set.")
             }
-            ValidateEnv(connection.Env, "Connection.Env", problems)
+            ValidateEnv(connection.EnvEntries, "Connection.Env", problems)
             if let port = connection.Port {
                 if port < 0 || port > 65535 {
                     problems.Add("Connection.Port must be between 0 and 65535 (zero requests an ephemeral port).")
@@ -202,18 +205,21 @@ internal class ClientConfiguration {
             }
         }
 
-        private func ValidateEnv(env IReadOnlyDictionary[string, string]?, name string, problems List[string]) {
+        private func ValidateEnv(env EnvironmentEntries?, name string, problems List[string]) {
             guard let entries = env else { return }
-            let keys = List[string](entries.Keys)
-            keys.Sort(StringComparer.Ordinal)
-            let seen = HashSet[string](StringComparer.OrdinalIgnoreCase)
-            for key in keys {
-                if key.Length == 0 || key.IndexOf('=') >= 0 || key.IndexOf('\0') >= 0 {
-                    problems.Add("$name contains a key that is empty or contains '=' or NUL.")
-                } else if Path.DirectorySeparatorChar == '\\' && !seen.Add(key) {
-                    problems.Add("$name contains duplicate keys when compared case-insensitively on Windows.")
+            let windows = Path.DirectorySeparatorChar == '\\'
+            let seen = HashSet[string](windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            for entry in entries.OrderBy(item -> item.Key, StringComparer.Ordinal) {
+                let key = entry.Key
+                if key == nil || key.Length == 0 || key.IndexOf('=') >= 0 || key.IndexOf('\0') >= 0 {
+                    problems.Add("$name contains a key that is null, empty, or contains '=' or NUL.")
                 }
-                let value = entries[key]
+                if key != nil && !seen.Add(key) {
+                    problems.Add(windows
+                        ? "$name contains duplicate keys when compared case-insensitively on Windows."
+                        : "$name contains duplicate keys.")
+                }
+                let value = entry.Value
                 if value == nil || value.IndexOf('\0') >= 0 {
                     problems.Add("$name contains a value that is null or contains NUL.")
                 }
@@ -237,14 +243,7 @@ internal class ClientConfiguration {
             if Path.DirectorySeparatorChar == '/' {
                 return value[0] == '/'
             }
-            // A Windows drive-relative or root-relative path depends on the caller's cwd.
-            if value.Length >= 3 && value[1] == ':' && IsSeparator(value[2]) {
-                let drive = value[0]
-                return (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')
-            }
-            return value.Length >= 3 && IsSeparator(value[0]) && IsSeparator(value[1]) && !IsSeparator(value[2])
+            return WindowsPath.HasAbsoluteRoot(value)
         }
-
-        private func IsSeparator(value char) bool -> value == '\\' || value == '/'
     }
 }

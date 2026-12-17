@@ -22,9 +22,13 @@ state, or configuration from the application's environment.
 - `GalaxyClient` snapshots the [explicit options](../sdk/connections.md) and
   validates shapes and conflicts in a stable order. Nullable launch options
   preserve absence versus explicit defaults such as `FileLogging = false`.
-  Path and address checks are lexical only. Existence, permissions, DNS,
-  process startup, and token generation are deferred. Extra runtime arguments
-  are checked as strings, not parsed a second time as runtime flags.
+  Preserve raw environment entries until validation finishes so null keys and
+  key collisions are reported alongside other problems. Path and address
+  checks are lexical only; Windows UNC roots require both server and share,
+  and extended drive roots require a backslash after the colon. Existence,
+  permissions, DNS, process startup, and token generation are deferred. Extra
+  runtime arguments are checked as strings, not parsed a second time as runtime
+  flags.
 - The client owns the validated connection configuration. Launchers consume
   the launch snapshot or the parsed external address; the JSON-RPC engine
   uses `RpcErrors` for wire errors. The handshake consumes the four public
@@ -39,8 +43,8 @@ state, or configuration from the application's environment.
   `OperationCanceledException` as standard .NET exceptions. Map wire
   `-32800` to cancellation and well-formed `-32020` to the typed experimental
   error. Preserve the code, message, and independently owned JSON data for
-  other wire errors. Do not invent a wire timeout code; the SDK observes its
-  own deadlines.
+  other wire errors, including experimental errors with undecodable strings.
+  Do not invent a wire timeout code; the SDK observes its own deadlines.
 - Define the protocol-client timings in `SdkTimeouts`. Each client has an
   internal `TimeProvider` defaulting to `TimeProvider.System`; tests may
   replace it without adding a public option or changing a process-wide clock.

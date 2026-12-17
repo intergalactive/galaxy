@@ -69,6 +69,8 @@ public class ClientOptionsTests {
         let options = GalaxyClientOptions{
             DataDirectory: directory, ConfigSources: configSources, Connection: RuntimeConnection.ForStdio(args: args, env: env)
         }
+        env["EXPLICIT"] = "changed before client construction"
+        Assert.Equal("value", options.Connection!!.Env!!["EXPLICIT"])
         let client = GalaxyClient(options)
 
         options.DataDirectory = "relative"
@@ -80,6 +82,60 @@ public class ClientOptionsTests {
         Assert.Equal(directory, Assert.Single(client.Configuration.Options.ConfigSources!!))
         Assert.Equal("--offline", Assert.Single(client.Connection.Args!!))
         Assert.Equal("value", client.Connection.Env!!["EXPLICIT"])
+    }
+
+    @Theory
+    @InlineData(0, "Env")
+    @InlineData(1, "Connection.Env")
+    @InlineData(2, "Connection.Env")
+    public func CollectsNullAndDuplicateEnvKeysAlongsideAnInvalidDataDirectory(source int32, optionName string) {
+        let distinctKeys = Dictionary[string, string](ReferenceEqualityComparer.Instance)
+        distinctKeys.Add(String('K', 3), "first")
+        distinctKeys.Add(String('K', 3), "second")
+
+        let entries = distinctKeys.ToList()
+        entries.Add(KeyValuePair[string, string](nil, "invalid"))
+        let env = EnvironmentEntries(entries)
+        let options = GalaxyClientOptions{DataDirectory: "relative"}
+        switch source {
+            case 0 { options.Env = env }
+            case 1 { options.Connection = RuntimeConnection.ForStdio(env: env) }
+            default { options.Connection = RuntimeConnection.ForTcp(env: env) }
+        }
+
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> { let _ = GalaxyClient(options) })
+        Assert.Equal(3, error.Problems.Count)
+        Assert.StartsWith("DataDirectory ", error.Problems[0])
+        Assert.StartsWith("$optionName contains a key that is null", error.Problems[1])
+        Assert.StartsWith("$optionName contains duplicate keys", error.Problems[2])
+    }
+
+    @Theory
+    @InlineData("\\\\server", false)
+    @InlineData("\\\\server\\", false)
+    @InlineData("\\\\server\\\\share", false)
+    @InlineData("\\\\\\share", false)
+    @InlineData("\\\\?\\C:relative", false)
+    @InlineData("\\\\?\\C:/dir", false)
+    @InlineData("\\\\?\\UNC\\server", false)
+    @InlineData("\\\\?\\UNC\\server\\", false)
+    @InlineData("\\\\?\\UNC\\server\\\\share", false)
+    @InlineData("\\\\server\\share", true)
+    @InlineData("\\\\server\\share\\dir", true)
+    @InlineData("\\\\?\\C:\\dir", true)
+    @InlineData("\\\\?\\UNC\\server\\share", true)
+    @InlineData("\\\\?\\UNC\\server\\share\\dir", true)
+    public func WindowsQualifiedPathsRequireCompleteRoots(path string, expected bool) {
+        Assert.Equal(expected, WindowsPath.HasAbsoluteRoot(path))
+        if Path.DirectorySeparatorChar == '\\' {
+            let options = GalaxyClientOptions{DataDirectory: path}
+            if expected {
+                let _ = GalaxyClient(options)
+            } else {
+                let error = Assert.Throws[GalaxyClientOptionsException](() -> { let _ = GalaxyClient(options) })
+                Assert.StartsWith("DataDirectory ", Assert.Single(error.Problems))
+            }
+        }
     }
 
     @Fact

@@ -1,0 +1,263 @@
+package Galaxy.Tools.SchemaGen
+
+import System
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Linq
+import System.Text
+import System.Text.Json
+
+public data class CompatFinding(
+    Kind string,
+    File string,
+    Path string,
+    Stability string,
+    Waivable bool,
+    Waived bool,
+    Message string
+)
+
+public data class CompatReport(
+    Findings []CompatFinding,
+    Errors []string
+) {
+    public prop BlockingFindings []CompatFinding ->
+        Findings.Where(f -> !f.Waived).ToArray()
+
+    public prop WaivedFindings []CompatFinding ->
+        Findings.Where(f -> f.Waived).ToArray()
+
+    public prop HasBlocking bool ->
+        Errors.Length > 0 || Findings.Any(f -> !f.Waived)
+}
+
+internal class CompatSchemaSet {
+    internal var Exists bool = true
+    internal var ProtocolVersion int32 = 1
+    internal var Api JsonElement? = nil
+    internal var SessionEvents JsonElement? = nil
+    internal var LifecycleDiagnostics JsonElement? = nil
+    internal var Remote JsonElement? = nil
+}
+
+public shared class SchemaCompat {
+    public const BreakOkLabel string = "schema-break-ok"
+
+    public func ParseLabels(raw string?) []string {
+        if string.IsNullOrWhiteSpace(raw) {
+            return Array.Empty[string]()
+        }
+        let result = List[string]()
+        let seen = HashSet[string](StringComparer.OrdinalIgnoreCase)
+        for token in raw.Split([]char{',', '\n', '\r'}, StringSplitOptions.RemoveEmptyEntries) {
+            let trimmed = token.Trim()
+            if trimmed.Length > 0 && seen.Add(trimmed) {
+                result.Add(trimmed)
+            }
+        }
+        return result.ToArray()
+    }
+
+    public func FormatFinding(finding CompatFinding) string {
+        let status = if finding.Waived { "[WAIVED: $BreakOkLabel]" } else { "[BLOCKING]" }
+        let waivable = if finding.Waivable { "true" } else { "false" }
+        return "$status ${finding.Kind} (stability=${finding.Stability}, waivable=$waivable) ${finding.File}#${finding.Path}: ${finding.Message}"
+    }
+
+    public func Check(baseRefOrDir string, candidateDir string, labels []string) CompatReport {
+        if Directory.Exists(baseRefOrDir) {
+            return CheckDirectories(baseRefOrDir, candidateDir, labels)
+        }
+        return CheckGitBase(baseRefOrDir, candidateDir, labels)
+    }
+
+    public func CheckDirectories(baseDir string, candidateDir string, labels []string) CompatReport {
+        let errors = List[string]()
+        let baseSet = LoadDirectory(baseDir, "base", errors)
+        let candSet = LoadDirectory(candidateDir, "candidate", errors)
+        if errors.Count > 0 {
+            return CompatReport(Array.Empty[CompatFinding](), errors.ToArray())
+        }
+        return CompareSets(baseSet, candSet, labels)
+    }
+
+    public func CheckGitBase(baseRef string, candidateDir string, labels []string) CompatReport {
+        let errors = List[string]()
+        let candSet = LoadDirectory(candidateDir, "candidate", errors)
+        let baseSet = LoadGitRef(baseRef, candidateDir, errors)
+        if errors.Count > 0 {
+            return CompatReport(Array.Empty[CompatFinding](), errors.ToArray())
+        }
+        return CompareSets(baseSet, candSet, labels)
+    }
+
+    private func CompareSets(baseSet CompatSchemaSet, candSet CompatSchemaSet, labels []string) CompatReport {
+        if !baseSet.Exists {
+            return CompatReport(Array.Empty[CompatFinding](), Array.Empty[string]())
+        }
+        let hasBreakOk = labels.Any(l -> string.Equals(l.Trim(), BreakOkLabel, StringComparison.OrdinalIgnoreCase))
+        let differ = SchemaDiffEngine(hasBreakOk)
+        if let baseApi = baseSet.Api, let candApi = candSet.Api {
+            differ.DiffApiDocument("api.schema.json", baseApi, candApi, false)
+        }
+        if let baseEvents = baseSet.SessionEvents, let candEvents = candSet.SessionEvents {
+            differ.DiffSessionEvents("session-events.schema.json", baseEvents, candEvents)
+        }
+        if let baseDiag = baseSet.LifecycleDiagnostics, let candDiag = candSet.LifecycleDiagnostics {
+            differ.DiffDefinitionsDocument("lifecycle-diagnostics.schema.json", baseDiag, candDiag)
+        }
+        if let baseRemote = baseSet.Remote {
+            if let candRemote = candSet.Remote {
+                differ.DiffApiDocument("remote.schema.json", baseRemote, candRemote, true)
+            } else {
+                differ.DiffRemovedRemoteDocument("remote.schema.json", baseRemote)
+            }
+        }
+        return CompatReport(differ.Finish(), Array.Empty[string]())
+    }
+
+    private func LoadDirectory(dir string, side string, errors List[string]) CompatSchemaSet {
+        let set = CompatSchemaSet()
+        if !Directory.Exists(dir) {
+            errors.Add("COMPAT: $side schema directory '$dir' does not exist.")
+            return set
+        }
+        let versionPath = Path.Combine(dir, "protocol-version.json")
+        if File.Exists(versionPath) {
+            if let doc = ParseBytes(File.ReadAllBytes(versionPath), "$side/protocol-version.json", errors) {
+                if doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty("version", out let ver) && ver.TryGetInt32(out let n) {
+                    set.ProtocolVersion = n
+                }
+            }
+        }
+        set.Api = LoadRequiredFile(dir, "api.schema.json", side, errors)
+        set.SessionEvents = LoadRequiredFile(dir, "session-events.schema.json", side, errors)
+        set.LifecycleDiagnostics = LoadRequiredFile(dir, "lifecycle-diagnostics.schema.json", side, errors)
+        let remotePath = Path.Combine(dir, "remote.schema.json")
+        if File.Exists(remotePath) {
+            set.Remote = ParseBytes(File.ReadAllBytes(remotePath), "$side/remote.schema.json", errors)
+        }
+        return set
+    }
+
+    private func LoadRequiredFile(dir string, file string, side string, errors List[string]) JsonElement? {
+        let fullPath = Path.Combine(dir, file)
+        if !File.Exists(fullPath) {
+            errors.Add("COMPAT: missing required $side schema file '$fullPath'.")
+            return nil
+        }
+        return ParseBytes(File.ReadAllBytes(fullPath), "$side/$file", errors)
+    }
+
+    private func LoadGitRef(baseRef string, candidateDir string, errors List[string]) CompatSchemaSet {
+        let set = CompatSchemaSet()
+        let fullCandidate = Path.GetFullPath(candidateDir)
+        let workDir = if Directory.Exists(fullCandidate) { fullCandidate } else { Directory.GetCurrentDirectory() }
+
+        let (topExit, topOut, topErr) = RunGit(workDir, []string{"rev-parse", "--show-toplevel"})
+        if topExit != 0 {
+            errors.Add("COMPAT: failed to locate git repository for base '$baseRef': ${topErr.Trim()}")
+            return set
+        }
+        let repoRoot = Encoding.UTF8.GetString(topOut).Trim()
+        let (revExit, revOut, revErr) = RunGit(repoRoot, []string{"rev-parse", "--verify", "--quiet", "$baseRef^{commit}"})
+        if revExit != 0 {
+            errors.Add("COMPAT: base ref '$baseRef' is neither an existing directory nor a valid git commit: ${revErr.Trim()}")
+            return set
+        }
+        let commit = Encoding.UTF8.GetString(revOut).Trim()
+
+        let relPath = Path.GetRelativePath(repoRoot, fullCandidate).Replace('\\', '/').TrimEnd('/')
+        if relPath.StartsWith("..", StringComparison.Ordinal) {
+            errors.Add("COMPAT: candidate schema directory '$candidateDir' is outside git repository '$repoRoot'.")
+            return set
+        }
+        let treePath = if relPath == "." || relPath == "" { "" } else { relPath }
+
+        if treePath != "" {
+            let (lsExit, lsOut, lsErr) = RunGit(repoRoot, []string{"ls-tree", "-d", commit, "--", treePath})
+            if lsExit != 0 {
+                errors.Add("COMPAT: git ls-tree failed for '$commit:$treePath': ${lsErr.Trim()}")
+                return set
+            }
+            if Encoding.UTF8.GetString(lsOut).Trim().Length == 0 {
+                set.Exists = false
+                return set
+            }
+        }
+
+        let prefix = if treePath == "" { "" } else { "$treePath/" }
+        if TryGitShow(repoRoot, commit, "${prefix}protocol-version.json", out let versionBytes) {
+            if let doc = ParseBytes(versionBytes, "$baseRef:protocol-version.json", errors) {
+                if doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty("version", out let ver) && ver.TryGetInt32(out let n) {
+                    set.ProtocolVersion = n
+                }
+            }
+        }
+
+        set.Api = LoadRequiredGitFile(repoRoot, commit, baseRef, "${prefix}api.schema.json", errors)
+        set.SessionEvents = LoadRequiredGitFile(repoRoot, commit, baseRef, "${prefix}session-events.schema.json", errors)
+        set.LifecycleDiagnostics = LoadRequiredGitFile(repoRoot, commit, baseRef, "${prefix}lifecycle-diagnostics.schema.json", errors)
+        if TryGitShow(repoRoot, commit, "${prefix}remote.schema.json", out let remoteBytes) {
+            set.Remote = ParseBytes(remoteBytes, "$baseRef:remote.schema.json", errors)
+        }
+        return set
+    }
+
+    private func LoadRequiredGitFile(repoRoot string, commit string, baseRef string, gitPath string, errors List[string]) JsonElement? {
+        if !TryGitShow(repoRoot, commit, gitPath, out let bytes) {
+            errors.Add("COMPAT: missing required base schema '$baseRef:$gitPath'.")
+            return nil
+        }
+        return ParseBytes(bytes, "$baseRef:$gitPath", errors)
+    }
+
+    private func TryGitShow(repoRoot string, commit string, gitPath string, out bytes []uint8) bool {
+        bytes = Array.Empty[uint8]()
+        let spec = "$commit:$gitPath"
+        let (existsExit, _, _) = RunGit(repoRoot, []string{"cat-file", "-e", spec})
+        if existsExit != 0 {
+            return false
+        }
+        let (showExit, showOut, _) = RunGit(repoRoot, []string{"show", spec})
+        if showExit != 0 {
+            return false
+        }
+        bytes = showOut
+        return true
+    }
+
+    private func RunGit(workDir string, args []string) (int32, []uint8, string) {
+        let psi = ProcessStartInfo("git")
+        psi.WorkingDirectory = workDir
+        psi.RedirectStandardOutput = true
+        psi.RedirectStandardError = true
+        psi.UseShellExecute = false
+        for arg in args {
+            psi.ArgumentList.Add(arg)
+        }
+        using let process = Process.Start(psi) ?? throw IOException("Failed to start git process.")
+        let stderrTask = process.StandardError.ReadToEndAsync()
+        using let stdout = MemoryStream()
+        process.StandardOutput.BaseStream.CopyTo(stdout)
+        process.WaitForExit()
+        let stderr = stderrTask.GetAwaiter().GetResult()
+        return (process.ExitCode, stdout.ToArray(), stderr)
+    }
+
+    private func ParseBytes(bytes []uint8, label string, errors List[string]) JsonElement? {
+        try {
+            let text = UTF8Encoding(false, true).GetString(bytes)
+            using let doc = JsonDocument.Parse(text, JsonDocumentOptions{AllowDuplicateProperties: false})
+            return doc.RootElement.Clone()
+        } catch (e JsonException) {
+            errors.Add("COMPAT $label: ${e.Message}")
+        } catch (e DecoderFallbackException) {
+            errors.Add("COMPAT $label: ${e.Message}")
+        } catch (e IOException) {
+            errors.Add("COMPAT $label: ${e.Message}")
+        }
+        return nil
+    }
+}

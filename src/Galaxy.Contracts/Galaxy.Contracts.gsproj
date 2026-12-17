@@ -6,8 +6,9 @@
     <RootNamespace>Galaxy.Contracts</RootNamespace>
   </PropertyGroup>
 
-  <!-- The CLI's default output is for inspection; parallel RID builds compile
-       their own inputs rather than racing on files in the source tree. -->
+  <!-- Committed golden copy checked by the Galaxy.SchemaGen golden gate; parallel RID
+       builds compile their own generated inputs under obj/ rather than racing on files
+       in the source tree. -->
   <ItemGroup>
     <Compile Remove="Generated/**/*.gs" />
   </ItemGroup>

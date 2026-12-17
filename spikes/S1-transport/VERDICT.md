@@ -1,0 +1,80 @@
+# S1: Pipelines/Channels Stdio Transport
+
+- **Spike:** S1
+- **Overall Verdict:** `pass-with-workaround`
+- **Date (UTC):** 2026-12-17
+- **Target Branch / Commit:** `p00-03-spike-s1` (`1ac8d53d45d80ece669fdcccb92f127339e77387`)
+- **Primary CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1
+
+## Target Verdicts
+
+All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests` suite (covering both JIT and NativeAOT `PublishAot=true` executables of `Spike.S1.Transport` with zero `IL2xxx`/`IL3xxx` warnings, plus async surface and compiler/analyzer probes).
+
+| RID | Verdict | CI Run | Notes |
+| --- | --- | --- | --- |
+| `linux-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `ubuntu-24.04`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 86s. |
+| `linux-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `ubuntu-24.04-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 89s. |
+| `linux-musl-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 107s. |
+| `linux-musl-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `alpine:3.21` on `ubuntu-24.04-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 95s. |
+| `osx-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `macos-15-intel`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 123s. |
+| `osx-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `macos-15`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 34s. |
+| `win-x64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `windows-2025`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 137s. |
+| `win-arm64` | `pass-with-workaround` | https://github.com/intergalactive/galaxy/actions/runs/50003509319/attempts/1 | Native `windows-11-arm`; JIT + NativeAOT (`PublishAot=true`, 0 IL warnings); 17/17 tests passed in 108s. |
+
+## Transport Feasibility Summary
+
+1. **Framing (`PipeReader` + `SequenceReader<byte>`):**
+   - `Spike.S1.Transport` reads raw `stdin` through `System.IO.Pipelines.PipeReader` and parses `Content-Length: <n>\r\n\r\n<body>` frames inside a synchronous helper (`ContentLengthFramer.TryReadFrame`) using `System.Buffers.SequenceReader<byte>` (`ref struct` kept strictly out of `async` methods).
+   - Header names are matched case-insensitively (`StringComparison.OrdinalIgnoreCase`), extra headers are ignored, and the 64 KiB (`65536` bytes including `\r\n\r\n`) header cap is enforced on both terminated and unterminated streams.
+2. **10,000-Frame Random-Chunking Verification (JIT + NativeAOT):**
+   - Sending 10,000 `ping` frames split across deterministic random chunk sizes (`1 B–64 KiB`, fixed seed `10003`) with mixed header casing and extra headers returned all 10,000 replies complete and in exact sequence order on both JIT and NativeAOT across all 8 native targets.
+   - The child's reported `OUTBOUND_BYTES` matched the driver's exact raw stdout byte count to the single byte on every run.
+3. **`$/cancelRequest`, Controllable Clock (`GalaxyTestHooks`), and Clean EOF (JIT + NativeAOT):**
+   - Sending `sleep` (`60 s` on `RuntimeClock.CreateForProcess()` backed by `ManualTimeProvider` via `ClockHookServer`) followed by `$/cancelRequest` without advancing the clock produced JSON-RPC error `-32800` promptly, and closing `stdin` drained shutdown cleanly with exit status `0` on both JIT and NativeAOT across all 8 targets.
+   - Advancing `ManualTimeProvider` by `60 s` completed an active `60 s` `sleep` in milliseconds; closing `stdin` with an uncancelled `sleep` cancelled the connection token and exited `0` promptly.
+4. **Outbound Writer Batching:**
+   - One dedicated `TaskCreationOptions.LongRunning` writer task drains a bounded `Channel<byte[]>` (capacity `256`), coalesces up to `64` frames per wake-up into a reused buffer, performs a single stdout write + flush per batch, and maintains exact atomic byte/frame/flush counters.
+5. **Trim & NativeAOT Discipline:**
+   - `Spike.S1.Transport.gsproj` sets `GalaxyEnforceProductAnalyzers=true` before `Sdk.props` (`IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`). Both Release and Debug (`GalaxyTestHooks=true`) NativeAOT publishes produced zero `IL2xxx`/`IL3xxx` warnings across all 8 targets using `JsonDocument` + `Utf8JsonWriter`.
+
+## G# Async & Concurrency Surface Findings
+
+| Construct | Outcome | Verification Details |
+| --- | --- | --- |
+| `ValueTask` / `ValueTask<T>` | Pass | Synchronous (`IsCompletedSuccessfully == true`) and asynchronous (`await Task.Yield()`) completion paths compile and execute cleanly for both `ValueTask` and `ValueTask[int32]`. |
+| `await using` (`IAsyncDisposable`) | Pass | Disposes resources asynchronously in strict LIFO order across both normal scope exit and exception unwinding. |
+| `await for` over `IAsyncEnumerable<T>` + `@EnumeratorCancellation` | Pass with workaround | Single-token `.WithCancellation(ct)` forwards into `@EnumeratorCancellation ct` and cancels promptly without advancing `ManualTimeProvider`; direct-token passing (`Generate(directCt)`) is preserved when `.WithCancellation` is omitted. **Caveat:** when BOTH a non-default direct token and `.WithCancellation(withCt)` are passed simultaneously, `gsc 0.6.85` overwrites the parameter with `withCt` instead of emitting `CancellationTokenSource.CreateLinkedTokenSource(directCt, withCt)`, so cancelling `directCt` is silently ignored. **Workaround:** explicitly link multiple tokens via `CancellationTokenSource.CreateLinkedTokenSource` before passing a single token into an async iterator or `.WithCancellation(...)`. |
+| `AsyncLocal<T>` | Pass | Flows reliably across `await` continuations and `Task.Run`, while isolating concurrent sibling tasks from each other and from the parent context. |
+| `ReaderWriterLockSlim` (`TryEnterReadLock(TimeSpan.FromSeconds(30))`) | Pass | Contending reader calling `TryEnterReadLock(TimeSpan.FromSeconds(30))` acquires the read lock promptly once a writer thread releases the write lock (writer must enter/exit on the same thread; never hold across `await`). |
+
+## Compiler, Analyzer, and Concurrency Primitive Findings
+
+### 1. `await` Inside `lock` (`Fixtures/AwaitInLockFixture`)
+
+- **Empirical result:** Rejected at compile time by `gsc 0.6.85` (exit code `1`) with exact diagnostic:
+  `error GS0575: Cannot 'await' in the body of a 'lock' statement: the monitor is thread-affine and reentrant, so a continuation that resumes on another thread would exit a lock it does not hold. Move the awaited work outside the 'lock' (C# spells the same rule CS1996).`
+- **Conclusion:** Full safety parity with C# `CS1996`; no gap.
+
+### 2. Roslyn Analyzer Families on `.gsproj` (`Fixtures/AnalyzerProbeFixture`)
+
+| Family | Resolved on `.gsproj` | Runs in `dotnet build` (`gsc`/`gsgen`) | Runs in `IlcCompile` / `PublishTrimmed` | Empirical Evidence |
+| --- | --- | --- | --- | --- |
+| Roslyn Source Generators (e.g. `System.Text.RegularExpressions.Generator`, `System.Text.Json.SourceGeneration`) | Yes, via `_GsharpResolveAnalyzers` into `@(GsharpAnalyzer)` (`ProjectLanguage=C#`) | **Yes** (executed by `gsgen` before `CoreCompile`) | N/A (generated `.g.gs` compiled before IL link) | `@GeneratedRegex("^ping-[0-9]+$")` emitted `RegexGenerator*.g.gs` and returned `SOURCE_GEN_REGEX_MATCH=True`. (`LibraryImportGenerator` is excluded because `gsc` lowers `@LibraryImport` natively.) |
+| `Microsoft.CodeAnalysis.NetAnalyzers` (`CA*`) | **No** (`EffectiveAnalysisLevel` is `""`; `@(Analyzer)` is empty because `Microsoft.NET.Sdk.Analyzers.targets` is gated on `Language == C# \|\| VB`) | **No** | **No** | `EnableNETAnalyzers=true;AnalysisLevel=latest-all;AnalysisMode=All` emitted zero `CA1305`/`CA1822` warnings under `TreatWarningsAsErrors=true`. |
+| `ILLink.RoslynAnalyzer` (`IL2xxx`/`IL3xxx` at build time) | Resolved into `@(GsharpAnalyzer)`, not `@(Analyzer)` | **No** (`gsgen` executes source generators only, not `DiagnosticAnalyzer`s) | **Yes** (`IlcCompile` + `ILLink` with `ILLinkWarningLevel=5`) | `JsonSerializer.Serialize(SamplePayload{})` built with 0 warnings in `dotnet build`, then failed `IlcCompile` with `IL2026` and `IL3050`. |
+| NuGet Roslyn `DiagnosticAnalyzer`s (e.g. `xunit.analyzers`) | Resolved into `@(GsharpAnalyzer)` | **No** (`gsgen` does not run `DiagnosticAnalyzer`s) | **No** | `Assert.Equal(s, "42")` (`xUnit2000`) built with 0 warnings under `TreatWarningsAsErrors=true`. |
+| Native `gsc` diagnostics (`GSxxxx`) & `@(GsharpCodeAnalyzer)` (`/gsanalyzer:`) | Built into `gsc` / project-supplied | **Yes** | N/A | `AwaitInLockFixture` failed `CoreCompile` with `GS0575`. |
+
+### 3. Runtime Concurrency Policy: BCL `Task`/`Channel` vs G# `go`/`chan` (`Fixtures/GoChanProbeFixture`)
+
+- **Recommendation:** Runtime code MUST use **BCL `Task`, `ValueTask`, `CancellationToken`, `TimeProvider`, `PipeReader`, and `System.Threading.Channels.Channel<T>` exclusively** (do not mix G# `go`/`chan` in runtime transport or orchestration code).
+- **Evidence & Rationale:**
+  - `GoChanProbeFixture` verified that G# `go { ... }` / `chan[T]` (`Gsharp.Runtime.Channels.dll`, closing with `ch.Close()`) builds, NativeAOT-publishes with zero `IL2xxx`/`IL3xxx` warnings, and executes cleanly (`SUM=30`) across all 8 targets.
+  - However, BCL `Channel<T>` + `Task` provides essential runtime capabilities required for Galaxy's transport and supervision layers: `BoundedChannelOptions` (`SingleReader`, `SingleWriter`, configurable `FullMode`), allocation-free `TryRead` batch draining (coalescing up to 64 frames per wake-up), `TaskCreationOptions.LongRunning` dedicated thread pinning for blocking stdout writes, first-class `CancellationToken` and `TimeProvider` integration (`Task.Delay(duration, clock, ct)`), direct interop with `PipeReader`/`Stream`/`IAsyncDisposable`, and structured exception propagation via `await` / `Task.WhenAll`. Standardizing on BCL primitives also avoids rooting `Gsharp.Runtime.Channels` (`RootMode="All"` in `Gsharp.NET.Core.Sdk.targets`) and keeps all runtime concurrency consistent.
+
+## G# Gaps
+
+No blocking G# gaps prevent S1 or the BCL stdio transport architecture from shipping. Two non-blocking toolchain caveats were empirically verified and have clean workarounds; upstream `DavidObando/gsharp` issue filing is deferred to repository owners before adding tracked rows here:
+
+1. **Dual-token `@EnumeratorCancellation` overwrite (`gsc 0.6.85`, affects `P02.02`):** Passing both a non-default direct `CancellationToken` argument and `.WithCancellation(withCt)` to an `async` `IAsyncEnumerable[T]` method overwrites the parameter with `withCt` instead of linking both tokens via `CancellationTokenSource.CreateLinkedTokenSource`. Workaround: link tokens explicitly with `CancellationTokenSource.CreateLinkedTokenSource` before passing a single token.
+2. **Build-time Roslyn `DiagnosticAnalyzer` execution on `.gsproj` (`Gsharp.NET.Sdk 0.6.85`, affects `P01.02`):** `Microsoft.NET.Sdk.Analyzers.targets` skips non-C#/VB projects and `gsgen` runs Roslyn source generators only (not `DiagnosticAnalyzer`s), so `ILLink.RoslynAnalyzer`, `NetAnalyzers` (`CA*`), and `xunit.analyzers` do not emit diagnostics during `dotnet build`. Workaround: enforce `IL2xxx`/`IL3xxx` via `IlcCompile` (`IlcTreatWarningsAsErrors=true`) and `ILLink` (`ILLinkWarningLevel=5`, `ILLinkTreatWarningsAsErrors=true`) in CI as established by ADR-0001.

@@ -1,0 +1,146 @@
+package Galaxy.Tools.SchemaGen
+
+import System
+import System.Collections.Generic
+import System.Text.Json
+
+internal class ApiRules {
+    private let errors List[string]
+    private let schemas SchemaRules
+
+    internal init(errors List[string], schemas SchemaRules) {
+        this.errors = errors
+        this.schemas = schemas
+    }
+
+    internal func Check(api JsonElement, path string) {
+        for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
+            if !api.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
+                errors.Add("SG005 $path/$group: required API group must be an object.")
+            } else if group != "definitions" {
+                Walk(node, "$path/$group", group, "", HashSet[string](StringComparer.Ordinal))
+            }
+        }
+    }
+
+    private func Walk(node JsonElement, path string, group string, prefix string, seen HashSet[string]) {
+        for entry in node.EnumerateObject() {
+            let name = entry.Name
+            let here = "$path/$name"
+            let child = entry.Value
+            if string.IsNullOrWhiteSpace(name) || name.StartsWith('.') || name.EndsWith('.') ||
+               name.Contains("..") || child.ValueKind != JsonValueKind.Object {
+                errors.Add("SG005 $here: expected a named API namespace or leaf object.")
+                continue
+            }
+            let dotted = prefix + name
+            if !IsLeaf(child) {
+                Walk(child, here, group, "$dotted.", seen)
+                continue
+            }
+            let method = if group == "session" { "session.$dotted" } else { dotted }
+            if !seen.Add(method) {
+                errors.Add("SG005 $here: duplicate wire method '$method' in '$group'.")
+            }
+            CheckLeaf(child, here, group, dotted, method)
+        }
+    }
+
+    private func IsLeaf(node JsonElement) bool {
+        if node.GetPropertyCount() == 0 {
+            return true
+        }
+        // Metadata includes scalar strings; a namespace may have methods named "params" or "result".
+        for field in node.EnumerateObject() {
+            if field.Value.ValueKind != JsonValueKind.Object {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func Text(node JsonElement, key string) string {
+        if node.TryGetProperty(key, out let field) && field.ValueKind == JsonValueKind.String {
+            return field.GetString()!!
+        }
+        return ""
+    }
+
+    private func CheckLeaf(leaf JsonElement, path string, group string, dotted string, method string) {
+        let rpcMethod = Text(leaf, "rpcMethod")
+        if string.IsNullOrWhiteSpace(rpcMethod) {
+            errors.Add("SG006 $path/rpcMethod: required non-empty string.")
+        } else if rpcMethod != method {
+            errors.Add("SG007 $path/rpcMethod: expected '$method', found '$rpcMethod'.")
+        }
+        if string.IsNullOrWhiteSpace(Text(leaf, "description")) {
+            errors.Add("SG008 $path/description: required non-empty string.")
+        }
+
+        let stable = ProtocolV1.StableFeatures.TryGetValue(method, out let stableFeature)
+        let expected = if stable { stableFeature } else { ProtocolV1.Namespace(group, dotted) }
+        let _ = schemas.KnownFeatures.Add(expected)
+        let stability = Text(leaf, "stability")
+        if stability != "stable" && stability != "experimental" {
+            errors.Add("SG009 $path/stability: expected 'stable' or 'experimental'.")
+        } else if stable != (stability == "stable") {
+            let required = if stable { "stable" } else { "experimental" }
+            errors.Add("SG017 $path/stability: '$method' must be '$required' in protocol v1.")
+        }
+        let feature = Text(leaf, "feature")
+        if string.IsNullOrWhiteSpace(feature) {
+            errors.Add("SG010 $path/feature: required non-empty string.")
+        } else if feature != expected {
+            errors.Add("SG015 $path/feature: expected '$expected' for '$method'.")
+        }
+
+        if leaf.TryGetProperty("params", out let parameters) {
+            schemas.Check(parameters, "$path/params")
+            if (group == "session" || group == "clientSession") &&
+               parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("properties", out let properties) &&
+               properties.ValueKind == JsonValueKind.Object && !properties.TryGetProperty("sessionId", out _) {
+                errors.Add("SG011 $path/params/properties: missing 'sessionId'.")
+            }
+        }
+        let hasResult = leaf.TryGetProperty("result", out let result)
+        if hasResult {
+            schemas.Check(result, "$path/result")
+        }
+        let hasFlag = leaf.TryGetProperty("notification", out let flag)
+        let notification = flag.ValueKind == JsonValueKind.True
+        if (hasFlag && !SchemaRules.IsBoolean(flag)) ||
+           (notification && (hasResult || ProtocolV1.IsKnownRequest(method))) ||
+           (!notification && (ProtocolV1.Notifications.Contains(method) || !hasResult)) {
+            errors.Add("SG012 $path: notifications require 'notification: true' and no result; requests require a result.")
+        }
+
+        if leaf.TryGetProperty("visibility", out _) {
+            let visibility = Text(leaf, "visibility")
+            if visibility != "public" && !(visibility == "internal" && stability == "experimental") {
+                errors.Add("SG013 $path/visibility: expected 'public', or 'internal' on an experimental leaf.")
+            }
+        }
+        if leaf.TryGetProperty("handling", out _) &&
+           (Text(leaf, "handling") != "engine" || !ProtocolV1.AllowsEngine(group, method)) {
+            errors.Add("SG014 $path/handling: only 'engine' on an engine-handled surface is allowed.")
+        }
+        if leaf.TryGetProperty("access", out let access) {
+            CheckAccess(access, "$path/access")
+        }
+        schemas.CheckAnnotations(leaf, path)
+    }
+
+    private func CheckAccess(access JsonElement, path string) {
+        if access.ValueKind != JsonValueKind.Object {
+            errors.Add("SG018 $path: expected an object.")
+            return
+        }
+        for item in access.EnumerateObject() {
+            let name = item.Name
+            if (name != "localAuthority" && name != "noExtension" && name != "ownerOnly") ||
+               !SchemaRules.IsBoolean(item.Value) {
+                errors.Add("SG018 $path/$name: expected boolean localAuthority, noExtension or ownerOnly.")
+            }
+        }
+    }
+}

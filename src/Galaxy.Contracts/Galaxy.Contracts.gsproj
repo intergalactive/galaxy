@@ -1,0 +1,26 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Contracts</AssemblyName>
+    <RootNamespace>Galaxy.Contracts</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Build a host tool in a private output tree. The library has no reference
+       to the generator, even when building it alone or targeting another RID. -->
+  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile">
+    <PropertyGroup>
+      <_SchemaTool>$(MSBuildThisFileDirectory)../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj</_SchemaTool>
+      <_SchemaDir>$(MSBuildThisFileDirectory)../../schema</_SchemaDir>
+      <_ContractDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'contract'))</_ContractDir>
+    </PropertyGroup>
+    <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --artifacts-path &quot;$(_ContractDir)/host&quot; -- bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(_ContractDir)/ContractInfo.g.gs" />
+      <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />
+      <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false" />
+      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(EmbeddedResource)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

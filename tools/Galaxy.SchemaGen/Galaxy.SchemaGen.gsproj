@@ -1,0 +1,9 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Galaxy.SchemaGen</AssemblyName>
+    <RootNamespace>Galaxy.Tools.SchemaGen</RootNamespace>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,81 @@
+# ADR-0006: Contract Schema Bundle and Lint
+
+- **Status:** Accepted
+- **Date:** 2026-12-17
+
+## Context
+
+Clients need to identify the contract a runtime actually ships. Hashing a
+checkout or regenerating JSON at runtime can disagree with the embedded
+bytes. The initial schemas must also support incremental authoring: the
+absence of a future method is not an error, but publishing it with the wrong
+feature or stability is.
+
+## Decision
+
+Keep the protocol version in [`protocol-version.json`](../../schema/protocol-version.json),
+separate from the runtime build version. The three draft 2019-09 source
+documents start with shared definitions only. Owning slices add RPC leaves
+and event or diagnostic types.
+
+[`Galaxy.SchemaGen`](../../tools/Galaxy.SchemaGen/) reads JSON without
+reflection. `lint` checks the three documents and, when present, the separate
+`remote.schema.json`. It checks schema keyword shapes and annotations in
+schema positions, not example data. It does not fetch references or validate
+runtime instances. Diagnostics include the source file and location:
+
+| Rule | Constraint |
+| --- | --- |
+| SG001–SG005 | Readable, unambiguous JSON; draft; schema keyword shapes; protocol version; API groups and tree |
+| SG006–SG010 | Required wire name, path match, description, stability and feature |
+| SG011–SG014 | Session parameters, notification shape, visibility and engine handling |
+| SG015–SG018 | Feature namespace, known `x-feature`, protocol stability and access flags |
+| SG019–SG022 | `x-secret`, `x-extensible-enum`, `deprecated` and `x-stability` |
+
+Nested names and dotted keys map to the same wire path. Only `session`
+adds a `session.` prefix; `server`, `clientSession` and `clientGlobal` use
+the path unchanged, including the literal `$/cancelRequest`. The
+[v1 table](../../tools/Galaxy.SchemaGen/ProtocolV1.gs) assigns a fixed
+feature to each stable surface. Other leaves are experimental. Their feature
+is the first namespace (`session.<first>` for session leaves), or `server` /
+`session` for unqualified server / session methods. Client callbacks use the
+first segment. Feature annotations may reference the table or an authored
+namespace. Engine handling is a separate explicit allowlist.
+
+`bundle` validates only its inputs, then writes compact UTF-8 without a BOM
+or trailing newline. It sorts document object keys ordinally, preserves array
+order and number tokens, and inserts each canonical document byte-for-byte
+under the following fixed wrapper:
+
+| Key, in order | Source |
+| --- | --- |
+| `protocolVersion` | Integer `version` from `protocol-version.json` |
+| `runtimeVersion` | MSBuild `Version` (or the explicit CLI argument) |
+| `api` | `api.schema.json` |
+| `sessionEvents` | `session-events.schema.json` |
+| `lifecycleDiagnostics` | `lifecycle-diagnostics.schema.json` |
+
+`remote.schema.json` never enters the bundle or its digests. Each of the
+four outputs has a `sha256:` digest over its exact bytes, encoded in
+lowercase hex. `ContractInfo.g.gs` contains these constants and the protocol
+version, with LF line endings and no timestamp.
+
+[`Galaxy.Contracts`](../../src/Galaxy.Contracts/) is a Tier 1 library with
+zero project references. A host build of the generator runs in its own
+intermediate directory, independent of the target RID. The library embeds
+the four JSON resources once and exposes copies via `ContractSchemaBundle`.
+
+## Alternatives Considered
+
+- Checking in generated constants would allow stale digest values to compile.
+- Loading schemas from disk at startup would require distributing loose files
+  and would make the runtime's contract depend on deployment state.
+
+## Consequences
+
+Building the library incurs a host-tool build but needs no prebuilt tool.
+Changing the runtime version changes the bundle digest, not the individual
+document digests. The [tests](../../test/Galaxy.SchemaGen.Tests/) check lint
+diagnostics, hash the resources independently and compare two clean Release
+builds at the same path, subject to the [ADR-0001](0001-dotnet-11-and-gsharp-toolchain.md)
+PDB path limitation.

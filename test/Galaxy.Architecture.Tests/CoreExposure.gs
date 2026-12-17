@@ -11,6 +11,7 @@ internal class CoreExposure {
     private let reader MetadataReader
     private let names SignatureNames
     private let forbidden List[string] = List[string]()
+    private let explicitBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
     internal let Entries SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
 
     internal init(assembly ManagedAssembly) {
@@ -50,8 +51,10 @@ internal class CoreExposure {
             if blob.ReadUInt16() != 1 {
                 throw BadImageFormatException("Invalid InternalsVisibleTo attribute.")
             }
+            // Parse the simple name so a PublicKey suffix cannot change the tier.
             let friend = AssemblyName(blob.ReadSerializedString()!!).Name!!
-            if LayeringRules.Classify(friend) == Tier.Leaf {
+            let tier = LayeringRules.Classify(friend)
+            if tier != Tier.External && tier != Tier.Core {
                 forbidden.Add("InternalsVisibleTo: $friend")
             }
         }
@@ -78,12 +81,39 @@ internal class CoreExposure {
                Visible(reader.GetTypeDefinition(definition.GetDeclaringType()))
     }
 
+    private func VisibleInterface(owner EntityHandle) bool {
+        if owner.Kind == HandleKind.TypeReference {
+            return true
+        }
+        if owner.Kind == HandleKind.TypeDefinition {
+            let definition = reader.GetTypeDefinition(TypeDefinitionHandle(owner))
+            return (definition.Attributes & TypeAttributes.Interface) != TypeAttributes(0) && Visible(definition)
+        }
+        if owner.Kind != HandleKind.TypeSpecification {
+            return false
+        }
+
+        // A constructed interface's visibility comes from its generic definition.
+        let spec = reader.GetTypeSpecification(TypeSpecificationHandle(owner))
+        var blob = reader.GetBlobReader(spec.Signature)
+        var code = blob.ReadSignatureTypeCode()
+        while code == SignatureTypeCode.RequiredModifier || code == SignatureTypeCode.OptionalModifier {
+            let _ = blob.ReadTypeHandle()
+            code = blob.ReadSignatureTypeCode()
+        }
+        if code == SignatureTypeCode.GenericTypeInstance {
+            code = blob.ReadSignatureTypeCode()
+        }
+        return code == SignatureTypeCode.TypeHandle && VisibleInterface(blob.ReadTypeHandle())
+    }
+
     private func Accessible(handle MethodDefinitionHandle) bool {
         if handle.IsNil {
             return false
         }
         let access = reader.GetMethodDefinition(handle).Attributes & MethodAttributes.MemberAccessMask
-        return access == MethodAttributes.Public || access == MethodAttributes.Family || access == MethodAttributes.FamORAssem
+        return access == MethodAttributes.Public || access == MethodAttributes.Family ||
+               access == MethodAttributes.FamORAssem || explicitBodies.Contains(handle)
     }
 
     private func ReadType(definition TypeDefinition) {
@@ -106,6 +136,23 @@ internal class CoreExposure {
             if visibility == FieldAttributes.Public || visibility == FieldAttributes.Family || visibility == FieldAttributes.FamORAssem {
                 let signature = field.DecodeSignature[string, int32](names, 0)
                 Expose("field ${field.Attributes} $owner::${reader.GetString(field.Name)}:$signature", field.GetCustomAttributes())
+            }
+        }
+
+        // Private bodies can be called through the public interface slot in MethodImpl.
+        for handle in definition.GetMethodImplementations() {
+            let implementation = reader.GetMethodImplementation(handle)
+            if implementation.MethodBody.Kind != HandleKind.MethodDefinition {
+                continue
+            }
+            let declaration = implementation.MethodDeclaration
+            let contract = if declaration.Kind == HandleKind.MethodDefinition {
+                EntityHandle(reader.GetMethodDefinition(MethodDefinitionHandle(declaration)).GetDeclaringType())
+            } else {
+                reader.GetMemberReference(MemberReferenceHandle(declaration)).Parent
+            }
+            if VisibleInterface(contract) {
+                let _ = explicitBodies.Add(MethodDefinitionHandle(implementation.MethodBody))
             }
         }
 

@@ -29,10 +29,12 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
   properties and events to the [reviewed surface](../../test/Galaxy.Architecture.Tests/core-exposed.txt).
   The inventory uses decoded signatures rather than metadata tokens. Include
   public and externally accessible protected members, respecting enclosing type
-  visibility. Review each `Unlisted` / `Stale` delta and explicitly edit the
+  visibility. Also include private method bodies and accessors callable through
+  visible interfaces, identified by the `MethodImpl` table. Review each
+  `Unlisted` / `Stale` delta and explicitly edit the
   ordinal-sorted, LF-terminated file in the same change. Listing an exposed
   `ProcessGlobalMutator` never permits it. Core cannot grant `InternalsVisibleTo`
-  to a leaf, including a friend specified with a public key.
+  to any other product tier, even when a friend specifies a public key.
 - **R4 and startup:** The [composition root](../../src/Galaxy.Runtime/FeatureRegistrationCatalog.gs)
   registers typed hooks in source order, then validates and freezes the
   [registry](../../src/Galaxy.Runtime.Core/SeamRegistry.gs) before any lookup.

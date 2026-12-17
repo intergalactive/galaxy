@@ -1,0 +1,30 @@
+name: Spike S4 - Windows ConPTY and Job Objects
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S4-conpty-job/**"
+      - ".github/workflows/spike-s4.yml"
+      - ".github/workflows/spike.yml"
+      - "ci/runners.md"
+      - "tools/Galaxy.SpikeCheck/**"
+  push:
+    branches: [main]
+    paths:
+      - "spikes/S4-conpty-job/**"
+      - ".github/workflows/spike-s4.yml"
+      - ".github/workflows/spike.yml"
+      - "ci/runners.md"
+      - "tools/Galaxy.SpikeCheck/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s4:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S4
+      project_path: spikes/S4-conpty-job/Spike.S4.Tests/Spike.S4.Tests.gsproj
+      run_mode: test

@@ -103,6 +103,88 @@ public class AbiLayoutTests {
     }
 
     @Fact
+    public func LibSecretDecoder_RejectsMalformedUtf8AndClearsBothBuffers() {
+        let malformed = []uint8{uint8(65), uint8(0xFF), uint8(66)}
+        let failed = LinuxLibSecretBackend.DecodeUtf8SecretAndClear(malformed)
+        Assert.Equal(KeychainStatus.Error, failed.Status)
+        Assert.Null(failed.Secret)
+        Assert.Equal([malformed.Length]uint8, malformed)
+
+        let valid = Encoding.UTF8.GetBytes(S5TestSecrets.Utf8Secret)
+        let found = LinuxLibSecretBackend.DecodeUtf8SecretAndClear(valid)
+        Assert.Equal(KeychainStatus.Success, found.Status)
+        Assert.Equal(S5TestSecrets.Utf8Secret, found.Secret)
+        Assert.Equal([valid.Length]uint8, valid)
+    }
+
+    @Fact
+    public func LibSecretMatchClassification_DistinguishesLockedFromMissingOnGetAndPostClearDelete() {
+        // Get returning NULL with a locked match -> Unavailable (not NotFound).
+        let lockedGet = LinuxLibSecretBackend.ClassifyEmptyLookupResult(true, true, "svc", "acct")
+        Assert.Equal(KeychainStatus.Unavailable, lockedGet.Status)
+
+        let missingGet = LinuxLibSecretBackend.ClassifyEmptyLookupResult(false, false, "svc", "acct")
+        Assert.Equal(KeychainStatus.NotFound, missingGet.Status)
+
+        let unreadableGet = LinuxLibSecretBackend.ClassifyEmptyLookupResult(true, false, "svc", "acct")
+        Assert.Equal(KeychainStatus.Error, unreadableGet.Status)
+
+        // Delete returning TRUE (unlocked items cleared) while a locked match still remains -> Unavailable.
+        let clearedWithLockedRemaining = LinuxLibSecretBackend.ClassifyPostClearResult(true, true, true, "svc", "acct")
+        Assert.Equal(KeychainStatus.Unavailable, clearedWithLockedRemaining.Status)
+
+        let clearedCompletely = LinuxLibSecretBackend.ClassifyPostClearResult(true, false, false, "svc", "acct")
+        Assert.Equal(KeychainStatus.Success, clearedCompletely.Status)
+
+        let unclearedLocked = LinuxLibSecretBackend.ClassifyPostClearResult(false, true, true, "svc", "acct")
+        Assert.Equal(KeychainStatus.Unavailable, unclearedLocked.Status)
+
+        let unclearedMissing = LinuxLibSecretBackend.ClassifyPostClearResult(false, false, false, "svc", "acct")
+        Assert.Equal(KeychainStatus.NotFound, unclearedMissing.Status)
+
+        let unclearedUnexpected = LinuxLibSecretBackend.ClassifyPostClearResult(false, true, false, "svc", "acct")
+        Assert.Equal(KeychainStatus.Error, unclearedUnexpected.Status)
+    }
+
+    @Fact
+    public func WinCredSecretDecoder_RejectsOddLengthAndUnpairedSurrogatesAndClearsBuffers() {
+        // Odd byte length (3 bytes) must fail with Error and clear the buffer.
+        let oddLength = []uint8{uint8(0x41), uint8(0x00), uint8(0x42)}
+        let oddResult = WindowsCredManagerBackend.DecodeUtf16LeSecretAndClear(oddLength)
+        Assert.Equal(KeychainStatus.Error, oddResult.Status)
+        Assert.Null(oddResult.Secret)
+        Assert.Equal([oddLength.Length]uint8, oddLength)
+
+        // Unpaired high surrogate (U+D800 in UTF-16LE: 0x00, 0xD8).
+        let unpairedHigh = []uint8{uint8(0x41), uint8(0x00), uint8(0x00), uint8(0xD8)}
+        let highResult = WindowsCredManagerBackend.DecodeUtf16LeSecretAndClear(unpairedHigh)
+        Assert.Equal(KeychainStatus.Error, highResult.Status)
+        Assert.Null(highResult.Secret)
+        Assert.Equal([unpairedHigh.Length]uint8, unpairedHigh)
+
+        // Unpaired low surrogate (U+DC00 in UTF-16LE: 0x00, 0xDC).
+        let unpairedLow = []uint8{uint8(0x00), uint8(0xDC), uint8(0x42), uint8(0x00)}
+        let lowResult = WindowsCredManagerBackend.DecodeUtf16LeSecretAndClear(unpairedLow)
+        Assert.Equal(KeychainStatus.Error, lowResult.Status)
+        Assert.Null(lowResult.Secret)
+        Assert.Equal([unpairedLow.Length]uint8, unpairedLow)
+
+        // Reversed surrogate pair (U+DC00 followed by U+D800).
+        let reversedPair = []uint8{uint8(0x00), uint8(0xDC), uint8(0x00), uint8(0xD8)}
+        let reversedResult = WindowsCredManagerBackend.DecodeUtf16LeSecretAndClear(reversedPair)
+        Assert.Equal(KeychainStatus.Error, reversedResult.Status)
+        Assert.Null(reversedResult.Secret)
+        Assert.Equal([reversedPair.Length]uint8, reversedPair)
+
+        // Valid UTF-16LE including supplementary-plane surrogate pairs (emoji) succeeds and clears buffer.
+        let valid = UnicodeEncoding(false, false, true).GetBytes(S5TestSecrets.Utf8Secret)
+        let found = WindowsCredManagerBackend.DecodeUtf16LeSecretAndClear(valid)
+        Assert.Equal(KeychainStatus.Success, found.Status)
+        Assert.Equal(S5TestSecrets.Utf8Secret, found.Secret)
+        Assert.Equal([valid.Length]uint8, valid)
+    }
+
+    @Fact
     public func WinCredTargetName_EncodesUtf8WithoutCaseInsensitiveCollisions() {
         Assert.Equal("galaxy.v1.67616C6178792E74657374.616C696365", WindowsCredManagerBackend.FormatTargetName("galaxy.test", "alice"))
         Assert.Equal("galaxy.v1.C3A9.F09F9491", WindowsCredManagerBackend.FormatTargetName("é", "🔑"))

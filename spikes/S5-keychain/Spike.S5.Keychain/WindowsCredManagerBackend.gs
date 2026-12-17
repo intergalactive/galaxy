@@ -17,6 +17,25 @@ public class WindowsCredManagerBackend : IKeychainBackend {
             return "galaxy.v1.${Convert.ToHexString(utf8.GetBytes(service))}.${Convert.ToHexString(utf8.GetBytes(account))}"
         }
 
+        public func DecodeUtf16LeSecretAndClear(buffer []uint8) KeychainResult {
+            try {
+                if (buffer.Length & 1) != 0 {
+                    return KeychainResult.Failed(
+                        KeychainStatus.Error,
+                        "Windows Credential Manager secret blob has an odd byte length (${buffer.Length}) and is not valid UTF-16LE."
+                    )
+                }
+                return KeychainResult.Found(UnicodeEncoding(false, false, true).GetString(buffer))
+            } catch (DecoderFallbackException) {
+                return KeychainResult.Failed(
+                    KeychainStatus.Error,
+                    "Windows Credential Manager secret blob is not valid UTF-16LE."
+                )
+            } finally {
+                Array.Clear(buffer, 0, buffer.Length)
+            }
+        }
+
         public func MapWin32Error(errorCode int32, operation string, treatAllAsUnavailable bool, blobByteLength int32) KeychainResult {
             if operation == "put" &&
                blobByteLength > KeychainNativeConstants.CredMaxCredentialBlobSize &&
@@ -178,15 +197,33 @@ public class WindowsCredManagerBackend : IKeychainBackend {
             let blobPtrOffset = if IntPtr.Size == 8 { 40 } else { 28 }
             let blobSize = Marshal.ReadInt32(credPtr, blobSizeOffset)
             let blobPtr = Marshal.ReadIntPtr(credPtr, blobPtrOffset)
-            if blobSize <= 0 || blobPtr == IntPtr.Zero {
+            if blobSize < 0 {
+                return KeychainResult.Failed(KeychainStatus.Error, "Windows Credential Manager returned a negative credential blob size ($blobSize).")
+            }
+            if blobSize == 0 {
                 return KeychainResult.Found("")
+            }
+            if blobPtr == IntPtr.Zero {
+                return KeychainResult.Failed(KeychainStatus.Error, "Windows Credential Manager returned NULL credential blob pointer for non-empty size ($blobSize).")
+            }
+            if (blobSize & 1) != 0 {
+                return KeychainResult.Failed(
+                    KeychainStatus.Error,
+                    "Windows Credential Manager secret blob has an odd byte length ($blobSize) and is not valid UTF-16LE."
+                )
             }
 
             let buffer = [blobSize]uint8
-            Marshal.Copy(blobPtr, buffer, 0, blobSize)
-            let decoded = Encoding.Unicode.GetString(buffer)
-            Array.Clear(buffer, 0, buffer.Length)
-            return KeychainResult.Found(decoded)
+            var copied = false
+            try {
+                Marshal.Copy(blobPtr, buffer, 0, blobSize)
+                copied = true
+            } finally {
+                if !copied {
+                    Array.Clear(buffer, 0, buffer.Length)
+                }
+            }
+            return DecodeUtf16LeSecretAndClear(buffer)
         } finally {
             if credPtr != IntPtr.Zero {
                 WindowsCredNative.CredFree(credPtr)

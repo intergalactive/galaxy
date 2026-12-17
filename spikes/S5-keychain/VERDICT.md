@@ -52,13 +52,17 @@ that run, before the review regressions listed below were added.
   The [live keyring test](Spike.S5.Tests/scripts/linux-keyring-roundtrip.sh)
   verifies that Flatpak and Snap indicators force all four actions to return
   `unavailable` without creating files, even with `SECRET_BACKEND=service`.
-- A live session does not imply an unlocked collection. After an unsuccessful
-  clear without a `GError`, [Linux](Spike.S5.Keychain/LinuxLibSecretBackend.gs)
-  uses [`secret_service_search_sync`](https://gnome.pages.gitlab.gnome.org/libsecret/method.Service.search_sync.html)
-  with `SECRET_SEARCH_ALL` only. A locked match returns `unavailable`, not
-  `not_found` (exit 6). `SECRET_ERROR_ALREADY_EXISTS` (4) is an operation error.
-- [macOS](Spike.S5.Keychain/MacOsSecurityBackend.gs) rejects malformed UTF-8
-  from other clients and clears the managed byte buffer even on failure.
+- A live session does not imply an unlocked collection. Both
+  [Linux](Spike.S5.Keychain/LinuxLibSecretBackend.gs) `get` (on a `NULL` lookup
+  without a `GError`) and `delete` (after both `TRUE` and `FALSE` clears) run a
+  metadata-only [`secret_service_search_sync`](https://gnome.pages.gitlab.gnome.org/libsecret/method.Service.search_sync.html)
+  with `SECRET_SEARCH_ALL` only so locked matches return `unavailable` instead
+  of `not_found` or `deleted`. `SECRET_ERROR_ALREADY_EXISTS` (4) is an operation error.
+- [Linux](Spike.S5.Keychain/LinuxLibSecretBackend.gs) (`secret_value_get` +
+  `UTF8Encoding(false, true)`), [macOS](Spike.S5.Keychain/MacOsSecurityBackend.gs)
+  (`UTF8Encoding(false, true)`), and [Windows](Spike.S5.Keychain/WindowsCredManagerBackend.gs)
+  (even-length check + `UnicodeEncoding(false, false, true)`) all reject
+  malformed secrets from other clients and clear managed byte buffers in `finally`.
 - [CredMan targets](Spike.S5.Keychain/WindowsCredManagerBackend.gs) now use
   `galaxy.v1.<service-hex>.<account-hex>`, with each UTF-8 component encoded
   in uppercase hex. This preserves component boundaries and case distinctions

@@ -4,6 +4,7 @@ import System
 import System.IO
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
+import System.Text
 import System.Threading
 
 internal shared class LinuxLibSecretRuntime {
@@ -67,6 +68,7 @@ internal shared class LinuxLibSecretRuntime {
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_lookup_sync", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_clear_sync", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_value_new", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_value_get", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_value_get_text", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_value_unref", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_search_sync", out _) ||
@@ -240,13 +242,33 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                     return KeychainResult.Ok("Linux libsecret default Secret Service is available.")
                 }
                 if value == IntPtr.Zero {
-                    return KeychainResult.NotFound("No secret found in Linux libsecret for service='$service', account='$account'.")
+                    if !TryInspectMatchingItems(servicePtr, attrs, "get", out let hasAny, out let hasLocked, out let searchErr) {
+                        return searchErr ?? KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret get search failed.")
+                    }
+                    return ClassifyEmptyLookupResult(hasAny, hasLocked, service, account)
                 }
-                let text = LinuxLibSecretNative.SecretValueGetText(value)
-                if text == IntPtr.Zero {
+                if LinuxLibSecretNative.SecretValueGetText(value) == IntPtr.Zero {
                     return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret returned a non-text secret.")
                 }
-                return KeychainResult.Found(Marshal.PtrToStringUTF8(text) ?? "")
+                let rawPtr = LinuxLibSecretNative.SecretValueGet(value, out let byteLength)
+                if byteLength == nuint(0) {
+                    return KeychainResult.Found("")
+                }
+                if rawPtr == IntPtr.Zero || byteLength > nuint(int32.MaxValue) {
+                    return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret returned an unreadable secret buffer (length=$byteLength).")
+                }
+                let length = int32(byteLength)
+                let buffer = [length]uint8
+                var copied = false
+                try {
+                    Marshal.Copy(rawPtr, buffer, 0, length)
+                    copied = true
+                } finally {
+                    if !copied {
+                        Array.Clear(buffer, 0, buffer.Length)
+                    }
+                }
+                return DecodeUtf8SecretAndClear(buffer)
             } finally {
                 if value != IntPtr.Zero {
                     LinuxLibSecretNative.SecretValueUnref(value)
@@ -268,15 +290,26 @@ public class LinuxLibSecretBackend : IKeychainBackend {
             if errorPtr != IntPtr.Zero {
                 return ReadAndFreeGError(errorPtr, "delete", false)
             }
-            if cleared == 0 {
-                return CheckUnclearedMatches(servicePtr, attrs, service, account)
+            if !TryInspectMatchingItems(servicePtr, attrs, "delete", out let hasAny, out let hasLocked, out let searchErr) {
+                return searchErr ?? KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret delete search failed.")
             }
-            return KeychainResult.Ok("Deleted secret from Linux libsecret.")
+            return ClassifyPostClearResult(cleared != 0, hasAny, hasLocked, service, account)
         })
     }
 
-    private func CheckUnclearedMatches(servicePtr nint, attrs nint, service string, account string) KeychainResult {
-        // Clear only deletes unlocked matches. Search the same service without unlocking or loading secrets.
+    private func TryInspectMatchingItems(
+        servicePtr nint,
+        attrs nint,
+        operation string,
+        out hasAnyMatch bool,
+        out hasLockedMatch bool,
+        out errorResult KeychainResult?
+    ) bool {
+        hasAnyMatch = false
+        hasLockedMatch = false
+        errorResult = nil
+
+        // Metadata-only search on the same service (no UNLOCK, no LOAD_SECRETS).
         var errorPtr nint = IntPtr.Zero
         let items = LinuxLibSecretNative.SecretServiceSearchSync(
             servicePtr,
@@ -288,23 +321,24 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         )
         try {
             if errorPtr != IntPtr.Zero {
-                return ReadAndFreeGError(errorPtr, "delete search", false)
-            }
-            if items == IntPtr.Zero {
-                return KeychainResult.NotFound("No secret matched for deletion in Linux libsecret for service='$service', account='$account'.")
+                errorResult = ReadAndFreeGError(errorPtr, "$operation search", false)
+                return false
             }
             // GList is three pointers: data (SecretItem*), next, prev.
             var node = items
             while node != IntPtr.Zero {
+                hasAnyMatch = true
                 let item = Marshal.ReadIntPtr(node, 0)
-                if LinuxLibSecretNative.SecretItemGetLocked(item) != 0 {
-                    return KeychainResult.Unavailable("Linux libsecret cannot delete a locked item.")
+                if item != IntPtr.Zero && LinuxLibSecretNative.SecretItemGetLocked(item) != 0 {
+                    hasLockedMatch = true
                 }
                 node = Marshal.ReadIntPtr(node, IntPtr.Size)
             }
-            return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret still has a matching item after delete.")
+            return true
         } finally {
-            LinuxGlibNative.ListFreeFull(items, LinuxLibSecretRuntime.GObjectUnrefPtr)
+            if items != IntPtr.Zero {
+                LinuxGlibNative.ListFreeFull(items, LinuxLibSecretRuntime.GObjectUnrefPtr)
+            }
         }
     }
 
@@ -448,6 +482,61 @@ public class LinuxLibSecretBackend : IKeychainBackend {
     }
 
     shared {
+        public func DecodeUtf8SecretAndClear(buffer []uint8) KeychainResult {
+            try {
+                return KeychainResult.Found(UTF8Encoding(false, true).GetString(buffer))
+            } catch (DecoderFallbackException) {
+                return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret secret is not valid UTF-8.")
+            } finally {
+                Array.Clear(buffer, 0, buffer.Length)
+            }
+        }
+
+        public func ClassifyEmptyLookupResult(
+            hasAnyMatch bool,
+            hasLockedMatch bool,
+            service string,
+            account string
+        ) KeychainResult {
+            if hasLockedMatch {
+                return KeychainResult.Unavailable("Linux libsecret cannot read a locked item.")
+            }
+            if hasAnyMatch {
+                return KeychainResult.Failed(
+                    KeychainStatus.Error,
+                    "Linux libsecret found a matching item without a readable secret."
+                )
+            }
+            return KeychainResult.NotFound("No secret found in Linux libsecret for service='$service', account='$account'.")
+        }
+
+        public func ClassifyPostClearResult(
+            clearedUnlocked bool,
+            hasAnyRemainingMatch bool,
+            hasLockedRemainingMatch bool,
+            service string,
+            account string
+        ) KeychainResult {
+            if hasLockedRemainingMatch {
+                let message = if clearedUnlocked {
+                    "Linux libsecret deleted unlocked matches, but a locked matching item remains."
+                } else {
+                    "Linux libsecret cannot delete a locked item."
+                }
+                return KeychainResult.Unavailable(message)
+            }
+            if hasAnyRemainingMatch {
+                return KeychainResult.Failed(
+                    KeychainStatus.Error,
+                    "Linux libsecret still has a matching item after delete."
+                )
+            }
+            if !clearedUnlocked {
+                return KeychainResult.NotFound("No secret matched for deletion in Linux libsecret for service='$service', account='$account'.")
+            }
+            return KeychainResult.Ok("Deleted secret from Linux libsecret.")
+        }
+
         public func ClassifyGError(domainName string, code int32, message string, treatAllAsUnavailable bool) KeychainStatus {
             if domainName == "secret-error" {
                 // SECRET_ERROR_ALREADY_EXISTS = 4 is a conflict, even if the message mentions D-Bus.
@@ -526,6 +615,9 @@ internal shared class LinuxLibSecretNative {
 
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_new")
     internal func SecretValueNew(secret nint, length nint, contentType nint) nint;
+
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_get")
+    internal func SecretValueGet(value nint, out length nuint) nint;
 
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_get_text")
     internal func SecretValueGetText(value nint) nint;

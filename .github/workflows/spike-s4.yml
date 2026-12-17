@@ -28,3 +28,4 @@ jobs:
       spike_id: S4
       project_path: spikes/S4-conpty-job/Spike.S4.Tests/Spike.S4.Tests.gsproj
       run_mode: test
+      os_scope: windows

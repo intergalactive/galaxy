@@ -2,6 +2,9 @@
 
 **2026-12-17 UTC · Runtime maintainers**
 
+**[Pass on native win-x64 and win-arm64](VERDICT.md).** Both runners passed
+21/21 tests, including each Windows scenario under trimmed JIT and NativeAOT.
+
 ## Redirected host streams bypassed ConPTY
 
 In the first native run ([x64](https://github.com/intergalactive/galaxy/actions/runs/50096469399/job/154456463017),

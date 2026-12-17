@@ -64,3 +64,128 @@ public class Explicit : IVisible, IGeneric[int32], IHidden[int32], IDisposable {
     @ProcessGlobalMutator
     private func (IHidden[int32]) Secret(value int32) { }
 }
+
+internal interface IInternalDerived : IVisible {
+    func InternalOnly();
+}
+
+internal class InternalImplicit : IVisible, IGeneric[int32], IHidden[int32], IDisposable {
+    public func Read() int32 -> 42
+
+    @ProcessGlobalMutator
+    public func Change() { }
+
+    @ProcessGlobalMutator
+    public prop Name string -> "internal-implicit"
+
+    @ProcessGlobalMutator
+    public event Changed Action {
+        add { }
+        remove { }
+    }
+
+    @ProcessGlobalMutator
+    public func Write(value int32) { }
+
+    @ProcessGlobalMutator
+    public func Dispose() { }
+
+    @ProcessGlobalMutator
+    public func Secret(value int32) { }
+
+    @ProcessGlobalMutator
+    public func Unrelated() { }
+}
+
+internal class InternalExplicit : IVisible, IGeneric[int32], IHidden[int32], IDisposable {
+    private func (IVisible) Read() int32 -> 42
+
+    @ProcessGlobalMutator
+    private func (IVisible) Change() { }
+
+    @ProcessGlobalMutator
+    private prop (IVisible) Name string -> "internal-explicit"
+
+    @ProcessGlobalMutator
+    private event (IVisible) Changed Action {
+        add { }
+        remove { }
+    }
+
+    @ProcessGlobalMutator
+    private func (IGeneric[int32]) Write(value int32) { }
+
+    @ProcessGlobalMutator
+    private func (IDisposable) Dispose() { }
+
+    @ProcessGlobalMutator
+    private func (IHidden[int32]) Secret(value int32) { }
+
+    @ProcessGlobalMutator
+    public func Unrelated() { }
+}
+
+internal class InternalInherited : IInternalDerived {
+    public func Read() int32 -> 42
+
+    @ProcessGlobalMutator
+    public func Change() { }
+
+    public prop Name string -> "internal-inherited"
+
+    public event Changed Action {
+        add { }
+        remove { }
+    }
+
+    @ProcessGlobalMutator
+    public func InternalOnly() { }
+}
+
+internal open class InternalVisibleBase : IVisible {
+    public func Read() int32 -> 42
+    public open func Change() { }
+    public prop Name string -> "internal-base"
+    public event Changed Action {
+        add { }
+        remove { }
+    }
+}
+
+internal class InternalDerivedMutator : InternalVisibleBase {
+    @ProcessGlobalMutator
+    public override func Change() { }
+}
+
+internal class InternalClean : IVisible {
+    public func Read() int32 -> 42
+    public func Change() { }
+    public prop Name string -> "internal-clean"
+    public event Changed Action {
+        add { }
+        remove { }
+    }
+}
+
+public shared class VisibleFactory {
+    private class NestedPrivateMutator : IVisible {
+        public func Read() int32 -> 42
+
+        @ProcessGlobalMutator
+        public func Change() { }
+
+        public prop Name string -> "nested-private"
+
+        public event Changed Action {
+            add { }
+            remove { }
+        }
+    }
+
+    public func CreateImplicit() IVisible -> InternalImplicit()
+    public func CreateExplicit() IVisible -> InternalExplicit()
+    public func CreateInherited() IVisible -> InternalInherited()
+    public func CreateDerived() IVisible -> InternalDerivedMutator()
+    public func CreateNestedPrivate() IVisible -> NestedPrivateMutator()
+    public func CreateClean() IVisible -> InternalClean()
+}

@@ -101,6 +101,55 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public func InternalImplementationsOfVisibleInterfacesRejectMutators() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        let joined = string.Join("\n", errors)
+
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalImplicit::Change():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: property Fixture.InternalImplicit::Name():String", errors)
+        Assert.Contains("ProcessGlobalMutator: event Fixture.InternalImplicit::Changed:[System.Runtime]System.Action", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalImplicit::Write(Int32):Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalImplicit::Dispose():Void", errors)
+
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::Fixture.IVisible.Change():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: property Fixture.InternalExplicit::Fixture.IVisible.Name():String", errors)
+        Assert.Contains("ProcessGlobalMutator: event Fixture.InternalExplicit::Changed:[System.Runtime]System.Action", errors)
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::Fixture.IGeneric[int32].Write(Int32):Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Private Fixture.InternalExplicit::System.IDisposable.Dispose():Void", errors)
+
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalInherited::Change():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.InternalDerivedMutator::Change():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.VisibleFactory+NestedPrivateMutator::Change():Void", errors)
+
+        Assert.DoesNotContain("Unrelated(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("InternalOnly(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Secret(", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalClean", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalVisibleBase", joined, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted:", joined, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func InternalVisibleInterfaceImplementationsAreExcludedFromAllowlist() {
+        using let assembly = graph.Open("Galaxy.Runtime.Core")
+        let exposure = CoreExposure(assembly)
+        let unlisted = string.Join("\n", exposure.Check(Array.Empty[string]()))
+
+        Assert.Contains("Unlisted: type Public Fixture.VisibleFactory", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalClean", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Fixture.InternalVisibleBase", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalImplicit", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: method Public Fixture.InternalImplicit", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalExplicit", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: method Private Fixture.InternalExplicit", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalInherited", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NotPublic Fixture.InternalDerivedMutator", unlisted, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unlisted: type NestedPrivate Fixture.VisibleFactory+NestedPrivateMutator", unlisted, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func RemovedSurfaceMustLeaveTheAllowlist() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)

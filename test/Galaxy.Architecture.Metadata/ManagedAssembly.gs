@@ -8,11 +8,13 @@ import System.Reflection.PortableExecutable
 
 // The image owns the metadata and IL; consumers must finish reading before Dispose.
 public class ManagedAssembly : IDisposable {
+    public let FilePath string
     public let Image PEReader
     public let Metadata MetadataReader
     public let Name string
 
     public init(path string) {
+        FilePath = path
         using let stream = File.OpenRead(path)
         Image = PEReader(stream, PEStreamOptions.PrefetchEntireImage | PEStreamOptions.LeaveOpen)
         try {

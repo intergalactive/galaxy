@@ -279,31 +279,83 @@ public shared class SpikeS3AcceptanceChecks {
         if !result.ForcedKillSent {
             throw InvalidOperationException("Expected ForcedKillSent=true after 5 s grace expiry.")
         }
-        if result.ExitStatus.ExitCode != 128 + UnixPtyNative.SigKill && !result.ExitStatus.TerminatedBySignal {
+        if !result.ExitStatus.TerminatedBySignal || result.ExitStatus.Signal != UnixPtyNative.SigKill {
             throw InvalidOperationException(
-                "Expected root to terminate via signal after forced teardown, got ${result.ExitStatus}."
+                "Expected root to terminate via SIGKILL (9) after forced teardown, got ${result.ExitStatus}."
             )
         }
 
         // Verify root and EVERY observed/captured descendant is dead and zero zombies remain.
-        let allPids = HashSet[int32]()
-        let _ = allPids.Add(session.ProcessId)
-        for d in observedDescendants {
-            let _ = allPids.Add(d.Pid)
-        }
-        for d in result.CapturedDescendants {
-            let _ = allPids.Add(d.Pid)
+        if ProcessTreeScanner.IsProcessPresent(session.ProcessId) || ProcessTreeScanner.IsZombie(session.ProcessId) {
+            throw InvalidOperationException("Root pid ${session.ProcessId} is still present or zombie after forced teardown.")
         }
 
-        for pid in allPids {
-            if ProcessTreeScanner.IsProcessPresent(pid) {
-                let isZ = ProcessTreeScanner.IsZombie(pid)
+        let trackedDescendants = List[DescendantEntry]()
+        trackedDescendants.AddRange(observedDescendants)
+        trackedDescendants.AddRange(result.CapturedDescendants)
+
+        for entry in trackedDescendants {
+            if ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                let isZ = ProcessTreeScanner.IsZombie(entry.Pid)
                 throw InvalidOperationException(
-                    "Process pid $pid is still present after forced teardown (isZombie=$isZ)."
+                    "Descendant pid ${entry.Pid} (start=${entry.StartTimeToken}) is still present after forced teardown (isZombie=$isZ)."
                 )
             }
-            if ProcessTreeScanner.IsZombie(pid) {
-                throw InvalidOperationException("Process pid $pid remains as a zombie after teardown.")
+        }
+    }
+
+    // Regression check: root exits on SIGTERM while a captured descendant ignores SIGTERM and SIGHUP.
+    // Teardown must continue the grace/SIGKILL escalation for surviving descendants independently of root exit.
+    public async func VerifySurvivingDescendantKilledWhenRootExitsOnSigtermAsync(workingDir string) Task {
+        let sh = ResolveExecutable([]string{"/bin/sh"})
+        let clock = ManualTimeProvider()
+
+        let options = UnixPtyOptions(sh, workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add("(trap '' TERM HUP; echo DESCENDANT_READY; exec sleep 600) & sleep 600")
+
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("DESCENDANT_READY", TimeSpan.FromSeconds(5))
+
+        let observedDescendants = WaitForDescendants(session.ProcessId, 2, TimeSpan.FromSeconds(5))
+        if observedDescendants.Length < 1 {
+            throw InvalidOperationException("Expected at least 1 descendant before root SIGTERM teardown.")
+        }
+
+        let teardownTask = session.TeardownAsync(TimeSpan.FromSeconds(5))
+
+        // Wait for root to exit on SIGTERM while the SIGTERM/SIGHUP-ignoring background descendant stays alive.
+        using let rootExitCts = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let rootStatus = await session.WaitForExitAsync(rootExitCts.Token)
+        if !rootStatus.TerminatedBySignal || rootStatus.Signal != UnixPtyNative.SigTerm {
+            throw InvalidOperationException("Expected root to exit on SIGTERM (15), got $rootStatus.")
+        }
+
+        // Advance clock by 4 seconds (< 5 s grace): teardown must stay pending because descendant survives.
+        clock.Advance(TimeSpan.FromSeconds(4))
+        await Task.Delay(100)
+        if teardownTask.IsCompleted {
+            throw InvalidOperationException("Teardown completed early while SIGTERM-ignoring descendant was still alive.")
+        }
+
+        // Advance remaining 1 second (total 5 s): SIGKILL must fire on surviving descendants.
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let result = await teardownTask.WaitAsync(finishCts.Token)
+        if !result.ForcedKillSent || result.GracefulExit {
+            throw InvalidOperationException(
+                "Expected ForcedKillSent=true and GracefulExit=false when surviving descendant required SIGKILL."
+            )
+        }
+
+        for entry in observedDescendants {
+            if ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                let isZ = ProcessTreeScanner.IsZombie(entry.Pid)
+                throw InvalidOperationException(
+                    "Surviving descendant pid ${entry.Pid} remained after forced teardown (isZombie=$isZ)."
+                )
             }
         }
     }
@@ -450,6 +502,11 @@ func Main(args []string) int32 {
             case "--verify-teardown-clock" {
                 SpikeS3AcceptanceChecks.VerifyGracefulThenForcedTeardownWithClockAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:teardown-clock")
+                return 0
+            }
+            case "--verify-surviving-descendant" {
+                SpikeS3AcceptanceChecks.VerifySurvivingDescendantKilledWhenRootExitsOnSigtermAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:surviving-descendant")
                 return 0
             }
             case "--verify-sigchld-once" {

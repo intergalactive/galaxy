@@ -115,6 +115,7 @@ public class UnixPtySession : IDisposable {
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
     private var masterFd int32
     private var keepAliveSlaveFd int32
+    private var childReapedAndSlaveClosed int32 = 0
     private var reaped bool = false
     private var exitReported int32 = 0
     private var exitReportCount int32 = 0
@@ -254,10 +255,14 @@ public class UnixPtySession : IDisposable {
 
         using let _ = LinuxSubreaperLease.Acquire()
 
-        // Capture initial descendant tree while root is alive.
+        // Capture initial descendant tree (with immutable start-time identities) while root is alive.
         let initialDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+        let mergedDescendants = Dictionary[int32, DescendantEntry]()
+        for d in initialDescendants {
+            mergedDescendants[d.Pid] = d
+        }
 
-        // Graceful phase: SIGTERM to process group and captured descendants deepest-first, root last.
+        // Graceful phase: SIGTERM to identity-verified descendants deepest-first, then process group and root last.
         SignalDescendantsDeepestFirst(initialDescendants, UnixPtyNative.SigTerm)
         SignalGroupAndRootIfAlive(UnixPtyNative.SigTerm)
 
@@ -269,26 +274,33 @@ public class UnixPtySession : IDisposable {
             Timeout.InfiniteTimeSpan
         )
 
-        let winner = await Task.WhenAny(exitTcs.Task, graceElapsedTcs.Task)
+        let allTerminatedTask = WaitForRootAndDescendantsTerminatedAsync(initialDescendants, graceElapsedTcs.Task)
+        let _ = await Task.WhenAny(allTerminatedTask, graceElapsedTcs.Task)
         var forcedKillSent = false
-        let mergedDescendants = Dictionary[int32, DescendantEntry]()
-        for d in initialDescendants {
-            mergedDescendants[d.Pid] = d
-        }
 
-        if !Object.ReferenceEquals(winner, exitTcs.Task) && !exitTcs.Task.IsCompleted {
-            // Re-capture descendants while root is still alive so late children are included too.
-            let latestDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
-            for d in latestDescendants {
-                if !mergedDescendants.TryGetValue(d.Pid, out let existing) || d.Depth > existing.Depth {
-                    mergedDescendants[d.Pid] = d
+        let rootStillAlive = !exitTcs.Task.IsCompleted
+        let anyDescendantStillAlive = HasAnyLiveMatchingDescendant(initialDescendants)
+
+        if rootStillAlive || anyDescendantStillAlive {
+            if rootStillAlive {
+                // Re-capture descendants while root is still alive so late children are included too.
+                let latestDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+                MergeDescendants(mergedDescendants, latestDescendants, 0)
+            }
+
+            // Also capture any sub-descendants of surviving captured descendants (in case root already exited).
+            let snapshotBeforeSubScan = BuildDeepestFirstList(mergedDescendants)
+            for entry in snapshotBeforeSubScan {
+                if ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                    let subDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(entry.Pid)
+                    MergeDescendants(mergedDescendants, subDescendants, entry.Depth)
                 }
             }
 
             let orderedAll = BuildDeepestFirstList(mergedDescendants)
             forcedKillSent = true
 
-            // Forced phase: signal descendants deepest-first, then process group and root last.
+            // Forced phase: signal identity-verified descendants deepest-first, then process group and root last.
             SignalDescendantsDeepestFirst(orderedAll, UnixPtyNative.SigKill)
             SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
         }
@@ -312,6 +324,43 @@ public class UnixPtySession : IDisposable {
         )
     }
 
+    private async func WaitForRootAndDescendantsTerminatedAsync(
+        descendants []DescendantEntry,
+        graceElapsedTask Task[bool]
+    ) Task {
+        let rootWait = await Task.WhenAny(exitTcs.Task, graceElapsedTask)
+        if !Object.ReferenceEquals(rootWait, exitTcs.Task) {
+            return
+        }
+        while !graceElapsedTask.IsCompleted && HasAnyLiveMatchingDescendant(descendants) {
+            let _ = await Task.WhenAny(Task.Delay(20), graceElapsedTask)
+        }
+    }
+
+    private func MergeDescendants(
+        target Dictionary[int32, DescendantEntry],
+        incoming []DescendantEntry,
+        depthOffset int32
+    ) {
+        for d in incoming {
+            let adjusted = DescendantEntry(d.Pid, d.Depth + depthOffset, d.StartTimeToken)
+            if !target.TryGetValue(adjusted.Pid, out let existing) {
+                target[adjusted.Pid] = adjusted
+            } else if existing.StartTimeToken == adjusted.StartTimeToken && adjusted.Depth > existing.Depth {
+                target[adjusted.Pid] = adjusted
+            }
+        }
+    }
+
+    private func HasAnyLiveMatchingDescendant(descendants []DescendantEntry) bool {
+        for entry in descendants {
+            if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func BuildDeepestFirstList(entries Dictionary[int32, DescendantEntry]) []DescendantEntry {
         let list = List[DescendantEntry](entries.Count)
         for kv in entries {
@@ -329,7 +378,7 @@ public class UnixPtySession : IDisposable {
 
     private func SignalDescendantsDeepestFirst(descendants []DescendantEntry, sig int32) {
         for entry in descendants {
-            if entry.Pid > 1 && entry.Pid != ProcessId {
+            if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.MatchesCapturedIdentity(entry) {
                 let _ = UnixPtyNative.Kill(entry.Pid, sig)
             }
         }
@@ -347,32 +396,34 @@ public class UnixPtySession : IDisposable {
 
     private func ReapReparentedDescendantsLinux(descendants []DescendantEntry) {
         let deadline = Stopwatch.StartNew()
-        let remaining = HashSet[int32]()
+        let remaining = List[DescendantEntry]()
         for entry in descendants {
             if entry.Pid > 1 && entry.Pid != ProcessId {
-                let _ = remaining.Add(entry.Pid)
+                remaining.Add(entry)
             }
         }
 
         while remaining.Count > 0 && deadline.ElapsedMilliseconds < 2000L {
-            let done = List[int32]()
-            for pid in remaining {
+            let nextRemaining = List[DescendantEntry]()
+            for entry in remaining {
+                if !ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                    continue
+                }
                 var st = 0
-                let rc = UnixPtyNative.WaitPid(pid, out st, UnixPtyNative.WNoHang)
-                if rc == pid {
-                    done.Add(pid)
-                } else if rc < 0 {
+                let rc = UnixPtyNative.WaitPid(entry.Pid, out st, UnixPtyNative.WNoHang)
+                if rc == entry.Pid {
+                    continue
+                }
+                if rc < 0 {
                     let err = Marshal.GetLastPInvokeError()
-                    if err == UnixPtyNative.EChild {
-                        if !ProcessTreeScanner.IsProcessPresent(pid) {
-                            done.Add(pid)
-                        }
+                    if err == UnixPtyNative.EChild && !ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                        continue
                     }
                 }
+                nextRemaining.Add(entry)
             }
-            for pid in done {
-                let _ = remaining.Remove(pid)
-            }
+            remaining.Clear()
+            remaining.AddRange(nextRemaining)
             if remaining.Count > 0 {
                 Thread.Sleep(10)
             }
@@ -385,7 +436,7 @@ public class UnixPtySession : IDisposable {
             var anyPresent = ProcessTreeScanner.IsProcessPresent(ProcessId)
             if !anyPresent {
                 for entry in descendants {
-                    if ProcessTreeScanner.IsProcessPresent(entry.Pid) {
+                    if ProcessTreeScanner.MatchesCapturedIdentity(entry) {
                         anyPresent = true
                         break
                     }
@@ -437,6 +488,7 @@ public class UnixPtySession : IDisposable {
 
             // Close parent's keep-alive slave fd now that child has exited so master reader drains and hits EOF.
             CloseFdAtomic(ref keepAliveSlaveFd)
+            Volatile.Write(ref childReapedAndSlaveClosed, 1)
 
             let status = if reapedPid == ProcessId {
                 DecodeWaitStatus(rawStatus)
@@ -465,7 +517,10 @@ public class UnixPtySession : IDisposable {
         let chunkSize = 4096
         let nativeBuf = Marshal.AllocHGlobal(chunkSize)
         let managedBuf = [chunkSize]uint8
+        let utf8Decoder = UTF8Encoding(false, false).GetDecoder()
+        let charBuf = [chunkSize * 2]char
         let eAgain = UnixPtyNative.GetEAgain()
+        var idlePollsAfterChildExit = 0
 
         try {
             for {
@@ -482,8 +537,17 @@ public class UnixPtySession : IDisposable {
                 pfd.Events = UnixPtyNative.PollIn
                 pfd.Revents = int16(0)
 
-                let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 200)
+                let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
                 if pollRc == 0 {
+                    // On macOS (XNU), poll() on a /dev/ptmx master fd does not reliably deliver POLLHUP
+                    // when all slave descriptors close. Once the child has been reaped and our keep-alive
+                    // slave fd closed, exit cleanly after two consecutive idle 50 ms polls (100 ms quiet drain).
+                    if Volatile.Read(in childReapedAndSlaveClosed) != 0 {
+                        idlePollsAfterChildExit += 1
+                        if idlePollsAfterChildExit >= 2 {
+                            break
+                        }
+                    }
                     continue
                 }
                 if pollRc < 0 {
@@ -500,9 +564,12 @@ public class UnixPtySession : IDisposable {
                 if hasReadable || hasHangup {
                     let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
                     if n > nint(0) {
+                        idlePollsAfterChildExit = 0
                         let count = int32(n)
                         Marshal.Copy(nativeBuf, managedBuf, 0, count)
-                        AppendOutputBytes(managedBuf, count)
+                        let charsDecoded = utf8Decoder.GetChars(managedBuf, 0, count, charBuf, 0, false)
+                        let chunkText = if charsDecoded > 0 { String(charBuf, 0, charsDecoded) } else { "" }
+                        AppendOutputBytes(managedBuf, count, chunkText)
                         continue
                     }
                     if n == nint(0) {
@@ -523,13 +590,21 @@ public class UnixPtySession : IDisposable {
                 }
             }
         } finally {
+            // Flush any trailing partial UTF-8 state on EOF.
+            let flushedChars = utf8Decoder.GetChars(Array.Empty[uint8](), 0, 0, charBuf, 0, true)
+            if flushedChars > 0 {
+                if let cb = onOutputChunk {
+                    try {
+                        cb(String(charBuf, 0, flushedChars))
+                    } catch (Exception) { }
+                }
+            }
             Marshal.FreeHGlobal(nativeBuf)
             CompletePendingOutputWaiters()
         }
     }
 
-    private func AppendOutputBytes(bytes []uint8, count int32) {
-        let chunkText = Encoding.UTF8.GetString(bytes, 0, count)
+    private func AppendOutputBytes(bytes []uint8, count int32, decodedChunk string) {
         var satisfied List[TaskCompletionSource[bool]]? = nil
 
         lock outputLock {
@@ -556,10 +631,12 @@ public class UnixPtySession : IDisposable {
             }
         }
 
-        if let cb = onOutputChunk {
-            try {
-                cb(chunkText)
-            } catch (Exception) { }
+        if decodedChunk.Length > 0 {
+            if let cb = onOutputChunk {
+                try {
+                    cb(decodedChunk)
+                } catch (Exception) { }
+            }
         }
     }
 

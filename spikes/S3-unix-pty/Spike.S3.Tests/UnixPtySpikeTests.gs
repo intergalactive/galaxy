@@ -112,6 +112,31 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:teardown-clock", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Unix PTY surviving-descendant teardown check requires Linux or macOS.")
+    public async func Jit_RootExitsOnSigterm_SurvivingDescendantIsStillForceKilledAfterGrace() Task {
+        using let temp = TestTempDirectory("s3-jit-surviving")
+        await SpikeS3AcceptanceChecks.VerifySurvivingDescendantKilledWhenRootExitsOnSigtermAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY surviving-descendant teardown check requires Linux or macOS.")
+    public async func Aot_RootExitsOnSigterm_SurvivingDescendantIsStillForceKilledAfterGrace() Task {
+        using let temp = TestTempDirectory("s3-aot-surviving")
+        let result = await aotFixture.RunAotCommandAsync("--verify-surviving-descendant", temp.Path)
+        Assert.Contains("PASS:surviving-descendant", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix process identity verification requires Linux or macOS.")
+    public func ProcessTreeScanner_RejectsMismatchedStartTimeIdentity() {
+        let selfPid = Environment.ProcessId
+        let actualToken = ProcessTreeScanner.TryReadProcessStartTimeToken(selfPid)
+        Assert.False(string.IsNullOrWhiteSpace(actualToken))
+
+        let matching = DescendantEntry(selfPid, 1, actualToken!!)
+        let stalePidReuse = DescendantEntry(selfPid, 1, "stale-start-time-token")
+        Assert.True(ProcessTreeScanner.MatchesCapturedIdentity(matching))
+        Assert.False(ProcessTreeScanner.MatchesCapturedIdentity(stalePidReuse))
+    }
+
     @OsFact(TestOs.Unix, "Unix PTY SIGCHLD single-exit-report check requires Linux or macOS.")
     public async func Jit_ChildExitStatusReportedOnce_WithDotNetSigchldActive() Task {
         using let temp = TestTempDirectory("s3-jit-sigchld")

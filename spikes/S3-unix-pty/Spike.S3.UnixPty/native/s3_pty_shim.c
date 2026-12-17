@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -151,6 +152,19 @@ S3_EXPORT int32_t s3_pty_spawn(
         return pipe_err;
     }
 
+    int max_fd = 1024;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+        if (rl.rlim_cur > 65536ULL) {
+            max_fd = 65536;
+        } else if (rl.rlim_cur > 3ULL) {
+            max_fd = (int)rl.rlim_cur;
+        }
+    }
+    if (max_fd <= errpipe[1]) {
+        max_fd = errpipe[1] + 1;
+    }
+
     pid_t pid = fork();
     if (pid < 0) {
         int err = errno;
@@ -191,12 +205,24 @@ S3_EXPORT int32_t s3_pty_spawn(
             close(sfd);
         }
 
+        int closed_all = 0;
 #if defined(__linux__) && defined(SYS_close_range)
+        int cr1 = 0;
         if (errpipe[1] > 3) {
-            (void)syscall(SYS_close_range, 3U, (unsigned int)(errpipe[1] - 1), 0U);
+            cr1 = (int)syscall(SYS_close_range, 3U, (unsigned int)(errpipe[1] - 1), 0U);
         }
-        (void)syscall(SYS_close_range, (unsigned int)(errpipe[1] + 1), ~0U, 0U);
+        int cr2 = (int)syscall(SYS_close_range, (unsigned int)(errpipe[1] + 1), ~0U, 0U);
+        if (cr1 == 0 && cr2 == 0) {
+            closed_all = 1;
+        }
 #endif
+        if (!closed_all) {
+            for (int fd = 3; fd < max_fd; ++fd) {
+                if (fd != errpipe[1]) {
+                    close(fd);
+                }
+            }
+        }
 
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));

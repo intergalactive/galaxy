@@ -57,11 +57,74 @@ public class ChildProcessResult {
     }
 }
 
-internal class PgidOwnershipFlag {
-    internal var Owned int32
+internal class SafeUnixChildHandle : SafeHandleZeroOrMinusOneIsInvalid {
+    public init() : base(true) { }
 
-    public init(owned bool) {
-        Owned = if owned { 1 } else { 0 }
+    public init(pid int32) : base(true) {
+        SetHandle(nint(pid))
+    }
+
+    protected override func ReleaseHandle() bool {
+        let pid = int32(handle)
+        if pid > 1 {
+            try {
+                let _ = UnixPosixNative.Kill(-pid, UnixPosixNative.SigKill)
+            } catch (Exception) { }
+            let _ = ChildProcessRunner.WaitPidLoop(pid)
+        }
+        return true
+    }
+}
+
+internal class UnixChildReservation : IDisposable {
+    private let pid int32
+    private let handle SafeUnixChildHandle
+    private var exitTask Task[int32]? = nil
+    private var reaped int32 = 0
+
+    public init(pid int32) {
+        this.pid = pid
+        handle = SafeUnixChildHandle(pid)
+    }
+
+    public func AttachExitTask(task Task[int32]) {
+        exitTask = task
+    }
+
+    public func KillProcessGroup() {
+        if handle.IsClosed || handle.IsInvalid {
+            return
+        }
+        var addedRef = false
+        try {
+            handle.DangerousAddRef(ref addedRef)
+            // SafeHandle refcount guarantees waitpid() cannot reap pid while SIGKILL is in flight,
+            // so pid/pgid cannot have been recycled by the OS kernel.
+            let _ = UnixPosixNative.Kill(-pid, UnixPosixNative.SigKill)
+        } catch (ObjectDisposedException) {
+        } catch (Exception) {
+        } finally {
+            if addedRef {
+                handle.DangerousRelease()
+            }
+        }
+    }
+
+    public func TerminateAndReap() {
+        if Interlocked.Exchange(ref reaped, 1) != 0 {
+            return
+        }
+        KillProcessGroup()
+        if let task = exitTask {
+            try {
+                let _ = task.Wait(1000)
+            } catch (Exception) { }
+        }
+        handle.Dispose()
+    }
+
+    public func Dispose() {
+        TerminateAndReap()
     }
 }
 
@@ -73,8 +136,7 @@ public class RunningChildProcess : IDisposable {
 
     private let process Process?
     private let processId int32
-    private let processGroupId int32
-    private let pgidOwnership PgidOwnershipFlag
+    private let unixReservation UnixChildReservation?
     private let unixExitTask Task[int32]?
     private let stdoutStream Stream
     private let stderrStream Stream
@@ -97,12 +159,26 @@ public class RunningChildProcess : IDisposable {
     public prop ProcessId int32 -> processId
     public prop ClockServer ClockHookServer? -> clockServer
     public prop IsCompleted bool -> completionTask.IsCompleted
+    public prop HasRootExited bool {
+        get {
+            if let reaper = unixExitTask {
+                return reaper.IsCompleted
+            }
+            if let proc = process {
+                try {
+                    return proc.HasExited
+                } catch (Exception) {
+                    return true
+                }
+            }
+            return true
+        }
+    }
 
     internal init(
         process Process?,
         processId int32,
-        processGroupId int32,
-        pgidOwnership PgidOwnershipFlag,
+        unixReservation UnixChildReservation?,
         unixExitTask Task[int32]?,
         stdoutStream Stream,
         stderrStream Stream,
@@ -122,8 +198,7 @@ public class RunningChildProcess : IDisposable {
     ) {
         this.process = process
         this.processId = processId
-        this.processGroupId = processGroupId
-        this.pgidOwnership = pgidOwnership
+        this.unixReservation = unixReservation
         this.unixExitTask = unixExitTask
         this.stdoutStream = stdoutStream
         this.stderrStream = stderrStream
@@ -337,11 +412,7 @@ public class RunningChildProcess : IDisposable {
 
     public func KillProcessTree() {
         windowsJob?.TerminateAndClose()
-        if processGroupId > 1 && Interlocked.Exchange(ref pgidOwnership.Owned, 0) == 1 {
-            try {
-                let _ = UnixPosixNative.Kill(-processGroupId, UnixPosixNative.SigKill)
-            } catch (Exception) { }
-        }
+        unixReservation?.KillProcessGroup()
         if let proc = process {
             try {
                 if !proc.HasExited {
@@ -368,6 +439,8 @@ public class RunningChildProcess : IDisposable {
         } catch (ObjectDisposedException) { }
         CancelAndCloseStdin()
         CancelAndCloseOutputStreams()
+        // Reap the reserved Unix leader zombie only after terminating the process group.
+        unixReservation?.TerminateAndReap()
         windowsJob?.Dispose()
         clockServer?.Dispose()
         try {
@@ -463,6 +536,7 @@ public shared class ChildProcessRunner {
         var stdinRead = -1
         var stdinWrite = -1
         var childPid = 0
+        var unixReservation UnixChildReservation? = nil
         var stdoutStream Stream? = nil
         var stderrStream Stream? = nil
         var stdinStream Stream? = nil
@@ -584,13 +658,15 @@ public shared class ChildProcessRunner {
             }
 
             let spawnedPid = childPid
-            let pgidOwnership = PgidOwnershipFlag(true)
+            let localReservation = UnixChildReservation(spawnedPid)
+            unixReservation = localReservation
             let unixExitTask = Task.Factory.StartNew(
-                () -> ReapUnixChild(spawnedPid, pgidOwnership),
+                () -> WaitForUnixExitNoWait(spawnedPid),
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default
             )
+            localReservation.AttachExitTask(unixExitTask)
 
             let localStdoutStream = FileStream(SafeFileHandle(nint(stdoutRead), true), FileAccess.Read, 4096, false)
             stdoutRead = -1
@@ -621,8 +697,7 @@ public shared class ChildProcessRunner {
             return RunningChildProcess(
                 nil,
                 spawnedPid,
-                spawnedPid,
-                pgidOwnership,
+                localReservation,
                 unixExitTask,
                 localStdoutStream,
                 localStderrStream,
@@ -641,7 +716,10 @@ public shared class ChildProcessRunner {
                 options.TimeProvider
             )
         } catch (Exception) {
-            if childPid > 1 {
+            if let reservation = unixReservation {
+                reservation.TerminateAndReap()
+                KillTaggedDescendants(runId)
+            } else if childPid > 1 {
                 try {
                     let _ = UnixPosixNative.Kill(-childPid, UnixPosixNative.SigKill)
                 } catch (Exception) { }
@@ -736,17 +814,36 @@ public shared class ChildProcessRunner {
         }
     }
 
-    private func ReapUnixChild(pid int32, pgidOwnership PgidOwnershipFlag) int32 {
-        let exitCode = WaitPidLoop(pid)
-        // Probe PGID after reaping root: non-zero (ESRCH) means no members remain in this PGID,
-        // so clear ownership immediately before the kernel can recycle the PGID.
-        if UnixPosixNative.Kill(-pid, 0) != 0 {
-            let _ = Interlocked.Exchange(ref pgidOwnership.Owned, 0)
+    private func WaitForUnixExitNoWait(pid int32) int32 {
+        let sigInfoBuf = AllocZeroed(256)
+        try {
+            let flags = UnixPosixNative.WExited | UnixPosixNative.GetWNoWait()
+            for {
+                let res = UnixPosixNative.WaitId(UnixPosixNative.PPid, uint32(pid), sigInfoBuf, flags)
+                if res == 0 {
+                    let siCode = Marshal.ReadInt32(sigInfoBuf, 8)
+                    let siStatusOffset = UnixPosixNative.GetSigInfoStatusOffset()
+                    let siStatus = Marshal.ReadInt32(sigInfoBuf, siStatusOffset)
+                    if siCode == UnixPosixNative.CldExited {
+                        return siStatus
+                    }
+                    if siCode == UnixPosixNative.CldKilled || siCode == UnixPosixNative.CldDumped {
+                        return 128 + siStatus
+                    }
+                    return -1
+                }
+                let err = Marshal.GetLastWin32Error()
+                if err == UnixPosixNative.EIntr {
+                    continue
+                }
+                return -1
+            }
+        } finally {
+            Marshal.FreeHGlobal(sigInfoBuf)
         }
-        return exitCode
     }
 
-    private func WaitPidLoop(pid int32) int32 {
+    internal func WaitPidLoop(pid int32) int32 {
         var status = 0
         for {
             let res = UnixPosixNative.WaitPid(pid, out status, 0)
@@ -1013,8 +1110,7 @@ public shared class ChildProcessRunner {
             return RunningChildProcess(
                 managedProcess,
                 managedProcess.Id,
-                0,
-                PgidOwnershipFlag(false),
+                nil,
                 nil,
                 localStdoutStream,
                 localStderrStream,
@@ -1662,6 +1758,27 @@ internal shared class UnixPosixNative {
     internal const PosixSpawnCloExecDefault int16 = int16(0x4000)
     internal const EIntr int32 = 4
     internal const SigKill int32 = 9
+    internal const PPid int32 = 1
+    internal const WExited int32 = 0x4
+    internal const LinuxWNoWait int32 = 0x01000000
+    internal const DarwinWNoWait int32 = 0x00000020
+    internal const CldExited int32 = 1
+    internal const CldKilled int32 = 2
+    internal const CldDumped int32 = 3
+
+    internal func GetWNoWait() int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinWNoWait
+        }
+        return LinuxWNoWait
+    }
+
+    internal func GetSigInfoStatusOffset() int32 {
+        if OperatingSystem.IsMacOS() {
+            return 20
+        }
+        return if IntPtr.Size == 8 { 24 } else { 20 }
+    }
 
     internal func Close(fd int32) int32 {
         if OperatingSystem.IsMacOS() {
@@ -1682,6 +1799,13 @@ internal shared class UnixPosixNative {
             return DarwinPosixNative.WaitPid(pid, out status, options)
         }
         return LinuxPosixNative.WaitPid(pid, out status, options)
+    }
+
+    internal func WaitId(idType int32, id uint32, info nint, options int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.WaitId(idType, id, info, options)
+        }
+        return LinuxPosixNative.WaitId(idType, id, info, options)
     }
 
     internal func FileActionsInit(actions nint) int32 {
@@ -1775,6 +1899,9 @@ internal shared class LinuxPosixNative {
     @DllImport("libc", EntryPoint: "waitpid", SetLastError: true)
     internal func WaitPid(pid int32, out status int32, options int32) int32;
 
+    @DllImport("libc", EntryPoint: "waitid", SetLastError: true)
+    internal func WaitId(idType int32, id uint32, info nint, options int32) int32;
+
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_init")
     internal func FileActionsInit(actions nint) int32;
 
@@ -1825,6 +1952,9 @@ internal shared class DarwinPosixNative {
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitpid", SetLastError: true)
     internal func WaitPid(pid int32, out status int32, options int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitid", SetLastError: true)
+    internal func WaitId(idType int32, id uint32, info nint, options int32) int32;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_init")
     internal func FileActionsInit(actions nint) int32;

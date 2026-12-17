@@ -117,69 +117,83 @@ public class ManualTimeProvider : TimeProvider {
     }
 
     private func DrainUnderOwnership(targetTicks int64, notifyListeners bool) {
-        if notifyListeners {
-            notifyPending = true
+        var shouldRunNotificationLoop = false
+        lock gate {
+            if notifyListeners {
+                notifyPending = true
+            }
+            drainDepth += 1
+            if drainDepth == 1 && !notifyingListeners {
+                notifyingListeners = true
+                shouldRunNotificationLoop = true
+            }
         }
-        drainDepth += 1
-        var releasedOwnership = false
 
+        var finalized = false
         try {
             DrainTimersUnderOwnership(targetTicks)
 
-            if drainDepth == 1 && !notifyingListeners {
-                notifyingListeners = true
-                try {
-                    for {
+            if shouldRunNotificationLoop {
+                for {
+                    var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
+                    var currentTicks int64 = 0L
+                    var shouldInvoke = false
+
+                    lock gate {
                         if notifyPending {
                             notifyPending = false
-                            var snapshot[]Action[int64] = Array.Empty[Action[int64]]()
-                            var currentTicks int64 = 0L
-                            lock gate {
-                                currentTicks = utcNowTicks
-                                if advanceListeners.Count > 0 {
-                                    snapshot = advanceListeners.ToArray()
-                                }
-                            }
+                            currentTicks = utcNowTicks
                             if currentTicks >= lastNotifiedTicks {
                                 lastNotifiedTicks = currentTicks
-                                for listener in snapshot {
-                                    listener(currentTicks)
+                                if advanceListeners.Count > 0 {
+                                    snapshot = advanceListeners.ToArray()
+                                    shouldInvoke = true
                                 }
                             }
                         }
+                    }
 
-                        var hasDueTimers = false
-                        var nowTicks int64 = 0L
-                        lock gate {
-                            nowTicks = utcNowTicks
-                            hasDueTimers = HasAnyDueTimerLocked()
-                            if !hasDueTimers && !notifyPending {
-                                drainOwnerActive = false
-                                drainOwnerThreadId = 0
-                                releasedOwnership = true
-                                Monitor.PulseAll(gate)
-                            }
-                        }
-
-                        if hasDueTimers {
-                            DrainTimersUnderOwnership(nowTicks)
-                            continue
-                        }
-                        if !notifyPending {
-                            break
+                    if shouldInvoke {
+                        for listener in snapshot {
+                            listener(currentTicks)
                         }
                     }
-                } finally {
-                    notifyingListeners = false
+
+                    var hasDueTimers = false
+                    var nowTicks int64 = 0L
+                    lock gate {
+                        nowTicks = utcNowTicks
+                        hasDueTimers = HasAnyDueTimerLocked()
+                        if !hasDueTimers && !notifyPending {
+                            notifyingListeners = false
+                            drainDepth -= 1
+                            drainOwnerActive = false
+                            drainOwnerThreadId = 0
+                            finalized = true
+                            Monitor.PulseAll(gate)
+                        }
+                    }
+
+                    if finalized {
+                        break
+                    }
+                    if hasDueTimers {
+                        DrainTimersUnderOwnership(nowTicks)
+                    }
                 }
             }
         } finally {
-            drainDepth -= 1
-            if drainDepth == 0 && !releasedOwnership {
+            if !finalized {
                 lock gate {
-                    drainOwnerActive = false
-                    drainOwnerThreadId = 0
-                    Monitor.PulseAll(gate)
+                    if shouldRunNotificationLoop {
+                        notifyingListeners = false
+                    }
+                    drainDepth -= 1
+                    if drainDepth == 0 {
+                        drainOwnerActive = false
+                        drainOwnerThreadId = 0
+                        Monitor.PulseAll(gate)
+                    }
                 }
             }
         }

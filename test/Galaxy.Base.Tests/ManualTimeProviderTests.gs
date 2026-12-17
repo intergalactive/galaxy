@@ -386,6 +386,61 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public async func HighContentionConcurrentAdvancesWithListeners_NeverDeadlocksOrLosesOwnership() Task {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let workerCount = 16
+        let iterationsPerWorker = 60
+        let step = TimeSpan.FromMilliseconds(1)
+        let observedTicks = List[int64]()
+        let listenerGate = Object()
+
+        using let sub = clock.SubscribeAdvance((ticks int64) -> {
+            lock listenerGate {
+                observedTicks.Add(ticks)
+            }
+        })
+
+        let workers = [workerCount]Task
+        for w in 0 ... workerCount {
+            let workerIndex = w
+            workers[w] = Task.Run(() -> {
+                for i in 0 ... iterationsPerWorker {
+                    if (workerIndex + i) % 5 == 0 {
+                        let snap = clock.GetUtcNow()
+                        try {
+                            clock.AdvanceTo(snap + step)
+                        } catch (ArgumentOutOfRangeException) {
+                            // Another worker already advanced past snap + step; advance relatively instead.
+                            clock.Advance(step)
+                        }
+                    } else {
+                        clock.Advance(step)
+                    }
+                }
+            })
+        }
+
+        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(15))
+
+        // Every iteration advances the clock by at least 1 ms (relative or AdvanceTo),
+        // and no waiter can ever stall or observe decreasing listener ticks.
+        let elapsed = clock.GetUtcNow() - start
+        Assert.True(elapsed >= TimeSpan.FromMilliseconds(float64(workerCount * iterationsPerWorker * 4 / 5)))
+
+        lock listenerGate {
+            Assert.True(observedTicks.Count > 0)
+            for i in 1 ... observedTicks.Count {
+                Assert.True(
+                    observedTicks[i] >= observedTicks[i - 1],
+                    "Listener ticks decreased at index $i: ${observedTicks[i - 1]} -> ${observedTicks[i]}."
+                )
+            }
+            Assert.Equal(clock.GetUtcNow().UtcTicks, observedTicks[observedTicks.Count - 1])
+        }
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

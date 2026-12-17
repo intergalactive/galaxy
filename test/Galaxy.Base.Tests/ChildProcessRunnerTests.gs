@@ -146,7 +146,7 @@ public class ChildProcessRunnerTests {
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
-            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
             Assert.True(rootExited, "Expected root child $rootPid to exit immediately after spawning orphan.")
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding pipes.")
             Assert.False(running.IsCompleted, "Runner should still wait for inherited stdout/stderr pipes to close.")
@@ -212,7 +212,7 @@ public class ChildProcessRunnerTests {
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
-            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
             Assert.True(rootExited, "Expected root child $rootPid to exit immediately after spawning orphan.")
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding stdin/pipes.")
 
@@ -258,7 +258,7 @@ public class ChildProcessRunnerTests {
         )
         Assert.Equal("callback failed on first line", ex.Message)
 
-        let childDead = await WaitForProcessExitAsync(childPid, TimeSpan.FromSeconds(10))
+        let childDead = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(10))
         Assert.True(childDead, "Expected child process $childPid to be terminated after drain callback failure.")
     }
 
@@ -336,7 +336,7 @@ public class ChildProcessRunnerTests {
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
-            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
             Assert.True(rootExited, "Expected root child $rootPid to exit before orphan emits stderr.")
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan $orphanPid to remain alive holding stdout/stderr.")
 
@@ -502,6 +502,27 @@ public class ChildProcessRunnerTests {
         Assert.Empty(nullResult.StderrBytes)
     }
 
+    @OsFact(TestOs.Linux, "Verifying zero leftover /proc/<pid> zombie after Dispose inspects Linux /proc.")
+    public async func Dispose_ReapsUnixChildCleanlyLeavingNoZombieInProc() Task {
+        let options = ChildProcessOptions("/bin/sh")
+        options.Arguments.Add("-c")
+        options.Arguments.Add("exit 0")
+
+        var childPid = 0
+        {
+            using let running = ChildProcessRunner.Start(options)
+            childPid = running.ProcessId
+            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(0, result.ExitCode)
+            Assert.False(result.TimedOut)
+            // Before Dispose(), leader PID stays reserved (zombie in /proc) so PGID cannot be recycled.
+            Assert.True(Directory.Exists("/proc/$childPid"))
+        }
+
+        // After Dispose(), waitpid has reaped the leader zombie completely.
+        Assert.False(Directory.Exists("/proc/$childPid"), "Expected /proc/$childPid to be reaped after Dispose().")
+    }
+
     @OsFact(TestOs.Unix, "Detached stdio-redirected descendant cleanup on Dispose uses Unix process groups and /bin/sh.")
     public async func RunAsync_NormalExitWithDetachedStdioDescendant_CleansUpDescendantOnDispose() Task {
         let options = ChildProcessOptions("/bin/sh")
@@ -556,7 +577,7 @@ public class ChildProcessRunnerTests {
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(15))
 
-            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
             Assert.True(rootExited, "Expected root /bin/sh process $rootPid to exit immediately.")
             Assert.True(IsProcessRunning(orphanPid), "Expected cleared-env orphan $orphanPid to remain alive holding pipes.")
 
@@ -663,6 +684,24 @@ public class ChildProcessRunnerTests {
     }
 
     private func IsProcessRunning(pid int32) bool {
+        if OperatingSystem.IsLinux() {
+            let statPath = "/proc/$pid/stat"
+            if !File.Exists(statPath) {
+                return false
+            }
+            try {
+                let stat = File.ReadAllText(statPath)
+                let closeParen = stat.LastIndexOf(')')
+                if closeParen >= 0 && closeParen + 2 < stat.Length {
+                    let stateChar = stat[closeParen + 2]
+                    if stateChar == 'Z' || stateChar == 'X' || stateChar == 'x' {
+                        return false
+                    }
+                }
+            } catch (Exception) {
+                return false
+            }
+        }
         try {
             using let proc = Process.GetProcessById(pid)
             return !proc.HasExited
@@ -671,6 +710,17 @@ public class ChildProcessRunnerTests {
         } catch (InvalidOperationException) {
             return false
         }
+    }
+
+    private async func WaitForRootExitAsync(running RunningChildProcess, maxWait TimeSpan) Task[bool] {
+        let deadline = Stopwatch.StartNew()
+        while deadline.Elapsed < maxWait {
+            if running.HasRootExited {
+                return true
+            }
+            await Task.Delay(25)
+        }
+        return running.HasRootExited
     }
 
     private async func WaitForProcessExitAsync(pid int32, maxWait TimeSpan) Task[bool] {

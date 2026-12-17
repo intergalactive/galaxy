@@ -11,6 +11,7 @@ import System.Reflection.Emit
 import System.Reflection.Metadata
 import System.Reflection.Metadata.Ecma335
 import System.Reflection.PortableExecutable
+import System.Runtime.Loader
 import System.Threading.Tasks
 import Xunit
 
@@ -295,6 +296,114 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         let exposure = CoreExposure(assembly)
         let errors = exposure.Check(exposure.Entries.ToArray())
         Assert.Equal("ProcessGlobalMutator: method Private Fixture.Derived::Generic(Int32):Void", Assert.Single(errors))
+    }
+
+    @Fact
+    public func InheritedImplicitBindingPreservesOpenGenericSlot() {
+        using let temp = TestTempDirectory("implicit-closed-generic")
+        let path = temp.ChildPath("Synthetic.Core.dll")
+        let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+        let newSlot = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot
+        let contract = module.DefineType("Fixture.IApply`1", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+        let contractParameter = contract.DefineGenericParameters("T")[0]
+        let _ = contract.DefineMethod("Apply", newSlot | MethodAttributes.Abstract, typeof(Void), []Type{contractParameter})
+        let _ = contract.CreateType()
+
+        let parent = module.DefineType("Fixture.Base`1", TypeAttributes.NotPublic)
+        let parameter = parent.DefineGenericParameters("T")[0]
+        parent.AddInterfaceImplementation(contract.MakeGenericType(parameter))
+        let literal = parent.DefineMethod("Apply", newSlot, typeof(Void), []Type{typeof(int32)})
+        let generic = parent.DefineMethod("Apply", newSlot, typeof(Void), []Type{parameter})
+        literal.GetILGenerator().Emit(OpCodes.Ret)
+        generic.GetILGenerator().Emit(OpCodes.Ret)
+        let _ = parent.CreateType()
+
+        let closed = parent.MakeGenericType(typeof(int32))
+        let derived = module.DefineType("Fixture.Derived", TypeAttributes.NotPublic, closed)
+        derived.DefineMethodOverride(DefineMutator(derived, "Literal", newSlot, []Type{typeof(int32)}), TypeBuilder.GetMethod(closed, literal))
+        derived.DefineMethodOverride(DefineMutator(derived, "Generic", newSlot, []Type{typeof(int32)}), TypeBuilder.GetMethod(closed, generic))
+        let _ = derived.CreateType()
+        builder.Save(path)
+
+        using let assembly = ManagedAssembly(path)
+        let exposure = CoreExposure(assembly)
+        Assert.Equal("ProcessGlobalMutator: method Public Fixture.Derived::Generic(Int32):Void", Assert.Single(exposure.Check(exposure.Entries.ToArray())))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func ImplicitBindingDistinguishesSameNamedTypesAcrossAssemblies(forwarded bool) {
+        using let temp = TestTempDirectory("implicit-assembly-identity")
+        let first = temp.ChildPath("Dependency.One.dll")
+        let second = temp.ChildPath("Dependency.Two.dll")
+        WritePayloadDependency(first, false)
+        WritePayloadDependency(second, true)
+        let loader = AssemblyLoadContext("ArchitectureFixture", true)
+        try {
+            let firstPayload = loader.LoadFromAssemblyPath(first).GetType("Shared.Payload", true)!!
+            let secondAssembly = loader.LoadFromAssemblyPath(second)
+            let contract = secondAssembly.GetType("Shared.IApply", true)!!
+            let secondPayload = if forwarded {
+                let facade = AssemblyName("Dependency.Facade")
+                let stub = AssemblyBuilder.DefineDynamicAssembly(facade, AssemblyBuilderAccess.RunAndCollect)
+                WritePayloadForwarder(temp.ChildPath("Dependency.Facade.dll"), facade, secondAssembly.GetName())
+                stub.DefineDynamicModule("Facade").DefineType("Shared.Payload", TypeAttributes.Public).CreateType()
+            } else {
+                secondAssembly.GetType("Shared.Payload", true)!!
+            }
+            let path = temp.ChildPath("Synthetic.Core.dll")
+            let builder = PersistedAssemblyBuilder(AssemblyName("Synthetic.Core"), typeof(Object).Assembly)
+            let module = builder.DefineDynamicModule("Synthetic.Core.dll")
+            let hidden = module.DefineType("Fixture.Hidden", TypeAttributes.NotPublic)
+            hidden.AddInterfaceImplementation(contract)
+            let newSlot = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot
+            let both = hidden.DefineMethod("Apply", newSlot, typeof(Void), []Type{firstPayload})
+            both.GetILGenerator().Emit(OpCodes.Ret)
+            let _ = DefineMutator(hidden, "Apply", newSlot, []Type{secondPayload})
+            let _ = hidden.CreateType()
+            builder.Save(path)
+
+            using let assembly = ManagedAssembly(path)
+            let exposure = CoreExposure(assembly)
+            let owner = if forwarded { "Dependency.Facade" } else { "Dependency.Two" }
+            Assert.Equal(
+                "ProcessGlobalMutator: method Public Fixture.Hidden::Apply([$owner]Shared.Payload):Void",
+                Assert.Single(exposure.Check(exposure.Entries.ToArray()))
+            )
+        } finally {
+            loader.Unload()
+        }
+    }
+
+    private func WritePayloadDependency(path string, withContract bool) {
+        let builder = PersistedAssemblyBuilder(AssemblyName(Path.GetFileNameWithoutExtension(path)), typeof(Object).Assembly)
+        let module = builder.DefineDynamicModule(Path.GetFileName(path))
+        let payload = module.DefineType("Shared.Payload", TypeAttributes.Public)
+        let _ = payload.CreateType()
+        if withContract {
+            let contract = module.DefineType("Shared.IApply", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+            let _ = contract.DefineMethod(
+                "Apply", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.NewSlot,
+                typeof(Void), []Type{payload}
+            )
+            let _ = contract.CreateType()
+        }
+        builder.Save(path)
+    }
+
+    private func WritePayloadForwarder(path string, facade AssemblyName, target AssemblyName) {
+        let metadata = MetadataBuilder()
+        let _ = metadata.AddModule(0, metadata.GetOrAddString(Path.GetFileName(path)), metadata.GetOrAddGuid(Guid.NewGuid()), GuidHandle(), GuidHandle())
+        let _ = metadata.AddAssembly(metadata.GetOrAddString(facade.Name!!), Version(0, 0, 0, 0), StringHandle(), BlobHandle(), AssemblyFlags(0), AssemblyHashAlgorithm.None)
+        let _ = metadata.AddTypeDefinition(TypeAttributes.NotPublic, StringHandle(), metadata.GetOrAddString("<Module>"), EntityHandle(),
+            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1))
+        let dependency = metadata.AddAssemblyReference(metadata.GetOrAddString(target.Name!!), target.Version!!, StringHandle(), BlobHandle(), AssemblyFlags(0), BlobHandle())
+        let _ = metadata.AddExportedType(TypeAttributes(0x00200000), metadata.GetOrAddString("Shared"), metadata.GetOrAddString("Payload"), EntityHandle(dependency), 0)
+        let image = BlobBuilder()
+        ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), MetadataRootBuilder(metadata), BlobBuilder()).Serialize(image)
+        File.WriteAllBytes(path, image.ToArray())
     }
 
     @Fact

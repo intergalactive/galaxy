@@ -13,7 +13,7 @@ internal class CoreExposure {
     private let assembly ManagedAssembly
     private let reader MetadataReader
     private let names SignatureNames
-    private let contractNames ContractSignatureProvider = ContractSignatureProvider()
+    private let contractNames ContractSignatureProvider
     private let externals ExternalAssemblyIndex
     private let forbidden List[string] = List[string]()
     private let callableBodies HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
@@ -24,7 +24,8 @@ internal class CoreExposure {
         this.assembly = assembly
         reader = assembly.Metadata
         names = SignatureNames(assembly)
-        externals = ExternalAssemblyIndex(assembly.FilePath)
+        externals = ExternalAssemblyIndex(assembly)
+        contractNames = ContractSignatureProvider(externals)
         try {
             CheckFriends()
             for handle in reader.TypeDefinitions {
@@ -240,7 +241,7 @@ internal class CoreExposure {
     // a derived class can bind an inherited method without exposing its siblings.
     private func CollectCallableMembers(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
         let chain = BuildBaseChain(typeHandle, definition, out let unresolvedBase)
-        let slots = VirtualSlots()
+        let slots = VirtualSlots(chain)
         for step in chain {
             CollectExplicitBindings(step, slots)
             if (step.Definition.Attributes & TypeAttributes.Interface) == TypeAttributes(0) {
@@ -268,7 +269,7 @@ internal class CoreExposure {
                 let declared = MethodDefinitionHandle(declaration)
                 let declMethod = metadata.GetMethodDefinition(declared)
                 if !VisibleInterface(metadata, EntityHandle(declMethod.GetDeclaringType())) {
-                    slots.Bind(MethodSlot(metadata, declared), body)
+                    slots.Bind(MethodSlot(metadata, declared), body, false)
                     continue
                 }
                 let contractName = contractNames.DefinitionTypeName(metadata, metadata.GetTypeDefinition(declMethod.GetDeclaringType()))
@@ -277,17 +278,17 @@ internal class CoreExposure {
                 let _ = step.ExplicitSlots.Add("$contractName::$methodName$signature")
             } else if declaration.Kind == HandleKind.MemberReference {
                 let declRef = metadata.GetMemberReference(MemberReferenceHandle(declaration))
-                // Decode in the constructed base's context, e.g. Base<int> : IGeneric<int>.
+                // Identify the constructed interface and its open method slot separately.
                 let decoded = DecodeTypeTarget(metadata, declRef.Parent, step.Context)
                 if decoded == nil {
                     continue
                 }
                 let methodName = metadata.GetString(declRef.Name)
                 if !VisibleInterface(metadata, declRef.Parent) {
-                    BindClassSlot(decoded.Handle, ImmutableArray[string].Empty, methodName, OpenMemberSignature(declRef), body, slots)
+                    BindClassSlot(decoded.Handle, ImmutableArray[string].Empty, methodName, OpenMemberSignature(declRef), body, slots, false)
                     continue
                 }
-                let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
+                let signature = OpenMemberSignature(declRef)
                 let _ = step.ExplicitSlots.Add("${decoded.ContractName}::$methodName$signature")
             } else {
                 continue
@@ -306,7 +307,11 @@ internal class CoreExposure {
                access == MethodAttributes.FamORAssem
     }
 
-    private func IsUniversalRuntimeBase(contractName string) bool {
+    private func IsUniversalRuntimeBase(step BaseStep) bool {
+        if AssemblyKey(step.Metadata.GetAssemblyDefinition().GetAssemblyName()) != AssemblyKey(typeof(Object).Assembly.GetName()) {
+            return false
+        }
+        let contractName = contractNames.DefinitionFullName(step.Metadata, step.Definition)
         return contractName == "System.Object" ||
                contractName == "System.ValueType" ||
                contractName == "System.Enum" ||
@@ -326,7 +331,7 @@ internal class CoreExposure {
         for depth in 0 ... chain.Count {
             let step = chain[depth]
             if depth > 0 {
-                if IsUniversalRuntimeBase(contractNames.DefinitionTypeName(step.Metadata, step.Definition)) {
+                if IsUniversalRuntimeBase(step) {
                     break
                 }
                 if Visible(step.Metadata, step.Definition) {
@@ -339,6 +344,7 @@ internal class CoreExposure {
                     step.Metadata,
                     iface,
                     step.Context,
+                    GenericTypeContext(step.Definition),
                     depth,
                     visited,
                     slots,
@@ -354,6 +360,9 @@ internal class CoreExposure {
         let _ = hiddenVisibleTypes.Add(chain[0].Handle)
 
         for slot in slots {
+            // Interface maps are chosen on the open implementing type. Following its
+            // method handle keeps equal closed signatures from changing the chosen slot.
+            var openContext = GenericTypeContext(chain[slot.DeclaringDepth].Definition)
             for depth in 0 ... chain.Count {
                 let step = chain[depth]
                 if step.ExplicitSlots.Contains(slot.SlotKey) {
@@ -361,10 +370,14 @@ internal class CoreExposure {
                     break
                 }
                 if depth >= slot.DeclaringDepth {
-                    let matched = FindImplicitMethod(step, slot)
+                    let matched = FindImplicitMethod(step, openContext, slot)
                     if !matched.IsNil {
                         graph.Expose(MethodSlot(step.Metadata, matched))
                         break
+                    }
+                    if depth + 1 < chain.Count {
+                        let parent = DecodeTypeTarget(step.Metadata, step.Definition.BaseType, openContext)!!
+                        openContext = parent.TypeArguments
                     }
                 }
             }
@@ -401,10 +414,11 @@ internal class CoreExposure {
                 continue
             }
             let methodName = metadata.GetString(method.Name)
-            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
-            let parent = DecodeTypeTarget(metadata, step.Definition.BaseType, step.Context)
+            let openContext = GenericTypeContext(step.Definition)
+            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, openContext))
+            let parent = DecodeTypeTarget(metadata, step.Definition.BaseType, openContext)
             if parent != nil {
-                BindClassSlot(parent.Handle, parent.TypeArguments, methodName, signature, body, slots)
+                BindClassSlot(parent.Handle, parent.TypeArguments, methodName, signature, body, slots, true)
             }
         }
     }
@@ -415,7 +429,8 @@ internal class CoreExposure {
         methodName string,
         expectedSignature string,
         body MethodSlot,
-        slots VirtualSlots
+        slots VirtualSlots,
+        trackReuse bool
     ) {
         var currentReader = body.Metadata
         var currentOwner = start
@@ -439,7 +454,7 @@ internal class CoreExposure {
             let matched = FindVirtualMethod(currentReader, definition, currentContext, methodName, expectedSignature)
             if !matched.IsNil {
                 // A newslot in any assembly can be rooted by an interface or MethodImpl.
-                slots.Bind(MethodSlot(currentReader, matched), body)
+                slots.Bind(MethodSlot(currentReader, matched), body, trackReuse)
                 return
             }
             if definition.BaseType.IsNil {
@@ -534,7 +549,7 @@ internal class CoreExposure {
         return chain
     }
 
-    private func FindImplicitMethod(step BaseStep, slot InterfaceSlot) MethodDefinitionHandle {
+    private func FindImplicitMethod(step BaseStep, context ImmutableArray[string], slot InterfaceSlot) MethodDefinitionHandle {
         for handle in step.Definition.GetMethods() {
             let method = step.Metadata.GetMethodDefinition(handle)
             let access = method.Attributes & MethodAttributes.MemberAccessMask
@@ -546,8 +561,8 @@ internal class CoreExposure {
             if step.Metadata.GetString(method.Name) != slot.Name {
                 continue
             }
-            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
-            if signature == slot.NormalizedSignature {
+            let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, context))
+            if signature == slot.OpenSignature {
                 return handle
             }
         }
@@ -558,6 +573,7 @@ internal class CoreExposure {
         sourceReader MetadataReader,
         ifaceEntity EntityHandle,
         context ImmutableArray[string],
+        openContext ImmutableArray[string],
         declaringDepth int32,
         visited HashSet[string],
         slots List[InterfaceSlot],
@@ -568,6 +584,7 @@ internal class CoreExposure {
         if decoded == nil || !visited.Add(decoded.ContractName) {
             return
         }
+        let openTarget = DecodeTypeTarget(sourceReader, ifaceEntity, openContext)!!
 
         var targetReader = sourceReader
         var targetHandle TypeDefinitionHandle = default
@@ -599,8 +616,9 @@ internal class CoreExposure {
                     continue
                 }
                 let name = targetReader.GetString(method.Name)
-                let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
-                slots.Add(InterfaceSlot("${decoded.ContractName}::$name$signature", name, signature, declaringDepth))
+                let slotSignature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
+                let openSignature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, openTarget.TypeArguments))
+                slots.Add(InterfaceSlot("${decoded.ContractName}::$name$slotSignature", name, openSignature, declaringDepth))
             }
         }
 
@@ -611,6 +629,7 @@ internal class CoreExposure {
                 targetReader,
                 baseIface,
                 decoded.TypeArguments,
+                openTarget.TypeArguments,
                 declaringDepth,
                 visited,
                 slots,
@@ -764,13 +783,13 @@ internal class CoreExposure {
     private class InterfaceSlot {
         internal let SlotKey string
         internal let Name string
-        internal let NormalizedSignature string
+        internal let OpenSignature string
         internal let DeclaringDepth int32
 
-        internal init(slotKey string, name string, normalizedSignature string, declaringDepth int32) {
+        internal init(slotKey string, name string, openSignature string, declaringDepth int32) {
             SlotKey = slotKey
             Name = name
-            NormalizedSignature = normalizedSignature
+            OpenSignature = openSignature
             DeclaringDepth = declaringDepth
         }
     }
@@ -779,8 +798,16 @@ internal class CoreExposure {
 
     private class VirtualSlots {
         private let overrides Dictionary[MethodSlot, List[MethodSlot]] = Dictionary[MethodSlot, List[MethodSlot]]()
+        private let reusedBase Dictionary[MethodSlot, MethodSlot] = Dictionary[MethodSlot, MethodSlot]()
+        private let depths Dictionary[ValueTuple[MetadataReader, TypeDefinitionHandle], int32] = Dictionary[ValueTuple[MetadataReader, TypeDefinitionHandle], int32]()
         private let reachable HashSet[MethodSlot] = HashSet[MethodSlot]()
         private let pending Queue[MethodSlot] = Queue[MethodSlot]()
+
+        internal init(chain List[BaseStep]) {
+            for depth in 0 ... chain.Count {
+                depths[ValueTuple.Create(chain[depth].Metadata, chain[depth].Handle)] = depth
+            }
+        }
 
         internal func Expose(body MethodSlot) {
             if !body.Handle.IsNil && reachable.Add(body) {
@@ -788,7 +815,7 @@ internal class CoreExposure {
             }
         }
 
-        internal func Bind(declaration MethodSlot, body MethodSlot) {
+        internal func Bind(declaration MethodSlot, body MethodSlot, trackReuse bool) {
             let attributes = declaration.Metadata.GetMethodDefinition(declaration.Handle).Attributes
             if (attributes & (MethodAttributes.Virtual | MethodAttributes.Static | MethodAttributes.Final)) != MethodAttributes.Virtual {
                 return
@@ -798,6 +825,9 @@ internal class CoreExposure {
                 overrides[declaration] = bodies
             }
             bodies.Add(body)
+            if trackReuse && !reusedBase.ContainsKey(body) {
+                reusedBase[body] = declaration
+            }
         }
 
         // Both implicit overrides and MethodImpl rows are edges. Following
@@ -810,8 +840,35 @@ internal class CoreExposure {
                         Expose(body)
                     }
                 }
+                // A ReuseSlot method shares its ancestor's vtable slot, so a
+                // derived MethodImpl targeting that ancestor slot overrides it too.
+                if let slotDepth = DepthOf(slot) {
+                    var ancestor = slot
+                    while reusedBase.TryGetValue(ancestor, out ancestor) {
+                        if overrides.TryGetValue(ancestor, out var ancestorBodies) {
+                            for body in ancestorBodies {
+                                if let bodyDepth = DepthOf(body) {
+                                    if bodyDepth < slotDepth {
+                                        Expose(body)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             return reachable
+        }
+
+        private func DepthOf(slot MethodSlot) int32? {
+            if slot.Handle.IsNil {
+                return nil
+            }
+            let owner = slot.Metadata.GetMethodDefinition(slot.Handle).GetDeclaringType()
+            if depths.TryGetValue(ValueTuple.Create(slot.Metadata, owner), out let depth) {
+                return depth
+            }
+            return nil
         }
     }
 
@@ -830,11 +887,21 @@ internal class CoreExposure {
         }
     }
 
+    shared {
+        private func AssemblyKey(name AssemblyName) string {
+            let simple = (name.Name ?? "").ToUpperInvariant()
+            let culture = (name.CultureName ?? "").ToUpperInvariant()
+            let token = name.GetPublicKeyToken()
+            let hex = if token == nil || token.Length == 0 { "NONE" } else { Convert.ToHexString(token) }
+            return "$simple|$culture|$hex"
+        }
+    }
+
     private class TypeTarget {
-        internal let AssemblyName string
+        internal let AssemblyName AssemblyName
         internal let FullName string
 
-        internal init(assemblyName string, fullName string) {
+        internal init(assemblyName AssemblyName, fullName string) {
             AssemblyName = assemblyName
             FullName = fullName
         }
@@ -853,7 +920,7 @@ internal class CoreExposure {
     private class LoadedAssembly {
         internal let Assembly ManagedAssembly
         internal let Types Dictionary[string, TypeDefinitionHandle] = Dictionary[string, TypeDefinitionHandle](StringComparer.Ordinal)
-        internal let Forwarders Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+        private let forwarders Dictionary[string, AssemblyName] = Dictionary[string, AssemblyName](StringComparer.Ordinal)
 
         internal init(assembly ManagedAssembly) {
             Assembly = assembly
@@ -864,8 +931,23 @@ internal class CoreExposure {
             }
             for handle in extReader.ExportedTypes {
                 if let target = ResolveExportedTarget(extReader, extReader.GetExportedType(handle)) {
-                    Forwarders[target.FullName] = target.AssemblyName
+                    forwarders[target.FullName] = target.AssemblyName
                 }
+            }
+        }
+
+        internal func Forwarder(fullName string) AssemblyName? {
+            var name = fullName
+            while true {
+                if forwarders.TryGetValue(name, out let target) {
+                    return target
+                }
+                // Forwarding an outer type also forwards its nested types.
+                let separator = name.LastIndexOf('+')
+                if separator < 0 {
+                    return nil
+                }
+                name = name.Substring(0, separator)
             }
         }
 
@@ -875,7 +957,7 @@ internal class CoreExposure {
             if impl.Kind == HandleKind.AssemblyReference {
                 let ns = extReader.GetString(exported.Namespace)
                 let fullName = if ns.Length == 0 { name } else { "$ns.$name" }
-                let asmName = extReader.GetString(extReader.GetAssemblyReference(AssemblyReferenceHandle(impl)).Name)
+                let asmName = extReader.GetAssemblyReference(AssemblyReferenceHandle(impl)).GetAssemblyName()
                 return TypeTarget(asmName, fullName)
             }
             if impl.Kind == HandleKind.ExportedType {
@@ -888,23 +970,27 @@ internal class CoreExposure {
     }
 
     private class ExternalAssemblyIndex : IDisposable {
+        private let local ManagedAssembly
         private let assemblyDir string
         private let runtimeDir string
-        private let cache Dictionary[string, LoadedAssembly?] = Dictionary[string, LoadedAssembly?](StringComparer.OrdinalIgnoreCase)
+        private let cache Dictionary[string, LoadedAssembly?] = Dictionary[string, LoadedAssembly?](StringComparer.Ordinal)
 
-        internal init(assemblyPath string) {
-            assemblyDir = Path.GetDirectoryName(assemblyPath) ?? ""
+        internal init(assembly ManagedAssembly) {
+            local = assembly
+            assemblyDir = Path.GetDirectoryName(assembly.FilePath) ?? ""
             runtimeDir = Path.GetDirectoryName(typeof(Object).Assembly.Location) ?? ""
+            cache[AssemblyKey(assembly.Metadata.GetAssemblyDefinition().GetAssemblyName())] = LoadedAssembly(assembly)
         }
 
         internal func Resolve(sourceReader MetadataReader, handle TypeReferenceHandle) ResolvedType? {
-            let target = ExtractReferenceTarget(sourceReader, handle)
-            if target == nil {
-                return nil
-            }
+            return Resolve(ReferenceTarget(sourceReader, handle))
+        }
+
+        internal func Resolve(target TypeTarget) ResolvedType? {
             var currentAsm = target.AssemblyName
             let fullName = target.FullName
-            for _ in 0 ... 8 {
+            let visited = HashSet[string](StringComparer.Ordinal)
+            while visited.Add(AssemblyKey(currentAsm)) {
                 let loaded = Load(currentAsm)
                 if loaded == nil {
                     return nil
@@ -912,7 +998,7 @@ internal class CoreExposure {
                 if loaded.Types.TryGetValue(fullName, out var defHandle) {
                     return ResolvedType(loaded.Assembly, defHandle)
                 }
-                if loaded.Forwarders.TryGetValue(fullName, out var nextAsm) {
+                if let nextAsm = loaded.Forwarder(fullName) {
                     currentAsm = nextAsm
                     continue
                 }
@@ -921,35 +1007,36 @@ internal class CoreExposure {
             return nil
         }
 
-        private func ExtractReferenceTarget(sourceReader MetadataReader, handle TypeReferenceHandle) TypeTarget? {
+        internal func ReferenceTarget(sourceReader MetadataReader, handle TypeReferenceHandle) TypeTarget {
             let reference = sourceReader.GetTypeReference(handle)
             let name = sourceReader.GetString(reference.Name)
             let resolutionScope = reference.ResolutionScope
             if resolutionScope.Kind == HandleKind.TypeReference {
-                if let parent = ExtractReferenceTarget(sourceReader, TypeReferenceHandle(resolutionScope)) {
-                    return TypeTarget(parent.AssemblyName, "${parent.FullName}+$name")
-                }
-                return nil
+                let parent = ReferenceTarget(sourceReader, TypeReferenceHandle(resolutionScope))
+                return TypeTarget(parent.AssemblyName, "${parent.FullName}+$name")
             }
-            if resolutionScope.Kind == HandleKind.AssemblyReference {
-                let ns = sourceReader.GetString(reference.Namespace)
-                let fullName = if ns.Length == 0 { name } else { "$ns.$name" }
-                let asmName = sourceReader.GetString(sourceReader.GetAssemblyReference(AssemblyReferenceHandle(resolutionScope)).Name)
-                return TypeTarget(asmName, fullName)
+            let ns = sourceReader.GetString(reference.Namespace)
+            let fullName = if ns.Length == 0 { name } else { "$ns.$name" }
+            let assemblyName = if resolutionScope.Kind == HandleKind.AssemblyReference {
+                sourceReader.GetAssemblyReference(AssemblyReferenceHandle(resolutionScope)).GetAssemblyName()
+            } else {
+                sourceReader.GetAssemblyDefinition().GetAssemblyName()
             }
-            return nil
+            return TypeTarget(assemblyName, fullName)
         }
 
-        private func Load(assemblyName string) LoadedAssembly? {
-            if cache.TryGetValue(assemblyName, out var existing) {
+        private func Load(assemblyName AssemblyName) LoadedAssembly? {
+            let key = AssemblyKey(assemblyName)
+            if cache.TryGetValue(key, out var existing) {
                 return existing
             }
-            let found = TryOpen(assemblyDir, assemblyName) ?? TryOpen(runtimeDir, assemblyName)
-            cache[assemblyName] = found
+            let name = assemblyName.Name!!
+            let found = TryOpen(assemblyDir, name, key) ?? TryOpen(runtimeDir, name, key)
+            cache[key] = found
             return found
         }
 
-        private func TryOpen(directory string, assemblyName string) LoadedAssembly? {
+        private func TryOpen(directory string, assemblyName string, identity string) LoadedAssembly? {
             if directory.Length == 0 {
                 return nil
             }
@@ -957,40 +1044,55 @@ internal class CoreExposure {
             if !File.Exists(path) {
                 return nil
             }
-            return LoadedAssembly(ManagedAssembly(path))
+            let assembly = ManagedAssembly(path)
+            if AssemblyKey(assembly.Metadata.GetAssemblyDefinition().GetAssemblyName()) != identity {
+                assembly.Dispose()
+                return nil
+            }
+            return LoadedAssembly(assembly)
         }
 
         public func Dispose() {
             for entry in cache.Values {
                 if let loaded = entry {
-                    loaded.Assembly.Dispose()
+                    if !Object.ReferenceEquals(loaded.Assembly, local) {
+                        loaded.Assembly.Dispose()
+                    }
                 }
             }
             cache.Clear()
         }
     }
 
-    // Normalizes assembly-qualified names and substitutes generic type arguments for contract matching.
     private class ContractSignatureProvider : ISignatureTypeProvider[string, ImmutableArray[string]] {
+        private let externals ExternalAssemblyIndex
+
+        internal init(externals ExternalAssemblyIndex) {
+            this.externals = externals
+        }
+
         internal func DefinitionTypeName(metadata MetadataReader, definition TypeDefinition) string {
+            let identity = AssemblyKey(metadata.GetAssemblyDefinition().GetAssemblyName())
+            return "[$identity]${DefinitionFullName(metadata, definition)}"
+        }
+
+        internal func DefinitionFullName(metadata MetadataReader, definition TypeDefinition) string {
             let name = metadata.GetString(definition.Name)
             if definition.IsNested {
                 let parent = metadata.GetTypeDefinition(definition.GetDeclaringType())
-                return "${DefinitionTypeName(metadata, parent)}+$name"
+                return "${DefinitionFullName(metadata, parent)}+$name"
             }
             let ns = metadata.GetString(definition.Namespace)
             return if ns.Length == 0 { name } else { "$ns.$name" }
         }
 
         internal func ReferenceTypeName(metadata MetadataReader, handle TypeReferenceHandle) string {
-            let reference = metadata.GetTypeReference(handle)
-            let name = metadata.GetString(reference.Name)
-            let resolutionScope = reference.ResolutionScope
-            if resolutionScope.Kind == HandleKind.TypeReference {
-                return "${ReferenceTypeName(metadata, TypeReferenceHandle(resolutionScope))}+$name"
+            let target = externals.ReferenceTarget(metadata, handle)
+            if let resolved = externals.Resolve(target) {
+                let resolvedReader = resolved.Assembly.Metadata
+                return DefinitionTypeName(resolvedReader, resolvedReader.GetTypeDefinition(resolved.Handle))
             }
-            let ns = metadata.GetString(reference.Namespace)
-            return if ns.Length == 0 { name } else { "$ns.$name" }
+            return "[${AssemblyKey(target.AssemblyName)}]${target.FullName}"
         }
 
         internal func Method(signature MethodSignature[string]) string {

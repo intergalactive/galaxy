@@ -298,6 +298,7 @@ public shared class UnixPtyNative {
         slavePath nint,
         masterFd int32,
         keepAliveSlaveFd int32,
+        acquireControllingTerminal bool,
         oomScoreAdj int32,
         applyOomScoreAdj bool,
         out pid int32
@@ -310,6 +311,7 @@ public shared class UnixPtyNative {
             slavePath,
             masterFd,
             keepAliveSlaveFd,
+            if acquireControllingTerminal { 1 } else { 0 },
             oomScoreAdj,
             if applyOomScoreAdj { 1 } else { 0 },
             out pid
@@ -339,6 +341,7 @@ internal shared class S3PtyShimNative {
         slavePath nint,
         masterFd int32,
         keepAliveSlaveFd int32,
+        acquireControllingTerminal int32,
         oomScoreAdj int32,
         applyOomScoreAdj int32,
         out pid int32

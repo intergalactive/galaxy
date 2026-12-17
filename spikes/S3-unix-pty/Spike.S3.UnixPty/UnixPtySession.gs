@@ -16,6 +16,7 @@ public class UnixPtyOptions {
     public prop Columns uint16
     public prop Rows uint16
     public prop Environment Dictionary[string, string]
+    public prop AcquireControllingTerminal bool
     public prop RaiseLinuxOomScoreAdj bool
     public prop TimeProvider TimeProvider?
     public prop OnOutputChunk Action[string]?
@@ -33,6 +34,7 @@ public class UnixPtyOptions {
         Environment["TERM"] = "dumb"
         Environment["COLUMNS"] = "120"
         Environment["LINES"] = "40"
+        AcquireControllingTerminal = true
         RaiseLinuxOomScoreAdj = true
         TimeProvider = nil
         OnOutputChunk = nil
@@ -812,6 +814,7 @@ public class UnixPtySession : IDisposable {
                     slaveBuf,
                     masterFd,
                     keepAliveSlaveFd,
+                    options.AcquireControllingTerminal,
                     targetChildOom ?? 0,
                     applyOom,
                     out let childPid
@@ -864,6 +867,20 @@ public class UnixPtySession : IDisposable {
             }
         }
 
+        private func DrainProbeOutput(masterFd int32, buf nint, managed []uint8, output StringBuilder) {
+            for {
+                let n = UnixPtyNative.Read(masterFd, buf, nuint(managed.Length))
+                if n < nint(0) && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                    continue
+                }
+                if n <= nint(0) {
+                    break
+                }
+                Marshal.Copy(buf, managed, 0, int32(n))
+                let _ = output.Append(Encoding.UTF8.GetString(managed, 0, int32(n)))
+            }
+        }
+
         // Empirical diagnostic probe for pure posix_spawn(POSIX_SPAWN_SETSID + addopen(slave))
         // without the C exec shim, to document per-OS/libc controlling-terminal behavior in VERDICT.md.
         public func ProbePosixSpawnSetsidControllingTerminal() PosixSpawnProbeResult {
@@ -887,6 +904,7 @@ public class UnixPtySession : IDisposable {
             var envpPtrs = IntPtr.Zero
             let allocatedUtf8 = List[nint]()
             var keepAliveSlaveFd = -1
+            var readBuf = IntPtr.Zero
 
             try {
                 let _ = UnixPtyNative.SetFdCloExec(masterFd)
@@ -951,9 +969,10 @@ public class UnixPtySession : IDisposable {
                 argvPtrs = AllocNativeStringArray(argvList, allocatedUtf8)
                 envpPtrs = AllocNativeStringArray(envList, allocatedUtf8)
 
-                Console.Error.WriteLine("POSIX_SPAWN_PROBE: calling posix_spawn")
+                let sb = StringBuilder()
+                let managed = [1024]uint8
+                readBuf = Marshal.AllocHGlobal(managed.Length)
                 let spawnRc = UnixPtyNative.PosixSpawn(out let pid, shBuf, actionsBuf, attrBuf, argvPtrs, envpPtrs)
-                Console.Error.WriteLine("POSIX_SPAWN_PROBE: returned $spawnRc")
                 if spawnRc != 0 {
                     return PosixSpawnProbeResult(spawnRc, "SPAWN_ERRNO=$spawnRc", false)
                 }
@@ -963,6 +982,9 @@ public class UnixPtySession : IDisposable {
                 let sw = Stopwatch.StartNew()
                 var exited = false
                 while sw.ElapsedMilliseconds < 2500L {
+                    // XNU waits for queued terminal output to drain during session-leader
+                    // exit, before waitpid can report the child as terminated.
+                    DrainProbeOutput(masterFd, readBuf, managed, sb)
                     let wp = UnixPtyNative.WaitPid(pid, out rawStatus, UnixPtyNative.WNoHang | UnixPtyNative.WUntraced)
                     if wp == pid {
                         if (rawStatus & 0xFF) == 0x7F {
@@ -1004,27 +1026,7 @@ public class UnixPtySession : IDisposable {
                     }
                 }
 
-                // Drain the exited probe before the last slave close, which can wait
-                // for queued output to be consumed on Darwin.
-                let sb = StringBuilder()
-                let readBuf = Marshal.AllocHGlobal(1024)
-                let managed = [1024]uint8
-                try {
-                    for {
-                        let n = UnixPtyNative.Read(masterFd, readBuf, nuint(1024))
-                        if n < nint(0) && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
-                            continue
-                        }
-                        if n <= nint(0) {
-                            break
-                        }
-                        Marshal.Copy(readBuf, managed, 0, int32(n))
-                        let _ = sb.Append(Encoding.UTF8.GetString(managed, 0, int32(n)))
-                    }
-                } finally {
-                    Marshal.FreeHGlobal(readBuf)
-                }
-
+                DrainProbeOutput(masterFd, readBuf, managed, sb)
                 let rawOut = sb.ToString().Replace("\r\n", "\n").Trim()
                 let output = if probeNote.Length > 0 {
                     if rawOut.Length > 0 { "$probeNote|$rawOut" } else { probeNote }
@@ -1035,6 +1037,9 @@ public class UnixPtySession : IDisposable {
             } finally {
                 CloseFdDirect(keepAliveSlaveFd)
                 CloseFdDirect(masterFd)
+                if readBuf != IntPtr.Zero {
+                    Marshal.FreeHGlobal(readBuf)
+                }
                 if actionsInit {
                     let _ = UnixPtyNative.FileActionsDestroy(actionsBuf)
                 }

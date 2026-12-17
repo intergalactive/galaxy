@@ -174,19 +174,12 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     private async func RunSpawnProbeAsync(options ChildProcessOptions, mode string, workingDir string) Task {
-        // Probe the alternative spawner in isolation: Darwin may block inside
-        // posix_spawn itself, before the probe can start its bounded waitpid loop.
+        // A blocked alternative spawner must not hang the test host.
         options.WorkingDirectory = workingDir
         options.Timeout = TimeSpan.FromSeconds(10)
         options.Arguments.Add("--probe-posix-spawn")
         let result = await ChildProcessRunner.RunAsync(options)
         let rid = RepoPaths.GetCurrentPortableRid()
-        if OperatingSystem.IsMacOS() && result.TimedOut &&
-           result.StderrUtf8.Contains("POSIX_SPAWN_PROBE: calling posix_spawn", StringComparison.Ordinal) &&
-           !result.StderrUtf8.Contains("POSIX_SPAWN_PROBE: returned", StringComparison.Ordinal) {
-            Console.Error.WriteLine("[Spike.S3][$rid] $mode POSIX_SPAWN_PROBE: unsupported (posix_spawn timed out before returning)")
-            return
-        }
         Assert.True(
             !result.TimedOut && result.ExitCode == 0,
             "Spawn probe failed ($mode, exit=${result.ExitCode}, timeout=${result.TimedOut}): ${result.StderrUtf8}"

@@ -142,6 +142,9 @@ public shared class SpikeS3AcceptanceChecks {
     public async func VerifyDelayedDescendantOutputAsync(workingDir string) Task {
         using let lease = LinuxSubreaperLease.Acquire()
         let options = UnixPtyOptions("/bin/sh", workingDir)
+        // XNU revokes a session leader's controlling terminal on exit. Keep the
+        // slave as stdio without making it the controlling terminal in this case.
+        options.AcquireControllingTerminal = !OperatingSystem.IsMacOS()
         options.Arguments.Add("-c")
         // Ignore SIGHUP before forking so the root may exit immediately without a trap-install race.
         options.Arguments.Add("trap '' HUP; (sleep 1; echo LATE_DESCENDANT_OUTPUT) & echo $!; exit 0")
@@ -262,7 +265,7 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    // Acceptance Test 5: sh -c 'trap "" TERM; sleep 600 & sleep 600'
+    // Use exec so the root is signaled directly, not a shell returning its child's exit code.
     // Send teardown -> advance injected clock by 5 s -> SIGKILL fires -> every descendant dead, zero zombies.
     public async func VerifyGracefulThenForcedTeardownWithClockAsync(workingDir string) Task {
         let sh = ResolveExecutable([]string{"/bin/sh"})
@@ -271,7 +274,7 @@ public shared class SpikeS3AcceptanceChecks {
         let options = UnixPtyOptions(sh, workingDir)
         options.TimeProvider = clock
         options.Arguments.Add("-c")
-        options.Arguments.Add("trap \"\" TERM; sleep 600 & sleep 600")
+        options.Arguments.Add("trap '' TERM; sleep 600 & sleep 600 & exec sleep 600")
 
         using let session = UnixPtySession.Start(options)
 
@@ -340,7 +343,7 @@ public shared class SpikeS3AcceptanceChecks {
         let options = UnixPtyOptions(sh, workingDir)
         options.TimeProvider = clock
         options.Arguments.Add("-c")
-        options.Arguments.Add("(trap '' TERM HUP; echo DESCENDANT_READY; exec sleep 600) & sleep 600")
+        options.Arguments.Add("(trap '' TERM HUP; echo DESCENDANT_READY; exec sleep 600) & exec sleep 600")
 
         using let session = UnixPtySession.Start(options)
         let _ = await session.WaitForOutputAsync("DESCENDANT_READY", TimeSpan.FromSeconds(5))

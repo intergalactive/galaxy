@@ -213,6 +213,7 @@ S3_EXPORT int32_t s3_pty_spawn(
     const char *slave_path,
     int32_t master_fd,
     int32_t keepalive_slave_fd,
+    int32_t acquire_controlling_terminal,
     int32_t oom_score_adj,
     int32_t apply_oom_score_adj,
     int32_t *out_pid
@@ -272,12 +273,12 @@ S3_EXPORT int32_t s3_pty_spawn(
             write_err_and_exit(errpipe[1], errno);
         }
 
-        int sfd = open(slave_path, O_RDWR);
+        int sfd = open(slave_path, O_RDWR | (acquire_controlling_terminal ? 0 : O_NOCTTY));
         if (sfd < 0) {
             write_err_and_exit(errpipe[1], errno);
         }
 
-        if (ioctl(sfd, TIOCSCTTY, 0) < 0) {
+        if (acquire_controlling_terminal && ioctl(sfd, TIOCSCTTY, 0) < 0) {
             write_err_and_exit(errpipe[1], errno);
         }
 

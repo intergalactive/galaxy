@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "title": "Galaxy session events",
+  "description": "Shared envelope for session events. Event owners define the payload for each event type.",
+  "definitions": {
+    "SessionEventEnvelope": {
+      "type": "object",
+      "required": ["id", "timestamp", "parentId", "type", "data"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "parentId": { "type": ["string", "null"], "format": "uuid" },
+        "type": { "type": "string", "minLength": 1 },
+        "data": {},
+        "ephemeral": { "type": "boolean" },
+        "agentId": { "type": "string" }
+      }
+    }
+  }
+}

@@ -15,6 +15,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Contracts/Galaxy.Contracts.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime/Galaxy.Runtime.gsproj" Type="C#" />
     <Project Path="src/galaxy-runtime/galaxy-runtime.gsproj" Type="C#" />
@@ -23,12 +24,14 @@
   <Folder Name="/tools/">
     <Project Path="tools/IdentityProbe/IdentityProbe.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj" Type="C#" />
+    <Project Path="tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>
 </Solution>

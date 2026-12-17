@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "title": "Galaxy lifecycle diagnostics",
+  "description": "Shared base for diagnostic records emitted during lifecycle transitions.",
+  "definitions": {
+    "LifecycleDiagnostic": {
+      "type": "object",
+      "required": ["message"],
+      "properties": {
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

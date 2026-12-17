@@ -943,6 +943,280 @@ public class TransportStdioTests {
         Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
     }
 
+    @Theory
+    @InlineData(TransportRuntimeMode.Jit)
+    @InlineData(TransportRuntimeMode.NativeAot)
+    public async func MalformedUnicodeEscapes_ReturnProtocolErrorAndTransportStaysAlive(
+        mode TransportRuntimeMode
+    ) Task {
+        let badMethod = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\\uD800\"}")
+        let badStringId = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"\\uD800\",\"method\":\"ping\"}")
+        let badLowSurrogateId = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"\\uDC00\",\"method\":\"ping\"}")
+        let badCancelTarget = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"\\uD800\"}}")
+        let badVersion = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"\\uD800\",\"id\":2,\"method\":\"ping\"}")
+        let validSurrogatePair = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"\\uD83D\\uDE00\",\"method\":\"ping\"}")
+
+        // Direct parser checks: deferred GetString() failures must produce ParseError (-32700), not throw.
+        for badPayload in [][]uint8{badMethod, badStringId, badLowSurrogateId, badCancelTarget} {
+            let parsed = JsonRpcProtocol.ParseMessage(badPayload)
+            Assert.Equal(RpcMessageKind.ParseError, parsed.Kind)
+            Assert.Null(parsed.IdRawJson)
+        }
+        let parsedBadVersion = JsonRpcProtocol.ParseMessage(badVersion)
+        Assert.True(
+            parsedBadVersion.Kind == RpcMessageKind.ParseError || parsedBadVersion.Kind == RpcMessageKind.InvalidRequest,
+            "Expected ParseError or InvalidRequest for malformed jsonrpc version, got ${parsedBadVersion.Kind}."
+        )
+        let parsedValidSurrogate = JsonRpcProtocol.ParseMessage(validSurrogatePair)
+        Assert.Equal(RpcMessageKind.Ping, parsedValidSurrogate.Kind)
+
+        // End-to-end transport verification across JIT and NativeAOT.
+        let invocation = artifacts.GetReleaseInvocation(mode)
+        using let session = TransportProcessSession.Start(invocation, artifacts.RepoRoot, nil)
+
+        // Keep an active sleep so a malformed $/cancelRequest target neither crashes nor cancels it.
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildSleepRequestBody(10, 60000)), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(badMethod), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(badStringId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(badLowSurrogateId), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(badCancelTarget), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(badVersion), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(99, 99)), CancellationToken.None)
+
+        // 1-4. Malformed method, string IDs, and cancel target return -32700 ParseError with id=null.
+        for _ in 0 ... 4 {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("id").ValueKind)
+            Assert.Equal(JsonRpcProtocol.ParseErrorCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 5. Malformed jsonrpc returns -32700 ParseError or -32600 InvalidRequest cleanly.
+        {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            let code = doc.RootElement.GetProperty("error").GetProperty("code").GetInt32()
+            Assert.True(
+                code == JsonRpcProtocol.ParseErrorCode || code == JsonRpcProtocol.InvalidRequestCode,
+                "Expected -32700 or -32600 for malformed jsonrpc on $mode, got $code."
+            )
+        }
+
+        // Subsequent valid ping must succeed cleanly without the transport exiting.
+        let pongReply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(pongReply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pongReply!!))
+            Assert.Equal(99, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+            Assert.Equal(99, doc.RootElement.GetProperty("result").GetProperty("seq").GetInt32())
+        }
+
+        let summary = await session.WaitForCleanExitAsync(TimeSpan.FromSeconds(15))
+        Assert.True(
+            summary.ExitCode == 0,
+            "Expected clean exit 0 on $mode after malformed Unicode escapes, got ${summary.ExitCode}. Stderr:\n${summary.StderrText}"
+        )
+        Assert.Equal(6L, summary.ReportedOutboundFrames)
+        Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
+    }
+
+    @Fact
+    public func JsonRpcProtocol_CanonicalizesNumericIdsAndPreservesRawSpelling() {
+        let oneVariants = []string{"1", "1.0", "1.00", "1e0", "1E+0", "1e-0", "10e-1", "0.1e1", "0.001e+3", "1.000e+00"}
+        let expectedOneKey = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.NotNull(expectedOneKey)
+        for rawId in oneVariants {
+            let parsed = JsonRpcProtocol.ParseMessage(
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$rawId,\"method\":\"ping\"}")
+            )
+            Assert.Equal(RpcMessageKind.Ping, parsed.Kind)
+            Assert.Equal(expectedOneKey, parsed.IdKey)
+            Assert.Equal(rawId, parsed.IdRawJson)
+
+            let cancel = JsonRpcProtocol.ParseMessage(
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":$rawId}}")
+            )
+            Assert.Equal(RpcMessageKind.CancelRequest, cancel.Kind)
+            Assert.Equal(expectedOneKey, cancel.CancelTargetIdKey)
+        }
+
+        let zeroVariants = []string{"0", "-0", "0.0", "-0.0", "0.00", "0e0", "-0e10", "0.0e-99999999999999999999"}
+        let expectedZeroKey = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.NotNull(expectedZeroKey)
+        Assert.NotEqual(expectedOneKey, expectedZeroKey)
+        for rawId in zeroVariants {
+            let parsed = JsonRpcProtocol.ParseMessage(
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$rawId,\"method\":\"ping\"}")
+            )
+            Assert.Equal(expectedZeroKey, parsed.IdKey)
+            Assert.Equal(rawId, parsed.IdRawJson)
+        }
+
+        let negFracVariants = []string{"-1.5", "-1.50", "-15e-1", "-0.15e1"}
+        let expectedNegFracKey = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":-1.5,\"method\":\"ping\"}")
+        ).IdKey
+        let posFracKey = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.NotEqual(expectedNegFracKey, posFracKey)
+        for rawId in negFracVariants {
+            let parsed = JsonRpcProtocol.ParseMessage(
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$rawId,\"method\":\"ping\"}")
+            )
+            Assert.Equal(expectedNegFracKey, parsed.IdKey)
+            Assert.Equal(rawId, parsed.IdRawJson)
+        }
+
+        // Precision beyond IEEE-754 double (2^53) must remain distinct.
+        let id53A = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9007199254740992,\"method\":\"ping\"}")
+        ).IdKey
+        let id53B = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9007199254740993,\"method\":\"ping\"}")
+        ).IdKey
+        let id53BFrac = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9007199254740993.0,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.NotEqual(id53A, id53B)
+        Assert.Equal(id53B, id53BFrac)
+
+        // Huge exponent boundary (17 vs 18 exponent digits, carry and borrow).
+        let bigPosA = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1e99999999999999999,\"method\":\"ping\"}")
+        ).IdKey
+        let bigPosB = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":0.1e100000000000000000,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.Equal(bigPosA, bigPosB)
+
+        let bigCarryA = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":10e999999999999999999,\"method\":\"ping\"}")
+        ).IdKey
+        let bigCarryB = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1e1000000000000000000,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.Equal(bigCarryA, bigCarryB)
+
+        let bigNegBorrowA = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":10e-100000000000000000,\"method\":\"ping\"}")
+        ).IdKey
+        let bigNegBorrowB = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1e-99999999999999999,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.Equal(bigNegBorrowA, bigNegBorrowB)
+
+        let bigNegCarryA = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":0.1e-999999999999999999,\"method\":\"ping\"}")
+        ).IdKey
+        let bigNegCarryB = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1e-1000000000000000000,\"method\":\"ping\"}")
+        ).IdKey
+        Assert.Equal(bigNegCarryA, bigNegCarryB)
+
+        // String IDs must remain distinct from numeric IDs with the same characters.
+        let strOne = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"ping\"}")
+        ).IdKey
+        let strOneExp = JsonRpcProtocol.ParseMessage(
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"1e0\",\"method\":\"ping\"}")
+        ).IdKey
+        Assert.NotEqual(expectedOneKey, strOne)
+        Assert.NotEqual(expectedOneKey, strOneExp)
+        Assert.NotEqual(strOne, strOneExp)
+    }
+
+    @Theory
+    @InlineData(TransportRuntimeMode.Jit)
+    @InlineData(TransportRuntimeMode.NativeAot)
+    public async func NumericIdCanonicalization_RejectsEquivalentDuplicateAndCancelsActiveSleep_PreservingRawSpelling(
+        mode TransportRuntimeMode
+    ) Task {
+        let invocation = artifacts.GetClockHookInvocation(mode)
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero))
+
+        using let session = TransportProcessSession.Start(invocation, artifacts.RepoRoot, clock)
+        Assert.NotNull(session.ClockServer)
+        Assert.True(session.ClockServer!!.WaitForClientConnected(TimeSpan.FromSeconds(15)))
+
+        // 1. Start sleep with id: 1e0, plus sentinel ping with id: 2.0 to confirm registration and raw spelling echo.
+        let sleepSci = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"sleep\",\"params\":{\"ms\":60000}}")
+        let pingFrac = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":2.0,\"method\":\"ping\",\"params\":{\"seq\":2}}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(sleepSci), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(pingFrac), CancellationToken.None)
+
+        let pong2 = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(pong2)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pong2!!))
+            Assert.Equal("2.0", doc.RootElement.GetProperty("id").GetRawText())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        // 2. Duplicate sleep with id: 1.0 must be rejected with -32600 while echoing raw id 1.0.
+        let dupSleepFrac = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"sleep\",\"params\":{\"ms\":60000}}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(dupSleepFrac), CancellationToken.None)
+
+        let dupReply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(dupReply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](dupReply!!))
+            Assert.Equal("1.0", doc.RootElement.GetProperty("id").GetRawText())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        // 3. String id "1" is distinct from numeric id 1e0 and must NOT be rejected as a duplicate.
+        let sleepStrOne = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"sleep\",\"params\":{\"ms\":60000}}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(sleepStrOne), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(3, 3)), CancellationToken.None)
+
+        let pong3 = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(pong3)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pong3!!))
+            Assert.Equal(3, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        // 4. $/cancelRequest with id: 1 must cancel sleep(id: 1e0), preserving original raw spelling 1e0 in the reply.
+        let cancelNumOne = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(cancelNumOne), CancellationToken.None)
+
+        let cancelNumReply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(cancelNumReply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](cancelNumReply!!))
+            Assert.Equal("1e0", doc.RootElement.GetProperty("id").GetRawText())
+            Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        // 5. $/cancelRequest with id: "1" cancels the string-ID sleep without affecting numeric IDs.
+        let cancelStrOne = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"1\"}}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(cancelStrOne), CancellationToken.None)
+
+        let cancelStrReply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(cancelStrReply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](cancelStrReply!!))
+            Assert.Equal("\"1\"", doc.RootElement.GetProperty("id").GetRawText())
+            Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        let summary = await session.WaitForCleanExitAsync(TimeSpan.FromSeconds(15))
+        Assert.True(
+            summary.ExitCode == 0,
+            "Expected clean exit 0 on $mode, got ${summary.ExitCode}. Stderr:\n${summary.StderrText}"
+        )
+        Assert.Equal(5L, summary.ReportedOutboundFrames)
+        Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
+    }
+
     private async func WritePipeFrameAsync(writer PipeWriter, payload []uint8) Task {
         let frame = ContentLengthFramer.EncodeFrame(payload)
         let _ = await writer.WriteAsync(ReadOnlyMemory[uint8](frame))

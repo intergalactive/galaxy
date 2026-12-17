@@ -3,6 +3,7 @@ package Spike.S1.Transport
 import System
 import System.Globalization
 import System.IO
+import System.Text
 import System.Text.Json
 
 public enum RpcMessageKind {
@@ -153,11 +154,15 @@ public shared class JsonRpcProtocol {
                 var hasDuration = false
                 if root.TryGetProperty("params", out let sleepParams) && sleepParams.ValueKind == JsonValueKind.Object {
                     if sleepParams.TryGetProperty("ms", out let msProp) && msProp.ValueKind == JsonValueKind.Number {
-                        sleepMs = msProp.GetDouble()
-                        hasDuration = true
+                        if msProp.TryGetDouble(out let parsedMs) {
+                            sleepMs = parsedMs
+                            hasDuration = true
+                        }
                     } else if sleepParams.TryGetProperty("seconds", out let secProp) && secProp.ValueKind == JsonValueKind.Number {
-                        sleepMs = secProp.GetDouble() * 1000.0
-                        hasDuration = true
+                        if secProp.TryGetDouble(out let parsedSec) {
+                            sleepMs = parsedSec * 1000.0
+                            hasDuration = true
+                        }
                     }
                 }
                 if !hasDuration ||
@@ -194,17 +199,28 @@ public shared class JsonRpcProtocol {
                 "Method not found: '$method'."
             )
         } catch (ex JsonException) {
-            return ParsedRpcMessage(
-                RpcMessageKind.ParseError,
-                nil,
-                nil,
-                nil,
-                nil,
-                0.0,
-                nil,
-                ex.Message
-            )
+            return MakeParseError(ex.Message)
+        } catch (ex InvalidOperationException) {
+            // JsonDocument defers UTF-16 escape decoding until GetString/ValueEquals/TryGetProperty.
+            return MakeParseError(ex.Message)
+        } catch (ex FormatException) {
+            return MakeParseError(ex.Message)
+        } catch (ex DecoderFallbackException) {
+            return MakeParseError(ex.Message)
         }
+    }
+
+    private func MakeParseError(message string?) ParsedRpcMessage {
+        return ParsedRpcMessage(
+            RpcMessageKind.ParseError,
+            nil,
+            nil,
+            nil,
+            nil,
+            0.0,
+            nil,
+            message
+        )
     }
 
     private func TryFormatId(idProp JsonElement, out idKey string?, out idRawJson string?) bool {
@@ -212,7 +228,7 @@ public shared class JsonRpcProtocol {
         idRawJson = nil
         if idProp.ValueKind == JsonValueKind.Number {
             let raw = idProp.GetRawText()
-            idKey = "n:$raw"
+            idKey = "n:${CanonicalizeJsonNumber(raw)}"
             idRawJson = raw
             return true
         }
@@ -223,6 +239,153 @@ public shared class JsonRpcProtocol {
             return true
         }
         return false
+    }
+
+    private func CanonicalizeJsonNumber(raw string) string {
+        let len = raw.Length
+        var pos = 0
+        var isNegative = false
+        if pos < len && raw[pos] == '-' {
+            isNegative = true
+            pos += 1
+        }
+
+        let intStart = pos
+        while pos < len && raw[pos] >= '0' && raw[pos] <= '9' {
+            pos += 1
+        }
+        let intLen = pos - intStart
+
+        var fracStart = pos
+        var fracLen = 0
+        if pos < len && raw[pos] == '.' {
+            pos += 1
+            fracStart = pos
+            while pos < len && raw[pos] >= '0' && raw[pos] <= '9' {
+                pos += 1
+            }
+            fracLen = pos - fracStart
+        }
+
+        let totalDigits = intLen + fracLen
+        var firstNonZero = -1
+        var lastNonZero = -1
+        var d = 0
+        while d < totalDigits {
+            let ch = if d < intLen { raw[intStart + d] } else { raw[fracStart + (d - intLen)] }
+            if ch != '0' {
+                if firstNonZero < 0 {
+                    firstNonZero = d
+                }
+                lastNonZero = d
+            }
+            d += 1
+        }
+
+        if firstNonZero < 0 {
+            return "0"
+        }
+
+        let sigLen = lastNonZero - firstNonZero + 1
+        let sigChars = [sigLen]char
+        var s = 0
+        while s < sigLen {
+            let idx = firstNonZero + s
+            sigChars[s] = if idx < intLen { raw[intStart + idx] } else { raw[fracStart + (idx - intLen)] }
+            s += 1
+        }
+        let sigDigits = String(sigChars)
+
+        let trailingZeros = (totalDigits - 1) - lastNonZero
+        let delta = int64(trailingZeros) - int64(fracLen)
+
+        var expNeg = false
+        var expDigits = ""
+        if pos < len && (raw[pos] == 'e' || raw[pos] == 'E') {
+            pos += 1
+            if pos < len && (raw[pos] == '+' || raw[pos] == '-') {
+                expNeg = raw[pos] == '-'
+                pos += 1
+            }
+            while pos < len && raw[pos] == '0' {
+                pos += 1
+            }
+            if pos < len {
+                expDigits = raw.Substring(pos)
+            }
+        }
+
+        let expText = ComputeCanonicalExponent(expDigits, expNeg, delta)
+        return if isNegative { "-${sigDigits}e$expText" } else { "${sigDigits}e$expText" }
+    }
+
+    private func ComputeCanonicalExponent(expDigits string, expNeg bool, delta int64) string {
+        if expDigits.Length == 0 {
+            return delta.ToString(CultureInfo.InvariantCulture)
+        }
+        if expDigits.Length <= 17 {
+            let expMag = int64.Parse(expDigits, NumberStyles.None, CultureInfo.InvariantCulture)
+            let signedExp = if expNeg { -expMag } else { expMag }
+            let finalExp = signedExp + delta
+            return finalExp.ToString(CultureInfo.InvariantCulture)
+        }
+
+        // expDigits has >= 18 digits with a non-zero leading digit (|exp| >= 10^17) while |delta| <= int32.MaxValue,
+        // so exp + delta preserves expNeg and never crosses zero.
+        let absDelta = if delta < 0L { -delta } else { delta }
+        if absDelta == 0L {
+            return if expNeg { "-$expDigits" } else { expDigits }
+        }
+        let sameSign = (delta > 0L && !expNeg) || (delta < 0L && expNeg)
+        let adjusted = if sameSign {
+            AddUnsignedDecimal(expDigits, absDelta)
+        } else {
+            SubtractUnsignedDecimal(expDigits, absDelta)
+        }
+        return if expNeg { "-$adjusted" } else { adjusted }
+    }
+
+    private func AddUnsignedDecimal(digits string, addend int64) string {
+        let n = digits.Length
+        let result = [n]char
+        var carry = addend
+        var i = n - 1
+        while i >= 0 {
+            let digit = int64(int32(digits[i]) - int32('0'))
+            let sum = digit + carry
+            result[i] = char(int32('0') + int32(sum % 10L))
+            carry = sum / 10L
+            i -= 1
+        }
+        let tail = String(result)
+        if carry > 0L {
+            return carry.ToString(CultureInfo.InvariantCulture) + tail
+        }
+        return tail
+    }
+
+    private func SubtractUnsignedDecimal(digits string, subtrahend int64) string {
+        let n = digits.Length
+        let result = [n]char
+        var borrow = subtrahend
+        var i = n - 1
+        while i >= 0 {
+            let digit = int64(int32(digits[i]) - int32('0'))
+            let subDigit = borrow % 10L
+            borrow = borrow / 10L
+            var diff = digit - subDigit
+            if diff < 0L {
+                diff += 10L
+                borrow += 1L
+            }
+            result[i] = char(int32('0') + int32(diff))
+            i -= 1
+        }
+        var start = 0
+        while start < n - 1 && result[start] == '0' {
+            start += 1
+        }
+        return String(result, start, n - start)
     }
 
     public func BuildPongPayload(idRawJson string, seq int64?) []uint8 {

@@ -10,7 +10,7 @@
 
 All eight native targets passed the 24 cases in `Spike.S1.Tests` at `1a6f1f1`. Each total includes JIT and NativeAOT (`PublishAot=true`) subprocess cases, async surface tests and compiler/analyzer probes. No transport publish emitted `IL2xxx`/`IL3xxx` warnings.
 
-The table does **not** cover the two producer-capacity cases added in `41d1181` ([26-case run](https://github.com/intergalactive/galaxy/actions/runs/50117217416)), the broken-stdout/open-stdin regression (JIT and NativeAOT), or the mixed-request blocked-stdout admission regression. The expanded suite passed 29/29 locally on `linux-x64`.
+The table does **not** cover the two producer-capacity cases added in `41d1181` ([26-case run](https://github.com/intergalactive/galaxy/actions/runs/50117217416)), the broken-stdout/open-stdin regression (JIT and NativeAOT), the mixed-request blocked-stdout admission regression, or the malformed Unicode escape and numeric-ID canonicalization regressions (parser unit + JIT and NativeAOT). The expanded suite passed 34/34 locally on `linux-x64`.
 
 | RID | Verdict | CI Run | Notes |
 | --- | --- | --- | --- |

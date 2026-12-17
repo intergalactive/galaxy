@@ -32,7 +32,10 @@ public class InProcessFrameSink : IOutboundFrameSink {
     public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
 }
 
+public enum OutboundEnqueueResult { Queued, Closed, Expired }
+
 public class OutboundFrameWriter {
+    private let admission object = Object()
     private let queue Channel[ReadOnlyMemory[uint8]] =
         Channel.CreateUnbounded[ReadOnlyMemory[uint8]](UnboundedChannelOptions{
             SingleReader: true, SingleWriter: false, AllowSynchronousContinuations: false
@@ -62,10 +65,28 @@ public class OutboundFrameWriter {
     public prop Completion Task -> writer.Completion
 
     // The caller transfers an immutable body. Only the writer encodes or calls the sink.
-    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool -> queue.Writer.TryWrite(body)
+    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool {
+        lock admission {
+            return queue.Writer.TryWrite(body)
+        }
+    }
+
+    public func TryEnqueueBefore(body ReadOnlyMemory[uint8], clock TimeProvider, start int64,
+                                 budget TimeSpan) OutboundEnqueueResult {
+        lock admission {
+            if clock.GetElapsedTime(start) >= budget { return OutboundEnqueueResult.Expired }
+            return if queue.Writer.TryWrite(body) { OutboundEnqueueResult.Queued } else { OutboundEnqueueResult.Closed }
+        }
+    }
 
     // Seal the queue and let the writer flush the remaining frames.
-    public func Complete() bool -> queue.Writer.TryComplete()
+    public func Complete() bool -> Seal(nil)
+
+    private func Seal(fault Exception?) bool {
+        lock admission {
+            return queue.Writer.TryComplete(fault)
+        }
+    }
 
     private async func RunAsync(cancellationToken CancellationToken) Task {
         try {
@@ -79,7 +100,7 @@ public class OutboundFrameWriter {
             }
         } catch (ex Exception) {
             if ex is OperationCanceledException && cancellationToken.IsCancellationRequested { rethrow }
-            let _ = queue.Writer.TryComplete(ex)
+            let _ = Seal(ex)
             try {
                 onFatal(ex)
             } catch (callbackFault Exception) {
@@ -87,7 +108,7 @@ public class OutboundFrameWriter {
             }
             rethrow
         } finally {
-            let _ = queue.Writer.TryComplete()
+            let _ = Seal(nil)
             while queue.Reader.TryRead(out _) { }
         }
     }

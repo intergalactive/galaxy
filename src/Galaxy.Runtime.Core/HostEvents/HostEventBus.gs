@@ -116,16 +116,18 @@ internal class EngineHostEvents : IDisposable {
     internal func Prepare(event HostEvent) ReadOnlyMemory[uint8] ->
         if event.Kind == "log" { ReadOnlyMemory[uint8].Empty } else { HostEventWire.Encode(event) }
 
+    internal func TryHandoffLog(event HostEvent) bool -> logs?.Writer.TryWrite(event) ?? true
+
     internal func Handoff(event HostEvent, body ReadOnlyMemory[uint8]) {
         if event.Kind == "log" {
-            let _ = logs?.Writer.TryWrite(event)
+            let _ = TryHandoffLog(event)
             return
         }
         if let connection = event.Connection {
-            connection.EnqueueHostEvent(event.Session, body)
+            connection.EnqueueHostEvent(body)
         } else {
             for connection in engine.Process.SnapshotConnections(engine) {
-                connection.EnqueueHostEvent(event.Session, body)
+                connection.EnqueueHostEvent(body)
             }
         }
     }

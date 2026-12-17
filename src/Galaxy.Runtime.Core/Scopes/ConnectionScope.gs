@@ -19,6 +19,8 @@ internal class SessionAttachment : IDisposable {
     public func Dispose() -> connection.DetachSession(Session, this)
 }
 
+internal enum HostEventWriterHandoff { NotRecipient, Queued, Unavailable, Expired }
+
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
@@ -60,7 +62,7 @@ internal class ConnectionScope : IDisposable {
     internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
-                let _ = attachments.Remove(session)
+                if attachments.Remove(session) { session.HostEvents.RoutingChanged() }
             }
         }
     }
@@ -71,15 +73,32 @@ internal class ConnectionScope : IDisposable {
             if writer != nil { throw InvalidOperationException("The connection already has a writer.") }
             let created = OutboundFrameWriter(Tasks, encoder, sink, onFatal)
             writer = created
+            for session in attachments.Keys { session.HostEvents.RoutingChanged() }
             return created
         }
     }
 
-    internal func EnqueueHostEvent(session SessionScope?, body ReadOnlyMemory[uint8]) {
+    internal func EnqueueHostEvent(body ReadOnlyMemory[uint8]) {
         lock Engine.SessionGate {
-            if !closed && (session == nil || (!session.Tasks.IsShuttingDown && attachments.ContainsKey(session))) {
+            if !closed {
                 let _ = writer?.TryEnqueue(body)
             }
+        }
+    }
+
+    // Called with Engine.SessionGate held, so readiness and attachment are tested for the same recipient.
+    internal func HandoffHostEventLocked(session SessionScope, body ReadOnlyMemory[uint8], clock TimeProvider?,
+                                         start int64) HostEventWriterHandoff {
+        if closed || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
+        let current = writer
+        if current == nil { return HostEventWriterHandoff.Unavailable }
+        if clock == nil {
+            return if current.TryEnqueue(body) { HostEventWriterHandoff.Queued } else { HostEventWriterHandoff.Unavailable }
+        }
+        return switch current.TryEnqueueBefore(body, clock, start, Limits.SessionHostEventDeliveryDeadline) {
+            case OutboundEnqueueResult.Queued: HostEventWriterHandoff.Queued
+            case OutboundEnqueueResult.Closed: HostEventWriterHandoff.Unavailable
+            default: HostEventWriterHandoff.Expired
         }
     }
 
@@ -89,6 +108,7 @@ internal class ConnectionScope : IDisposable {
                 return
             }
             closed = true
+            for session in attachments.Keys { session.HostEvents.RoutingChanged() }
             attachments.Clear()
         }
         Tasks.Dispose()

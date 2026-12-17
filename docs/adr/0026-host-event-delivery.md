@@ -12,8 +12,10 @@ for a host or for a client to read a notification.
 ## Decision
 
 - Each engine owns one host-event subscriber and one pump. Producers enqueue
-  without running subscriber or transport work. The first host is the process
-  default; later hosts have unique, non-reused isolation IDs carried in the
+  without running subscriber or transport work. A separately managed session
+  host pulls offers from its registration's single-slot mailbox; the pump
+  does not invoke host callbacks or start a task for each offer. The first
+  host is the process default; later hosts have unique, non-reused isolation IDs carried in the
   current task context. Unisolated events reach the default and also the sole
   live isolated host, if there is exactly one. Scoped events still require the
   owning engine and use live connection/session identity, not just public IDs.
@@ -26,12 +28,20 @@ for a host or for a client to read a notification.
   acknowledged. Terminal states reject all transitions.
 - A host that opts into bounded delivery has 120 seconds on the injected
   monotonic clock. The deadline runs to writer-queue handoff, not writer drain
-  or a client reply. Acceptance alone does not stop it. There is no separate
+  or a client reply. The writer checks it at admission after routing locks
+  have been acquired. Acceptance alone does not stop it. There is no separate
   or shorter delivery timer for permission prompts.
 - Deadline failure fences the registration, prevents successful idle, and
   retains the unsent head and everything after it. Re-registration installs a
   fresh delivery lifetime and reoffers the retained work in order. Stale
   delivery handles cannot hand off retained events.
+- A live addressed connection with no accepting writer leaves the event pending.
+  Writer installation or recipient removal wakes automatic delivery. Partial
+  fan-out remembers which connection instances already accepted the event, so
+  a retry or re-registration does not duplicate those writes. A disconnected
+  or detached connection no longer blocks handoff. Routing locks precede the
+  delivery and writer-admission locks; timeout and registration changes never
+  acquire routing locks.
 
 ## Alternatives Considered
 
@@ -46,3 +56,9 @@ The queue deliberately trades memory for nonblocking, lossless delivery during
 a blocked subscriber or a failed registration. Client drain and connection
 backpressure are separate. This does not add standalone host startup, host
 effect routing, or session-event streaming.
+
+When integrating a generator replay, regenerate contracts and compile the
+host-event encoder against the resulting scope discriminator type. Verify
+the writer emits string `type` discriminators for all three scopes: `global`
+with no ID, `session` with only `sessionId`, and `connection` with only
+`connectionId`. The delivery logic does not validate generator replay compatibility.

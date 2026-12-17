@@ -29,3 +29,4 @@ jobs:
       spike_id: S3
       project_path: spikes/S3-unix-pty/Spike.S3.Tests/Spike.S3.Tests.gsproj
       run_mode: test
+      os_scope: unix

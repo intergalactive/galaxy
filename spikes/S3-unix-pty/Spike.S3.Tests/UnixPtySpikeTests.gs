@@ -60,6 +60,19 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:tty-stty", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Unix PTY slave lifetime requires Linux or macOS.")
+    public async func Jit_RootExitsBeforeDelayedDescendantOutput_DrainsThroughEof() Task {
+        using let temp = TestTempDirectory("s3-jit-delayed")
+        await SpikeS3AcceptanceChecks.VerifyDelayedDescendantOutputAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY slave lifetime requires Linux or macOS.")
+    public async func Aot_RootExitsBeforeDelayedDescendantOutput_DrainsThroughEof() Task {
+        using let temp = TestTempDirectory("s3-aot-delayed")
+        let result = await aotFixture.RunAotCommandAsync("--verify-delayed-output", temp.Path)
+        Assert.Contains("PASS:delayed-output", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Unix, "Unix PTY env and cwd check requires Linux or macOS.")
     public async func Jit_EnvIsCleanExactTermColumnsLines_PwdPrintsExplicitCwd() Task {
         using let temp = TestTempDirectory("s3-jit-env-cwd")

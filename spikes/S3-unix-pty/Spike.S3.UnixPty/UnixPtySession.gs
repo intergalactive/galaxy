@@ -115,7 +115,6 @@ public class UnixPtySession : IDisposable {
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
     private var masterFd int32
     private var keepAliveSlaveFd int32
-    private var childReapedAndSlaveClosed int32 = 0
     private var reaped bool = false
     private var exitReported int32 = 0
     private var exitReportCount int32 = 0
@@ -181,6 +180,9 @@ public class UnixPtySession : IDisposable {
             Marshal.Copy(data, 0, nativeBuf, data.Length)
             var offset = 0
             while offset < data.Length {
+                if Volatile.Read(in disposed) != 0 {
+                    throw ObjectDisposedException("UnixPtySession")
+                }
                 let written = UnixPtyNative.Write(fd, nativeBuf + offset, nuint(data.Length - offset))
                 if written > nint(0) {
                     offset += int32(written)
@@ -190,6 +192,19 @@ public class UnixPtySession : IDisposable {
                     let err = Marshal.GetLastPInvokeError()
                     if err == UnixPtyNative.EIntr {
                         continue
+                    }
+                    if err == UnixPtyNative.GetEAgain() {
+                        var pfd = default(UnixPollFd)
+                        pfd.Fd = fd
+                        pfd.Events = UnixPtyNative.PollOut
+                        let rc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
+                        if rc == 0 || (rc > 0 && (int32(pfd.Revents) & int32(UnixPtyNative.PollOut)) != 0) {
+                            continue
+                        }
+                        if rc < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                            continue
+                        }
+                        throw IOException("PTY master $fd is no longer writable.")
                     }
                     throw IOException("write(masterFd=$fd) failed with errno $err.")
                 }
@@ -256,7 +271,7 @@ public class UnixPtySession : IDisposable {
         using let _ = LinuxSubreaperLease.Acquire()
 
         // Capture initial descendant tree (with immutable start-time identities) while root is alive.
-        let initialDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+        let initialDescendants = CaptureRootDescendants()
         let mergedDescendants = Dictionary[int32, DescendantEntry]()
         for d in initialDescendants {
             mergedDescendants[d.Pid] = d
@@ -284,7 +299,7 @@ public class UnixPtySession : IDisposable {
         if rootStillAlive || anyDescendantStillAlive {
             if rootStillAlive {
                 // Re-capture descendants while root is still alive so late children are included too.
-                let latestDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+                let latestDescendants = CaptureRootDescendants()
                 MergeDescendants(mergedDescendants, latestDescendants, 0)
             }
 
@@ -381,6 +396,16 @@ public class UnixPtySession : IDisposable {
             if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.MatchesCapturedIdentity(entry) {
                 let _ = UnixPtyNative.Kill(entry.Pid, sig)
             }
+        }
+    }
+
+    private func CaptureRootDescendants() []DescendantEntry {
+        // Keep waitpid from releasing the root PID for reuse during the entire scan.
+        lock signalLock {
+            if !reaped {
+                return ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+            }
+            return Array.Empty[DescendantEntry]()
         }
     }
 
@@ -486,9 +511,8 @@ public class UnixPtySession : IDisposable {
                 }
             }
 
-            // Close parent's keep-alive slave fd now that child has exited so master reader drains and hits EOF.
+            // Descendants may still hold the slave open after the root exits.
             CloseFdAtomic(ref keepAliveSlaveFd)
-            Volatile.Write(ref childReapedAndSlaveClosed, 1)
 
             let status = if reapedPid == ProcessId {
                 DecodeWaitStatus(rawStatus)
@@ -520,7 +544,6 @@ public class UnixPtySession : IDisposable {
         let utf8Decoder = UTF8Encoding(false, false).GetDecoder()
         let charBuf = [chunkSize * 2]char
         let eAgain = UnixPtyNative.GetEAgain()
-        var idlePollsAfterChildExit = 0
 
         try {
             for {
@@ -538,56 +561,41 @@ public class UnixPtySession : IDisposable {
                 pfd.Revents = int16(0)
 
                 let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 50)
-                if pollRc == 0 {
-                    // On macOS (XNU), poll() on a /dev/ptmx master fd does not reliably deliver POLLHUP
-                    // when all slave descriptors close. Once the child has been reaped and our keep-alive
-                    // slave fd closed, exit cleanly after two consecutive idle 50 ms polls (100 ms quiet drain).
-                    if Volatile.Read(in childReapedAndSlaveClosed) != 0 {
-                        idlePollsAfterChildExit += 1
-                        if idlePollsAfterChildExit >= 2 {
-                            break
-                        }
-                    }
-                    continue
-                }
                 if pollRc < 0 {
                     let err = Marshal.GetLastPInvokeError()
                     if err == UnixPtyNative.EIntr {
                         continue
                     }
+                    throw IOException("poll(masterFd=$fd) failed with errno $err.")
+                }
+                if readerStopCts.IsCancellationRequested {
                     break
                 }
-
-                let hasReadable = (int32(pfd.Revents) & int32(UnixPtyNative.PollIn)) != 0
-                let hasHangup = (int32(pfd.Revents) & (int32(UnixPtyNative.PollHup) | int32(UnixPtyNative.PollErr) | int32(UnixPtyNative.PollNval))) != 0
-
-                if hasReadable || hasHangup {
-                    let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
-                    if n > nint(0) {
-                        idlePollsAfterChildExit = 0
-                        let count = int32(n)
-                        Marshal.Copy(nativeBuf, managedBuf, 0, count)
-                        let charsDecoded = utf8Decoder.GetChars(managedBuf, 0, count, charBuf, 0, false)
-                        let chunkText = if charsDecoded > 0 { String(charBuf, 0, charsDecoded) } else { "" }
-                        AppendOutputBytes(managedBuf, count, chunkText)
-                        continue
-                    }
-                    if n == nint(0) {
-                        break
-                    }
-                    let err = Marshal.GetLastPInvokeError()
-                    if err == UnixPtyNative.EIntr || err == eAgain {
-                        if hasHangup && !hasReadable {
-                            break
-                        }
-                        continue
-                    }
-                    // On Linux, read(masterFd) returns EIO once all slave fds close.
-                    if err == UnixPtyNative.EIo {
-                        break
-                    }
+                // Probe even after a timeout: Darwin may not report POLLHUP on slave close.
+                // Nonblocking reads distinguish an idle slave (EAGAIN) from EOF.
+                let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
+                if n > nint(0) {
+                    let count = int32(n)
+                    Marshal.Copy(nativeBuf, managedBuf, 0, count)
+                    let charsDecoded = utf8Decoder.GetChars(managedBuf, 0, count, charBuf, 0, false)
+                    let chunkText = if charsDecoded > 0 { String(charBuf, 0, charsDecoded) } else { "" }
+                    AppendOutputBytes(managedBuf, count, chunkText)
+                    continue
+                }
+                if n == nint(0) {
                     break
                 }
+                let err = Marshal.GetLastPInvokeError()
+                if err == UnixPtyNative.EIntr {
+                    continue
+                }
+                if err == eAgain && (int32(pfd.Revents) & int32(UnixPtyNative.PollHup)) == 0 {
+                    continue
+                }
+                if err == eAgain || err == UnixPtyNative.EIo {
+                    break
+                }
+                throw IOException("read(masterFd=$fd) failed with errno $err.")
             }
         } finally {
             // Flush any trailing partial UTF-8 state on EOF.
@@ -678,11 +686,11 @@ public class UnixPtySession : IDisposable {
         } catch (ObjectDisposedException) { }
 
         CloseFdAtomic(ref keepAliveSlaveFd)
-        CloseFdAtomic(ref masterFd)
 
         try {
             let _ = readerTask.Wait(2000)
         } catch (Exception) { }
+        CloseFdAtomic(ref masterFd)
         try {
             let _ = reaperTask.Wait(2000)
         } catch (Exception) { }

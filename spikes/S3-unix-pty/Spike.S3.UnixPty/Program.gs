@@ -131,6 +131,25 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public async func VerifyDelayedDescendantOutputAsync(workingDir string) Task {
+        using let lease = LinuxSubreaperLease.Acquire()
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.Arguments.Add("-c")
+        // Ignore SIGHUP before forking so the root may exit immediately without a trap-install race.
+        options.Arguments.Add("trap '' HUP; (sleep 1; echo LATE_DESCENDANT_OUTPUT) & echo $!; exit 0")
+
+        using let session = UnixPtySession.Start(options)
+        let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let output = await session.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let lines = NormalizePtyLines(output)
+        if OperatingSystem.IsLinux() && lines.Length > 0 && int32.TryParse(lines[0], out let pid) && pid > 1 {
+            let _ = UnixPtyNative.WaitPid(pid, out _, 0)
+        }
+        if status.ExitCode != 0 || !lines.Contains("LATE_DESCENDANT_OUTPUT", StringComparer.Ordinal) {
+            throw InvalidOperationException("Expected descendant output before PTY EOF; root=$status, output:\n$output")
+        }
+    }
+
     // Acceptance Test 2: /usr/bin/env prints EXACTLY TERM=dumb, COLUMNS=120, LINES=40; pwd prints explicit cwd.
     public async func VerifyCleanEnvAndExplicitCwdAsync(workingDir string) Task {
         let envBin = ResolveExecutable([]string{"/usr/bin/env", "/bin/env"})
@@ -482,6 +501,11 @@ func Main(args []string) int32 {
             case "--verify-tty-stty" {
                 SpikeS3AcceptanceChecks.VerifyTtyAndSttySizeAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:tty-stty")
+                return 0
+            }
+            case "--verify-delayed-output" {
+                SpikeS3AcceptanceChecks.VerifyDelayedDescendantOutputAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:delayed-output")
                 return 0
             }
             case "--verify-env-cwd" {

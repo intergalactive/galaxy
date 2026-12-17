@@ -35,6 +35,8 @@ internal data class ParsedWorkflowJob(
     RunsOn string?,
     Uses string?,
     TargetInput string?,
+    SpikeId string?,
+    OsScope string?,
     Condition string?,
     Targets []WorkflowMatrixTarget,
     UnsupportedMatrixKeys []string,
@@ -105,6 +107,25 @@ public shared class WorkflowMatrixValidator {
 
         if !parsed.FoundJob {
             errors.Add("$sourceName: could not find expected matrix job '$expectedJobName' under 'jobs:'.")
+            return errors.ToArray()
+        }
+
+        // Numbered spike callers delegate the full matrix to the fixed local workflow.
+        if IsSpikeCaller(expectedJobName) {
+            if parsed.Uses != "./.github/workflows/spike.yml" {
+                errors.Add("$sourceName: job '$expectedJobName' must use './.github/workflows/spike.yml'.")
+                return errors.ToArray()
+            }
+            let id = expectedJobName.Substring(6).ToUpperInvariant()
+            if !string.Equals(parsed.SpikeId, id, StringComparison.OrdinalIgnoreCase) {
+                errors.Add("$sourceName: job '$expectedJobName' must pass spike_id '$id'.")
+            }
+            let osScope = parsed.OsScope ?? "all"
+            if !SpikeCheckConstants.IsValidOsScope(osScope) {
+                errors.Add("$sourceName: unsupported os_scope '$osScope' (expected all, unix or windows).")
+            }
+            let matrixPath = Path.Combine(Path.GetDirectoryName(sourceName) ?? "", "spike.yml")
+            errors.AddRange(ValidateFile(matrixPath, runners, "spike"))
             return errors.ToArray()
         }
 
@@ -257,10 +278,18 @@ public shared class WorkflowMatrixValidator {
         if fileName == "bench.yml" || fileName == "bench.yaml" {
             return "bench"
         }
+        let stem = Path.GetFileNameWithoutExtension(fileName)
+        if IsSpikeCaller(stem) {
+            return stem
+        }
         if fileName == "spike.yml" || fileName == "spike.yaml" || fileName.Contains("spike", StringComparison.Ordinal) {
             return "spike"
         }
         return "build-and-test"
+    }
+
+    private func IsSpikeCaller(name string) bool {
+        return name.StartsWith("spike-s", StringComparison.Ordinal) && SpikeCheckConstants.IsExactSpikeId(name.Substring(6))
     }
 
     private func ExpectedOsFamilyForRid(rid string) string {
@@ -343,6 +372,8 @@ public shared class WorkflowMatrixValidator {
         var runsOn string? = nil
         var uses string? = nil
         var targetInput string? = nil
+        var spikeId string? = nil
+        var osScope string? = nil
         var condition string? = nil
         var withIndent int32 = -1
 
@@ -545,6 +576,10 @@ public shared class WorkflowMatrixValidator {
                 if withIndent >= 0 && indent > withIndent {
                     if yamlLine.StartsWith("target:", StringComparison.Ordinal) {
                         targetInput = Unquote(yamlLine.Substring(7))
+                    } else if yamlLine.StartsWith("spike_id:", StringComparison.Ordinal) {
+                        spikeId = Unquote(yamlLine.Substring(9))
+                    } else if yamlLine.StartsWith("os_scope:", StringComparison.Ordinal) {
+                        osScope = Unquote(yamlLine.Substring(9))
                     }
                     continue
                 }
@@ -712,6 +747,8 @@ public shared class WorkflowMatrixValidator {
             runsOn,
             uses,
             targetInput,
+            spikeId,
+            osScope,
             condition,
             targets.ToArray(),
             unsupportedMatrixKeys.ToArray(),

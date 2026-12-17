@@ -52,6 +52,7 @@ public shared class UnixPtyNative {
     public const DarwinWNoWait int32 = 0x00000020
 
     public const PollIn int16 = int16(0x0001)
+    public const PollOut int16 = int16(0x0004)
     public const PollErr int16 = int16(0x0008)
     public const PollHup int16 = int16(0x0010)
     public const PollNval int16 = int16(0x0020)

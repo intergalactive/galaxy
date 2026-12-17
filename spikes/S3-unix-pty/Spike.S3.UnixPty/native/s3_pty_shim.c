@@ -6,14 +6,16 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
 #ifdef __linux__
+#include <dirent.h>
 #include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <libproc.h>
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -102,10 +104,85 @@ static int create_cloexec_pipe(int fds[2]) {
     return 0;
 }
 
+#ifdef __linux__
+static int close_proc_fds(int err_fd) {
+    int dir_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) {
+        return errno;
+    }
+
+    /* No opendir/readdir after fork: use the kernel's directory records directly. */
+    _Alignas(struct dirent64) unsigned char buf[4096];
+    for (;;) {
+        long n = syscall(SYS_getdents64, dir_fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return errno;
+        }
+        if (n == 0) {
+            return close(dir_fd) == 0 ? 0 : errno;
+        }
+        for (long pos = 0; pos < n;) {
+            const struct dirent64 *entry = (const struct dirent64 *)(buf + pos);
+            pos += entry->d_reclen;
+            const char *name = entry->d_name;
+            if (*name == '.') {
+                continue;
+            }
+            int fd = 0;
+            while (*name >= '0' && *name <= '9') {
+                fd = fd * 10 + (*name++ - '0');
+            }
+            if (*name != '\0') {
+                return EIO;
+            }
+            if (fd > STDERR_FILENO && fd != err_fd && fd != dir_fd && close(fd) != 0) {
+                return errno;
+            }
+        }
+    }
+}
+#endif
+
+/* A descriptor opened before a limit was lowered can exceed even the current hard limit.
+ * Inspect the child's actual table, and fail the spawn if we cannot account for it. */
+static int close_inherited_fds(int err_fd) {
+#ifdef __linux__
+#ifdef SYS_close_range
+    if ((err_fd == 3 || syscall(SYS_close_range, 3U, (unsigned int)err_fd - 1U, 0U) == 0) &&
+        syscall(SYS_close_range, (unsigned int)err_fd + 1U, ~0U, 0U) == 0) {
+        return 0;
+    }
+#endif
+    return close_proc_fds(err_fd);
+#elif defined(__APPLE__)
+    /* Darwin's proc_pidinfo is a direct __proc_info wrapper. Use only stack storage
+     * and repeat full batches until the remaining entries all fit. */
+    struct proc_fdinfo entries[128];
+    for (;;) {
+        int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, entries, sizeof(entries));
+        if (bytes <= 0) {
+            return errno != 0 ? errno : EIO;
+        }
+        for (size_t i = 0; i < (size_t)bytes / sizeof(entries[0]); ++i) {
+            int fd = entries[i].proc_fd;
+            if (fd > STDERR_FILENO && fd != err_fd && close(fd) != 0) {
+                return errno;
+            }
+        }
+        if ((size_t)bytes < sizeof(entries)) {
+            return 0;
+        }
+    }
+#endif
+}
+
 /*
  * Async-signal-safe PTY child spawner:
  * - Parent prepares all arguments and strings before fork().
- * - Child performs ONLY POSIX async-signal-safe syscalls:
+ * - Child uses async-signal-safe operations and direct platform syscalls:
  *   setsid() -> open(slave, O_RDWR) -> ioctl(TIOCSCTTY, 0) -> dup2(0/1/2) ->
  *   close extraneous fds -> reset signals & sigmask -> chdir(cwd) ->
  *   Linux /proc/self/oom_score_adj -> execve(exec_path, argv, envp).
@@ -129,6 +206,11 @@ S3_EXPORT int32_t s3_pty_spawn(
     }
     *out_pid = 0;
 
+    int flags = fcntl(master_fd, F_GETFL);
+    if (flags < 0 || fcntl(master_fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        return errno;
+    }
+
 #ifdef __linux__
     char oom_buf[16];
     size_t oom_len = 0;
@@ -150,19 +232,6 @@ S3_EXPORT int32_t s3_pty_spawn(
     int pipe_err = create_cloexec_pipe(errpipe);
     if (pipe_err != 0) {
         return pipe_err;
-    }
-
-    int max_fd = 1024;
-    struct rlimit rl;
-    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
-        if (rl.rlim_cur > 65536ULL) {
-            max_fd = 65536;
-        } else if (rl.rlim_cur > 3ULL) {
-            max_fd = (int)rl.rlim_cur;
-        }
-    }
-    if (max_fd <= errpipe[1]) {
-        max_fd = errpipe[1] + 1;
     }
 
     pid_t pid = fork();
@@ -205,23 +274,9 @@ S3_EXPORT int32_t s3_pty_spawn(
             close(sfd);
         }
 
-        int closed_all = 0;
-#if defined(__linux__) && defined(SYS_close_range)
-        int cr1 = 0;
-        if (errpipe[1] > 3) {
-            cr1 = (int)syscall(SYS_close_range, 3U, (unsigned int)(errpipe[1] - 1), 0U);
-        }
-        int cr2 = (int)syscall(SYS_close_range, (unsigned int)(errpipe[1] + 1), ~0U, 0U);
-        if (cr1 == 0 && cr2 == 0) {
-            closed_all = 1;
-        }
-#endif
-        if (!closed_all) {
-            for (int fd = 3; fd < max_fd; ++fd) {
-                if (fd != errpipe[1]) {
-                    close(fd);
-                }
-            }
+        int close_err = close_inherited_fds(errpipe[1]);
+        if (close_err != 0) {
+            write_err_and_exit(errpipe[1], close_err);
         }
 
         struct sigaction sa;

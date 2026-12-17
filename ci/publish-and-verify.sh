@@ -32,9 +32,12 @@ if [ "$RUNNER_MODE" = "native" ]; then
 
   echo "==> Running dotnet test Galaxy.slnx (Release)"
   rm -rf test/*/TestResults
+  set +e
   dotnet test Galaxy.slnx -c Release --no-build \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
+  test_rc=$?
+  set -e
 
   mkdir -p "artifacts/trx/${TARGET_RID}"
   trx_count=0
@@ -50,6 +53,10 @@ if [ "$RUNNER_MODE" = "native" ]; then
     exit 1
   fi
   echo "==> Collected $trx_count TRX file(s) into artifacts/trx/${TARGET_RID}"
+  if [ "$test_rc" -ne 0 ]; then
+    echo "ERROR: dotnet test failed with exit code $test_rc (TRX reports staged)." >&2
+    exit "$test_rc"
+  fi
 fi
 
 publish_one() {
@@ -110,7 +117,7 @@ publish_one "tools/IdentityProbe/IdentityProbe.gsproj" "IdentityProbe" "Identity
 rm -rf "$PWD/out/publish-aot-${TARGET_RID}" "$PWD/out/publish-r2r-${TARGET_RID}"
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  echo "==> Verifying ad-hoc macOS codesign status (unsigned executables)"
+  echo "==> Verifying macOS codesign status (not OS-signed)"
   for exe in \
     "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot" \
     "artifacts/bin/${TARGET_RID}/aot/galaxy-${TARGET_RID}-aot" \
@@ -121,22 +128,44 @@ if [ "$(uname -s)" = "Darwin" ]; then
     codesign_out="$(codesign -dv "$exe" 2>&1 || true)"
     echo "--- codesign -dv $exe ---"
     echo "$codesign_out"
-    if ! printf '%s\n' "$codesign_out" | grep -q 'Signature=adhoc'; then
-      echo "ERROR: Expected Signature=adhoc for $exe" >&2
+    if printf '%s\n' "$codesign_out" | grep -q '^Authority='; then
+      echo "ERROR: Executable $exe must not carry an OS/Developer Authority signature." >&2
       exit 1
+    fi
+    if [ "$TARGET_RID" = "osx-arm64" ]; then
+      if ! printf '%s\n' "$codesign_out" | grep -q 'Signature=adhoc'; then
+        echo "ERROR: Expected Signature=adhoc for $exe on osx-arm64." >&2
+        exit 1
+      fi
+      if ! printf '%s\n' "$codesign_out" | grep -q 'TeamIdentifier=not set'; then
+        echo "ERROR: Expected TeamIdentifier=not set for $exe on osx-arm64." >&2
+        exit 1
+      fi
+    else
+      if printf '%s\n' "$codesign_out" | grep -q 'Signature=adhoc'; then
+        if ! printf '%s\n' "$codesign_out" | grep -q 'TeamIdentifier=not set'; then
+          echo "ERROR: Expected TeamIdentifier=not set for $exe." >&2
+          exit 1
+        fi
+      elif ! printf '%s\n' "$codesign_out" | grep -q 'code object is not signed at all'; then
+        echo "ERROR: Expected Signature=adhoc or unsigned Mach-O for $exe on ${TARGET_RID}." >&2
+        exit 1
+      fi
     fi
   done
 fi
 
-verify_identity_probe() {
+verify_binary_identity() {
   local form="$1"
-  local exe="artifacts/bin/${TARGET_RID}/${form}/IdentityProbe-${TARGET_RID}-${form}"
+  local binary_name="$2"
+  shift 2
+  local exe="artifacts/bin/${TARGET_RID}/${form}/${binary_name}-${TARGET_RID}-${form}"
   local expected_json="{\"organizationName\":\"intergalactive\",\"packageName\":\"Galaxy\",\"versionPrefix\":\"${VERSION_PREFIX}\",\"version\":\"${VERSION_PREFIX}\",\"commit\":\"${COMMIT_SHA}\",\"rid\":\"${TARGET_RID}\",\"buildForm\":\"${form}\",\"ciRunId\":\"${CI_RUN_ID}\"}"
   local actual_json
-  actual_json="$("$exe" | tr -d '\r\n')"
-  echo "==> IdentityProbe (${form}): $actual_json"
+  actual_json="$("$exe" "$@" | tr -d '\r\n')"
+  echo "==> ${binary_name} (${form}): $actual_json"
   if [ "$actual_json" != "$expected_json" ]; then
-    echo "ERROR: IdentityProbe (${form}) mismatch!" >&2
+    echo "ERROR: ${binary_name} (${form}) identity mismatch!" >&2
     echo "  Expected: $expected_json" >&2
     echo "  Actual:   $actual_json" >&2
     exit 1
@@ -144,8 +173,11 @@ verify_identity_probe() {
 }
 
 if [ "$RUNNER_MODE" = "native" ]; then
-  verify_identity_probe "aot"
-  verify_identity_probe "r2r"
+  for form in aot r2r; do
+    verify_binary_identity "$form" "IdentityProbe"
+    verify_binary_identity "$form" "galaxy" --build-identity
+    verify_binary_identity "$form" "galaxy-runtime" --build-identity
+  done
 
   echo "==> Smoke-running published galaxy-runtime and galaxy executables"
   "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot"
@@ -153,5 +185,9 @@ if [ "$RUNNER_MODE" = "native" ]; then
   "artifacts/bin/${TARGET_RID}/r2r/galaxy-runtime-${TARGET_RID}-r2r"
   "artifacts/bin/${TARGET_RID}/r2r/galaxy-${TARGET_RID}-r2r"
 fi
+
+echo "==> Packaging tar.gz archives preserving Unix executable permissions"
+tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-aot.tar.gz" -C "artifacts/bin/${TARGET_RID}/aot" .
+tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-r2r.tar.gz" -C "artifacts/bin/${TARGET_RID}/r2r" .
 
 echo "==> Completed ${TARGET_RID} (${RUNNER_MODE}) successfully."

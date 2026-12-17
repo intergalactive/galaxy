@@ -13,19 +13,7 @@
     <GalaxyPackageName>Galaxy</GalaxyPackageName>
 
     <_GalaxyBuildRidWasExplicit Condition="'$(GalaxyBuildRid)' != ''">true</_GalaxyBuildRidWasExplicit>
-    <GalaxyBuildRid Condition="'$(GalaxyBuildRid)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</GalaxyBuildRid>
-    <_GalaxyEffectiveRid Condition="'$(GalaxyBuildRid)' != ''">$(GalaxyBuildRid)</_GalaxyEffectiveRid>
-    <_GalaxyEffectiveRid Condition="'$(_GalaxyEffectiveRid)' == ''">portable</_GalaxyEffectiveRid>
-
-    <_GalaxyEffectiveBuildForm Condition="'$(GalaxyBuildForm)' != ''">$(GalaxyBuildForm)</_GalaxyEffectiveBuildForm>
-    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishAot)' == 'true'">aot</_GalaxyEffectiveBuildForm>
-    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishReadyToRun)' == 'true'">r2r</_GalaxyEffectiveBuildForm>
-    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == ''">jit</_GalaxyEffectiveBuildForm>
-
-    <_GalaxyEffectiveCiRunId Condition="'$(GalaxyCiRunId)' != ''">$(GalaxyCiRunId)</_GalaxyEffectiveCiRunId>
-    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GalaxyBuildRunId)' != ''">$(GalaxyBuildRunId)</_GalaxyEffectiveCiRunId>
-    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GITHUB_RUN_ID)' != ''">$(GITHUB_RUN_ID)</_GalaxyEffectiveCiRunId>
-    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == ''">local</_GalaxyEffectiveCiRunId>
+    <_GalaxyBuildFormWasExplicit Condition="'$(GalaxyBuildForm)' != ''">true</_GalaxyBuildFormWasExplicit>
 
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
@@ -47,11 +35,12 @@
     <_GalaxyRelativeProjectDirRaw>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)'))</_GalaxyRelativeProjectDirRaw>
     <_GalaxyRelativeProjectDir>$([System.String]::Copy('$(_GalaxyRelativeProjectDirRaw)').Replace('\', '/'))/</_GalaxyRelativeProjectDir>
     <_GalaxyIsProductProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('src/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsProductProject>
+    <_GalaxyIsToolsProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('tools/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsToolsProject>
     <_GalaxyIsTestTreeProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('test/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsTestTreeProject>
   </PropertyGroup>
 
-  <!-- Every project under src/ builds with trim and AOT analyzers on and reflection JSON off. -->
-  <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
+  <!-- Every project under src/ and tools/ builds with trim and AOT analyzers on and reflection JSON off. -->
+  <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(_GalaxyIsToolsProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>

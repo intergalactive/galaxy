@@ -284,10 +284,34 @@ public shared class OsCoverageChecker {
             let className = testMethod.Attribute("className")?.Value?.Trim()
             let methodName = testMethod.Attribute("name")?.Value?.Trim()
             if !string.IsNullOrWhiteSpace(className) && !string.IsNullOrWhiteSpace(methodName) {
-                canonicalMap[id] = "$className.$methodName"
+                let codeBase = testMethod.Attribute("codeBase")?.Value?.Trim()
+                let storage = unitTest.Attribute("storage")?.Value?.Trim()
+                let assemblyName = ExtractAssemblyName(codeBase) ?? ExtractAssemblyName(storage)
+                if assemblyName != nil {
+                    canonicalMap[id] = "${assemblyName}::${className}.${methodName}"
+                } else {
+                    canonicalMap[id] = "$className.$methodName"
+                }
             }
         }
         return canonicalMap
+    }
+
+    private func ExtractAssemblyName(pathOrName string?) string? {
+        if pathOrName == nil || string.IsNullOrWhiteSpace(pathOrName) {
+            return nil
+        }
+        let normalized = pathOrName.Trim().Replace('\\', '/')
+        let lastSlash = normalized.LastIndexOf('/')
+        let fileName = if lastSlash >= 0 { normalized.Substring(lastSlash + 1) } else { normalized }
+        if string.IsNullOrWhiteSpace(fileName) {
+            return nil
+        }
+        let withoutExt = Path.GetFileNameWithoutExtension(fileName)
+        if string.IsNullOrWhiteSpace(withoutExt) {
+            return nil
+        }
+        return withoutExt.ToLowerInvariant()
     }
 
     private func ResolveCanonicalKey(

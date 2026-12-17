@@ -58,21 +58,24 @@ if ($RunnerMode -eq "native") {
     dotnet test Galaxy.slnx -c Release --no-build `
         --logger "trx;LogFileName=results-$TargetRid.trx" `
         --nologo
-    if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
+    $testExitCode = $LASTEXITCODE
 
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
 
     $TrxFiles = Get-ChildItem -Path "test" -Filter "*.trx" -Recurse
-    if ($TrxFiles.Count -eq 0) {
-        throw "No TRX files were produced on native leg $TargetRid."
-    }
     foreach ($trx in $TrxFiles) {
         $projName = Split-Path (Split-Path $trx.DirectoryName -Parent) -Leaf
         $dest = Join-Path $TrxOutDir "$projName-results-$TargetRid.trx"
         Copy-Item -Path $trx.FullName -Destination $dest -Force
     }
+    if ($TrxFiles.Count -eq 0) {
+        throw "No TRX files were produced on native leg $TargetRid (test exit code: $testExitCode)."
+    }
     Write-Host "==> Collected $($TrxFiles.Count) TRX file(s) into $TrxOutDir"
+    if ($testExitCode -ne 0) {
+        throw "dotnet test failed with exit code $testExitCode (TRX reports staged)."
+    }
 }
 
 function Publish-Executable {
@@ -150,15 +153,19 @@ foreach ($exe in $publishedExes) {
     }
 }
 
-function Verify-IdentityProbe {
-    param([string]$Form)
+function Verify-BinaryIdentity {
+    param(
+        [string]$Form,
+        [string]$BinaryName,
+        [string[]]$ExtraArgs = @()
+    )
 
     $dir = if ($Form -eq "aot") { $AotDir } else { $R2rDir }
-    $exe = Join-Path $dir "IdentityProbe-$TargetRid-$Form.exe"
-    $raw = (& $exe)
-    if ($LASTEXITCODE -ne 0) { throw "IdentityProbe ($Form) exited with $LASTEXITCODE" }
+    $exe = Join-Path $dir "$BinaryName-$TargetRid-$Form.exe"
+    $raw = (& $exe @ExtraArgs)
+    if ($LASTEXITCODE -ne 0) { throw "$BinaryName ($Form) exited with $LASTEXITCODE" }
     $jsonText = ($raw -join "").Trim()
-    Write-Host "==> IdentityProbe ($Form): $jsonText"
+    Write-Host "==> $BinaryName ($Form): $jsonText"
     $obj = $jsonText | ConvertFrom-Json
 
     if ($obj.organizationName -ne "intergalactive") { throw "organizationName mismatch: $($obj.organizationName)" }
@@ -172,8 +179,11 @@ function Verify-IdentityProbe {
 }
 
 if ($RunnerMode -eq "native") {
-    Verify-IdentityProbe -Form "aot"
-    Verify-IdentityProbe -Form "r2r"
+    foreach ($form in @("aot", "r2r")) {
+        Verify-BinaryIdentity -Form $form -BinaryName "IdentityProbe"
+        Verify-BinaryIdentity -Form $form -BinaryName "galaxy" -ExtraArgs @("--build-identity")
+        Verify-BinaryIdentity -Form $form -BinaryName "galaxy-runtime" -ExtraArgs @("--build-identity")
+    }
 
     Write-Host "==> Smoke-running published galaxy-runtime and galaxy executables"
     & (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe")

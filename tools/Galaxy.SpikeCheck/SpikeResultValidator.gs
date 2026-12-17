@@ -5,8 +5,13 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.Text.Json
+import System.Text.RegularExpressions
 
 public shared class SpikeResultValidator {
+    private let iso8601UtcRegex Regex = Regex(
+        "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,7})?(?:Z|\\+00:00)$",
+        RegexOptions.CultureInvariant
+    )
     public func ValidateFile(jsonPath string, runners RunnerRecord?) []string {
         if !File.Exists(jsonPath) {
             return []string{"Spike result JSON file does not exist: '$jsonPath'."}
@@ -50,13 +55,16 @@ public shared class SpikeResultValidator {
             }
 
             if timestamp != nil {
-                if !DateTimeOffset.TryParse(
-                    timestamp,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                    out _
-                ) {
-                    errors.Add("$sourceName: 'timestampUtc' ('$timestamp') is not a valid ISO-8601 timestamp.")
+                if !iso8601UtcRegex.IsMatch(timestamp) ||
+                   !DateTimeOffset.TryParse(
+                       timestamp,
+                       CultureInfo.InvariantCulture,
+                       DateTimeStyles.RoundtripKind,
+                       out _
+                   ) {
+                    errors.Add(
+                        "$sourceName: 'timestampUtc' ('$timestamp') must be an ISO-8601 UTC timestamp ending in 'Z' or '+00:00'."
+                    )
                 }
             }
 

@@ -138,6 +138,28 @@ public class BuildIdentityTests {
         Assert.Equal("555123", jsonRoot.GetProperty("ciRunId").GetString())
     }
 
+    @Fact
+    public async func ToolsProjects_InheritProductAotAndTrimAnalyzersFromDirectoryBuildProps() Task {
+        let root = RepoPaths.FindRepoRoot()
+        let probeProject = Path.Combine(root, "tools", "IdentityProbe", "IdentityProbe.gsproj")
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.Add("msbuild")
+        options.Arguments.Add(probeProject)
+        options.Arguments.Add("-nr:false")
+        options.Arguments.Add("--nologo")
+        options.Arguments.Add("-getProperty:IsAotCompatible,IsTrimmable,JsonSerializerIsReflectionEnabledByDefault")
+
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "MSBuild property query failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+
+        Assert.Contains("\"IsAotCompatible\": \"true\"", result.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("\"IsTrimmable\": \"true\"", result.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("\"JsonSerializerIsReflectionEnabledByDefault\": \"false\"", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     private async func RunGitRevParseHeadAsync(repoRoot string) ChildProcessResult {
         let options = ChildProcessOptions("git")
         options.WorkingDirectory = repoRoot

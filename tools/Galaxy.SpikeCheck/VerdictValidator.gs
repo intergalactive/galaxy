@@ -204,27 +204,24 @@ public shared class VerdictValidator {
         }
 
         // Also validate non-table bullet items under a '## G# Gaps' section if present.
+        let tableLineNumbers = HashSet[int32]()
+        for table in tables {
+            let _ = tableLineNumbers.Add(table.StartLine)
+            let _ = tableLineNumbers.Add(table.StartLine + 1)
+            for (rowLineNum, _) in table.Rows {
+                let _ = tableLineNumbers.Add(rowLineNum)
+            }
+        }
+
         var inGapSection = false
-        var insideTable = false
         for idx in 0 ... lines.Length {
+            let lineNum = idx + 1
             let trimmed = lines[idx].Trim()
             if trimmed.StartsWith("#", StringComparison.Ordinal) {
                 inGapSection = IsGsharpGapHeading(trimmed)
-                insideTable = false
                 continue
             }
-            if !inGapSection {
-                continue
-            }
-            if trimmed.Contains('|') {
-                insideTable = true
-                continue
-            }
-            if insideTable && trimmed.Length == 0 {
-                insideTable = false
-                continue
-            }
-            if insideTable {
+            if !inGapSection || tableLineNumbers.Contains(lineNum) {
                 continue
             }
             if trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal) {
@@ -235,12 +232,12 @@ public shared class VerdictValidator {
                 }
                 if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(itemText) {
                     errors.Add(
-                        "$sourceName:${idx + 1}: G# gap item must reference an upstream DavidObando/gsharp issue."
+                        "$sourceName:$lineNum: G# gap item must reference an upstream DavidObando/gsharp issue."
                     )
                 }
                 if !SpikeCheckConstants.ContainsWaitingSliceId(itemText) {
                     errors.Add(
-                        "$sourceName:${idx + 1}: G# gap item must name a first waiting slice ID (format 'Pnn.mm')."
+                        "$sourceName:$lineNum: G# gap item must name a first waiting slice ID (format 'Pnn.mm')."
                     )
                 }
             }
@@ -292,7 +289,11 @@ public shared class VerdictValidator {
                     var rowIdx = i + 2
                     while rowIdx < lines.Length {
                         let rowLine = lines[rowIdx].Trim()
-                        if rowLine.Length == 0 || !rowLine.Contains('|') {
+                        if rowLine.Length == 0 ||
+                           !rowLine.Contains('|') ||
+                           rowLine.StartsWith("- ", StringComparison.Ordinal) ||
+                           rowLine.StartsWith("* ", StringComparison.Ordinal) ||
+                           rowLine.StartsWith("#", StringComparison.Ordinal) {
                             break
                         }
                         rows.Add((rowIdx + 1, SpikeCheckConstants.SplitMarkdownTableRow(rowLine)))

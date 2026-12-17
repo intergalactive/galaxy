@@ -1,17 +1,35 @@
 <Project>
 
-  <!-- Propagate effective target RID through _MSBuildProjectReferenceExistent right
-       after PrepareProjectReferences and right before ResolveProjectReferences so
-       every direct and transitive edge passes the exact same global property set
-       and MSBuild builds Galaxy.Base exactly once even when -p:GalaxyBuildRid is
-       not passed explicitly alongside -r <rid>. -->
-  <Target Name="_GalaxyPropagateBuildRidToReferences"
+  <!-- Resolve effective target RID, build form, and CI run ID after project files
+       and publish profiles have been evaluated. -->
+  <PropertyGroup>
+    <_GalaxyEffectiveRid Condition="'$(GalaxyBuildRid)' != ''">$(GalaxyBuildRid)</_GalaxyEffectiveRid>
+    <_GalaxyEffectiveRid Condition="'$(_GalaxyEffectiveRid)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_GalaxyEffectiveRid>
+    <_GalaxyEffectiveRid Condition="'$(_GalaxyEffectiveRid)' == ''">portable</_GalaxyEffectiveRid>
+
+    <_GalaxyEffectiveBuildForm Condition="'$(GalaxyBuildForm)' != ''">$(GalaxyBuildForm)</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishAot)' == 'true'">aot</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == '' and '$(PublishReadyToRun)' == 'true'">r2r</_GalaxyEffectiveBuildForm>
+    <_GalaxyEffectiveBuildForm Condition="'$(_GalaxyEffectiveBuildForm)' == ''">jit</_GalaxyEffectiveBuildForm>
+
+    <_GalaxyEffectiveCiRunId Condition="'$(GalaxyCiRunId)' != ''">$(GalaxyCiRunId)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GalaxyBuildRunId)' != ''">$(GalaxyBuildRunId)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == '' and '$(GITHUB_RUN_ID)' != ''">$(GITHUB_RUN_ID)</_GalaxyEffectiveCiRunId>
+    <_GalaxyEffectiveCiRunId Condition="'$(_GalaxyEffectiveCiRunId)' == ''">local</_GalaxyEffectiveCiRunId>
+  </PropertyGroup>
+
+  <!-- Propagate effective target RID and build form through _MSBuildProjectReferenceExistent
+       right after PrepareProjectReferences and right before ResolveProjectReferences so
+       every direct and transitive edge passes the exact same global property set and
+       MSBuild builds Galaxy.Base exactly once even when RuntimeIdentifier, PublishAot,
+       or PublishReadyToRun comes from a project file or publish profile. -->
+  <Target Name="_GalaxyPropagateBuildIdentityToReferences"
           DependsOnTargets="PrepareProjectReferences"
           BeforeTargets="ResolveProjectReferences"
-          Condition="'$(_GalaxyEffectiveRid)' != 'portable' and '$(_GalaxyBuildRidWasExplicit)' != 'true' and '$(MSBuildRestoreSessionId)' == ''">
+          Condition="('$(_GalaxyEffectiveRid)' != 'portable' or '$(_GalaxyEffectiveBuildForm)' != 'jit') and ('$(_GalaxyBuildRidWasExplicit)' != 'true' or '$(_GalaxyBuildFormWasExplicit)' != 'true') and '$(MSBuildRestoreSessionId)' == ''">
     <ItemGroup>
       <_MSBuildProjectReferenceExistent Update="@(_MSBuildProjectReferenceExistent)">
-        <AdditionalProperties>GalaxyBuildRid=$(_GalaxyEffectiveRid)</AdditionalProperties>
+        <AdditionalProperties>GalaxyBuildRid=$(_GalaxyEffectiveRid);GalaxyBuildForm=$(_GalaxyEffectiveBuildForm)</AdditionalProperties>
       </_MSBuildProjectReferenceExistent>
     </ItemGroup>
   </Target>

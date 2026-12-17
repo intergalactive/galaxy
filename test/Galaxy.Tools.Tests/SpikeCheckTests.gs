@@ -282,6 +282,66 @@ public class SpikeCheckTests {
             "}"
         let crossErrors = SpikeResultValidator.ValidateJson(invalidCrossPass, "bad-cross.json", runners)
         Assert.Contains(crossErrors, e -> e.Contains("cross-build-only", StringComparison.Ordinal))
+
+        let badDateOnly = validPass.Replace("2026-12-16T20:00:00Z", "12/16/2026")
+        let dateErrors = SpikeResultValidator.ValidateJson(badDateOnly, "bad-date.json", runners)
+        Assert.Contains(dateErrors, e -> e.Contains("ISO-8601 UTC", StringComparison.Ordinal))
+
+        let badNoZone = validPass.Replace("2026-12-16T20:00:00Z", "2026-12-16T20:00:00")
+        let noZoneErrors = SpikeResultValidator.ValidateJson(badNoZone, "no-zone.json", runners)
+        Assert.Contains(noZoneErrors, e -> e.Contains("ISO-8601 UTC", StringComparison.Ordinal))
+
+        let validOffsetUtc = validPass.Replace("2026-12-16T20:00:00Z", "2026-12-16T20:00:00.123+00:00")
+        Assert.Empty(SpikeResultValidator.ValidateJson(validOffsetUtc, "offset-utc.json", runners))
+    }
+
+    @Fact
+    public func RejectsGsharpGapBulletContainingPipeWithoutIssueOrSlice() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "- Bitwise `a | b` pattern fails codegen without issue link\n" +
+            "- Follow-up bullet also missing issue link\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.True(errors.Length >= 4, "Expected both bullets to fail issue and slice checks:\n${string.Join("\n", errors)}")
+    }
+
+    @Fact
+    public func RejectsNonExistentExplicitSpikesDirectory() {
+        let root = RepoPaths.FindRepoRoot()
+        let runnersPath = Path.Combine(root, "ci", "runners.md")
+        let missingDir = Path.Combine(root, "spikes-does-not-exist-xyz")
+
+        let report = SpikeCheckRunner.Run(
+            runnersPath,
+            missingDir,
+            true,
+            Array.Empty[string](),
+            Array.Empty[string]()
+        )
+        Assert.False(report.IsSuccess)
+        Assert.Contains(report.Errors, e -> e.Contains("does not exist", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RepositoryWorkflowMatrices_MatchRunnerRecordAndDetectDrift() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        Assert.True(runners.IsValid)
+
+        let ciPath = Path.Combine(root, ".github", "workflows", "ci.yml")
+        let spikePath = Path.Combine(root, ".github", "workflows", "spike.yml")
+
+        let ciErrors = WorkflowMatrixValidator.ValidateFile(ciPath, runners)
+        Assert.True(ciErrors.Length == 0, string.Join("\n", ciErrors))
+
+        let spikeErrors = WorkflowMatrixValidator.ValidateFile(spikePath, runners)
+        Assert.True(spikeErrors.Length == 0, string.Join("\n", spikeErrors))
+
+        let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
+        let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
+        Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
     }
 
     @Fact

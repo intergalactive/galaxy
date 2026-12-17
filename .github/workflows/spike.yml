@@ -111,10 +111,11 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts/spike-results
+          mkdir -p artifacts/spike-results artifacts/spike-trx
           start_sec="$(date -u +%s)"
           status="not-run"
           exit_code=0
+          executed_tests=0
 
           if [ "$RUNNER_MODE" = "native" ]; then
             set +e
@@ -122,12 +123,28 @@ jobs:
               dotnet run --project "$PROJECT_PATH" -c Release
               exit_code=$?
             else
+              trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
+              rm -f "$trx_file"
               if [ -n "$TEST_FILTER" ]; then
-                dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" --nologo
+                dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
+                  --results-directory artifacts/spike-trx \
+                  --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                  --nologo
               else
-                dotnet test "$PROJECT_PATH" -c Release --nologo
+                dotnet test "$PROJECT_PATH" -c Release \
+                  --results-directory artifacts/spike-trx \
+                  --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                  --nologo
               fi
               exit_code=$?
+              if [ -f "$trx_file" ]; then
+                executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
+                executed_tests="${executed_tests:-0}"
+              fi
+              if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
+                echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
+                exit_code=1
+              fi
             fi
             set -e
             if [ "$exit_code" -eq 0 ]; then
@@ -156,7 +173,8 @@ jobs:
             "timestampUtc": "${ts_utc}",
             "metrics": {
               "elapsedSeconds": ${elapsed_sec},
-              "exitCode": ${exit_code}
+              "exitCode": ${exit_code},
+              "executedTests": ${executed_tests}
             }
           }
           EOF
@@ -206,10 +224,11 @@ jobs:
               curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
-              mkdir -p artifacts/spike-results
+              mkdir -p artifacts/spike-results artifacts/spike-trx
               start_sec="$(date -u +%s)"
               status="not-run"
               exit_code=0
+              executed_tests=0
 
               if [ "$RUNNER_MODE" = "native" ]; then
                 set +e
@@ -217,12 +236,28 @@ jobs:
                   dotnet run --project "$PROJECT_PATH" -c Release
                   exit_code=$?
                 else
+                  trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
+                  rm -f "$trx_file"
                   if [ -n "$TEST_FILTER" ]; then
-                    dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" --nologo
+                    dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
+                      --results-directory artifacts/spike-trx \
+                      --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                      --nologo
                   else
-                    dotnet test "$PROJECT_PATH" -c Release --nologo
+                    dotnet test "$PROJECT_PATH" -c Release \
+                      --results-directory artifacts/spike-trx \
+                      --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                      --nologo
                   fi
                   exit_code=$?
+                  if [ -f "$trx_file" ]; then
+                    executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
+                    executed_tests="${executed_tests:-0}"
+                  fi
+                  if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
+                    echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
+                    exit_code=1
+                  fi
                 fi
                 set -e
                 if [ "$exit_code" -eq 0 ]; then
@@ -251,7 +286,8 @@ jobs:
             "timestampUtc": "${ts_utc}",
             "metrics": {
               "elapsedSeconds": ${elapsed_sec},
-              "exitCode": ${exit_code}
+              "exitCode": ${exit_code},
+              "executedTests": ${executed_tests}
             }
           }
           EOF
@@ -280,21 +316,41 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path "artifacts\spike-results" | Out-Null
+          New-Item -ItemType Directory -Force -Path "artifacts\spike-trx" | Out-Null
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $status = "not-run"
           $exitCode = 0
+          $executedTests = 0
 
           if ($env:RUNNER_MODE -eq "native") {
               if ($env:RUN_MODE -eq "run") {
                   dotnet run --project $env:PROJECT_PATH -c Release
                   $exitCode = $LASTEXITCODE
               } else {
+                  $trxName = "spike-$($env:SPIKE_ID)-$($env:TARGET_RID).trx"
+                  $trxFile = Join-Path "artifacts\spike-trx" $trxName
+                  if (Test-Path $trxFile) { Remove-Item -Force $trxFile }
                   if (-not [string]::IsNullOrWhiteSpace($env:TEST_FILTER)) {
-                      dotnet test $env:PROJECT_PATH -c Release --filter $env:TEST_FILTER --nologo
+                      dotnet test $env:PROJECT_PATH -c Release --filter $env:TEST_FILTER `
+                          --results-directory "artifacts\spike-trx" `
+                          --logger "trx;LogFileName=$trxName" `
+                          --nologo
                   } else {
-                      dotnet test $env:PROJECT_PATH -c Release --nologo
+                      dotnet test $env:PROJECT_PATH -c Release `
+                          --results-directory "artifacts\spike-trx" `
+                          --logger "trx;LogFileName=$trxName" `
+                          --nologo
                   }
                   $exitCode = $LASTEXITCODE
+                  if (Test-Path $trxFile) {
+                      [xml]$trxXml = Get-Content -Path $trxFile
+                      $executedAttr = $trxXml.TestRun.ResultSummary.Counters.executed
+                      if ($executedAttr) { $executedTests = [int]$executedAttr }
+                  }
+                  if ($exitCode -eq 0 -and $executedTests -le 0) {
+                      Write-Error "Spike test run executed 0 tests; refusing to record pass."
+                      $exitCode = 1
+                  }
               }
               $status = if ($exitCode -eq 0) { "pass" } else { "fail" }
           } else {
@@ -316,6 +372,7 @@ jobs:
               metrics      = [ordered]@{
                   elapsedSeconds = [int][Math]::Round($sw.Elapsed.TotalSeconds)
                   exitCode       = $exitCode
+                  executedTests  = $executedTests
               }
           }
           $payload | ConvertTo-Json -Depth 5 | Set-Content -Path $resultFile -Encoding utf8

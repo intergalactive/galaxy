@@ -151,7 +151,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload published executables
+      - name: Upload published executables (Unix tar.gz preserving +x mode)
+        if: ${{ matrix.os_family != 'windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.rid }}
+          path: artifacts/bin/${{ matrix.rid }}/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload published executables (Windows)
+        if: ${{ matrix.os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -195,7 +205,10 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
-      - name: Validate runner record and spike verdicts
+      - name: Validate runner record, workflow matrices, and spike verdicts
         shell: bash
         run: |
-          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- --repo-root .
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --repo-root . \
+            --check-workflow .github/workflows/ci.yml \
+            --check-workflow .github/workflows/spike.yml

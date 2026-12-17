@@ -52,24 +52,39 @@ topology, and mechanically validate spike verdicts and result artifacts.
    - Build, test (on native legs), and publish `galaxy-runtime`, `galaxy`, and
      `IdentityProbe` in both `aot` (`PublishAot=true`) and `r2r`
      (`SelfContained=true`, `PublishReadyToRun=true`, single-file) forms for
-     all eight `<rid>`s, naming artifacts with `<rid>` and build form.
-   - Verify executables are unsigned: macOS legs assert `codesign -dv` reports
-     `Signature=adhoc`; Windows legs assert
-     `(Get-AuthenticodeSignature <exe>).Status -eq 'NotSigned'`.
+     all eight `<rid>`s, naming artifacts with `<rid>` and build form. Package
+     Unix binaries in `.tar.gz` archives before artifact upload to preserve
+     POSIX executable bits.
+   - Verify build identity output on native legs from `IdentityProbe`,
+     `galaxy --build-identity`, and `galaxy-runtime --build-identity` across
+     both `aot` and `r2r` forms.
+   - Verify executables are not OS-signed:
+     - On `osx-arm64`, assert `codesign -dv` reports `Signature=adhoc` and
+       `TeamIdentifier=not set` with no `Authority=`.
+     - On `osx-x64`, assert `codesign -dv` reports either `Signature=adhoc`
+       (`TeamIdentifier=not set`) or `code object is not signed at all` (the
+       empirical output of Apple's `ld -ld_classic` on x86_64 NativeAOT), with
+       no `Authority=`.
+     - On Windows (`win-x64`, `win-arm64`), assert
+       `(Get-AuthenticodeSignature <exe>).Status -eq 'NotSigned'`.
    - Record every target's verified runner mode (`native` or
      `cross-build-only`), runner label, substitute host, and P14 OS sandbox
      backend runner requirements in `ci/runners.md` using a machine-readable
-     Markdown table parsed directly by `galaxy-spikecheck`.
+     Markdown table parsed directly by `galaxy-spikecheck`. CI also validates
+     `.github/workflows/ci.yml` and `.github/workflows/spike.yml` matrix
+     definitions against `ci/runners.md` via `--check-workflow` so runner
+     topology cannot drift.
 
 4. **`os-coverage` TRX Contract (`tools/Galaxy.OsCoverage`):**
-   - Native CI legs emit per-project `.trx` files uploaded as `trx-<rid>`
-     artifacts.
+   - Native CI legs stage per-project `.trx` files (even when tests fail) and
+     upload them as `trx-<rid>` artifacts.
    - Downstream `os-coverage` downloads all TRX artifacts and runs
      `galaxy-oscoverage`. Any `<UnitTestResult outcome="NotExecuted">` whose
      `<Output><ErrorInfo><Message>` or `<Output><StdOut>` contains `[os-gated:`
-     is tracked by canonical test method identity (`<className>.<name>` from
-     `<TestDefinitions>`, falling back to `testName` without theory argument
-     suffixes) and **must** appear with `outcome="Passed"` or
+     is tracked by assembly-qualified canonical test method identity
+     (`<assembly>::<className>.<name>` from `<TestDefinitions>`, normalizing
+     path separators across Windows/Unix and falling back to `testName` without
+     theory argument suffixes) and **must** appear with `outcome="Passed"` or
      `outcome="Failed"` on at least one leg; otherwise `os-coverage` exits
      non-zero listing every uncovered OS-gated test.
 

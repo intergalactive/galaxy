@@ -4,7 +4,6 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>galaxy-spikecheck</AssemblyName>
     <RootNamespace>Galaxy.Tools.SpikeCheck</RootNamespace>
-    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
   </PropertyGroup>
 
 </Project>

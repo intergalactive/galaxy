@@ -999,6 +999,19 @@ public class SpikeCheckTests {
     }
 
     @Theory
+    @InlineData("AOT")
+    @InlineData("R2R")
+    public func S7_FormSummaryCannotShadowOrReplaceBinarySize(form string) {
+        let verdict = BuildS7Verdict()
+        let label = "- **$form binary size:**"
+        let summary = "- **$form:** summary"
+        Assert.Empty(ValidateS7(verdict.Replace(label, "$summary\n$label")))
+
+        let errors = ValidateS7(verdict.Replace(label, summary))
+        Assert.Contains(errors, e -> e.Contains("$form binary size", StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
     @InlineData("AOT binary size")
     @InlineData("R2R binary size")
     @InlineData("Start")

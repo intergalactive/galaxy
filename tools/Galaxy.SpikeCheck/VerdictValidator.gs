@@ -218,7 +218,7 @@ public shared class VerdictValidator {
         let memoryPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:[kmgt]i?b|b|bytes)\\b"
         let latencyPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:ns|us|µs|ms|s|milliseconds?|seconds?)\\b"
         for form in []string{"aot", "r2r"} {
-            let size = ExtractFieldValue(lines, fencedMask, []string{"$form binary size", "$form size", form}) ?? ""
+            let size = ExtractFieldValue(lines, fencedMask, []string{"$form binary size", "$form size"}) ?? ""
             if !Regex.IsMatch(size, memoryPattern, RegexOptions.IgnoreCase) {
                 errors.Add("$source: S7 requires $form binary size with units.")
             }

@@ -47,6 +47,7 @@ public class GenerationTests {
     @InlineData("{\"UnknownSessionEvent\":{}}", "UnknownSessionEvent")
     @InlineData("{\"SessionEventConverter\":{}}", "SessionEventConverter")
     @InlineData("{\"RpcJsonContext\":{}}", "RpcJsonContext")
+    @InlineData("{\"JsonElement\":{\"type\":\"string\"}}", "JsonElement")
     @InlineData("{\"OptionalMoney\":{}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{}}", "ContractRouterTable")
     @InlineData("{\"OptionalFooChildConverter\":{},\"Foo\":{\"properties\":{\"child\":{\"type\":[\"array\",\"null\"],\"items\":{\"type\":\"string\"}}}}}", "OptionalFooChildConverter")

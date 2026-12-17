@@ -8,13 +8,15 @@ import System.Text.Json
 
 internal class RpcEmitter {
     private let references ApiReferences
+    private let wire WireEmitter
     private let methods []RpcLeaf
     private let symbols HashSet[string]
 
-    internal init(methods []RpcLeaf, symbols HashSet[string], references ApiReferences) {
+    internal init(methods []RpcLeaf, symbols HashSet[string], references ApiReferences, wire WireEmitter) {
         this.references = references
         this.methods = methods
         this.symbols = symbols
+        this.wire = wire
     }
 
     private func Declare(symbol string) {
@@ -143,7 +145,8 @@ internal class RpcEmitter {
         var parameters = "default(JsonElement)"
         if leaf.HasParams {
             var value = "parameters"
-            if session {
+            let union = session && wire.IsUnion(leaf.ParamsName)
+            if session && !union {
                 let shape = ObjectShape(references, Field(leaf.Schema, "params"))
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
@@ -162,7 +165,7 @@ internal class RpcEmitter {
                 value = "bound"
             }
             output.Line("        let payload = JsonSerializer.SerializeToElement($value, RpcJsonContext.Default.${leaf.ParamsName})")
-            parameters = "payload"
+            parameters = if union { "ContractWire.BindSession(payload, sessionId)" } else { "payload" }
         }
         let method = Quote(leaf.Method)
         if leaf.Notification {
@@ -170,7 +173,8 @@ internal class RpcEmitter {
             output.Line("        transport.Notify($method, $parameters)")
             output.Line("        return Task.CompletedTask")
         } else {
-            output.Line("        return ContractWire.RequestAsync(transport, $method, $parameters, RpcJsonContext.Default.${leaf.ResultName}, token)")
+            let request = if leaf.NullableResult { "RequestNullableAsync" } else { "RequestAsync" }
+            output.Line("        return ContractWire.$request(transport, $method, $parameters, RpcJsonContext.Default.${leaf.ResultName}, token)")
         }
         output.Line("    }")
     }
@@ -236,7 +240,8 @@ internal class RpcEmitter {
             let reply = if leaf.Notification {
                 "ContractWire.CompleteAsync($invoke)"
             } else {
-                "ContractWire.ReplyAsync($invoke, RpcJsonContext.Default.${leaf.ResultName})"
+                let serialize = if leaf.NullableResult { "ReplyNullableAsync" } else { "ReplyAsync" }
+                "ContractWire.$serialize($invoke, RpcJsonContext.Default.${leaf.ResultName})"
             }
             helpers.Add("        transport.Register(${Quote(leaf.Method)}, $id, (raw, token) -> $reply)")
         }
@@ -263,7 +268,8 @@ func SdkFile() Source {
 
 func Signature(leaf RpcLeaf, name string) string {
     let arg = if leaf.HasParams { "parameters ${leaf.ParamsName}, " } else { "" }
-    let result = if leaf.Notification { "Task" } else { "Task[${leaf.ResultName}]" }
+    let nullable = if leaf.NullableResult { "?" } else { "" }
+    let result = if leaf.Notification { "Task" } else { "Task[${leaf.ResultName}$nullable]" }
     return "func ${name}Async(${arg}token CancellationToken) $result"
 }
 

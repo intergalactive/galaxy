@@ -55,7 +55,43 @@
       "properties": { "sessionId": { "type": "string" } }
     },
     "SessionHistoryReadParams": {
-      "$ref": "#/definitions/SessionParams"
+      "$recursiveRef": "#/definitions/SessionParams"
+    },
+    "LocalTree": {
+      "$id": "local-tree",
+      "$defs": { "Node": {
+        "$anchor": "node",
+        "properties": { "label": { "type": "string" }, "next": { "$ref": "#node" } }
+      } },
+      "properties": { "root": { "$ref": "#node" }, "other": { "$ref": "#/$defs/Node" } }
+    },
+    "DynamicTree": {
+      "$id": "dynamic-tree",
+      "$recursiveAnchor": true,
+      "$defs": { "Inner": {
+        "$id": "inner",
+        "$recursiveAnchor": true,
+        "properties": { "next": { "$recursiveRef": "#" } }
+      } },
+      "properties": { "label": { "type": "string" }, "child": { "$ref": "#/$defs/Inner" } }
+    },
+    "CallerLabel": { "type": "string" },
+    "EmptyResult": { "type": "null" },
+    "ChoiceParams": {
+      "$id": "choice-params",
+      "$defs": { "Label": { "$anchor": "request-id", "type": "string" } },
+      "required": ["requestId"],
+      "properties": { "requestId": { "$ref": "#request-id" } },
+      "oneOf": [
+        {
+          "required": ["kind", "sessionId"],
+          "properties": { "kind": { "const": "first" }, "sessionId": { "type": "string" }, "label": { "type": "string" } }
+        },
+        {
+          "required": ["kind", "sessionId"],
+          "properties": { "kind": { "const": "second" }, "sessionId": { "type": "string" }, "count": { "type": "integer" } }
+        }
+      ]
     },
     "ExperimentalOption": { "x-stability": "experimental" },
     "CompositionExample": {
@@ -128,12 +164,33 @@
       "rpcMethod": "preview", "description": "Preview", "stability": "experimental", "feature": "server",
       "result": { "properties": { "decision": { "$ref": "#/definitions/Decision" } } }
     },
+    "peek": {
+      "rpcMethod": "peek", "description": "Peek", "stability": "experimental", "feature": "server",
+      "result": { "type": ["object", "null"], "properties": { "message": { "type": "string" } } }
+    },
+    "label": {
+      "rpcMethod": "label", "description": "Label", "stability": "experimental", "feature": "server",
+      "result": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/EmptyResult" }] }
+    },
+    "items": {
+      "rpcMethod": "items", "description": "Items", "stability": "experimental", "feature": "server",
+      "result": { "type": ["array", "null"], "items": { "type": "string" } }
+    },
     "hidden": {
       "rpcMethod": "hidden", "description": "Private", "stability": "experimental", "feature": "server",
       "visibility": "internal", "result": { "type": "object" }
     }
   },
   "session": {
+    "choose": {
+      "rpcMethod": "session.choose", "description": "Choose", "stability": "experimental", "feature": "session",
+      "params": {
+        "$ref": "#/definitions/ChoiceParams",
+        "required": ["caller"],
+        "properties": { "caller": { "$ref": "#/definitions/CallerLabel" } }
+      },
+      "result": { "type": "object" }
+    },
     "history.read": {
       "rpcMethod": "session.history.read", "description": "History", "stability": "experimental", "feature": "session.history",
       "params": { "$ref": "#/definitions/SessionHistoryReadParams" }, "result": { "type": "object" }
@@ -167,7 +224,7 @@
     "providerToken.acquire": {
       "rpcMethod": "providerToken.acquire", "description": "Acquire", "stability": "experimental", "feature": "providerToken",
       "params": { "$ref": "#/definitions/SessionParams" },
-      "result": { "properties": { "token": { "type": "string", "x-secret": true } } }
+      "result": { "type": ["object", "null"], "properties": { "token": { "type": "string", "x-secret": true } } }
     }
   },
   "clientGlobal": {

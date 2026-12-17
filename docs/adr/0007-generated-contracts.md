@@ -50,7 +50,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   ignore unknown keys unless they explicitly allow `additionalProperties`;
   then `JsonExtensionData` retains extras after the declared properties.
 - Local references use the enclosing schema resource, including named
-  anchors. Properties authored alongside a field reference extend the
+  and recursive anchors. Recursive edges reuse the generated type for
+  the target in that anchor scope. Properties alongside a field reference extend the
   referenced shape. Incompatible overlapping alternatives keep raw JSON
   rather than choosing a property schema by branch order.
 - Author session events as `oneOf` branches with `properties.type.const` and
@@ -62,6 +63,7 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   switching on the discriminator. Both paths copy every declared envelope
   field. Known variants use typed payloads. Unknown variants retain the discriminator and
   clone the opaque `data` (events) or whole object (flat decisions).
+  Flat payloads include shared enclosing fields and reference siblings.
 - `ContractRouterTable.Lookup` excludes engine dispatch and records the
   declared scope, dotted implementation path, zero/one params arity, visibility
   and access. `ContractMetadataTable.Lookup` also covers engine methods.
@@ -71,7 +73,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Only the runtime enforces these policies. SDK access annotations are
   comments; internal server/session calls have separate internal proxies.
 - `IContractRpcTransport` queues requests and notifications in call order.
-  Session proxies copy parameters with the bound ID. Each pending request has
+  Session proxies copy parameters with the bound ID, including known
+  and unknown union variants. Explicitly nullable RPC results use a nullable
+  proxy return and callback result. Each pending request has
   a unique string ID and a scoped token registration sending `$/cancelRequest`
   only until response or connection close, never during result decoding.
   Handlers register by method and, for session callbacks, by session ID.

@@ -12,7 +12,10 @@ internal partial class WireEmitter {
     private let references ApiReferences
     private let registered SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
-    private let expandingCollections HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
+    private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
+    private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
+    private let unions HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
 
     internal init(context string, names HashSet[string], references ApiReferences) {
@@ -79,29 +82,40 @@ internal partial class WireEmitter {
         }
     }
 
-    internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false) {
+    internal func IsUnion(name string) bool -> unions.Contains(name)
+
+    internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false, anchor JsonElement? = nil) {
         if allowDefinitionReuse && registered.Contains(name) && ReferenceName(root, node) == name {
             return
         }
         Register(name)
-        let branch = ValueBranch(references, node)
-        let schema = ResolveSchema(references, branch)
-        if MixedAlternatives(references, schema) || MixedAlternatives(references, branch) {
-            Scalar(name, schema, "JsonElement")
-            return
+        let (branch, branchAnchor) = ValueBranch(references, node, anchor)
+        let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
+        let key = TypeKey(branch, branchAnchor, schema, schemaAnchor)
+        if !activeNames.TryAdd(key, name) {
+            throw InvalidDataException("Unable to allocate recursive generated type '$name'.")
         }
-        if KindUnion(root, name, schema) {
-            return
-        }
-        let shape = ObjectShape(references, branch)
-        if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
-            ObjectDto(root, name, shape)
-        } else if shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array" {
-            let collection = CollectionType(root, name, schema, shape)
-            let _ = collections.Add(collection)
-            Scalar(name, schema, collection)
-        } else {
-            Scalar(name, schema, ComposedValueType(branch, schema, name))
+        try {
+            if MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor) {
+                Scalar(name, schema, "JsonElement")
+                return
+            }
+            if KindUnion(root, name, branch, branchAnchor, schema, schemaAnchor) {
+                let _ = unions.Add(name)
+                return
+            }
+            let shape = ObjectShape(references, branch, branchAnchor)
+            if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
+                ObjectDto(root, name, shape)
+            } else if shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array" {
+                let collection = CollectionType(root, name, schema, schemaAnchor, shape)
+                let _ = collections.Add(collection)
+                Scalar(name, schema, collection)
+            } else {
+                Scalar(name, schema, ComposedValueType(branch, schema, name))
+            }
+        } finally {
+            let _ = activeNames.Remove(key)
         }
     }
 
@@ -116,11 +130,12 @@ internal partial class WireEmitter {
                 throw InvalidDataException("Duplicate generated property '$name.$member'.")
             }
             let required = shape.Required.Contains(wire)
-            let schema = ResolveSchema(references, field)
+            let anchor = shape.Anchors.GetValueOrDefault(wire)
+            let schema = ResolveSchema(references, field, anchor)
             var kind = if shape.ConflictingAlternatives.Contains(wire) {
                 "JsonElement"
             } else {
-                MemberType(root, name + member, wire, field)
+                MemberType(root, name + member, wire, field, anchor)
             }
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && AllowsNull(schema)
@@ -170,29 +185,41 @@ internal partial class WireEmitter {
         source.Line("    }\n}\n")
     }
 
-    private func MemberType(root JsonElement, suggested string, wire string, field JsonElement) string {
-        let branch = ValueBranch(references, field)
-        let schema = ResolveSchema(references, branch)
+    private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
+        let (branch, branchAnchor) = ValueBranch(references, field, anchor)
+        let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
         }
         if Money(field, wire) || Money(schema, wire) {
             return "decimal"
         }
-        if MixedAlternatives(references, schema) || MixedAlternatives(references, branch) {
+        if MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor) {
             return "JsonElement"
         }
-        let shape = ObjectShape(references, branch)
-        let branchReference = ReferenceName(root, branch)
-        let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field) }
+        let shape = ObjectShape(references, branch, branchAnchor)
+        let branchReference = ReferenceName(root, branch, branchAnchor)
+        let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
+        let key = TypeKey(branch, branchAnchor, schema, schemaAnchor)
+        if activeNames.TryGetValue(key, out let active) {
+            return active
+        }
+        if inlineNames.TryGetValue(key, out let existing) {
+            return existing
+        }
         if shape.Fields.Count == 0 && (shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array") {
             // A recursive map/list needs its named wrapper at the recursive
             // edge, not an infinitely expanded generic type.
-            if reference != "" && !expandingCollections.Add(reference) {
-                return reference
+            if !expandingCollections.Add(key) {
+                if reference != "" {
+                    return reference
+                }
+                Emit(root, suggested, branch, false, branchAnchor)
+                inlineNames.Add(key, suggested)
+                return suggested
             }
-            let collection = CollectionType(root, suggested, schema, shape)
-            let _ = expandingCollections.Remove(reference)
+            let collection = CollectionType(root, suggested, schema, schemaAnchor, shape)
+            let _ = expandingCollections.Remove(key)
             return collection
         }
         if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False ||
@@ -200,20 +227,22 @@ internal partial class WireEmitter {
             if reference != "" {
                 return reference
             }
-            if shape.ConflictingAlternatives.Count > 0 {
+            if shape.ConflictingAlternatives.Count > 0 && KindCases(schema, schemaAnchor) == nil {
                 return "JsonElement"
             }
-            Emit(root, suggested, branch)
+            Emit(root, suggested, branch, false, branchAnchor)
+            inlineNames.Add(key, suggested)
             return suggested
         }
         return ComposedValueType(branch, schema, wire)
     }
 
-    private func CollectionType(root JsonElement, suggested string, schema JsonElement, shape ObjectShape) string {
+    private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?, shape ObjectShape) string {
         let array = SchemaType(schema) == "array"
         let child = if array { Field(schema, "items") } else { shape.Additional }
-        var item = MemberType(root, suggested + "Item", "", child)
-        if item != "JsonElement" && AllowsNull(ResolveSchema(references, child)) {
+        let childAnchor = if array { anchor } else { shape.AdditionalAnchor }
+        var item = MemberType(root, suggested + "Item", "", child, childAnchor)
+        if item != "JsonElement" && AllowsNull(ResolveSchema(references, child, childAnchor)) {
             item += "?"
         }
         return if array { "List[$item]" } else { "Dictionary[string, $item]" }
@@ -245,12 +274,17 @@ internal partial class WireEmitter {
     }
 
     // Only actual top-level definition targets have reusable emitted types.
-    func ReferenceName(root JsonElement, schema JsonElement) string {
-        let reference = Field(schema, "$$ref")
-        if reference.ValueKind != JsonValueKind.String || HasShapeSiblings(schema) {
+    func ReferenceName(root JsonElement, schema JsonElement, anchor JsonElement? = nil) string {
+        let keyword = ReferenceKeyword(schema)
+        if keyword == "" || HasShapeSiblings(schema) {
             return ""
         }
-        let target = Target(references, schema, reference)
+        let active = references.UpdateDynamicAnchor(schema, anchor)
+        let target = Target(references, schema, keyword, active)
+        if references.AnchorPath(references.UpdateDynamicAnchor(target, nil)) !=
+           references.AnchorPath(references.UpdateDynamicAnchor(target, active)) {
+            return ""
+        }
         for key in []string{"definitions", "$$defs"} {
             let definitions = Field(root, key)
             if definitions.ValueKind == JsonValueKind.Object {
@@ -329,39 +363,58 @@ func HasShapeSiblings(schema JsonElement) bool {
     return false
 }
 
-func ValueBranch(references ApiReferences, node JsonElement) JsonElement {
-    let branch = NonNullBranch(node)
+func ValueBranch(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?) {
+    let anchor = references.UpdateDynamicAnchor(node, inheritedAnchor)
+    let branch = NonNullBranch(references, node, anchor)
     if !branch.Equals(node) {
-        return branch
+        return (branch, anchor)
     }
-    let resolved = ResolveSchema(references, node)
-    return if HasShapeSiblings(node) { node } else {
-        let nonNull = NonNullBranch(resolved)
-        if nonNull.Equals(resolved) { node } else { nonNull }
+    if HasShapeSiblings(node) {
+        return (node, anchor)
     }
+    let (resolved, resolvedAnchor) = FollowSchema(references, node, anchor)
+    let nonNull = NonNullBranch(references, resolved, resolvedAnchor)
+    return if nonNull.Equals(resolved) { (node, anchor) } else { (nonNull, resolvedAnchor) }
 }
 
-func ResolveSchema(references ApiReferences, node JsonElement) JsonElement {
+func TypeKey(site JsonElement, anchor JsonElement?, resolved JsonElement, resolvedAnchor JsonElement?) (JsonElement, JsonElement?) {
+    return if HasShapeSiblings(site) { (site, anchor) } else { (resolved, resolvedAnchor) }
+}
+
+func ReferenceKeyword(schema JsonElement) string {
+    if Field(schema, "$$ref").ValueKind == JsonValueKind.String {
+        return "$$ref"
+    }
+    return if Field(schema, "$$recursiveRef").ValueKind == JsonValueKind.String { "$$recursiveRef" } else { "" }
+}
+
+func FollowSchema(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?) {
     var schema = node
-    let seen = HashSet[JsonElement]()
-    var reference = Field(schema, "$$ref")
-    while reference.ValueKind == JsonValueKind.String {
-        if !seen.Add(schema) {
-            throw InvalidDataException("Cyclic schema alias '${reference.GetString()}'.")
+    var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+    let seen = HashSet[(JsonElement, JsonElement?)]()
+    var keyword = ReferenceKeyword(schema)
+    while keyword != "" {
+        if !seen.Add((schema, anchor)) {
+            throw InvalidDataException("Cyclic schema alias '${Text(schema, keyword)}'.")
         }
-        schema = Target(references, schema, reference)
-        reference = Field(schema, "$$ref")
+        schema = Target(references, schema, keyword, anchor)
+        anchor = references.UpdateDynamicAnchor(schema, anchor)
+        keyword = ReferenceKeyword(schema)
     }
-    return schema
+    return (schema, anchor)
 }
 
-func MixedAlternatives(references ApiReferences, schema JsonElement) bool {
+func ResolveSchema(references ApiReferences, node JsonElement, anchor JsonElement? = nil) JsonElement {
+    return FollowSchema(references, node, anchor).Item1
+}
+
+func MixedAlternatives(references ApiReferences, schema JsonElement, anchor JsonElement?) bool {
     for keyword in []string{"oneOf", "anyOf"} {
         let alternatives = Field(schema, keyword)
         if alternatives.ValueKind == JsonValueKind.Array {
             for branch in alternatives.EnumerateArray() {
-                let resolved = ResolveSchema(references, branch)
-                if SchemaType(resolved) != "object" && ObjectShape(references, branch).Fields.Count == 0 {
+                let resolved = ResolveSchema(references, branch, anchor)
+                if SchemaType(resolved) != "object" && ObjectShape(references, branch, anchor).Fields.Count == 0 {
                     return true
                 }
             }
@@ -399,18 +452,42 @@ func AllowsNull(schema JsonElement) bool {
     return false
 }
 
-func NonNullBranch(schema JsonElement) JsonElement {
+func NonNullBranch(references ApiReferences, schema JsonElement, anchor JsonElement?) JsonElement {
     for keyword in []string{"oneOf", "anyOf"} {
         let branches = Field(schema, keyword)
         if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 {
             for i in 0 ... 2 {
-                if Text(branches[i], "type") == "null" {
+                if NullOnly(ResolveSchema(references, branches[i], anchor)) {
                     return branches[1 - i]
                 }
             }
         }
     }
     return schema
+}
+
+func NullOnly(schema JsonElement) bool {
+    let values = Field(schema, "enum")
+    return Text(schema, "type") == "null" || Field(schema, "const").ValueKind == JsonValueKind.Null ||
+        (values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.Null)
+}
+
+func RpcResultAllowsNull(references ApiReferences, result JsonElement) bool {
+    let (schema, anchor) = FollowSchema(references, result, nil)
+    if AllowsNull(schema) || NullOnly(schema) {
+        return true
+    }
+    for keyword in []string{"oneOf", "anyOf"} {
+        let branches = Field(schema, keyword)
+        if branches.ValueKind == JsonValueKind.Array {
+            for branch in branches.EnumerateArray() {
+                if NullOnly(ResolveSchema(references, branch, anchor)) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 func SchemaType(schema JsonElement) string {

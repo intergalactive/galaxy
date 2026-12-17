@@ -6,21 +6,30 @@ import System.IO
 import System.Text.Json
 
 internal partial class WireEmitter {
-    private func KindUnion(root JsonElement, name string, schema JsonElement) bool {
+    private func KindUnion(
+        root JsonElement, name string, site JsonElement, siteAnchor JsonElement?, schema JsonElement, schemaAnchor JsonElement?
+    ) bool {
+        if let cases = KindCases(schema, schemaAnchor) {
+            Union(root, name, cases, nil, site, siteAnchor, schema, schemaAnchor)
+            return true
+        }
+        return false
+    }
+
+    private func KindCases(schema JsonElement, anchor JsonElement?) SortedDictionary[string, JsonElement]? {
         let alternatives = Field(schema, "oneOf")
         if alternatives.ValueKind != JsonValueKind.Array {
-            return false
+            return nil
         }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for branch in alternatives.EnumerateArray() {
-            let kind = Discriminator(references, branch, "kind")
+            let kind = Discriminator(references, branch, "kind", anchor)
             if kind == "" {
-                return false
+                return nil
             }
             AddCase(cases, kind, branch)
         }
-        Union(root, name, cases, nil)
-        return true
+        return cases
     }
 
     internal func Events(root JsonElement) {
@@ -68,7 +77,11 @@ internal partial class WireEmitter {
         Union(root, "SessionEvent", cases, shape)
     }
 
-    private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?) {
+    private func Union(
+        root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
+        site JsonElement = default(JsonElement), siteAnchor JsonElement? = nil,
+        unionSchema JsonElement = default(JsonElement), caseAnchor JsonElement? = nil
+    ) {
         Reserve("Unknown$name")
         Reserve(name + "Converter")
         let events = envelopeShape != nil
@@ -85,9 +98,15 @@ internal partial class WireEmitter {
                 candidate
             }
             let payload = if events { stem + "Data" } else { variant + "Payload" }
-            let reference = ReferenceName(root, schema)
-            if reference == "" {
-                Emit(root, payload, schema)
+            let shared = ObjectShape(references, site, siteAnchor, unionSchema)
+            let reference = ReferenceName(root, schema, caseAnchor)
+            if shared.Fields.Count > 0 || shared.Required.Count > 0 || shared.Additional.ValueKind != JsonValueKind.Undefined {
+                shared.Include(schema, caseAnchor)
+                Register(payload)
+                ObjectDto(root, payload, shared)
+                payloads[tag] = payload
+            } else if reference == "" {
+                Emit(root, payload, schema, false, caseAnchor)
                 payloads[tag] = payload
             } else {
                 payloads[tag] = reference
@@ -179,10 +198,10 @@ internal partial class WireEmitter {
     }
 }
 
-func Discriminator(references ApiReferences, branch JsonElement, name string) string {
-    let shape = ObjectShape(references, branch)
+func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
+    let shape = ObjectShape(references, branch, anchor)
     if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
-        return StringLiteral(ResolveSchema(references, field))
+        return StringLiteral(ResolveSchema(references, field, shape.Anchors.GetValueOrDefault(name)))
     }
     return ""
 }

@@ -16,13 +16,13 @@ public shared class ContractGenerator {
         try {
             let api = inputs.Documents["api.schema.json"]
             let events = inputs.Documents["session-events.schema.json"]
-            let methods = RpcMethods(api)
+            let references = inputs.References
+            let methods = RpcMethods(api, references)
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
-                "IContractRpcTransport", "OptionalMoney"
+                "IContractRpcTransport", "JsonElement", "OptionalMoney"
             }, StringComparer.Ordinal)
-            let references = inputs.References
             let rpc = WireEmitter("RpcJsonContext", types, references)
             let session = WireEmitter("SessionEventsJsonContext", types, references)
             rpc.Definitions(api)
@@ -36,7 +36,7 @@ public shared class ContractGenerator {
                 }
             }
             session.Events(events)
-            let sdk = RpcEmitter(methods, types, references)
+            let sdk = RpcEmitter(methods, types, references, rpc)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let files = Dictionary[string, string]() {
@@ -108,8 +108,14 @@ func Text(schema JsonElement, key string) string {
     return if value.ValueKind == JsonValueKind.String { value.GetString()!! } else { "" }
 }
 
-func Target(references ApiReferences, site JsonElement, reference JsonElement) JsonElement {
-    return references.Resolve(site, reference) ??
+func Target(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement {
+    let reference = Field(site, keyword)
+    let target = if keyword == "$$recursiveRef" {
+        references.ResolveRecursive(site, reference, anchor)
+    } else {
+        references.Resolve(site, reference)
+    }
+    return target ??
         throw InvalidDataException("Unresolved schema reference '${reference.GetString()}'.")
 }
 
@@ -120,32 +126,50 @@ internal class ObjectShape {
     internal let Declarations Dictionary[string, List[(JsonElement, JsonElement)]] =
         Dictionary[string, List[(JsonElement, JsonElement)]](StringComparer.Ordinal)
     internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal let Anchors Dictionary[string, JsonElement?] = Dictionary[string, JsonElement?](StringComparer.Ordinal)
     internal let ConflictingAlternatives HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal var Additional JsonElement = default(JsonElement)
+    internal var AdditionalAnchor JsonElement? = nil
     internal prop HasExtensionData bool -> Fields.Count > 0 &&
         (Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
     private let references ApiReferences
-    private let active HashSet[JsonElement] = HashSet[JsonElement]()
+    private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let selectedUnion JsonElement?
 
-    internal init(references ApiReferences, schema JsonElement) {
+    internal init(references ApiReferences, schema JsonElement, anchor JsonElement? = nil, selectedUnion JsonElement? = nil) {
         this.references = references
-        Collect(schema, true, false)
+        this.selectedUnion = selectedUnion
+        Include(schema, anchor)
     }
 
-    private func Collect(schema JsonElement, required bool, alternative bool) {
-        if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) {
+    internal func Include(schema JsonElement, anchor JsonElement?) {
+        Collect(schema, anchor, true, false)
+    }
+
+    private func Collect(schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool) {
+        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        let position = (schema, anchor)
+        if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
             return
         }
-        let reference = Field(schema, "$$ref")
-        if reference.ValueKind == JsonValueKind.String {
-            Collect(Target(references, schema, reference), required, alternative)
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if Field(schema, keyword).ValueKind == JsonValueKind.String {
+                Collect(Target(references, schema, keyword, anchor), anchor, required, alternative)
+            }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
+            if key == "oneOf" {
+                if let selected = selectedUnion {
+                    if selected.Equals(schema) {
+                        continue
+                    }
+                }
+            }
             let branches = Field(schema, key)
             if branches.ValueKind == JsonValueKind.Array {
                 for part in branches.EnumerateArray() {
-                    Collect(part, required && key == "allOf", alternative || key != "allOf")
+                    Collect(part, anchor, required && key == "allOf", alternative || key != "allOf")
                 }
             }
         }
@@ -165,10 +189,12 @@ internal class ObjectShape {
                 }
                 declarations.Add((property.Value, schema))
                 Fields[property.Name] = property.Value
+                Anchors[property.Name] = anchor
             }
         }
         if schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("additionalProperties", out let extra) {
             Additional = extra
+            AdditionalAnchor = anchor
         }
         let names = Field(schema, "required")
         if required && names.ValueKind == JsonValueKind.Array {
@@ -176,7 +202,7 @@ internal class ObjectShape {
                 let _ = Required.Add(item.GetString()!!)
             }
         }
-        let _ = active.Remove(schema)
+        let _ = active.Remove(position)
     }
 
     private func EquivalentField(first JsonElement, second JsonElement) bool {
@@ -195,11 +221,12 @@ internal class RpcLeaf {
     internal let ResultName string
     internal let HasParams bool
     internal let Notification bool
+    internal let NullableResult bool
     internal let Visibility string
     internal let Experimental bool
     internal let Handling string
 
-    internal init(group string, schema JsonElement) {
+    internal init(group string, schema JsonElement, references ApiReferences) {
         Schema = schema
         Scope = group
         Method = Text(schema, "rpcMethod")
@@ -208,26 +235,27 @@ internal class RpcLeaf {
         ResultName = Identifier(Method) + "Result"
         HasParams = Field(schema, "params").ValueKind != JsonValueKind.Undefined
         Notification = Field(schema, "notification").ValueKind == JsonValueKind.True
+        NullableResult = RpcResultAllowsNull(references, Field(schema, "result"))
         Visibility = if Text(schema, "visibility") == "internal" { "internal" } else { "public" }
         Experimental = Text(schema, "stability") == "experimental"
         Handling = if Text(schema, "handling") == "engine" { "engine" } else { "router" }
     }
 }
 
-func RpcMethods(api JsonElement) []RpcLeaf {
+func RpcMethods(api JsonElement, references ApiReferences) []RpcLeaf {
     let methods = SortedDictionary[string, RpcLeaf](StringComparer.Ordinal)
     for group in []string{"server", "session", "clientSession", "clientGlobal"} {
-        CollectMethods(group, Field(api, group), methods)
+        CollectMethods(group, Field(api, group), methods, references)
     }
     return methods.Values.ToArray()
 }
 
-func CollectMethods(group string, node JsonElement, methods SortedDictionary[string, RpcLeaf]) {
+func CollectMethods(group string, node JsonElement, methods SortedDictionary[string, RpcLeaf], references ApiReferences) {
     for item in node.EnumerateObject() {
         if Text(item.Value, "rpcMethod") == "" {
-            CollectMethods(group, item.Value, methods)
+            CollectMethods(group, item.Value, methods, references)
         } else {
-            let leaf = RpcLeaf(group, item.Value)
+            let leaf = RpcLeaf(group, item.Value, references)
             if methods.ContainsKey(leaf.Method) {
                 throw InvalidDataException("Ambiguous method '${leaf.Method}' across scopes.")
             }

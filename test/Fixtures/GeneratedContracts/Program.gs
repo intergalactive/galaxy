@@ -104,6 +104,19 @@ func CheckObjectComposition() {
     }
 }
 
+func CheckRecursiveShapes() {
+    let rpc = RpcJsonContext.Default
+    let local = "{\"root\":{\"label\":\"a\",\"next\":{\"label\":\"b\"}},\"other\":{\"label\":\"c\"}}"
+    let tree = JsonSerializer.Deserialize(local, rpc.LocalTree)
+    let reused LocalTreeRoot? = tree.Other
+    Check(tree.Root!!.Next!!.Label == "b" && reused!!.Label == "c", "recursive local name reuse")
+    Check(JsonSerializer.Serialize(tree, rpc.LocalTree) == local, "recursive local round trip")
+    let dynamic = "{\"label\":\"outer\",\"child\":{\"next\":{\"label\":\"inner\"}}}"
+    let nested = JsonSerializer.Deserialize(dynamic, rpc.DynamicTree)
+    Check(nested.Child!!.Next!!.Label == "inner", "dynamic recursion uses outer resource")
+    Check(JsonSerializer.Serialize(nested, rpc.DynamicTree) == dynamic, "dynamic recursive round trip")
+}
+
 func CheckUnions() {
     let context = SessionEventsJsonContext.Default
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
@@ -181,6 +194,7 @@ class RecordingTransport : IContractRpcTransport {
     public var Session string? = nil
     public var Callback Func[JsonElement, CancellationToken, Task[JsonElement]]? = nil
     public var CancelOnReturn CancellationTokenSource? = nil
+    public var ReplyJson string = "{}"
     public let Response TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement]()
 
     public func RequestAsync(id string, method string, parameters JsonElement) Task[JsonElement] {
@@ -190,7 +204,7 @@ class RecordingTransport : IContractRpcTransport {
         if method == "session.send" {
             return Response.Task
         }
-        let done = Task.FromResult(JsonElement.Parse("{}"))
+        let done = Task.FromResult(JsonElement.Parse(ReplyJson))
         if let cancel = CancelOnReturn {
             cancel.Cancel()
         }
@@ -212,8 +226,10 @@ class RecordingTransport : IContractRpcTransport {
 class Handlers : IProviderTokenHandler, IHostHandler, ISessionHandler, IGlobalSessionHandler, IInternalProviderTokenHandler {
     public var Message string? = nil
 
-    public func AcquireAsync(parameters ProviderTokenAcquireParams, token CancellationToken) Task[ProviderTokenAcquireResult] {
-        return Task.FromResult(ProviderTokenAcquireResult{Token: "for-" + parameters.SessionId})
+    public func AcquireAsync(parameters ProviderTokenAcquireParams, token CancellationToken) Task[ProviderTokenAcquireResult?] {
+        return Task.FromResult[ProviderTokenAcquireResult?](
+            if parameters.SessionId == "" { nil } else { ProviderTokenAcquireResult{Token: "for-" + parameters.SessionId} }
+        )
     }
 
     public func EventAsync(parameters HostEventParams, token CancellationToken) Task {
@@ -271,6 +287,48 @@ func CheckSettledCancellation() {
     Check(result.MessageId == "settled" && decoding.IsCancellationRequested && transport.Notification == "", "cancellation during decode")
 }
 
+func CheckSessionChoices() {
+    let info = RpcJsonContext.Default.SessionChooseParams
+    let transport = RecordingTransport()
+    let proxy = SessionRpcProxy(transport, "bound")
+    for fields in []string{"\"kind\":\"first\",\"label\":\"example\"", "\"kind\":\"second\",\"count\":2",
+                           "\"kind\":\"later\",\"payload\":{\"\\ud800\":1.25e+1}"} {
+        let wire = "{\"requestId\":\"request\",\"caller\":\"fixture\",\"sessionId\":\"before\",$fields}"
+        let parameters = JsonSerializer.Deserialize(wire, info)
+        let before = JsonSerializer.Serialize(parameters, info)
+        let _ = proxy.ChooseAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
+        Check(transport.Parameters.GetProperty("sessionId").GetString() == "bound", "bound union session")
+        Check(transport.Parameters.GetProperty("requestId").GetString() == "request", "preserved shared union member")
+        Check(transport.Parameters.GetProperty("caller").GetString() == "fixture", "preserved reference sibling")
+        Check(JsonSerializer.Serialize(parameters, info) == before, "union caller params unchanged")
+        if parameters is UnknownSessionChooseParams {
+            Check(transport.Parameters.GetProperty("payload").GetRawText() == "{\"\\ud800\":1.25e+1}", "preserved opaque variant")
+        } else if parameters is SessionChooseParamsFirst {
+            Check(transport.Parameters.GetProperty("label").GetString() == "example", "preserved first variant")
+        } else {
+            Check(transport.Parameters.GetProperty("count").GetInt32() == 2, "preserved second variant")
+        }
+    }
+}
+
+func CheckNullableResults() {
+    let transport = RecordingTransport{ReplyJson: "null"}
+    let proxy = ServerRpcProxy(transport)
+    let none = CancellationToken.None
+    Check(proxy.PeekAsync(none).GetAwaiter().GetResult() == nil, "nullable object result")
+    Check(proxy.LabelAsync(none).GetAwaiter().GetResult() == nil, "nullable string result")
+    Check(proxy.ItemsAsync(none).GetAwaiter().GetResult() == nil, "nullable array result")
+    transport.ReplyJson = "{\"message\":\"example\"}"
+    Check(proxy.PeekAsync(none).GetAwaiter().GetResult()!!.Message == "example", "non-null object result")
+    transport.ReplyJson = "\"example\""
+    Check(proxy.LabelAsync(none).GetAwaiter().GetResult()!!.Value == "example", "non-null string result")
+    transport.ReplyJson = "[\"example\"]"
+    Check(proxy.ItemsAsync(none).GetAwaiter().GetResult()!!.Value.Single() == "example", "non-null array result")
+    ClientRpcHandlers.RegisterProviderToken(transport, "bound", Handlers())
+    let reply = transport.Callback!!.Invoke(JsonElement.Parse("{\"sessionId\":\"\"}"), none).GetAwaiter().GetResult()
+    Check(reply.ValueKind == JsonValueKind.Null, "nullable callback reply")
+}
+
 func CheckTransport() {
     let transport = RecordingTransport()
     let none = CancellationToken.None
@@ -326,9 +384,12 @@ func Main() {
     CheckNullableShapes()
     CheckNullRequestId()
     CheckObjectComposition()
+    CheckRecursiveShapes()
     CheckUnions()
     CheckTables()
     CheckSettledCancellation()
+    CheckSessionChoices()
+    CheckNullableResults()
     CheckTransport()
     Console.WriteLine("contract fixture passed")
 }

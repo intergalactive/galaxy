@@ -2,6 +2,8 @@
 package Galaxy.Contracts
 
 import System
+import System.IO
+import System.Text
 import System.Text.Json
 import System.Text.Json.Serialization
 import System.Text.Json.Serialization.Metadata
@@ -78,14 +80,27 @@ internal shared class ContractWire {
         transport IContractRpcTransport, method string, parameters JsonElement,
         info JsonTypeInfo[T], token CancellationToken
     ) Task[T] {
+        return Read(await RequestRawAsync(transport, method, parameters, token), info)
+    }
+
+    internal async func RequestNullableAsync[T class](
+        transport IContractRpcTransport, method string, parameters JsonElement,
+        info JsonTypeInfo[T], token CancellationToken
+    ) Task[T?] {
+        let response = await RequestRawAsync(transport, method, parameters, token)
+        return if response.ValueKind == JsonValueKind.Null { default(T?) } else { Read(response, info) }
+    }
+
+    private async func RequestRawAsync(
+        transport IContractRpcTransport, method string, parameters JsonElement, token CancellationToken
+    ) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let id = Guid.NewGuid().ToString("N")
         let pending = transport.RequestAsync(id, method, parameters)
         if pending.IsCompleted {
-            return Read(await pending, info)
+            return await pending
         }
-        let response = await WaitForResponse(transport, id, pending, token)
-        return Read(response, info)
+        return await WaitForResponse(transport, id, pending, token)
     }
 
     private async func WaitForResponse(
@@ -104,6 +119,56 @@ internal shared class ContractWire {
 
     internal async func ReplyAsync[T](result Task[T], info JsonTypeInfo[T]) Task[JsonElement] {
         return JsonSerializer.SerializeToElement(await result, info)
+    }
+
+    internal async func ReplyNullableAsync[T class](result Task[T?], info JsonTypeInfo[T]) Task[JsonElement] {
+        let value = await result
+        return if value == nil { JsonElement.Parse("null") } else { JsonSerializer.SerializeToElement(value!!, info) }
+    }
+
+    internal func BindSession(raw JsonElement, sessionId string) JsonElement {
+        if raw.ValueKind != JsonValueKind.Object {
+            throw JsonException("Expected a session parameter object.")
+        }
+        // Copy member slices unchanged; an unknown union variant can contain opaque JSON.
+        let input = Encoding.UTF8.GetBytes(raw.GetRawText())
+        var reader = Utf8JsonReader(input)
+        let _ = reader.Read()
+        using let output = MemoryStream()
+        output.WriteByte(123)
+        var bound = false
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            let start = int32(reader.TokenStartIndex)
+            let isId = reader.ValueTextEquals("sessionId")
+            let _ = reader.Read()
+            reader.Skip()
+            if isId && bound {
+                continue
+            }
+            if output.Length > 1 {
+                output.WriteByte(44)
+            }
+            if isId {
+                WriteSessionId(output, sessionId)
+                bound = true
+            } else {
+                output.Write(input, start, int32(reader.BytesConsumed) - start)
+            }
+        }
+        if !bound {
+            if output.Length > 1 {
+                output.WriteByte(44)
+            }
+            WriteSessionId(output, sessionId)
+        }
+        output.WriteByte(125)
+        return JsonElement.Parse(output.ToArray())
+    }
+
+    private func WriteSessionId(output Stream, sessionId string) {
+        output.Write(Encoding.UTF8.GetBytes("\"sessionId\":\""))
+        output.Write(JsonEncodedText.Encode(sessionId).EncodedUtf8Bytes)
+        output.WriteByte(34)
     }
 
     internal async func CompleteAsync(result Task) Task[JsonElement] {

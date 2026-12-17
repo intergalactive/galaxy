@@ -1,0 +1,248 @@
+{
+  "root": {
+    "kind": "mapping",
+    "line": 2,
+    "entries": [
+      {
+        "key": "defaults",
+        "keyLine": 2,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "mapping",
+          "line": 3,
+          "anchor": "default_config",
+          "entries": [
+            {
+              "key": "timeout",
+              "keyLine": 3,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 3,
+                "tag": "!!int",
+                "style": "plain",
+                "value": "30"
+              }
+            },
+            {
+              "key": "mode",
+              "keyLine": 4,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 4,
+                "tag": "!mode/strict",
+                "style": "plain",
+                "value": "fast"
+              }
+            },
+            {
+              "key": "label",
+              "keyLine": 5,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 5,
+                "anchor": "shared_label",
+                "style": "doubleQuoted",
+                "value": "alpha"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "profiles",
+        "keyLine": 6,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "sequence",
+          "line": 7,
+          "items": [
+            {
+              "kind": "mapping",
+              "line": 7,
+              "entries": [
+                {
+                  "key": "<<",
+                  "keyLine": 7,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "alias",
+                    "line": 7,
+                    "aliasName": "default_config"
+                  }
+                },
+                {
+                  "key": "name",
+                  "keyLine": 8,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 8,
+                    "style": "plain",
+                    "value": "primary"
+                  }
+                },
+                {
+                  "key": "label",
+                  "keyLine": 9,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "alias",
+                    "line": 9,
+                    "aliasName": "shared_label"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "mapping",
+              "line": 10,
+              "entries": [
+                {
+                  "key": "name",
+                  "keyLine": 10,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 10,
+                    "style": "plain",
+                    "value": "secondary"
+                  }
+                },
+                {
+                  "key": "override",
+                  "keyLine": 11,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "mapping",
+                    "line": 12,
+                    "tag": "!custom_block",
+                    "entries": [
+                      {
+                        "key": "enabled",
+                        "keyLine": 12,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 12,
+                          "style": "plain",
+                          "value": "true"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "key": "inline",
+        "keyLine": 13,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "sequence",
+          "line": 13,
+          "items": [
+            {
+              "kind": "scalar",
+              "line": 13,
+              "anchor": "inline_anchor",
+              "style": "plain",
+              "value": "1"
+            },
+            {
+              "kind": "alias",
+              "line": 13,
+              "aliasName": "inline_anchor"
+            },
+            {
+              "kind": "scalar",
+              "line": 13,
+              "tag": "!inline_tag",
+              "style": "doubleQuoted",
+              "value": "two"
+            }
+          ]
+        }
+      },
+      {
+        "key": "verbatim",
+        "keyLine": 14,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 14,
+          "tag": "!<tag:yaml.org,2002:str>",
+          "style": "plain",
+          "value": "12345"
+        }
+      }
+    ]
+  },
+  "anchors": [
+    {
+      "kind": "anchor",
+      "name": "default_config",
+      "line": 2
+    },
+    {
+      "kind": "anchor",
+      "name": "shared_label",
+      "line": 5
+    },
+    {
+      "kind": "anchor",
+      "name": "inline_anchor",
+      "line": 13
+    }
+  ],
+  "aliases": [
+    {
+      "kind": "alias",
+      "name": "default_config",
+      "line": 7
+    },
+    {
+      "kind": "alias",
+      "name": "shared_label",
+      "line": 9
+    },
+    {
+      "kind": "alias",
+      "name": "inline_anchor",
+      "line": 13
+    }
+  ],
+  "tags": [
+    {
+      "kind": "tag",
+      "name": "!!int",
+      "line": 3
+    },
+    {
+      "kind": "tag",
+      "name": "!mode/strict",
+      "line": 4
+    },
+    {
+      "kind": "tag",
+      "name": "!custom_block",
+      "line": 11
+    },
+    {
+      "kind": "tag",
+      "name": "!inline_tag",
+      "line": 13
+    },
+    {
+      "kind": "tag",
+      "name": "!<tag:yaml.org,2002:str>",
+      "line": 14
+    }
+  ],
+  "hasDisallowedFeatures": true
+}

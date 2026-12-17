@@ -1,0 +1,253 @@
+{
+  "root": {
+    "kind": "mapping",
+    "line": 3,
+    "entries": [
+      {
+        "key": "name",
+        "keyLine": 3,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 3,
+          "style": "plain",
+          "value": "galaxy-researcher"
+        }
+      },
+      {
+        "key": "version",
+        "keyLine": 4,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 4,
+          "style": "doubleQuoted",
+          "value": "1.2.0"
+        }
+      },
+      {
+        "key": "description",
+        "keyLine": 5,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 5,
+          "style": "folded",
+          "value": "Investigates repository architecture and summarizes findings concisely.\nPreserves paragraph breaks cleanly.\n"
+        }
+      },
+      {
+        "key": "enabled",
+        "keyLine": 10,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 10,
+          "style": "plain",
+          "value": "true"
+        }
+      },
+      {
+        "key": "max_turns",
+        "keyLine": 11,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 11,
+          "style": "plain",
+          "value": "12"
+        }
+      },
+      {
+        "key": "empty_override",
+        "keyLine": 12,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 12,
+          "style": "plain",
+          "value": "null",
+          "isNull": true
+        }
+      },
+      {
+        "key": "literal_null_word",
+        "keyLine": 13,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 13,
+          "style": "doubleQuoted",
+          "value": "null"
+        }
+      },
+      {
+        "key": "blank_field",
+        "keyLine": 14,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 14,
+          "style": "plain",
+          "value": "",
+          "isNull": true
+        }
+      },
+      {
+        "key": "homepage",
+        "keyLine": 15,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 15,
+          "style": "plain",
+          "value": "https://example.org/docs#overview"
+        }
+      },
+      {
+        "key": "notes",
+        "keyLine": 16,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 16,
+          "style": "singleQuoted",
+          "value": "Single-quoted 'escaped' # not a comment"
+        }
+      },
+      {
+        "key": "prompt_template",
+        "keyLine": 17,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 17,
+          "style": "literal",
+          "value": "You are a careful analyst.\nAlways cite: \"file:line\" # literal hash inside block scalar"
+        }
+      },
+      {
+        "key": "tools",
+        "keyLine": 20,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "sequence",
+          "line": 21,
+          "items": [
+            {
+              "kind": "scalar",
+              "line": 21,
+              "style": "plain",
+              "value": "read_file"
+            },
+            {
+              "kind": "scalar",
+              "line": 22,
+              "style": "plain",
+              "value": "grep_search"
+            },
+            {
+              "kind": "mapping",
+              "line": 23,
+              "entries": [
+                {
+                  "key": "name",
+                  "keyLine": 23,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 23,
+                    "style": "plain",
+                    "value": "run_query"
+                  }
+                },
+                {
+                  "key": "timeout_ms",
+                  "keyLine": 24,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 24,
+                    "style": "plain",
+                    "value": "5000"
+                  }
+                },
+                {
+                  "key": "allowed_modes",
+                  "keyLine": 25,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "sequence",
+                    "line": 25,
+                    "items": [
+                      {
+                        "kind": "scalar",
+                        "line": 25,
+                        "style": "plain",
+                        "value": "readonly"
+                      },
+                      {
+                        "kind": "scalar",
+                        "line": 25,
+                        "style": "plain",
+                        "value": "explain"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "key": "retry_policy",
+        "keyLine": 26,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "mapping",
+          "line": 26,
+          "entries": [
+            {
+              "key": "attempts",
+              "keyLine": 26,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 26,
+                "style": "plain",
+                "value": "3"
+              }
+            },
+            {
+              "key": "backoff",
+              "keyLine": 26,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 26,
+                "style": "doubleQuoted",
+                "value": "exponential"
+              }
+            },
+            {
+              "key": "jitter",
+              "keyLine": 26,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 26,
+                "style": "plain",
+                "value": "true"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "anchors": [],
+  "aliases": [],
+  "tags": [],
+  "hasDisallowedFeatures": false
+}

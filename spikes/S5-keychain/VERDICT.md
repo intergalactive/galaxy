@@ -48,6 +48,10 @@ that run, before the review regressions listed below were added.
 
 ## Review regressions
 
+- Linux binds lookup, store, clear and search to the open D-Bus service.
+  The [live keyring test](Spike.S5.Tests/scripts/linux-keyring-roundtrip.sh)
+  verifies that Flatpak and Snap indicators force all four actions to return
+  `unavailable` without creating files, even with `SECRET_BACKEND=service`.
 - A live session does not imply an unlocked collection. After an unsuccessful
   clear without a `GError`, [Linux](Spike.S5.Keychain/LinuxLibSecretBackend.gs)
   uses [`secret_service_search_sync`](https://gnome.pages.gitlab.gnome.org/libsecret/method.Service.search_sync.html)

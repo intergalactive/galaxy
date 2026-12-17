@@ -63,6 +63,12 @@ internal shared class LinuxLibSecretRuntime {
                !NativeLibrary.TryGetExport(glibHandle, "g_quark_to_string", out _) ||
                !NativeLibrary.TryGetExport(glibHandle, "g_list_free_full", out _) ||
                !NativeLibrary.TryGetExport(gobjHandle, "g_object_unref", out let objectUnref) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_service_store_sync", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_service_lookup_sync", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_service_clear_sync", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_value_new", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_value_get_text", out _) ||
+               !NativeLibrary.TryGetExport(secretHandle, "secret_value_unref", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_search_sync", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_item_get_locked", out _) ||
                !NativeLibrary.TryGetExport(secretHandle, "secret_service_get_sync", out _) {
@@ -148,64 +154,50 @@ public class LinuxLibSecretBackend : IKeychainBackend {
 
     public prop Name string -> "linux-libsecret"
 
-    public func Probe() KeychainResult {
-        if let unavailable = EnsureDbusSecretServiceReady("probe") {
-            return unavailable
-        }
-        let attrs = BuildAttributesHashTable(ProbeService, ProbeAccount)
-        if attrs == IntPtr.Zero {
-            return KeychainResult.Unavailable("libsecret unavailable: g_hash_table_new_full returned NULL.")
-        }
-        try {
-            var errorPtr nint = IntPtr.Zero
-            let passwordPtr = LinuxLibSecretNative.SecretPasswordLookupvSync(
-                LinuxLibSecretRuntime.SchemaPtr,
-                attrs,
-                IntPtr.Zero,
-                out errorPtr
-            )
-            if passwordPtr != IntPtr.Zero {
-                LinuxLibSecretNative.SecretPasswordFree(passwordPtr)
-            }
-            if errorPtr != IntPtr.Zero {
-                return ReadAndFreeGError(errorPtr, "probe", true)
-            }
-            return KeychainResult.Ok("Linux libsecret default Secret Service is available.")
-        } finally {
-            LinuxGlibNative.HashTableUnref(attrs)
-        }
-    }
+    public func Probe() KeychainResult -> Lookup(ProbeService, ProbeAccount, true)
 
     public func Put(service string, account string, secret string) KeychainResult {
         if secret.Contains('\0') {
             return KeychainResult.Failed(
                 KeychainStatus.Error,
-                "Secret contains a NUL character, which cannot be stored via C-string libsecret password API."
+                "Secret contains a NUL character, which cannot be stored as a libsecret text value."
             )
         }
-        if let unavailable = EnsureDbusSecretServiceReady("put") {
-            return unavailable
-        }
+        return WithSecretService("put", service, account, (servicePtr nint, attrs nint) ->
+            Store(servicePtr, attrs, "$service/$account", secret))
+    }
 
-        let attrs = BuildAttributesHashTable(service, account)
-        if attrs == IntPtr.Zero {
-            return KeychainResult.Unavailable("libsecret unavailable: g_hash_table_new_full returned NULL.")
-        }
-
-        let label = "$service/$account"
-        var labelPtr nint = IntPtr.Zero
+    private func CreateTextValue(secret string) nint {
+        let contentType = Marshal.StringToCoTaskMemUTF8("text/plain")
         var secretPtr nint = IntPtr.Zero
         try {
-            labelPtr = Marshal.StringToCoTaskMemUTF8(label)
             secretPtr = Marshal.StringToCoTaskMemUTF8(secret)
+            // secret_value_new copies the NUL-terminated input into its own secure buffer.
+            return LinuxLibSecretNative.SecretValueNew(secretPtr, nint(-1), contentType)
+        } finally {
+            if secretPtr != IntPtr.Zero {
+                Marshal.ZeroFreeCoTaskMemUTF8(secretPtr)
+            }
+            Marshal.FreeCoTaskMem(contentType)
+        }
+    }
 
+    private func Store(servicePtr nint, attrs nint, label string, secret string) KeychainResult {
+        let value = CreateTextValue(secret)
+        if value == IntPtr.Zero {
+            return KeychainResult.Failed(KeychainStatus.Error, "secret_value_new returned NULL.")
+        }
+        var labelPtr nint = IntPtr.Zero
+        try {
+            labelPtr = Marshal.StringToCoTaskMemUTF8(label)
             var errorPtr nint = IntPtr.Zero
-            let stored = LinuxLibSecretNative.SecretPasswordStorevSync(
+            let stored = LinuxLibSecretNative.SecretServiceStoreSync(
+                servicePtr,
                 LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 LinuxLibSecretRuntime.DefaultCollectionPtr,
                 labelPtr,
-                secretPtr,
+                value,
                 IntPtr.Zero,
                 out errorPtr
             )
@@ -215,70 +207,59 @@ public class LinuxLibSecretBackend : IKeychainBackend {
             if stored == 0 {
                 return KeychainResult.Failed(
                     KeychainStatus.Error,
-                    "secret_password_storev_sync returned FALSE without a GError."
+                    "secret_service_store_sync returned FALSE without a GError."
                 )
             }
             return KeychainResult.Ok("Stored secret in Linux libsecret default collection with label '$label'.")
         } finally {
-            if secretPtr != IntPtr.Zero {
-                Marshal.ZeroFreeCoTaskMemUTF8(secretPtr)
-            }
+            LinuxLibSecretNative.SecretValueUnref(value)
             if labelPtr != IntPtr.Zero {
                 Marshal.FreeCoTaskMem(labelPtr)
             }
-            LinuxGlibNative.HashTableUnref(attrs)
         }
     }
 
-    public func Get(service string, account string) KeychainResult {
-        if let unavailable = EnsureDbusSecretServiceReady("get") {
-            return unavailable
-        }
+    public func Get(service string, account string) KeychainResult -> Lookup(service, account, false)
 
-        let attrs = BuildAttributesHashTable(service, account)
-        if attrs == IntPtr.Zero {
-            return KeychainResult.Unavailable("libsecret unavailable: g_hash_table_new_full returned NULL.")
-        }
-        try {
+    private func Lookup(service string, account string, probe bool) KeychainResult {
+        let operation = if probe { "probe" } else { "get" }
+        return WithSecretService(operation, service, account, (servicePtr nint, attrs nint) -> {
             var errorPtr nint = IntPtr.Zero
-            let passwordPtr = LinuxLibSecretNative.SecretPasswordLookupvSync(
+            let value = LinuxLibSecretNative.SecretServiceLookupSync(
+                servicePtr,
                 LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 IntPtr.Zero,
                 out errorPtr
             )
-            if errorPtr != IntPtr.Zero {
-                if passwordPtr != IntPtr.Zero {
-                    LinuxLibSecretNative.SecretPasswordFree(passwordPtr)
-                }
-                return ReadAndFreeGError(errorPtr, "get", false)
-            }
-            if passwordPtr == IntPtr.Zero {
-                return KeychainResult.NotFound("No secret found in Linux libsecret for service='$service', account='$account'.")
-            }
             try {
-                let value = Marshal.PtrToStringUTF8(passwordPtr) ?? ""
-                return KeychainResult.Found(value)
+                if errorPtr != IntPtr.Zero {
+                    return ReadAndFreeGError(errorPtr, operation, probe)
+                }
+                if probe {
+                    return KeychainResult.Ok("Linux libsecret default Secret Service is available.")
+                }
+                if value == IntPtr.Zero {
+                    return KeychainResult.NotFound("No secret found in Linux libsecret for service='$service', account='$account'.")
+                }
+                let text = LinuxLibSecretNative.SecretValueGetText(value)
+                if text == IntPtr.Zero {
+                    return KeychainResult.Failed(KeychainStatus.Error, "Linux libsecret returned a non-text secret.")
+                }
+                return KeychainResult.Found(Marshal.PtrToStringUTF8(text) ?? "")
             } finally {
-                LinuxLibSecretNative.SecretPasswordFree(passwordPtr)
+                if value != IntPtr.Zero {
+                    LinuxLibSecretNative.SecretValueUnref(value)
+                }
             }
-        } finally {
-            LinuxGlibNative.HashTableUnref(attrs)
-        }
+        })
     }
 
     public func Delete(service string, account string) KeychainResult {
-        if let unavailable = EnsureDbusSecretServiceReady("delete") {
-            return unavailable
-        }
-
-        let attrs = BuildAttributesHashTable(service, account)
-        if attrs == IntPtr.Zero {
-            return KeychainResult.Unavailable("libsecret unavailable: g_hash_table_new_full returned NULL.")
-        }
-        try {
+        return WithSecretService("delete", service, account, (servicePtr nint, attrs nint) -> {
             var errorPtr nint = IntPtr.Zero
-            let cleared = LinuxLibSecretNative.SecretPasswordClearvSync(
+            let cleared = LinuxLibSecretNative.SecretServiceClearSync(
+                servicePtr,
                 LinuxLibSecretRuntime.SchemaPtr,
                 attrs,
                 IntPtr.Zero,
@@ -288,19 +269,17 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                 return ReadAndFreeGError(errorPtr, "delete", false)
             }
             if cleared == 0 {
-                return CheckUnclearedMatches(attrs, service, account)
+                return CheckUnclearedMatches(servicePtr, attrs, service, account)
             }
             return KeychainResult.Ok("Deleted secret from Linux libsecret.")
-        } finally {
-            LinuxGlibNative.HashTableUnref(attrs)
-        }
+        })
     }
 
-    private func CheckUnclearedMatches(attrs nint, service string, account string) KeychainResult {
-        // clearv only deletes unlocked matches. Search the default service without unlocking or loading secrets.
+    private func CheckUnclearedMatches(servicePtr nint, attrs nint, service string, account string) KeychainResult {
+        // Clear only deletes unlocked matches. Search the same service without unlocking or loading secrets.
         var errorPtr nint = IntPtr.Zero
         let items = LinuxLibSecretNative.SecretServiceSearchSync(
-            IntPtr.Zero,
+            servicePtr,
             LinuxLibSecretRuntime.SchemaPtr,
             attrs,
             KeychainNativeConstants.SecretSearchAll,
@@ -329,7 +308,12 @@ public class LinuxLibSecretBackend : IKeychainBackend {
         }
     }
 
-    private func EnsureDbusSecretServiceReady(operation string) KeychainResult? {
+    private func WithSecretService(
+        operation string,
+        service string,
+        account string,
+        action Func[nint, nint, KeychainResult]
+    ) KeychainResult {
         if !OperatingSystem.IsLinux() {
             return KeychainResult.Unavailable("Linux libsecret backend is only supported on Linux.")
         }
@@ -357,10 +341,12 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                 "Linux Secret Service unavailable: libsecret file-backend test override (SECRET_FILE_TEST_PATH/SECRET_FILE_TEST_PASSWORD) is disallowed in os-keychain mode."
             )
         }
-        if File.Exists("/.flatpak-info") &&
-           (secretBackend == nil || !string.Equals(secretBackend.Trim(), "service", StringComparison.OrdinalIgnoreCase)) {
+        // Portal selection can take precedence over SECRET_BACKEND=service.
+        if File.Exists("/.flatpak-info") || Environment.GetEnvironmentVariable("FLATPAK_ID") != nil ||
+           Environment.GetEnvironmentVariable("SNAP") != nil || Environment.GetEnvironmentVariable("SNAP_NAME") != nil ||
+           Environment.GetEnvironmentVariable("SNAP_INSTANCE_NAME") != nil {
             return KeychainResult.Unavailable(
-                "Linux Secret Service unavailable: Flatpak environment defaults libsecret to file-backed storage, which is disallowed in os-keychain mode."
+                "Linux Secret Service unavailable: Flatpak and Snap portal backends are disallowed in os-keychain mode."
             )
         }
 
@@ -368,7 +354,7 @@ public class LinuxLibSecretBackend : IKeychainBackend {
             return loadUnavailable
         }
 
-        // Require a live D-Bus org.freedesktop.secrets session via secret_service_get_sync before any operation.
+        // Keep the D-Bus service alive for the entire operation; never invoke backend-selecting password helpers.
         var errorPtr nint = IntPtr.Zero
         let servicePtr = LinuxLibSecretNative.SecretServiceGetSync(
             KeychainNativeConstants.SecretServiceFlagOpenSession,
@@ -384,7 +370,15 @@ public class LinuxLibSecretBackend : IKeychainBackend {
                     "Linux Secret Service unavailable: secret_service_get_sync returned NULL for $operation."
                 )
             }
-            return nil
+            let attrs = BuildAttributesHashTable(service, account)
+            if attrs == IntPtr.Zero {
+                return KeychainResult.Unavailable("libsecret unavailable: g_hash_table_new_full returned NULL.")
+            }
+            try {
+                return action(servicePtr, attrs)
+            } finally {
+                LinuxGlibNative.HashTableUnref(attrs)
+            }
         } finally {
             if servicePtr != IntPtr.Zero {
                 LinuxGobjectNative.ObjectUnref(servicePtr)
@@ -500,35 +494,44 @@ internal shared class LinuxLibSecretNative {
     @DllImport("libsecret-1.so.0", EntryPoint: "secret_item_get_locked")
     internal func SecretItemGetLocked(item nint) int32;
 
-    @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_storev_sync")
-    internal func SecretPasswordStorevSync(
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_store_sync")
+    internal func SecretServiceStoreSync(
+        service nint,
         schema nint,
         attributes nint,
         collection nint,
         label nint,
-        password nint,
+        value nint,
         cancellable nint,
         out error nint
     ) int32;
 
-    @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_lookupv_sync")
-    internal func SecretPasswordLookupvSync(
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_lookup_sync")
+    internal func SecretServiceLookupSync(
+        service nint,
         schema nint,
         attributes nint,
         cancellable nint,
         out error nint
     ) nint;
 
-    @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_clearv_sync")
-    internal func SecretPasswordClearvSync(
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_service_clear_sync")
+    internal func SecretServiceClearSync(
+        service nint,
         schema nint,
         attributes nint,
         cancellable nint,
         out error nint
     ) int32;
 
-    @DllImport("libsecret-1.so.0", EntryPoint: "secret_password_free")
-    internal func SecretPasswordFree(password nint);
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_new")
+    internal func SecretValueNew(secret nint, length nint, contentType nint) nint;
+
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_get_text")
+    internal func SecretValueGetText(value nint) nint;
+
+    @DllImport("libsecret-1.so.0", EntryPoint: "secret_value_unref")
+    internal func SecretValueUnref(value nint);
 }
 
 internal shared class LinuxGlibNative {

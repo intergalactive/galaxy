@@ -30,21 +30,23 @@ Verified live against `libsecret-1.so.0` + `libglib-2.0.so.0` + `gnome-keyring-d
   - `flags = SECRET_SCHEMA_DONT_MATCH_NAME` (`2`)
   - Attributes declared: `{"service", SECRET_SCHEMA_ATTRIBUTE_STRING (0)}`, `{"username", SECRET_SCHEMA_ATTRIBUTE_STRING (0)}`, terminated by `{NULL, 0}`.
 - **Does `libsecret` add `xdg:schema` internally?**
-  - **Yes.** When storing via `secret_password_storev_sync` with caller `GHashTable` containing **only** `service` and `username`, `libsecret` internally adds `'xdg:schema': 'org.freedesktop.Secret.Generic'` to the D-Bus Secret Service item attributes.
+  - **Yes.** When storing via `secret_service_store_sync` with caller `GHashTable` containing **only** `service` and `username`, `libsecret` internally adds `'xdg:schema': 'org.freedesktop.Secret.Generic'` to the D-Bus Secret Service item attributes.
   - Observed D-Bus inspection of stored item under `/org/freedesktop/secrets/aliases/default` (`/org/freedesktop/secrets/collection/login/*`):
     - Label: `'<service>/<account>'`
     - Attributes: `{'service': '<service>', 'username': '<account>', 'xdg:schema': 'org.freedesktop.Secret.Generic'}` (exactly 3 attributes; no extra caller attributes).
   - Setting `SECRET_SCHEMA_DONT_MATCH_NAME` (`2`) ensures lookups and deletes match strictly on `(service, username)` regardless of `xdg:schema`, guaranteeing bidirectional compatibility with `secret-tool store` / `secret-tool lookup` (`org.freedesktop.Secret.Generic`) and other Secret Service clients.
 - **Locked keyring & file-fallback refusal:**
   - When `DBUS_SESSION_BUS_ADDRESS` is unset, `libsecret` otherwise attempts to spawn `dbus-launch`; checking `DBUS_SESSION_BUS_ADDRESS` up front fails closed immediately (`STATUS=unavailable`, exit code `3`, 0 files in `--data-dir`).
-  - All 4 operations (`probe`, `put`, `get`, `delete`) reject file-backed libsecret overrides (`SECRET_BACKEND` != `"service"`, `SECRET_FILE_TEST_PATH`, `SECRET_FILE_TEST_PASSWORD`, or Flatpak default file backend) and require a live D-Bus `org.freedesktop.secrets` session via `secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION)`. Transport errors and `SECRET_ERROR_PROTOCOL` / `SECRET_ERROR_IS_LOCKED` are `unavailable` (exit `3`); [`SECRET_ERROR_ALREADY_EXISTS` (4)](https://gnome.pages.gitlab.gnome.org/libsecret/enum.Error.html) is an operation error (exit `1`).
+  - All 4 operations (`probe`, `put`, `get`, `delete`) reject file-backed overrides (`SECRET_BACKEND` other than `service`, `SECRET_FILE_TEST_PATH`, `SECRET_FILE_TEST_PASSWORD`) and Flatpak or Snap indicators even with `SECRET_BACKEND=service`. The portal can take priority over that override.
+  - Each operation holds the `SecretService*` from `secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION)` through store, lookup, clear or follow-up search. The `secret_service_*_sync` calls use this handle directly rather than asking password helpers to select a backend. The bindings and `SecretValue` ownership were checked against `libsecret-1-dev` 0.21.7 (`secret-service.h`, `secret-value.h`, `Secret-1.gir`).
+  - Transport errors and `SECRET_ERROR_PROTOCOL` / `SECRET_ERROR_IS_LOCKED` are `unavailable` (exit `3`); [`SECRET_ERROR_ALREADY_EXISTS` (4)](https://gnome.pages.gitlab.gnome.org/libsecret/enum.Error.html) is an operation error (exit `1`).
   - After a `FALSE` clear without a `GError`, a metadata-only search distinguishes a locked match (`unavailable`) from a missing item (`not_found`). The isolated `gdbus` regression verifies both outcomes with the same collection locked under JIT and NativeAOT.
   - When `DBUS_SESSION_BUS_ADDRESS` points to a session where `gnome-keyring-daemon` is D-Bus-activated but **locked**, `secret_password_storev_sync` triggers `org.gnome.keyring.SystemPrompter` (`gcr-prompter`) and blocks synchronously waiting for GUI input.
   - Bounding all operations to 5 s on the injected `TimeProvider` with atomic `Pending -> Entered / TimedOut` arbitration while holding a single process-wide `SemaphoreSlim(1, 1)` on a dedicated background thread until an entered native call actually returns prevents unbounded hangs, prevents late-entry execution after timeout, and prevents overlapping native keychain calls.
 
 ### 3. Local `secret-tool` Availability
 
-- `secret-tool` is not installed on the local development host, so `LinuxKeychainTests` executes `secret-tool` bidirectional interop automatically whenever `secret-tool` is present on `PATH` and enforces it strictly when `GALAXY_S5_REQUIRE_SECRET_TOOL=1` (enabled in `.github/workflows/spike-s5.yml` on all Linux glibc and Alpine musl CI legs).
+- `LinuxKeychainTests` runs bidirectional interop when `secret-tool` is on `PATH` and requires it with `GALAXY_S5_REQUIRE_SECRET_TOOL=1` (enabled on all Linux glibc and Alpine musl CI legs). The explicit service bindings passed locally with `secret-tool` 0.21.7 on `linux-x64`.
 
 ### 4. G# 0.6.85 Interop Gap Observed
 

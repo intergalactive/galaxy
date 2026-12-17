@@ -5,7 +5,7 @@ if [[ "$HOME" != "$S5_SANDBOX/home" || "$XDG_DATA_HOME" != "$S5_SANDBOX/data" ||
   echo 'Refusing to lock a keyring outside the S5 test sandbox.' >&2
   exit 1
 fi
-unset GNOME_KEYRING_CONTROL
+unset GNOME_KEYRING_CONTROL FLATPAK_ID SNAP SNAP_NAME SNAP_INSTANCE_NAME SECRET_BACKEND SECRET_FILE_TEST_PATH SECRET_FILE_TEST_PASSWORD
 printf '%s' 's5-isolated-keyring' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 
 run_bin() {
@@ -49,11 +49,40 @@ verify_roundtrip() {
   printf '%s' "$miss_err" | grep -q 'STATUS=not_found' || { echo "Expected STATUS=not_found, got: $miss_err" >&2; exit 14; }
 }
 
+# Use a live, unlocked service: an unreachable bus would mask a missing sandbox guard.
+verify_sandbox_rejected() {
+  local mode="$1" action output rc
+  local -a args
+  for action in probe put get delete; do
+    args=(--mode os-keychain --data-dir "$S5_DATA_DIR" --action "$action")
+    if [[ "$action" != probe ]]; then
+      args+=(--service galaxy.s5.sandbox --account sandbox-user)
+    fi
+    if [[ "$action" == put ]]; then
+      args+=(--secret-stdin)
+    fi
+    rc=0
+    output="$(XDG_DATA_HOME="$S5_DATA_DIR" run_bin "$mode" "${args[@]}" < "$S5_ASCII_FILE" 2>&1)" || rc=$?
+    if [[ "$rc" != 3 || "$output" != *"STATUS=unavailable "* ]]; then
+      echo "Expected sandboxed $mode $action to report unavailable (3), got $rc" >&2
+      exit 15
+    fi
+    if [[ -n "$(find "$S5_DATA_DIR" -mindepth 1 -print -quit)" ]]; then
+      echo "Sandboxed $mode $action created fallback data" >&2
+      exit 16
+    fi
+  done
+}
+
 for mode in jit aot; do
   verify_roundtrip "$mode" ascii "$S5_ASCII_FILE"
   verify_roundtrip "$mode" utf8 "$S5_UTF8_FILE"
   verify_roundtrip "$mode" 4k "$S5_4K_FILE"
+  FLATPAK_ID=org.example.S5 SECRET_BACKEND=service verify_sandbox_rejected "$mode"
+  SNAP=/snap/s5/current verify_sandbox_rejected "$mode"
+  SNAP=/snap/s5/current SECRET_BACKEND=service verify_sandbox_rejected "$mode"
 done
+echo 'SANDBOX_NO_FALLBACK_OK=true'
 
 # Store an inspection item via NativeAOT and verify default collection, label, and exact attributes.
 INSPECT_SVC='galaxy.s5.inspect'

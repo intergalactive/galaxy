@@ -59,9 +59,13 @@ public class BuildIdentityTests {
         if !string.IsNullOrWhiteSpace(explicitExpected) {
             return explicitExpected.Trim()
         }
-        let ciRunId = Environment.GetEnvironmentVariable("CI_RUN_ID")
-        if !string.IsNullOrWhiteSpace(ciRunId) {
-            return ciRunId.Trim()
+        let galaxyCiRunId = Environment.GetEnvironmentVariable("GalaxyCiRunId")
+        if !string.IsNullOrWhiteSpace(galaxyCiRunId) {
+            return galaxyCiRunId.Trim()
+        }
+        let galaxyBuildRunId = Environment.GetEnvironmentVariable("GalaxyBuildRunId")
+        if !string.IsNullOrWhiteSpace(galaxyBuildRunId) {
+            return galaxyBuildRunId.Trim()
         }
         let githubRunId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID")
         if !string.IsNullOrWhiteSpace(githubRunId) {
@@ -120,6 +124,8 @@ public class BuildIdentityTests {
         let build = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         build.WorkingDirectory = root
         build.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        build.EnvironmentVariables["Version"] = nil
+        build.EnvironmentVariables["VersionSuffix"] = nil
         build.Arguments.Add("build")
         build.Arguments.Add(probeProject)
         build.Arguments.Add("-c")

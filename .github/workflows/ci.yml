@@ -130,7 +130,7 @@ jobs:
             -e HOST_UID="$HOST_UID" \
             -e HOST_GID="$HOST_GID" \
             "$CONTAINER_IMAGE" sh -euxc '
-              apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
@@ -181,6 +181,7 @@ jobs:
   os-coverage:
     name: os-coverage
     needs: build-and-test
+    if: ${{ !cancelled() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

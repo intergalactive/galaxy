@@ -179,14 +179,67 @@ verify_binary_identity() {
   local binary_name="$2"
   shift 2
   local exe="artifacts/bin/${TARGET_RID}/${form}/${binary_name}-${TARGET_RID}-${form}"
-  local expected_json="{\"organizationName\":\"intergalactive\",\"packageName\":\"Galaxy\",\"versionPrefix\":\"${VERSION_PREFIX}\",\"version\":\"${EFFECTIVE_VERSION}\",\"commit\":\"${COMMIT_SHA}\",\"rid\":\"${TARGET_RID}\",\"buildForm\":\"${form}\",\"ciRunId\":\"${CI_RUN_ID}\"}"
   local actual_json
   actual_json="$("$exe" "$@" | tr -d '\r\n')"
   echo "==> ${binary_name} (${form}): $actual_json"
-  if [ "$actual_json" != "$expected_json" ]; then
-    echo "ERROR: ${binary_name} (${form}) identity mismatch!" >&2
-    echo "  Expected: $expected_json" >&2
-    echo "  Actual:   $actual_json" >&2
+
+  if command -v jq >/dev/null 2>&1; then
+    if ! printf '%s\n' "$actual_json" | jq -e \
+      --arg org "intergalactive" \
+      --arg pkg "Galaxy" \
+      --arg verPrefix "$VERSION_PREFIX" \
+      --arg ver "$EFFECTIVE_VERSION" \
+      --arg commit "$COMMIT_SHA" \
+      --arg rid "$TARGET_RID" \
+      --arg form "$form" \
+      --arg runId "$CI_RUN_ID" \
+      'type == "object" and
+       .organizationName == $org and
+       .packageName == $pkg and
+       .versionPrefix == $verPrefix and
+       .version == $ver and
+       .commit == $commit and
+       .rid == $rid and
+       .buildForm == $form and
+       .ciRunId == $runId' >/dev/null; then
+      echo "ERROR: ${binary_name} (${form}) parsed identity mismatch!" >&2
+      echo "  Actual JSON: $actual_json" >&2
+      exit 1
+    fi
+  elif command -v python3 >/dev/null 2>&1; then
+    if ! ACTUAL_JSON="$actual_json" \
+      EXP_ORG="intergalactive" \
+      EXP_PKG="Galaxy" \
+      EXP_VER_PREFIX="$VERSION_PREFIX" \
+      EXP_VER="$EFFECTIVE_VERSION" \
+      EXP_COMMIT="$COMMIT_SHA" \
+      EXP_RID="$TARGET_RID" \
+      EXP_FORM="$form" \
+      EXP_RUN_ID="$CI_RUN_ID" \
+      python3 -c '
+import json, os, sys
+obj = json.loads(os.environ["ACTUAL_JSON"])
+expected = {
+    "organizationName": os.environ["EXP_ORG"],
+    "packageName": os.environ["EXP_PKG"],
+    "versionPrefix": os.environ["EXP_VER_PREFIX"],
+    "version": os.environ["EXP_VER"],
+    "commit": os.environ["EXP_COMMIT"],
+    "rid": os.environ["EXP_RID"],
+    "buildForm": os.environ["EXP_FORM"],
+    "ciRunId": os.environ["EXP_RUN_ID"],
+}
+for k, v in expected.items():
+    if obj.get(k) != v:
+        sys.stderr.write(f"Field {k!r} mismatch: expected {v!r}, got {obj.get(k)!r}\n")
+        sys.exit(1)
+'; then
+      echo "ERROR: ${binary_name} (${form}) parsed identity mismatch!" >&2
+      echo "  Actual JSON: $actual_json" >&2
+      exit 1
+    fi
+  else
+    echo "ERROR: Neither jq nor python3 is available to parse BuildIdentity JSON." >&2
     exit 1
   fi
 }

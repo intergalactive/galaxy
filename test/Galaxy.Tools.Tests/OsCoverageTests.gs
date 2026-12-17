@@ -335,5 +335,93 @@ public class OsCoverageTests {
         Assert.Contains("1 covered OS-gated test(s)", passResult.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @Fact
+    public async func RealDotnetTestTrx_DetectsOsGatedSkipAndReportsUncovered() Task {
+        let root = RepoPaths.FindRepoRoot()
+        let isMac = OperatingSystem.IsMacOS()
+        let targetMethod = if isMac { "WindowsOnlyFact_RunsOnlyOnWindows" } else { "MacOsOnlyFact_RunsOnlyOnMacOs" }
+        let expectedTag = if isMac { "[os-gated:Windows]" } else { "[os-gated:MacOS]" }
+        let fqn = "Galaxy.Base.Tests.OsAttributeTests.$targetMethod"
+
+        using let temp = TestTempDirectory("os-cov-real-trx")
+        let trxDir = temp.ChildPath("trx")
+        let _ = Directory.CreateDirectory(trxDir)
+
+        let baseTestsDll = await ResolveOrBuildBaseTestsAssemblyAsync(root, temp)
+
+        let testOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        testOpts.WorkingDirectory = root
+        testOpts.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        testOpts.Arguments.Add("test")
+        testOpts.Arguments.Add(baseTestsDll)
+        testOpts.Arguments.Add("--filter")
+        testOpts.Arguments.Add("FullyQualifiedName=$fqn")
+        testOpts.Arguments.Add("--results-directory")
+        testOpts.Arguments.Add(trxDir)
+        testOpts.Arguments.Add("--logger")
+        testOpts.Arguments.Add("trx;LogFileName=real-os-gated.trx")
+        testOpts.Arguments.Add("--nologo")
+
+        let testResult = await ChildProcessRunner.RunAsync(testOpts)
+        Assert.True(
+            testResult.ExitCode == 0,
+            "dotnet test on real OS-gated test failed:\n${testResult.StdoutUtf8}\n${testResult.StderrUtf8}"
+        )
+
+        let trxPath = Path.Combine(trxDir, "real-os-gated.trx")
+        Assert.True(File.Exists(trxPath), "Expected real TRX file at '$trxPath'.")
+
+        let report = OsCoverageChecker.AnalyzeTrxFiles([]string{trxPath})
+        Assert.False(report.IsSuccess)
+        Assert.Empty(report.Errors)
+        Assert.Equal(1, report.TrxFileCount)
+        Assert.Single(report.UncoveredTests)
+        Assert.Equal("galaxy.base.tests::$fqn", report.UncoveredTests[0].TestKey)
+        Assert.Contains(expectedTag, report.UncoveredTests[0].SkipTags)
+    }
+
+    private async func ResolveOrBuildBaseTestsAssemblyAsync(repoRoot string, temp TestTempDirectory) Task[string] {
+        let currentLocation = typeof(OsCoverageTests).Assembly.Location
+        let config = if currentLocation.Contains("${Path.DirectorySeparatorChar}Release${Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) {
+            "Release"
+        } else {
+            "Debug"
+        }
+
+        let prebuiltDll = Path.Combine(
+            repoRoot,
+            "test",
+            "Galaxy.Base.Tests",
+            "bin",
+            config,
+            "net11.0",
+            "Galaxy.Base.Tests.dll"
+        )
+        if File.Exists(prebuiltDll) {
+            return prebuiltDll
+        }
+
+        let artifactsDir = temp.ChildPath("base-tests-build")
+        let projectPath = Path.Combine(repoRoot, "test", "Galaxy.Base.Tests", "Galaxy.Base.Tests.gsproj")
+        let buildOpts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        buildOpts.WorkingDirectory = repoRoot
+        buildOpts.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        buildOpts.Arguments.Add("build")
+        buildOpts.Arguments.Add(projectPath)
+        buildOpts.Arguments.Add("-c")
+        buildOpts.Arguments.Add(config)
+        buildOpts.Arguments.Add("-nr:false")
+        buildOpts.Arguments.Add("-p:UseArtifactsOutput=true")
+        buildOpts.Arguments.Add("-p:ArtifactsPath=$artifactsDir")
+        buildOpts.Arguments.Add("--nologo")
+
+        let buildResult = await ChildProcessRunner.RunAsync(buildOpts)
+        Assert.True(buildResult.ExitCode == 0, "Galaxy.Base.Tests build failed:\n${buildResult.StdoutUtf8}\n${buildResult.StderrUtf8}")
+
+        let matches = Directory.GetFiles(Path.Combine(artifactsDir, "bin"), "Galaxy.Base.Tests.dll", SearchOption.AllDirectories)
+        Assert.NotEmpty(matches)
+        return matches[0]
+    }
+
     private func BuildTrx(xml string) string -> xml
 }

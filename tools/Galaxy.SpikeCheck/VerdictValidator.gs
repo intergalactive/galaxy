@@ -31,14 +31,15 @@ public shared class VerdictValidator {
         let errors = List[string]()
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let lines = normalized.Split('\n')
+        let fencedMask = SpikeCheckConstants.BuildFencedLineMask(lines)
 
-        let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, parentDirName, sourceName, errors)
+        let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, fencedMask, parentDirName, sourceName, errors)
         if spikeId == nil {
             errors.Add("$sourceName: could not determine spike ID (expected e.g. 'Spike: S3' or '# S3: ...').")
         }
 
-        let documentCiRun = ExtractFieldValue(lines, []string{"ci run", "ci run url", "ci"})
-        let tables = ExtractTables(lines)
+        let documentCiRun = ExtractFieldValue(lines, fencedMask, []string{"ci run", "ci run url", "ci"})
+        let tables = ExtractTables(lines, fencedMask)
 
         // 1. Validate Target Verdicts table.
         var verdictTable MarkdownTable? = nil
@@ -62,7 +63,7 @@ public shared class VerdictValidator {
         var anyFail = false
         var anyNonNotRun = false
 
-        let overallField = ExtractFieldValue(lines, []string{"overall verdict", "verdict"})
+        let overallField = ExtractFieldValue(lines, fencedMask, []string{"overall verdict", "verdict"})
         if overallField != nil && string.Equals(SpikeCheckConstants.CleanCell(overallField), "fail", StringComparison.OrdinalIgnoreCase) {
             anyFail = true
         }
@@ -122,14 +123,14 @@ public shared class VerdictValidator {
                 if requiresNative &&
                    runners.Entries.TryGetValue(rid, out let runnerEntry) &&
                    runnerEntry.Mode == "cross-build-only" &&
-                   (verdict == "pass" || verdict == "pass-with-workaround") {
+                   verdict != "not-run" {
                     let effectiveSpike = if dirSpikeId != nil && SpikeCheckConstants.RequiresNativeExecution(dirSpikeId) {
                         dirSpikeId
                     } else {
                         spikeId ?? ""
                     }
                     errors.Add(
-                        "$sourceName:$lineNumber: spike $effectiveSpike must not record '$verdict' on cross-build-only target '$rid' (must be 'not-run' unless executed natively)."
+                        "$sourceName:$lineNumber: spike $effectiveSpike must record 'not-run' on cross-build-only target '$rid' (found '$verdict')."
                     )
                 }
             }
@@ -146,16 +147,16 @@ public shared class VerdictValidator {
         }
 
         // 2. Validate G# Gaps tables (and any bullet entries under a G# Gaps section).
-        ValidateGsharpGaps(lines, tables, sourceName, errors)
+        ValidateGsharpGaps(lines, fencedMask, tables, sourceName, errors)
 
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
         if anyFail {
-            let ownerDecision = ExtractFieldOrSectionValue(lines, []string{"owner decision"})
+            let ownerDecision = ExtractFieldOrSectionValue(lines, fencedMask, []string{"owner decision"})
             if ownerDecision == nil || SpikeCheckConstants.IsPlaceholder(ownerDecision) {
                 errors.Add("$sourceName: fail verdict must record a non-empty Owner Decision.")
             }
 
-            let blockedPhases = ExtractFieldOrSectionValue(lines, []string{"blocked phases", "blocked phase", "blocked slices"})
+            let blockedPhases = ExtractFieldOrSectionValue(lines, fencedMask, []string{"blocked phases", "blocked phase", "blocked slices"})
             if blockedPhases == nil ||
                SpikeCheckConstants.IsPlaceholder(blockedPhases) ||
                !SpikeCheckConstants.ContainsPhaseOrSliceId(blockedPhases) {
@@ -168,6 +169,7 @@ public shared class VerdictValidator {
 
     private func ValidateGsharpGaps(
         lines []string,
+        fencedMask []bool,
         tables []MarkdownTable,
         sourceName string,
         errors List[string]
@@ -220,6 +222,9 @@ public shared class VerdictValidator {
 
         var inGapSection = false
         for idx in 0 ... lines.Length {
+            if fencedMask[idx] {
+                continue
+            }
             let lineNum = idx + 1
             let trimmed = lines[idx].Trim()
             if trimmed.StartsWith("#", StringComparison.Ordinal) {
@@ -257,18 +262,22 @@ public shared class VerdictValidator {
 
     private func DetectAndValidateSpikeId(
         lines []string,
+        fencedMask []bool,
         parentDirName string,
         sourceName string,
         errors List[string]
     ) (string?, string?) {
         var fieldId string? = nil
-        if let fieldValue = ExtractFieldValue(lines, []string{"spike", "spike id"}) {
+        if let fieldValue = ExtractFieldValue(lines, fencedMask, []string{"spike", "spike id"}) {
             fieldId = SpikeCheckConstants.TryExtractSpikeId(fieldValue)
         }
 
         var headingId string? = nil
-        for line in lines {
-            let trimmed = line.Trim()
+        for idx in 0 ... lines.Length {
+            if fencedMask[idx] {
+                continue
+            }
+            let trimmed = lines[idx].Trim()
             if trimmed.StartsWith("# ", StringComparison.Ordinal) {
                 headingId = SpikeCheckConstants.TryExtractSpikeId(trimmed)
                 break
@@ -297,11 +306,15 @@ public shared class VerdictValidator {
         return (resolved, dirId)
     }
 
-    private func ExtractTables(lines []string) []MarkdownTable {
+    private func ExtractTables(lines []string, fencedMask []bool) []MarkdownTable {
         let tables = List[MarkdownTable]()
         var currentHeading = ""
         var i = 0
         while i < lines.Length {
+            if fencedMask[i] {
+                i += 1
+                continue
+            }
             let trimmed = lines[i].Trim()
             if trimmed.StartsWith("#", StringComparison.Ordinal) {
                 currentHeading = trimmed
@@ -310,6 +323,7 @@ public shared class VerdictValidator {
             }
 
             if i + 1 < lines.Length &&
+               !fencedMask[i + 1] &&
                SpikeCheckConstants.ContainsUnescapedPipe(trimmed) &&
                SpikeCheckConstants.ContainsUnescapedPipe(lines[i + 1].Trim()) {
                 let headers = SpikeCheckConstants.SplitMarkdownTableRow(trimmed)
@@ -319,6 +333,9 @@ public shared class VerdictValidator {
                     let rows = List[(int32, []string)]()
                     var rowIdx = i + 2
                     while rowIdx < lines.Length {
+                        if fencedMask[rowIdx] {
+                            break
+                        }
                         let rowLine = lines[rowIdx].Trim()
                         if rowLine.Length == 0 ||
                            !SpikeCheckConstants.ContainsUnescapedPipe(rowLine) ||
@@ -340,9 +357,12 @@ public shared class VerdictValidator {
         return tables.ToArray()
     }
 
-    private func ExtractFieldValue(lines []string, fieldNames []string) string? {
-        for rawLine in lines {
-            var line = rawLine.Trim()
+    private func ExtractFieldValue(lines []string, fencedMask []bool, fieldNames []string) string? {
+        for idx in 0 ... lines.Length {
+            if fencedMask[idx] {
+                continue
+            }
+            var line = lines[idx].Trim()
             if line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal) {
                 line = line.Substring(2).Trim()
             }
@@ -364,14 +384,17 @@ public shared class VerdictValidator {
         return nil
     }
 
-    private func ExtractFieldOrSectionValue(lines []string, names []string) string? {
-        if let field = ExtractFieldValue(lines, names) {
+    private func ExtractFieldOrSectionValue(lines []string, fencedMask []bool, names []string) string? {
+        if let field = ExtractFieldValue(lines, fencedMask, names) {
             if !string.IsNullOrWhiteSpace(field) {
                 return field
             }
         }
 
         for i in 0 ... lines.Length {
+            if fencedMask[i] {
+                continue
+            }
             let trimmed = lines[i].Trim()
             if !trimmed.StartsWith("#", StringComparison.Ordinal) {
                 continue
@@ -391,6 +414,10 @@ public shared class VerdictValidator {
             let bodyLines = List[string]()
             var j = i + 1
             while j < lines.Length {
+                if fencedMask[j] {
+                    j += 1
+                    continue
+                }
                 let body = lines[j].Trim()
                 if body.StartsWith("#", StringComparison.Ordinal) {
                     break

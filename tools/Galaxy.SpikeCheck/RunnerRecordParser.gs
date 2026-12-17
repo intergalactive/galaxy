@@ -23,10 +23,15 @@ public shared class RunnerRecordParser {
 
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let lines = normalized.Split('\n')
+        let fencedMask = SpikeCheckConstants.BuildFencedLineMask(lines)
 
         var foundTable = false
         var i = 0
         while i + 1 < lines.Length {
+            if fencedMask[i] || fencedMask[i + 1] {
+                i += 1
+                continue
+            }
             let headerLine = lines[i].Trim()
             let sepLine = lines[i + 1].Trim()
 
@@ -45,6 +50,9 @@ public shared class RunnerRecordParser {
 
                         var rowIdx = i + 2
                         while rowIdx < lines.Length {
+                            if fencedMask[rowIdx] {
+                                break
+                            }
                             let rowLine = lines[rowIdx].Trim()
                             if rowLine.Length == 0 || !SpikeCheckConstants.ContainsUnescapedPipe(rowLine) {
                                 break

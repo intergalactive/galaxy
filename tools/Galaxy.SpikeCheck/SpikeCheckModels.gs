@@ -260,6 +260,74 @@ public shared class SpikeCheckConstants {
         return (backslashes % 2) == 0
     }
 
+    public func BuildFencedLineMask(lines []string) []bool {
+        let mask = [lines.Length]bool
+        var inFence = false
+        var fenceChar char = '`'
+        var fenceLen int32 = 0
+
+        for idx in 0 ... lines.Length {
+            let trimmed = lines[idx].TrimStart(' ', '\t')
+            if !inFence {
+                if TryParseOpeningFence(trimmed, out let ch, out let len) {
+                    inFence = true
+                    fenceChar = ch
+                    fenceLen = len
+                    mask[idx] = true
+                }
+            } else {
+                mask[idx] = true
+                if IsClosingFence(trimmed, fenceChar, fenceLen) {
+                    inFence = false
+                }
+            }
+        }
+        return mask
+    }
+
+    private func TryParseOpeningFence(trimmedLine string, out fenceChar char, out fenceLen int32) bool {
+        fenceChar = '`'
+        fenceLen = 0
+        if trimmedLine.Length < 3 {
+            return false
+        }
+        let first = trimmedLine[0]
+        if first != '`' && first != '~' {
+            return false
+        }
+        var count int32 = 0
+        while count < trimmedLine.Length && trimmedLine[count] == first {
+            count += 1
+        }
+        if count < 3 {
+            return false
+        }
+        if first == '`' {
+            let info = trimmedLine.Substring(count)
+            if info.Contains('`') {
+                return false
+            }
+        }
+        fenceChar = first
+        fenceLen = count
+        return true
+    }
+
+    private func IsClosingFence(trimmedLine string, fenceChar char, minFenceLen int32) bool {
+        if trimmedLine.Length < minFenceLen || trimmedLine[0] != fenceChar {
+            return false
+        }
+        var count int32 = 0
+        while count < trimmedLine.Length && trimmedLine[count] == fenceChar {
+            count += 1
+        }
+        if count < minFenceLen {
+            return false
+        }
+        let trailing = trimmedLine.Substring(count)
+        return string.IsNullOrWhiteSpace(trailing)
+    }
+
     public func IsMarkdownTableSeparator(cells []string) bool {
         if cells.Length == 0 {
             return false

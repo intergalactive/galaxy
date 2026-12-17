@@ -168,10 +168,9 @@ public shared class SpikeResultValidator {
             }
 
             if spikeId != nil && runnerMode == "cross-build-only" && status != nil {
-                if SpikeCheckConstants.RequiresNativeExecution(spikeId) &&
-                   (status == "pass" || status == "pass-with-workaround") {
+                if SpikeCheckConstants.RequiresNativeExecution(spikeId) && status != "not-run" {
                     errors.Add(
-                        "$sourceName: spike $spikeId must not record '$status' on cross-build-only target '${rid ?? ""}'."
+                        "$sourceName: spike $spikeId must record 'not-run' on cross-build-only target '${rid ?? ""}' (found '$status')."
                     )
                 }
             }

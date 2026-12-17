@@ -43,15 +43,12 @@ jobs:
           RUN_MODE: ${{ inputs.run_mode }}
         run: |
           set -euo pipefail
-          case "$RUN_MODE" in
-            test|run) ;;
-            *)
-              echo "ERROR: Unsupported inputs.run_mode '$RUN_MODE'. Expected 'test' or 'run'." >&2
-              exit 1
-              ;;
-          esac
-          if ! printf '%s\n' "$SPIKE_ID" | grep -Eq '^[Ss][0-9]+$'; then
-            echo "ERROR: Invalid inputs.spike_id '$SPIKE_ID'. Expected format 'S<digits>'." >&2
+          if [[ "$RUN_MODE" == *$'\n'* || "$RUN_MODE" == *$'\r'* ]] || [[ "$RUN_MODE" != "test" && "$RUN_MODE" != "run" ]]; then
+            echo "ERROR: Unsupported inputs.run_mode. Expected single-line 'test' or 'run'." >&2
+            exit 1
+          fi
+          if [[ "$SPIKE_ID" == *$'\n'* || "$SPIKE_ID" == *$'\r'* ]] || [[ ! "$SPIKE_ID" =~ ^[Ss][0-9]+$ ]]; then
+            echo "ERROR: Invalid inputs.spike_id. Expected single-line 'S<digits>'." >&2
             exit 1
           fi
 
@@ -116,16 +113,18 @@ jobs:
       - name: Reject unsupported run_mode before setup
         shell: bash
         env:
+          SPIKE_ID: ${{ inputs.spike_id }}
           RUN_MODE: ${{ inputs.run_mode }}
         run: |
           set -euo pipefail
-          case "$RUN_MODE" in
-            test|run) ;;
-            *)
-              echo "ERROR: Unsupported inputs.run_mode '$RUN_MODE'. Expected 'test' or 'run'." >&2
-              exit 1
-              ;;
-          esac
+          if [[ "$RUN_MODE" == *$'\n'* || "$RUN_MODE" == *$'\r'* ]] || [[ "$RUN_MODE" != "test" && "$RUN_MODE" != "run" ]]; then
+            echo "ERROR: Unsupported inputs.run_mode. Expected single-line 'test' or 'run'." >&2
+            exit 1
+          fi
+          if [[ "$SPIKE_ID" == *$'\n'* || "$SPIKE_ID" == *$'\r'* ]] || [[ ! "$SPIKE_ID" =~ ^[Ss][0-9]+$ ]]; then
+            echo "ERROR: Invalid inputs.spike_id. Expected single-line 'S<digits>'." >&2
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@v4

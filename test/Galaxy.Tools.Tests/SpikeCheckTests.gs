@@ -161,6 +161,36 @@ public class SpikeCheckTests {
             e -> e.Contains("cross-build-only", StringComparison.Ordinal) &&
                  e.Contains("linux-arm64", StringComparison.Ordinal)
         )
+
+        let failVerdict =
+            "- **Owner Decision:** Investigating linker mismatch.\n" +
+            "- **Blocked Phases:** P02.01\n\n" +
+            BuildBaseVerdict(spikeId, "fail")
+        let failErrors = VerdictValidator.ValidateMarkdown(failVerdict, "spikes/$spikeId/VERDICT.md", spikeId, runners)
+        Assert.Contains(
+            failErrors,
+            e -> e.Contains("cross-build-only", StringComparison.Ordinal) &&
+                 e.Contains("linux-arm64", StringComparison.Ordinal) &&
+                 e.Contains("not-run", StringComparison.Ordinal)
+        )
+
+        let failJson =
+            "{\n" +
+            "  \"spikeId\": \"$spikeId\",\n" +
+            "  \"rid\": \"win-arm64\",\n" +
+            "  \"runnerMode\": \"cross-build-only\",\n" +
+            "  \"status\": \"fail\",\n" +
+            "  \"runUrl\": \"$SampleCiRun\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 1 }\n" +
+            "}"
+        let failJsonErrors = SpikeResultValidator.ValidateJson(failJson, "bad-cross-fail.json", runners)
+        Assert.Contains(
+            failJsonErrors,
+            e -> e.Contains("cross-build-only", StringComparison.Ordinal) &&
+                 e.Contains("not-run", StringComparison.Ordinal)
+        )
     }
 
     @Fact
@@ -352,6 +382,79 @@ public class SpikeCheckTests {
         let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
         let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, "drifted-spike.yml", runners)
         Assert.Contains(containerErrors, e -> e.Contains("alpine:3.20", StringComparison.Ordinal))
+
+        // Hardcoding docker run image while leaving CONTAINER_IMAGE env binding intact must fail on both workflows.
+        let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
+        let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
+        let spikeContent = File.ReadAllText(spikePath).Replace("\r\n", "\n")
+
+        let hardcodedCiDocker = ciContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
+        let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedCiDocker, "hardcoded-docker-ci.yml", runners)
+        Assert.Contains(hardcodedCiErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        let hardcodedSpikeDocker = spikeContent.Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
+        let hardcodedSpikeErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedSpikeDocker, "hardcoded-docker-spike.yml", runners)
+        Assert.Contains(hardcodedSpikeErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        // Extra matrix axis under strategy.matrix (anything other than 'include') must fail.
+        let extraAxisCi = ciContent.Replace("      matrix:\n        include:", "      matrix:\n        flavor: [a, b]\n        include:")
+        let extraAxisErrors = WorkflowMatrixValidator.ValidateYaml(extraAxisCi, "extra-axis-ci.yml", runners)
+        Assert.Contains(extraAxisErrors, e -> e.Contains("unsupported matrix key 'flavor'", StringComparison.Ordinal))
+
+        // Quoted boolean for alpine (e.g. alpine: "false") must fail because GitHub Actions treats nonempty strings as truthy.
+        let quotedAlpineCi = ciContent.Replace("alpine: false", "alpine: \"false\"")
+        let quotedAlpineErrors = WorkflowMatrixValidator.ValidateYaml(quotedAlpineCi, "quoted-alpine-ci.yml", runners)
+        Assert.Contains(quotedAlpineErrors, e -> e.Contains("unquoted YAML boolean", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func IgnoresFencedCodeBlockExamplesInRunnerRecordAndVerdicts() {
+        let runnersWithFencedExample =
+            "# CI Runner Record\n\n" +
+            "Example format:\n\n" +
+            "```markdown\n" +
+            "| RID | Mode | Runner | Substitute Host | Notes |\n" +
+            "| --- | --- | --- | --- | --- |\n" +
+            "| `bogus-rid` | `invalid` | — | — | Fenced example must not shadow the real table. |\n" +
+            "```\n\n" +
+            "~~~markdown\n" +
+            "| RID | Mode | Runner |\n" +
+            "| --- | --- | --- |\n" +
+            "| `another-bogus` | `native` | `fake` |\n" +
+            "~~~\n\n" +
+            FixtureRunnersMarkdown
+
+        let runners = RunnerRecordParser.ParseMarkdown(runnersWithFencedExample, "runners.md")
+        Assert.True(runners.IsValid, string.Join("\n", runners.Errors))
+        Assert.Equal(8, runners.Entries.Count)
+
+        let failWithOnlyFencedGovernance =
+            "# S2: Fenced Example Only\n\n" +
+            "- **Spike:** S2\n\n" +
+            "```markdown\n" +
+            "- **Owner Decision:** Sample owner decision inside backtick fence.\n" +
+            "- **Blocked Phases:** P02.01\n" +
+            "```\n\n" +
+            "~~~\n" +
+            "## Owner Decision\n" +
+            "Sample decision inside tilde fence.\n\n" +
+            "## Blocked Phases\n" +
+            "P03.01\n" +
+            "~~~\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `fail` | $SampleCiRun | Real failure. |\n" +
+            "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(failWithOnlyFencedGovernance, "spikes/s2/VERDICT.md", "s2", runners)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
     }
 
     @Fact

@@ -17,7 +17,13 @@ class Server : IDisposable {
     }
 
     shared {
-        public async func Start(form string, args []string, clock ManualTimeProvider?, logLevel string) Task[Server] {
+        public const NetworkFrameworkSwitch string = "DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK"
+
+        public func Start(form string, args []string, clock ManualTimeProvider?, logLevel string) Task[Server] {
+            return Start(form, args, clock, logLevel, false)
+        }
+
+        public async func Start(form string, args []string, clock ManualTimeProvider?, logLevel string, networkFramework bool) Task[Server] {
             let variant = if clock == nil { form } else { "$form-clock" }
             let name = if OperatingSystem.IsWindows() { "Spike.S10.KestrelWs.exe" } else { "Spike.S10.KestrelWs" }
             let path = Path.Combine(AppContext.BaseDirectory, "servers", variant, name)
@@ -27,6 +33,9 @@ class Server : IDisposable {
             options.EnableClockHook = clock != nil
             options.EnvironmentVariables["Logging__LogLevel__Default"] = logLevel
             options.EnvironmentVariables["Logging__LogLevel__Microsoft"] = logLevel
+            if OperatingSystem.IsMacOS() {
+                options.EnvironmentVariables[NetworkFrameworkSwitch] = if networkFramework { "1" } else { "0" }
+            }
             let ready = TaskCompletionSource[Uri](TaskCreationOptions.RunContinuationsAsynchronously)
             options.OnStdoutLine = (line string) -> {
                 if line.StartsWith("https://127.0.0.1:", StringComparison.Ordinal) {

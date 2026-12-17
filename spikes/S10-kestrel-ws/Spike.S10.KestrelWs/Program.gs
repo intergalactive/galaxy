@@ -81,9 +81,14 @@ async func Handle(context HttpContext, options Options) Task {
         context.Response.StatusCode = 400
         return
     }
+    let feature = context.Features.Get[IHttpUpgradeFeature]()
     using let socket = await context.WebSockets.AcceptWebSocketAsync(protocol)
     try {
-        await Echo(socket, context.RequestAborted)
+        let status = await Echo(socket, context.RequestAborted)
+        if feature is IdleUpgrade idle {
+            idle.StopPings()
+        }
+        await socket.CloseOutputAsync(status, nil, context.RequestAborted)
     } catch (WebSocketException) {
         socket.Abort()
     } catch (OperationCanceledException) {
@@ -91,24 +96,21 @@ async func Handle(context HttpContext, options Options) Task {
     }
 }
 
-async func Echo(socket WebSocket, cancelled CancellationToken) Task {
+async func Echo(socket WebSocket, cancelled CancellationToken) Task[WebSocketCloseStatus] {
     // Reserve one extra byte so a final empty continuation at the limit is valid.
     let buffer = [65537]uint8
     var length = 0
     for {
         let part = await socket.ReceiveAsync(ArraySegment[uint8](buffer, length, buffer.Length - length), cancelled)
         if part.MessageType == WebSocketMessageType.Close {
-            await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, nil, cancelled)
-            return
+            return WebSocketCloseStatus.NormalClosure
         }
         if part.MessageType != WebSocketMessageType.Text {
-            await socket.CloseOutputAsync(WebSocketCloseStatus.InvalidMessageType, nil, cancelled)
-            return
+            return WebSocketCloseStatus.InvalidMessageType
         }
         length += part.Count
         if length == buffer.Length {
-            await socket.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, nil, cancelled)
-            return
+            return WebSocketCloseStatus.MessageTooBig
         }
         if part.EndOfMessage {
             await socket.SendAsync(ArraySegment[uint8](buffer, 0, length), WebSocketMessageType.Text, true, cancelled)

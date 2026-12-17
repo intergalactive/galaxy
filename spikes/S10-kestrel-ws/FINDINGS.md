@@ -5,7 +5,7 @@ G# SDK 0.6.85 and .NET SDK 11.0.101 (runtime 11.0.1) built and ran the
 [listener](Spike.S10.KestrelWs/Program.gs) under JIT and NativeAOT. The final
 builds and publishes emitted **zero warnings and zero errors**, including no
 `IL2xxx` or `IL3xxx` diagnostics. For S7, the stripped Release `linux-x64`
-NativeAOT executable was **11,818,464 bytes (11.271 MiB)**, excluding the
+NativeAOT executable was **11,822,576 bytes (11.275 MiB)**, excluding the
 separate debug symbols. This is the whole spike, not Kestrel's incremental cost.
 
 ## Listener and generator comparison
@@ -24,12 +24,33 @@ IL diagnostics nor relaxes the repository's warning policy. MSBuild reported
 `IsAotCompatible`, `IsTrimmable`, `EnableTrimAnalyzer` and `EnableAotAnalyzer`
 true, and `JsonSerializerIsReflectionEnabledByDefault` false.
 
+## macOS TLS backend choice for P22/P23
+
+The .NET **11.0.1** runtime review identified a trade-off for both `osx-x64`
+and `osx-arm64`. These are platform findings, not macOS execution results
+from the Linux checkout:
+
+| `System.Net.Security.UseNetworkFramework` | `SslStream` behavior on macOS |
+| --- | --- |
+| `false` (default, Apple SecureTransport) | `Tls12 \| Tls13` is capped at TLS 1.2. Explicit `SslProtocols.Tls13` throws `PlatformNotSupportedException`. PEM intermediates can be sent. |
+| `true` (Network.framework) | TLS 1.3 is available, but `SafeDeleteNwContext` does not send `IntermediateCertificates`. Unclean EOF can raise a bare `IOException` without an inner `SocketException`. |
+
+Do not enable Network.framework globally and assume it preserves chain delivery.
+The [TLS tests](Spike.S10.Tests/ListenerTests.gs) keep TLS 1.1 refusal, TLS 1.2
+and the PEM chain check on the default backend. On macOS only, the TLS 1.3
+probe starts a fresh self-signed server and a fresh client, both with
+`DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1`, before either initializes
+TLS. It requires negotiated TLS 1.3 and a successful WebSocket upgrade. Linux
+and Windows use the default server and client for all three protocol versions.
+The [wire peer](Spike.S10.Tests/WirePeer.gs) accepts the additional bare EOF
+exception only on macOS.
+
 ## Wire observations
 
-The [xUnit 2 project](Spike.S10.Tests/Spike.S10.Tests.gsproj) ran **22/22**
-cases (11 per server form, no skips). The driver runs under the normal test
-host and launches four isolated server builds. Nine cases per form use Release;
-the certificate-time and idle-deadline cases use Debug `GalaxyTestHooks=true`
+The [xUnit 2 project](Spike.S10.Tests/Spike.S10.Tests.gsproj) ran **28/28**
+cases (12 per server form plus four in-process stream cases, no skips). The
+driver launches four isolated server builds. Nine cases per form use Release;
+the certificate-time, idle-deadline and Close-race cases use Debug `GalaxyTestHooks=true`
 siblings, including a native publish, as required by
 [ADR-0002](../../docs/adr/0002-deterministic-test-harness-and-clock-hook.md).
 
@@ -54,7 +75,10 @@ siblings, including a native publish, as required by
 - [Idle and runtime probes](Spike.S10.Tests/LivenessTests.gs): a TLS test peer
   that does not automatically pong observed a real ping at 30 s of injected
   idle time and a transport abort at 60 s. Data and control traffic reset the
-  deadline, including data received after a ping.
+  deadline, including data received after a ping. Racing Close with the 30 s
+  tick produced no ping after Close. A paused writer also verified that Close
+  or disposal discards an already queued ping and that a pending ping is
+  cancelled on Close or request abort.
 
 **The runtime's 1 s interval / 1 s timeout pair passes the two basic probes,
 but not the full reset rule.** With `--keepalive-probe`, text every 100 ms
@@ -65,8 +89,10 @@ sample with repeated post-ping text, the ping arrived at 1.25 s and the
 connection reset at 2.57 s (JIT) or 2.26 s (NativeAOT) from upgrade.
 `WebSocketOptions` also has no injected clock. The default
 [upgrade wrapper](Spike.S10.KestrelWs/IdleUpgrade.gs) therefore observes
-inbound stream reads, including pongs hidden by `ReceiveAsync`, and serializes
-the timer's ping with WebSocket writes. Kestrel still owns the HTTP handshake.
+inbound stream reads, including pongs hidden by `ReceiveAsync`. The
+[idle stream](Spike.S10.KestrelWs/IdleStream.gs) starts the ping outside its
+state lock, rechecks shutdown after acquiring the writer and cancels ping work
+before `CloseOutputAsync` or on disposal. Kestrel still owns the HTTP handshake.
 
 ## Reproduce locally
 

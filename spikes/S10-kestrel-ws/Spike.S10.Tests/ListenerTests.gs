@@ -1,6 +1,7 @@
 package Spike.S10.Tests
 
 import Galaxy.Base.Time
+import Galaxy.Testing.Common
 import System
 import System.IO
 import System.Linq
@@ -126,16 +127,40 @@ public class ListenerTests {
     @InlineData("aot")
     public async func RequiresTls12AndSupportsTls13(form string) Task {
         using let server = await Server.Start(form, []string{}, nil, "Trace")
-        for version in []SslProtocols{SslProtocols.Tls12, SslProtocols.Tls13} {
-            using let peer = WirePeer(server.Url, version)
-            Assert.Equal(version, peer.Tls.SslProtocol)
-            Assert.False(peer.Tls.IsMutuallyAuthenticated)
-            peer.Connect()
-        }
+        VerifyTls(server.Url, SslProtocols.Tls12)
         try {
             using let legacy = WirePeer(server.Url, SslProtocols.Tls11)
             Assert.Fail("TLS 1.1 negotiated")
         } catch (AuthenticationException) {
         } catch (IOException) { }
+
+        if !OperatingSystem.IsMacOS() {
+            VerifyTls(server.Url, SslProtocols.Tls13)
+            return
+        }
+        // The backend switch is process-wide and cached on first TLS use.
+        using let network = await Server.Start(form, []string{}, nil, "Trace", true)
+        let client = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        client.Arguments.Add(typeof(ListenerTests).Assembly.Location)
+        client.Arguments.Add(network.Url.Port.ToString())
+        client.EnvironmentVariables[Server.NetworkFrameworkSwitch] = "1"
+        client.Timeout = TimeSpan.FromSeconds(20)
+        let result = await ChildProcessRunner.RunAsync(client)
+        Assert.False(result.TimedOut)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+        Assert.Contains("TLS 1.3 upgraded", result.StdoutUtf8, StringComparison.Ordinal)
     }
+}
+
+func VerifyTls(url Uri, version SslProtocols) {
+    using let peer = WirePeer(url, version)
+    Assert.Equal(version, peer.Tls.SslProtocol)
+    Assert.False(peer.Tls.IsMutuallyAuthenticated)
+    peer.Connect()
+}
+
+func Main(args []string) {
+    let port = int32.Parse(args[0])
+    VerifyTls(Uri("https://127.0.0.1:$port"), SslProtocols.Tls13)
+    Console.WriteLine("TLS 1.3 upgraded")
 }

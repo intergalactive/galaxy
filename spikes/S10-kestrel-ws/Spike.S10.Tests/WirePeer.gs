@@ -64,6 +64,22 @@ class WirePeer : IDisposable {
 
     public func ExpectFrame(opcode int32) {
         Assert.Equal(0x80 | opcode, Tls.ReadByte())
+        ReadShortPayload()
+    }
+
+    public func ExpectCloseAtIdleBoundary() {
+        // The timer may have won the race, but a ping is legal only before Close.
+        let first = Tls.ReadByte()
+        if first == 0x89 {
+            Assert.Equal(0, Tls.ReadByte())
+            ExpectFrame(8)
+        } else {
+            Assert.Equal(0x88, first)
+            ReadShortPayload()
+        }
+    }
+
+    private func ReadShortPayload() {
         let length = Tls.ReadByte()
         Assert.InRange(length, 0, 125)
         let buffer = [125]uint8
@@ -78,6 +94,10 @@ class WirePeer : IDisposable {
         try {
             Assert.Equal(-1, Tls.ReadByte())
         } catch (error IOException) {
+            // Network.framework reports unclean EOF as a bare IOException on macOS.
+            if OperatingSystem.IsMacOS() && error.InnerException == nil {
+                return
+            }
             if error.InnerException is SocketException socket {
                 Assert.True(socket.SocketErrorCode == SocketError.ConnectionReset ||
                             socket.SocketErrorCode == SocketError.ConnectionAborted, error.Message)

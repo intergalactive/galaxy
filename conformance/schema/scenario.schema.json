@@ -68,6 +68,7 @@
           "then": {
             "required": ["args"],
             "properties": {
+              "async": { "const": false },
               "args": { "required": ["step"], "additionalProperties": false, "properties": { "step": { "$ref": "#/$defs/name" } } }
             }
           }
@@ -77,6 +78,9 @@
           "then": {
             "required": ["args"],
             "properties": {
+              "async": { "const": false },
+              "expect": false,
+              "expectFor": false,
               "args": {
                 "required": ["expect"], "additionalProperties": false,
                 "properties": {
@@ -129,7 +133,8 @@
               ]
             },
             "code": { "type": "integer" },
-            "message": { "type": "string" }
+            "message": { "type": "string" },
+            "problems": { "type": "array", "items": { "type": "string" } }
           }
         }
       }

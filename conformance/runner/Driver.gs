@@ -1,6 +1,7 @@
 package Galaxy.Conformance
 
 import System
+import System.ComponentModel
 import System.Diagnostics
 import System.IO
 import System.Text
@@ -20,6 +21,7 @@ public interface IDriver {
 public class DriverProcess : IDriver, IDisposable {
     private let child Process
     private let stderr Task
+    private var disposed int32 = 0
 
     public init(path string) {
         let utf8 = UTF8Encoding(false, true)
@@ -60,11 +62,18 @@ public class DriverProcess : IDriver, IDisposable {
     }
 
     public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) != 0 {
+            return
+        }
+        // A driver can exit between HasExited and Kill. Keep the scenario's
+        // diagnostic rather than reporting a teardown race as the failure.
         try {
             if !child.HasExited {
                 child.Kill(true)
                 let _ = child.WaitForExit(1000)
             }
+        } catch (InvalidOperationException) {
+        } catch (Win32Exception) {
         } finally {
             child.Dispose()
         }

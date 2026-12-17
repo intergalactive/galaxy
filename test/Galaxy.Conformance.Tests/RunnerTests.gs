@@ -67,6 +67,27 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func ZeroDeadlineConsumesAlreadyBufferedNotifications() Task {
+        let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"ready\"}," +
+                                  "{\"kind\":\"result\",\"step\":\"s\",\"value\":null}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\"}," +
+                                "{\"op\":\"observe\",\"args\":{\"withinMs\":0,\"expect\":[{\"name\":\"ready\"}]}}")
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
+    public async func ZeroDeadlineWithoutBufferedNotificationDoesNotReadDriver() Task {
+        let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"ready\"}")
+        let scenario = Scenario("{\"op\":\"observe\",\"args\":{\"withinMs\":0,\"expect\":[{\"name\":\"ready\"}]}}")
+        let run = ScenarioRunner("dotnet", ManualTimeProvider()).RunAsync(scenario, driver, ".")
+        Assert.True(run.IsCompleted)
+        let result = await run
+        Assert.Contains("not received within 0 ms", result.Failure!!, StringComparison.Ordinal)
+        Assert.Single(driver.Lines)
+    }
+
+    @Fact
     public async func ObserveNeverSkipsAnOutOfOrderNotification() Task {
         let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"second\"}," +
                                   "{\"kind\":\"callback.cancelled\",\"name\":\"first\"}," +
@@ -95,6 +116,45 @@ public class RunnerTests {
         Assert.Equal(2, driver.Sent.Count)
         Assert.True(driver.Sent[0].GetProperty("async").GetBoolean())
         Assert.Equal("call", SuiteJson.Text(driver.Sent[1].GetProperty("args"), "step"))
+    }
+
+    @Fact
+    public async func BareAwaitUsesOriginalErrorExpectation() Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"aborted\",\"message\":\"aborted\"}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"async\":true,\"expect\":{\"error\":{\"kind\":\"aborted\"}}}," +
+                                "{\"op\":\"await\",\"args\":{\"step\":\"s\"}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
+    public async func AwaitDivergenceReplacesOriginalResultExpectation() Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"cancelled\",\"message\":\"cancelled\"}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"async\":true,\"expect\":{\"result\":7}}," +
+                                "{\"op\":\"await\",\"args\":{\"step\":\"s\"},\"expectFor\":{\"python\":{" +
+                                "\"divergence\":\"Cancelling a call (§5.1)\",\"expect\":{\"error\":{\"kind\":\"cancelled\"}}}}}")
+        let result = await ScenarioRunner("python").RunAsync(scenario, driver, ".")
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData("optionsError", "\"code\":null,\"problems\":[\"bad option\"]", "\"problems\":[\"bad option\"]")
+    @InlineData("rpcError", "\"problems\":null,\"code\":-32601", "\"code\":-32601")
+    public async func OptionalErrorFieldsMayBeNull(kind string, fields string, expected string) Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"$kind\",\"message\":\"err\",$fields}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"$kind\",$expected}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData("code", "-32601")
+    @InlineData("problems", "[\"bad option\"]")
+    public async func NullErrorFieldDoesNotSatisfyExplicitExpectation(field string, expected string) Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"message\":\"err\",\"$field\":null}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"rpcError\",\"$field\":$expected}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        Assert.Contains("error lacks '$field'", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Theory
@@ -131,6 +191,17 @@ public class RunnerTests {
         let file = directory.ChildPath("report.xml")
         Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
         Assert.DoesNotContain("private-canary", File.ReadAllText(file), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func EarlyDriverFailureSurvivesRepeatedDisposal() Task {
+        let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        let scenario = Scenario("{\"op\":\"client.stop\",\"id\":\"stop\"}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        driver.Dispose()
+        driver.Dispose()
+        Assert.Contains("unmatchable errorKind 'other'", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Fact

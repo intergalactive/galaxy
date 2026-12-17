@@ -131,6 +131,10 @@ public class ConformanceSuite {
         let pending = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
             let op = SuiteJson.Text(step, "op")
+            let startsCall = step.TryGetProperty("async", out let start) && start.GetBoolean()
+            if startsCall && (op == "observe" || op == "await" || op == "cancel") {
+                throw InvalidDataException("$id: $op cannot start a pending operation")
+            }
             if op == "cancel" || op == "await" {
                 let target = SuiteJson.Text(step.GetProperty("args"), "step")
                 if !pending.Contains(target) {
@@ -145,7 +149,7 @@ public class ConformanceSuite {
                 if !named.Add(name) {
                     throw InvalidDataException("$id: duplicate step '$name'")
                 }
-                if step.TryGetProperty("async", out let start) && start.GetBoolean() {
+                if startsCall {
                     let _ = pending.Add(name)
                 }
             }

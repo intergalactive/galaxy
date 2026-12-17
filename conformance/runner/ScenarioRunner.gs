@@ -147,18 +147,21 @@ internal class Execution {
         let ms = if args.TryGetProperty("withinMs", out let limit) { limit.GetInt32() } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
-        using let deadline = CancellationTokenSource(duration, clock)
+        using let deadline = if ms == 0 { CancellationTokenSource() } else { CancellationTokenSource(duration, clock) }
         let expected = args.GetProperty("expect")
         for i in 0 ... expected.GetArrayLength() {
             try {
                 while notifications.Count == 0 {
+                    if ms == 0 {
+                        throw TimeoutException("observation ${i + 1} not received within 0 ms")
+                    }
                     deadline.Token.ThrowIfCancellationRequested()
                     if !await ReceiveAsync(deadline.Token) {
                         throw EndOfStreamException("EOF waiting for observation ${i + 1}")
                     }
-                }
-                if clock.GetElapsedTime(started) >= duration {
-                    throw OperationCanceledException()
+                    if clock.GetElapsedTime(started) >= duration {
+                        throw OperationCanceledException()
+                    }
                 }
             } catch (e OperationCanceledException) {
                 throw TimeoutException("observation ${i + 1} not received within $ms ms", e)
@@ -179,11 +182,9 @@ internal class Execution {
         let outcome = outcomes[id]
         let _ = outcomes.Remove(id)
         let _ = pending.Remove(id)
-        if SuiteJson.Text(check, "op") == "await" &&
-           (original.TryGetProperty("expect", out _) || original.TryGetProperty("expectFor", out _)) {
-            CheckOutcome(original, outcome)
-        }
-        CheckOutcome(check, outcome)
+        let explicitAwait = SuiteJson.Text(check, "op") == "await" &&
+                            (check.TryGetProperty("expect", out _) || check.TryGetProperty("expectFor", out _))
+        CheckOutcome(if explicitAwait { check } else { original }, outcome)
     }
 
     private func CheckOutcome(step JsonElement, outcome JsonElement) {
@@ -198,9 +199,9 @@ internal class Execution {
             if SuiteJson.Text(outcome, "kind") != "error" || SuiteJson.Text(outcome, "errorKind") != kind {
                 throw InvalidDataException("expected error '$kind', got " + Description(outcome))
             }
-            for field in []string{"code", "message"} {
+            for field in []string{"code", "message", "problems"} {
                 if error.TryGetProperty(field, out let value) {
-                    if !outcome.TryGetProperty(field, out let received) {
+                    if !outcome.TryGetProperty(field, out let received) || received.ValueKind == JsonValueKind.Null {
                         throw InvalidDataException("error lacks '$field'")
                     }
                     matcher.Match(value, received)
@@ -278,10 +279,10 @@ internal class Execution {
             default { throw InvalidDataException("unmatchable errorKind '$kind'") }
         }
         let _ = SuiteJson.Text(item, "message")
-        if item.TryGetProperty("code", out let code) {
+        if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null {
             let _ = code.GetInt32()
         }
-        if item.TryGetProperty("problems", out let problems) {
+        if item.TryGetProperty("problems", out let problems) && problems.ValueKind != JsonValueKind.Null {
             for problem in problems.EnumerateArray() {
                 let _ = problem.GetString()!!
             }

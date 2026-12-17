@@ -28,6 +28,8 @@
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
   </Folder>
   <Folder Name="/test/">
+    <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />

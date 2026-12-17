@@ -67,12 +67,43 @@ internal shared class ReplayJson {
 
     internal func TryParseJson(text string, out node JsonNode?) bool {
         try {
-            node = JsonNode.Parse(text)
-            return node != nil
+            // JsonDocument tolerates duplicate keys without deferred ArgumentException on lookup.
+            using let doc = JsonDocument.Parse(text)
+            node = ElementToNode(doc.RootElement)
+            return true
         } catch (JsonException) {
             node = nil
             return false
         }
+    }
+
+    internal func ElementToNode(element JsonElement) JsonNode? {
+        return switch element.ValueKind {
+            case JsonValueKind.Object: ConvertObject(element)
+            case JsonValueKind.Array: ConvertArray(element)
+            case JsonValueKind.String: JsonValue.Create(element.GetString())
+            case JsonValueKind.True: JsonValue.Create(true)
+            case JsonValueKind.False: JsonValue.Create(false)
+            case JsonValueKind.Null: nil
+            case JsonValueKind.Number: JsonNode.Parse(element.GetRawText())
+            default: nil
+        }
+    }
+
+    private func ConvertObject(element JsonElement) JsonObject {
+        let obj = JsonObject()
+        for prop in element.EnumerateObject() {
+            obj[prop.Name] = ElementToNode(prop.Value)
+        }
+        return obj
+    }
+
+    private func ConvertArray(element JsonElement) JsonArray {
+        let arr = JsonArray()
+        for item in element.EnumerateArray() {
+            arr.Add(ElementToNode(item))
+        }
+        return arr
     }
 
     internal func TryGetString(node JsonNode?, out value string) bool {
@@ -125,10 +156,21 @@ internal shared class ReplayJson {
             return ""
         }
         var normalized = workingDirectory.Trim().Replace('\\', '/')
-        while normalized.Length > 1 && normalized.EndsWith('/') && !(normalized.Length == 3 && normalized[1] == ':') {
+        if normalized.Length == 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':' {
+            return normalized + "/"
+        }
+        while normalized.Length > 1 && normalized.EndsWith('/') && !(normalized.Length == 3 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':') {
             normalized = normalized.Substring(0, normalized.Length - 1)
         }
         return normalized
+    }
+
+    internal func IsRootDirectory(canonicalWorkdir string) bool {
+        if canonicalWorkdir == "/" {
+            return true
+        }
+        return canonicalWorkdir.Length == 3 && char.IsAsciiLetter(canonicalWorkdir[0]) &&
+               canonicalWorkdir[1] == ':' && canonicalWorkdir[2] == '/'
     }
 
     internal func NormalizePathValue(path string, workingDirectory string) string {
@@ -137,7 +179,30 @@ internal shared class ReplayJson {
         }
         var normalized = path.Replace('\\', '/')
         let workdir = NormalizeWorkingDirectoryPrefix(workingDirectory)
-        if workdir.Length > 0 && normalized.StartsWith(workdir, StringComparison.OrdinalIgnoreCase) {
+        if workdir.Length == 0 {
+            return normalized
+        }
+        if workdir == "/" {
+            if normalized == "/" {
+                return ReplayPlaceholders.Workdir
+            }
+            if normalized.StartsWith('/') {
+                return ReplayPlaceholders.Workdir + normalized
+            }
+            return normalized
+        }
+        if IsRootDirectory(workdir) {
+            let driveOnly = workdir.Substring(0, 2)
+            if normalized.Equals(workdir, StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals(driveOnly, StringComparison.OrdinalIgnoreCase) {
+                return ReplayPlaceholders.Workdir
+            }
+            if normalized.StartsWith(workdir, StringComparison.OrdinalIgnoreCase) {
+                return ReplayPlaceholders.Workdir + "/" + normalized.Substring(workdir.Length)
+            }
+            return normalized
+        }
+        if normalized.StartsWith(workdir, StringComparison.OrdinalIgnoreCase) {
             if normalized.Length == workdir.Length {
                 return ReplayPlaceholders.Workdir
             }
@@ -150,8 +215,16 @@ internal shared class ReplayJson {
 
     internal func BuildDirectoryPattern(directory string) Regex? {
         let canonical = NormalizeWorkingDirectoryPrefix(directory)
-        if canonical.Length == 0 || canonical == "/" {
+        if canonical.Length == 0 {
             return nil
+        }
+        if canonical == "/" {
+            // Root Unix workdir: match absolute path starts without touching URLs (://) or math spaces.
+            return Regex("(?<![A-Za-z0-9_./\\\\:-])/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
+        }
+        if IsRootDirectory(canonical) {
+            let drive = Regex.Escape(canonical.Substring(0, 2))
+            return Regex("(?<![A-Za-z0-9_\\\\/:])" + drive + "(?:\\\\\\\\|[\\\\/])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         }
         let segments = canonical.Split('/')
         let builder = StringBuilder()
@@ -160,7 +233,6 @@ internal shared class ReplayJson {
         } else {
             let _ = builder.Append("(?<![A-Za-z0-9_\\\\/:])")
         }
-        let _ = builder.Append("(?<dir>")
         for i in 0 ... segments.Length {
             if i > 0 {
                 let _ = builder.Append("(?:\\\\\\\\|[\\\\/])")
@@ -169,22 +241,126 @@ internal shared class ReplayJson {
                 let _ = builder.Append(Regex.Escape(segments[i]))
             }
         }
-        let _ = builder.Append(")(?<tail>(?:(?:\\\\\\\\|[\\\\/])[^\\s\"'`<>()\\[\\]{},;!?]*)*)(?=$|[\\s\"'`<>()\\[\\]{},;!?]|\\.(?:$|\\s))")
         return Regex(builder.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
     }
 
-    internal func ReplaceDirectoryInText(text string, pattern Regex?, placeholder string) string {
+    internal func ReplaceDirectoryInText(text string, pattern Regex?, canonicalDirectory string, placeholder string) string {
         if pattern == nil || string.IsNullOrEmpty(text) {
             return text
         }
-        return pattern.Replace(text, m -> {
-            let tail = m.Groups["tail"].Value
-            if tail.Length == 0 {
-                return placeholder
+        let isRoot = IsRootDirectory(canonicalDirectory)
+        let output = StringBuilder(text.Length)
+        var cursor = 0
+        while cursor < text.Length {
+            let match = pattern.Match(text, cursor)
+            if !match.Success {
+                let _ = output.Append(text, cursor, text.Length - cursor)
+                break
             }
-            let normalizedTail = tail.Replace("\\\\", "/").Replace('\\', '/')
-            return placeholder + normalizedTail
-        })
+            let dirEnd = match.Index + match.Length
+            if !isRoot && dirEnd < text.Length && !IsValidAfterWorkdir(text, dirEnd) {
+                let _ = output.Append(text, cursor, match.Index + 1 - cursor)
+                cursor = match.Index + 1
+                continue
+            }
+            let _ = output.Append(text, cursor, match.Index - cursor)
+            let tailEnd = ScanPathTail(text, dirEnd, isRoot)
+            let rawTail = text.Substring(dirEnd, tailEnd - dirEnd)
+            let normalizedTail = rawTail.Replace("\\\\", "/").Replace('\\', '/')
+            if isRoot {
+                if normalizedTail.Length == 0 {
+                    let _ = output.Append(placeholder)
+                } else if normalizedTail.StartsWith('/') {
+                    let _ = output.Append(placeholder).Append(normalizedTail)
+                } else {
+                    let _ = output.Append(placeholder).Append('/').Append(normalizedTail)
+                }
+            } else {
+                let _ = output.Append(placeholder).Append(normalizedTail)
+            }
+            cursor = tailEnd
+        }
+        return output.ToString()
+    }
+
+    private func IsValidAfterWorkdir(text string, index int32) bool {
+        let c = text[index]
+        if c == '/' || c == '\\' || char.IsWhiteSpace(c) {
+            return true
+        }
+        if c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' ||
+           c == ')' || c == ']' || c == '}' || c == ',' || c == ';' || c == '!' || c == '?' {
+            return true
+        }
+        if c == '.' {
+            return index + 1 >= text.Length || char.IsWhiteSpace(text[index + 1])
+        }
+        return false
+    }
+
+    private func ScanPathTail(text string, start int32, alreadyAfterSeparator bool) int32 {
+        if start >= text.Length {
+            return start
+        }
+        if !alreadyAfterSeparator && text[start] != '/' && text[start] != '\\' {
+            return start
+        }
+        var i = start
+        var parenDepth = 0
+        var bracketDepth = 0
+        while i < text.Length {
+            let c = text[i]
+            if char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '`' ||
+               c == '<' || c == '>' || c == ';' || c == '|' || c == '?' || c == '*' ||
+               c == '{' || c == '}' {
+                break
+            }
+            if c == '(' {
+                parenDepth += 1
+                i += 1
+                continue
+            }
+            if c == ')' {
+                if parenDepth > 0 {
+                    parenDepth -= 1
+                    i += 1
+                    continue
+                }
+                if i + 1 < text.Length && (text[i + 1] == '/' || text[i + 1] == '\\') {
+                    i += 1
+                    continue
+                }
+                break
+            }
+            if c == '[' {
+                bracketDepth += 1
+                i += 1
+                continue
+            }
+            if c == ']' {
+                if bracketDepth > 0 {
+                    bracketDepth -= 1
+                    i += 1
+                    continue
+                }
+                if i + 1 < text.Length && (text[i + 1] == '/' || text[i + 1] == '\\') {
+                    i += 1
+                    continue
+                }
+                break
+            }
+            i += 1
+        }
+        // Trim trailing sentence punctuation when it closes the path token rather than a filename segment.
+        while i > start {
+            let last = text[i - 1]
+            if (last == '.' || last == ',' || last == '!') && (i >= text.Length || char.IsWhiteSpace(text[i])) {
+                i -= 1
+            } else {
+                break
+            }
+        }
+        return i
     }
 
     internal func TransformStringsInJson(node JsonNode?, transform Func[string, string]) bool {

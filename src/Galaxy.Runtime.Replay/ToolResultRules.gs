@@ -2,8 +2,51 @@ package Galaxy.Runtime.Replay
 
 import System
 import System.Collections.Generic
+import System.Text
 import System.Text.Json.Nodes
 import System.Text.RegularExpressions
+
+internal shared class SessionPathScanner {
+    // Linear backward scan from a known anchor (/session-state/...) stopping at bounded delimiters.
+    internal func FindPathStart(text string, anchorIndex int32) int32 {
+        var i = anchorIndex
+        while i > 0 {
+            let c = text[i - 1]
+            if IsHardDelimiter(c) {
+                break
+            }
+            if c == ':' {
+                // Keep a Windows drive letter (e.g. C:\) only when at a token boundary and followed by a slash.
+                if i >= 2 && char.IsAsciiLetter(text[i - 2]) &&
+                   i < text.Length && (text[i] == '/' || text[i] == '\\') &&
+                   (i == 2 || IsHardDelimiter(text[i - 3]) || text[i - 3] == ':') {
+                    i -= 2
+                }
+                break
+            }
+            if c == '}' {
+                let placeholder = ReplayPlaceholders.Workdir
+                if i >= placeholder.Length &&
+                   string.CompareOrdinal(text, i - placeholder.Length, placeholder, 0, placeholder.Length) == 0 {
+                    i -= placeholder.Length
+                    continue
+                }
+                break
+            }
+            if c == '{' {
+                break
+            }
+            i -= 1
+        }
+        return i
+    }
+
+    internal func IsHardDelimiter(c char) bool {
+        return char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '`' ||
+               c == '<' || c == '>' || c == '(' || c == ')' || c == '[' || c == ']' ||
+               c == ',' || c == ';' || c == '=' || c == '!' || c == '?'
+    }
+}
 
 internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
     public prop Id string -> "S4.01"
@@ -11,21 +54,99 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
     public prop Name string -> "tool-large-output-spill-path"
     public prop Order int32 -> 37
 
-    private let spillPath Regex = Regex(
-        "(?:[A-Za-z]:)?(?:\\$\\{workdir\\}|[^\\s\"'`<>()\\[\\]{},;])*[\\\\/]session-state[\\\\/]temp[\\\\/][0-9]+-galaxy-tool-output-[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*",
-        RegexOptions.CultureInvariant
-    )
-    private let spillName Regex = Regex(
-        "\\b[0-9]+-galaxy-tool-output-[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*",
-        RegexOptions.CultureInvariant
-    )
+    private const spillMarker string = "-galaxy-tool-output-"
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformToolTexts(nil, text -> {
-            var result = spillPath.Replace(text, m -> ReplayPlaceholders.SpillFilePath)
-            result = spillName.Replace(result, m -> ReplayPlaceholders.SpillFileName)
-            return result
-        })
+        state.TransformToolTexts(nil, text -> NormalizeSpillText(text))
+    }
+
+    private func NormalizeSpillText(text string) string {
+        if !text.Contains(spillMarker, StringComparison.Ordinal) {
+            return text
+        }
+        let output = StringBuilder(text.Length)
+        var cursor = 0
+        while cursor < text.Length {
+            let markerIdx = text.IndexOf(spillMarker, cursor, StringComparison.Ordinal)
+            if markerIdx < 0 {
+                let _ = output.Append(text, cursor, text.Length - cursor)
+                break
+            }
+            var digitsStart = markerIdx
+            while digitsStart > cursor && char.IsAsciiDigit(text[digitsStart - 1]) {
+                digitsStart -= 1
+            }
+            if digitsStart == markerIdx ||
+               (digitsStart > 0 && (char.IsAsciiLetterOrDigit(text[digitsStart - 1]) || text[digitsStart - 1] == '_')) {
+                let _ = output.Append(text, cursor, markerIdx + spillMarker.Length - cursor)
+                cursor = markerIdx + spillMarker.Length
+                continue
+            }
+            let suffixStart = markerIdx + spillMarker.Length
+            var endIdx = suffixStart
+            while endIdx < text.Length && IsSuffixChar(text[endIdx]) {
+                endIdx += 1
+            }
+            while endIdx > suffixStart && text[endIdx - 1] == '.' {
+                endIdx -= 1
+            }
+            if endIdx == suffixStart {
+                let _ = output.Append(text, cursor, suffixStart - cursor)
+                cursor = suffixStart
+                continue
+            }
+            if TryMatchTempDirAnchor(text, digitsStart, out let anchorIdx) && anchorIdx >= cursor {
+                var pathStart = SessionPathScanner.FindPathStart(text, anchorIdx)
+                if pathStart < cursor {
+                    pathStart = cursor
+                }
+                let _ = output.Append(text, cursor, pathStart - cursor)
+                let _ = output.Append(ReplayPlaceholders.SpillFilePath)
+                cursor = endIdx
+            } else {
+                let _ = output.Append(text, cursor, digitsStart - cursor)
+                let _ = output.Append(ReplayPlaceholders.SpillFileName)
+                cursor = endIdx
+            }
+        }
+        return output.ToString()
+    }
+
+    private func IsSuffixChar(c char) bool -> char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-' || c == '.'
+
+    private func TryMatchTempDirAnchor(text string, digitsStart int32, out anchorIdx int32) bool {
+        // Check for "[\\/]session-state[\\/]temp[\\/]" directly preceding digitsStart.
+        if digitsStart < 20 {
+            anchorIdx = -1
+            return false
+        }
+        let sep3 = text[digitsStart - 1]
+        if sep3 != '/' && sep3 != '\\' {
+            anchorIdx = -1
+            return false
+        }
+        let tempStart = digitsStart - 5
+        if string.CompareOrdinal(text, tempStart, "temp", 0, 4) != 0 {
+            anchorIdx = -1
+            return false
+        }
+        let sep2 = text[tempStart - 1]
+        if sep2 != '/' && sep2 != '\\' {
+            anchorIdx = -1
+            return false
+        }
+        let ssStart = tempStart - 14
+        if ssStart < 1 || string.CompareOrdinal(text, ssStart, "session-state", 0, 13) != 0 {
+            anchorIdx = -1
+            return false
+        }
+        let sep1 = text[ssStart - 1]
+        if sep1 != '/' && sep1 != '\\' {
+            anchorIdx = -1
+            return false
+        }
+        anchorIdx = ssStart - 1
+        return true
     }
 }
 
@@ -36,19 +157,19 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
     public prop Order int32 -> 38
 
     private let sessionAborted Regex = Regex(
-        "^(?:(?:error:\\s*)?(?:the\\s+)?(?:session|request|operation)\\s+(?:was\\s+)?aborted\\.?)$",
+        "^(?:(?:Error:\\s*)?Session aborted\\.?|(?:Error:\\s*)?Request was aborted\\.?)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )
     private let failedDueToAbort Regex = Regex(
-        "^(?:<error>)?failed to execute\\b[\\s\\S]*?\\bdue to error:[\\s\\S]*?\\bsession aborted\\.?(?:</error>)?$",
+        "^(?:<error>)?Failed to execute `[^`\\r\\n]+` tool with arguments: [\\s\\S]*? due to error: (?:Error:\\s*)?Session aborted\\.?(?:</error>)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )
     private let shellReconfiguring Regex = Regex(
-        "^(?:error:\\s*)?[^\\r\\n]{0,120}\\b(?:shell\\s+context\\b[^\\r\\n]{0,80}\\breconfigur(?:ing|ed)|reconfigur(?:ing|ed)\\b[^\\r\\n]{0,80}\\bshell\\s+context)\\b[^\\r\\n]{0,120}$",
+        "^(?:Error:\\s*)?(?:Shell context is reconfiguring(?:\\.?|[,;:\\s]+(?:command\\s+interrupted|please\\s+retry|try\\s+again)[^.\\r\\n]*\\.?)|Cannot\\s+(?:run|execute)\\s+(?:command\\s+)?while\\s+(?:the\\s+)?shell\\s+context\\s+is\\s+reconfiguring\\.?)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )
     private let unknownAttachedShell Regex = Regex(
-        "^(?:error:\\s*)?(?:shellid:\\s*\\S+\\s+not\\s+found(?:\\s+or\\s+was\\s+never\\s+created\\.?(?:\\s+please\\s+supply\\s+a\\s+valid\\s+shell\\s+id\\.?)?)?|(?:unknown|invalid)\\s+(?:attached[- ])?shell\\s+(?:handle|id)\\b[^\\r\\n]{0,120}|no\\s+(?:attached[- ])?shell\\s+(?:handle|session)\\s+(?:found\\s+)?(?:for|with)\\b[^\\r\\n]{0,120})$",
+        "^(?:Error:\\s*)?Unknown attached[- ]shell handle(?::\\s*\\S+|\\s+\\S+)?\\.?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )
 
@@ -57,6 +178,7 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
         state.TransformToolTexts(nil, text -> {
             let trimmed = text.Trim()
             if trimmed == canonical ||
+               CatalogRecognizers.IsShellNotFound(trimmed) ||
                sessionAborted.IsMatch(trimmed) ||
                failedDueToAbort.IsMatch(trimmed) ||
                shellReconfiguring.IsMatch(trimmed) ||
@@ -85,32 +207,23 @@ internal class BackgroundAgentStartSentenceRule : IReplayNormalizationRule {
     public prop Name string -> "tool-background-agent-start-sentence"
     public prop Order int32 -> 40
 
-    private let startSentence Regex = Regex(
-        "^(?<lead>Agent started in background with agent_id:\\s*)(?<id>[^\\s.]+)(?<close>\\.\\s+You'll be notified when it completes\\.[^\\r\\n]*?until notified\\.)[\\s\\S]*$",
-        RegexOptions.CultureInvariant
-    )
-
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
-                if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                    let match = startSentence.Match(text)
-                    if !match.Success {
-                        continue
+                let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
+                let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
+                state.TransformMessageTextParts(msg, text -> {
+                    if CatalogRecognizers.TryNormalizeBackgroundStart(text, rawId -> {
+                        return if state.IsAllocatedAgentName(rawId) {
+                            rawId
+                        } else {
+                            state.MapBackgroundAgentId(rawId, configuredName)
+                        }
+                    }, out let normalized) {
+                        return normalized
                     }
-                    let rawId = match.Groups["id"].Value
-                    let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
-                    let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
-                    let stableId = if state.IsAllocatedAgentName(rawId) {
-                        rawId
-                    } else {
-                        state.MapBackgroundAgentId(rawId, configuredName)
-                    }
-                    let updated = match.Groups["lead"].Value + stableId + match.Groups["close"].Value
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
-                }
+                    return text
+                })
             }
         }
     }
@@ -155,13 +268,11 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
         "<cleared_tool_result\\b[^>]*>[\\s\\S]*?</cleared_tool_result>",
         RegexOptions.CultureInvariant
     )
-    private let sessionStateClearedPath Regex = Regex(
-        "(?:[A-Za-z]:)?(?:\\$\\{workdir\\}|[^\\s\"'`<>()\\[\\]{},;])*[\\\\/]session-state[\\\\/][^\\\\/\\s;<>]+[\\\\/]cleared-results[\\\\/](?<file>[^\\s;<>\"']+)",
-        RegexOptions.CultureInvariant
-    )
+    private const clearedMarker string = "cleared-results"
 
     public func Apply(state ReplayNormalizationState) {
         let sessionPattern = state.SessionDirectoryPattern
+        let canonicalSession = state.CanonicalSessionDirectory
         state.TransformToolTexts(nil, text -> {
             if !text.Contains("<cleared_tool_result", StringComparison.Ordinal) {
                 return text
@@ -169,13 +280,62 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             return clearedBlock.Replace(text, block -> {
                 var inner = block.Value
                 if sessionPattern != nil {
-                    inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, "/session-state")
+                    inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, canonicalSession, "/session-state")
                 }
-                inner = sessionStateClearedPath.Replace(inner, m ->
-                    "/session-state/cleared-results/" + m.Groups["file"].Value.Replace('\\', '/'))
-                return inner
+                return NormalizeClearedPathsLinear(inner)
             })
         })
+    }
+
+    private func NormalizeClearedPathsLinear(text string) string {
+        if !text.Contains(clearedMarker, StringComparison.Ordinal) {
+            return text
+        }
+        let output = StringBuilder(text.Length)
+        var cursor = 0
+        while cursor < text.Length {
+            let markerIdx = text.IndexOf(clearedMarker, cursor, StringComparison.Ordinal)
+            if markerIdx < 0 {
+                let _ = output.Append(text, cursor, text.Length - cursor)
+                break
+            }
+            let afterMarker = markerIdx + clearedMarker.Length
+            if markerIdx < 1 || afterMarker >= text.Length ||
+               (text[markerIdx - 1] != '/' && text[markerIdx - 1] != '\\') ||
+               (text[afterMarker] != '/' && text[afterMarker] != '\\') {
+                let _ = output.Append(text, cursor, afterMarker - cursor)
+                cursor = afterMarker
+                continue
+            }
+            // Scan backward over "<sep>session-state<sep><sessionId><sep>" before cleared-results.
+            let idEnd = markerIdx - 1
+            var idStart = idEnd
+            while idStart > cursor && text[idStart - 1] != '/' && text[idStart - 1] != '\\' && !SessionPathScanner.IsHardDelimiter(text[idStart - 1]) {
+                idStart -= 1
+            }
+            if idStart == idEnd || idStart < 15 ||
+               (text[idStart - 1] != '/' && text[idStart - 1] != '\\') ||
+               string.CompareOrdinal(text, idStart - 14, "session-state", 0, 13) != 0 ||
+               (text[idStart - 15] != '/' && text[idStart - 15] != '\\') {
+                let _ = output.Append(text, cursor, afterMarker - cursor)
+                cursor = afterMarker
+                continue
+            }
+            let anchorIdx = idStart - 15
+            var pathStart = SessionPathScanner.FindPathStart(text, anchorIdx)
+            if pathStart < cursor {
+                pathStart = cursor
+            }
+            var fileEnd = afterMarker + 1
+            while fileEnd < text.Length && !SessionPathScanner.IsHardDelimiter(text[fileEnd]) {
+                fileEnd += 1
+            }
+            let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')
+            let _ = output.Append(text, cursor, pathStart - cursor)
+            let _ = output.Append("/session-state/cleared-results/").Append(fileName)
+            cursor = fileEnd
+        }
+        return output.ToString()
     }
 }
 
@@ -251,7 +411,6 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     public prop Name string -> "read-agent-canonical-status"
     public prop Order int32 -> 47
 
-    private let idleHeading Regex = Regex("^Agent is idle \\(waiting for messages\\)\\.", RegexOptions.CultureInvariant)
     private let idleStatus Regex = Regex("\\bstatus:\\s*idle\\b", RegexOptions.CultureInvariant)
     private let modelSegment Regex = Regex(",\\s*model:\\s*[^,\\r\\n]+|\\bmodel:\\s*[^,\\r\\n]+(?:,\\s*)?", RegexOptions.CultureInvariant)
     private let totalTurns Regex = Regex("\\btotal_turns:\\s*[0-9]+", RegexOptions.CultureInvariant)
@@ -260,16 +419,28 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\]\\r?\\n?", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformToolTexts("read_agent", text -> {
-            var result = idleHeading.Replace(text, "Agent completed.")
-            result = idleStatus.Replace(result, "status: completed")
-            result = modelSegment.Replace(result, "")
-            result = totalTurns.Replace(result, "total_turns: 0")
-            result = elapsed.Replace(result, "elapsed: 0s")
-            result = duration.Replace(result, "duration: 0s")
-            result = turnSeparator.Replace(result, "")
-            return result.Trim()
-        })
+        state.TransformToolTexts("read_agent", text -> NormalizeReadAgentOutput(text))
+    }
+
+    private func NormalizeReadAgentOutput(text string) string {
+        let newlineIdx = text.IndexOf('\n')
+        let headerRaw = if newlineIdx >= 0 { text.Substring(0, newlineIdx) } else { text }
+        let bodyRaw = if newlineIdx >= 0 { text.Substring(newlineIdx) } else { "" }
+        let hadCr = headerRaw.EndsWith('\r')
+        var header = if hadCr { headerRaw.Substring(0, headerRaw.Length - 1) } else { headerRaw }
+
+        // Only rewrite status metadata fields on the structured status header line; never alter agent response bodies.
+        if header.Contains("agent_id:", StringComparison.Ordinal) || header.Contains("status:", StringComparison.Ordinal) {
+            header = CatalogRecognizers.NormalizeReadAgentStatusHeading(header)
+            header = idleStatus.Replace(header, "status: completed")
+            header = modelSegment.Replace(header, "")
+            header = totalTurns.Replace(header, "total_turns: 0")
+            header = elapsed.Replace(header, "elapsed: 0s")
+            header = duration.Replace(header, "duration: 0s")
+        }
+        let restoredHeader = if hadCr { header + "\r" } else { header }
+        let normalizedBody = if bodyRaw.Length > 0 { turnSeparator.Replace(bodyRaw, "") } else { "" }
+        return (restoredHeader + normalizedBody).Trim()
     }
 }
 
@@ -287,23 +458,17 @@ internal class TestFixtureToolOutputRule : IReplayNormalizationRule {
         "^(?:test_|get_)?(?:invalid_mcp_image|mcp_invalid_image|invalid_image)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )
-    private let invalidMcpImageContent Regex = Regex(
-        "(?i)\\b(?:invalid\\s+mcp\\s+image|invalid\\s+image\\s+data\\s+from\\s+mcp|failed\\s+to\\s+(?:decode|process|parse)\\s+mcp\\s+image)\\b",
-        RegexOptions.CultureInvariant
-    )
 
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
-                if !msg.TryGetPropertyValue("content", out let content) || !ReplayJson.TryGetString(content, out let text) {
-                    continue
-                }
                 let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
                 let tool = normalizedTool ?? rawTool ?? ""
-                if largeOutputToolName.IsMatch(tool) && CatalogRecognizers.IsLargeOutputSpill(text) {
-                    msg["content"] = JsonValue.Create(ReplayPlaceholders.LargeOutputConfigResult)
-                } else if invalidMcpImageToolName.IsMatch(tool) || invalidMcpImageContent.IsMatch(text) {
-                    msg["content"] = JsonValue.Create(ReplayPlaceholders.InvalidMcpImageResult)
+                if largeOutputToolName.IsMatch(tool) {
+                    state.TransformMessageTextParts(msg, text ->
+                        if CatalogRecognizers.IsLargeOutputSpill(text) { ReplayPlaceholders.LargeOutputConfigResult } else { text })
+                } else if invalidMcpImageToolName.IsMatch(tool) {
+                    state.TransformMessageTextParts(msg, text -> ReplayPlaceholders.InvalidMcpImageResult)
                 }
             }
         }
@@ -322,19 +487,16 @@ internal class PerTestExtraNormalizersRule : IReplayNormalizationRule {
         }
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
-                if !msg.TryGetPropertyValue("content", out let content) || !ReplayJson.TryGetString(content, out let text) {
-                    continue
-                }
                 let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
-                var current = text
-                for extra in state.Options.ExtraToolNormalizers {
-                    if extra.MatchesTool(normalizedTool, rawTool) {
-                        current = extra.Apply(current)
+                state.TransformMessageTextParts(msg, text -> {
+                    var current = text
+                    for extra in state.Options.ExtraToolNormalizers {
+                        if extra.MatchesTool(normalizedTool, rawTool) {
+                            current = extra.Apply(current)
+                        }
                     }
-                }
-                if current != text {
-                    msg["content"] = JsonValue.Create(current)
-                }
+                    return current
+                })
             }
         }
     }

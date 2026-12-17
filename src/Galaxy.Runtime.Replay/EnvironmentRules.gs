@@ -22,18 +22,15 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
             return
         }
         let pattern = state.WorkingDirectoryPattern
+        let canonical = state.CanonicalWorkingDirectory
         for item in state.Messages {
             if item is JsonObject msg {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
                 if role == "system" {
                     continue
                 }
-                if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                    let updated = ReplaceWorkdirText(text, pattern)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
-                }
+                state.TransformMessageTextParts(msg, text ->
+                    ReplayJson.ReplaceDirectoryInText(text, pattern, canonical, ReplayPlaceholders.Workdir))
                 if role == "assistant" && msg.TryGetPropertyValue("tool_calls", out let callsNode) && callsNode is JsonArray calls {
                     for callNode in calls {
                         if callNode is JsonObject callObj {
@@ -44,7 +41,7 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
                                 }
                                 let argsText = ReplayJson.GetStringOrEmpty(fnObj, "arguments")
                                 if argsText.Length > 0 && ReplayJson.TryParseJson(argsText, out let parsed) && parsed is JsonObject argsObj {
-                                    if NormalizeNonPathArgs(argsObj, pattern) {
+                                    if NormalizeNonPathArgs(argsObj, pattern, canonical) {
                                         fnObj["arguments"] = JsonValue.Create(ReplayJson.WriteCompact(argsObj))
                                     }
                                 }
@@ -56,17 +53,7 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
         }
     }
 
-    private func ReplaceWorkdirText(text string, pattern Regex) string {
-        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed != nil {
-            if ReplayJson.TransformStringsInJson(parsed, s -> ReplayJson.ReplaceDirectoryInText(s, pattern, ReplayPlaceholders.Workdir)) {
-                return ReplayJson.WriteSortedCompact(parsed)
-            }
-            return text
-        }
-        return ReplayJson.ReplaceDirectoryInText(text, pattern, ReplayPlaceholders.Workdir)
-    }
-
-    private func NormalizeNonPathArgs(obj JsonObject, pattern Regex) bool {
+    private func NormalizeNonPathArgs(obj JsonObject, pattern Regex, canonical string) bool {
         var changed = false
         let keys = List[string]()
         for pair in obj {
@@ -78,25 +65,25 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
             }
             let current = obj[key]
             if ReplayJson.TryGetString(current, out let str) {
-                let updated = ReplayJson.ReplaceDirectoryInText(str, pattern, ReplayPlaceholders.Workdir)
+                let updated = ReplayJson.ReplaceDirectoryInText(str, pattern, canonical, ReplayPlaceholders.Workdir)
                 if updated != str {
                     obj[key] = JsonValue.Create(updated)
                     changed = true
                 }
             } else if current is JsonObject nestedObj {
-                if NormalizeNonPathArgs(nestedObj, pattern) {
+                if NormalizeNonPathArgs(nestedObj, pattern, canonical) {
                     changed = true
                 }
             } else if current is JsonArray nestedArr {
                 for idx in 0 ... nestedArr.Count {
                     if ReplayJson.TryGetString(nestedArr[idx], out let elem) {
-                        let updated = ReplayJson.ReplaceDirectoryInText(elem, pattern, ReplayPlaceholders.Workdir)
+                        let updated = ReplayJson.ReplaceDirectoryInText(elem, pattern, canonical, ReplayPlaceholders.Workdir)
                         if updated != elem {
                             nestedArr[idx] = JsonValue.Create(updated)
                             changed = true
                         }
                     } else if nestedArr[idx] is JsonObject elemObj {
-                        if NormalizeNonPathArgs(elemObj, pattern) {
+                        if NormalizeNonPathArgs(elemObj, pattern, canonical) {
                             changed = true
                         }
                     }
@@ -113,7 +100,19 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Name string -> "relative-windows-paths"
     public prop Order int32 -> 32
 
-    // Match relative Windows path tokens while avoiding single escape sequences like \n or \t.
+    // Match relative Windows path tokens in plain text and JSON-escaped strings without reformatting JSON.
+    private let escapedMultiSegmentPath Regex = Regex(
+        "(?<![A-Za-z0-9_:\\\\])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\\\\\[A-Za-z0-9_.-]+){2,}",
+        RegexOptions.CultureInvariant
+    )
+    private let escapedDotRelativePath Regex = Regex(
+        "(?<![A-Za-z0-9_:\\\\])\\.{1,2}\\\\\\\\[A-Za-z0-9_.-]+(?:\\\\\\\\[A-Za-z0-9_.-]+)*",
+        RegexOptions.CultureInvariant
+    )
+    private let escapedSingleSlashWithExtension Regex = Regex(
+        "(?<![A-Za-z0-9_:\\\\])[A-Za-z0-9_.-]+\\\\\\\\[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+",
+        RegexOptions.CultureInvariant
+    )
     private let multiSegmentPath Regex = Regex(
         "(?<![A-Za-z0-9_:\\\\])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\[A-Za-z0-9_.-]+){2,}",
         RegexOptions.CultureInvariant
@@ -134,34 +133,19 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
                 if role == "system" {
                     continue
                 }
-                if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                    let updated = NormalizeText(text)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
-                }
+                state.TransformMessageTextParts(msg, text -> ReplaceRelativePaths(text))
             }
         }
-    }
-
-    private func NormalizeText(text string) string {
-        if !text.Contains('\\') {
-            return text
-        }
-        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed != nil {
-            if ReplayJson.TransformStringsInJson(parsed, s -> ReplaceRelativePaths(s)) {
-                return ReplayJson.WriteSortedCompact(parsed)
-            }
-            return text
-        }
-        return ReplaceRelativePaths(text)
     }
 
     private func ReplaceRelativePaths(text string) string {
         if !text.Contains('\\') {
             return text
         }
-        var result = multiSegmentPath.Replace(text, m -> m.Value.Replace('\\', '/'))
+        var result = escapedMultiSegmentPath.Replace(text, m -> m.Value.Replace("\\\\", "/"))
+        result = escapedDotRelativePath.Replace(result, m -> m.Value.Replace("\\\\", "/"))
+        result = escapedSingleSlashWithExtension.Replace(result, m -> m.Value.Replace("\\\\", "/"))
+        result = multiSegmentPath.Replace(result, m -> m.Value.Replace('\\', '/'))
         result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
         result = singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
         return result
@@ -209,15 +193,14 @@ internal class ShellToolNameRule : IReplayNormalizationRule {
                         msg["name"] = JsonValue.Create(ReplayPlaceholders.Shell)
                     }
                 }
-                if role != "system" && msg.TryGetPropertyValue("content", out let content) &&
-                   ReplayJson.TryGetString(content, out let text) {
-                    var updated = xmlToolAttr.Replace(text, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
-                    updated = singleQuotedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
-                    updated = doubleQuotedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
-                    updated = backtickedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
+                if role != "system" {
+                    state.TransformMessageTextParts(msg, text -> {
+                        var updated = xmlToolAttr.Replace(text, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
+                        updated = singleQuotedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
+                        updated = doubleQuotedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
+                        updated = backtickedTool.Replace(updated, m -> m.Groups[1].Value + ReplayPlaceholders.Shell + m.Groups[2].Value)
+                        return updated
+                    })
                 }
             }
         }
@@ -262,12 +245,8 @@ internal class ReadShellToolNameRule : IReplayNormalizationRule {
                         msg["name"] = JsonValue.Create(ReplayPlaceholders.ReadShell)
                     }
                 }
-                if role != "system" && msg.TryGetPropertyValue("content", out let content) &&
-                   ReplayJson.TryGetString(content, out let text) {
-                    let updated = readShellWord.Replace(text, m -> ReplayPlaceholders.ReadShell)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
+                if role != "system" {
+                    state.TransformMessageTextParts(msg, text -> readShellWord.Replace(text, m -> ReplayPlaceholders.ReadShell))
                 }
             }
         }
@@ -310,43 +289,30 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                 } else if role == "tool" {
                     let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
                     let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
-                    if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                        var updated = text
+                    state.TransformMessageTextParts(msg, text -> {
                         if normalizedTool == "task" || rawTool == "task" {
                             let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
-                            RegisterIdsFromText(updated, rawId -> {
+                            RegisterIdsFromText(text, rawId -> {
                                 let _ = state.MapBackgroundAgentId(rawId, configuredName)
                             })
                         } else if normalizedTool == "read_agent" || rawTool == "read_agent" ||
                                   normalizedTool == "write_agent" || rawTool == "write_agent" {
-                            RegisterIdsFromText(updated, rawId -> {
+                            RegisterIdsFromText(text, rawId -> {
                                 let _ = state.MapApiAgentId(rawId)
                             })
                         }
-                        updated = state.ApplyAgentIdReplacements(updated)
-                        if updated != text {
-                            msg["content"] = JsonValue.Create(updated)
-                        }
-                    }
-                } else if role == "user" {
-                    if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                        for tailId in CatalogRecognizers.ExtractNotificationTailAgentIds(text) {
-                            if !state.AgentIdMap.ContainsKey(tailId) && !state.IsAllocatedAgentName(tailId) {
-                                // Only rewrite tail IDs already known to belong to an agent in this conversation.
-                                continue
-                            }
-                        }
-                        let updated = state.ApplyAgentIdReplacements(text)
-                        if updated != text {
-                            msg["content"] = JsonValue.Create(updated)
-                        }
-                    }
+                        return state.ApplyAgentIdReplacements(text)
+                    })
                 }
             }
         }
     }
 
     private func RegisterIdsFromText(text string, register Action[string]) {
+        if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
+            register(startId)
+            return
+        }
         for m in agentIdToken.Matches(text) {
             register(m.Groups[1].Value)
         }

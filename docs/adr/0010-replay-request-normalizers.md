@@ -41,14 +41,14 @@ reflection.
    (`ReplayToolResultNormalizer`, scoped to one tool name or all tools) execute
    in rule `S4.13`, strictly after all built-in normalizers.
 3. **Catalog-backed recognizers and promoted tier-2 IDs.** Promote `S05-001`,
-   `S07-001`, `S08-001`, and `S11-027`–`S11-030` from `strings/pending-ids.txt`
-   into `src/Galaxy.Base/Strings/InterfaceStrings.gs`, preserving `S03-001` as
-   an alias of `S18-019` sharing one resource key. Build all runtime-wording
+   `S07-001`, `S08-001`, `S08-031`, `S11-006`, `S11-027`–`S11-030`, `S18-029`,
+   and `SX-045` from `strings/pending-ids.txt` into
+   `src/Galaxy.Base/Strings/InterfaceStrings.gs`, preserving `S03-001` as an
+   alias of `S18-019` sharing one resource key. Build all runtime-wording
    recognizers in `CatalogRecognizers` directly from `InterfaceStrings` so no
    tier-2 literals enter `Galaxy.Runtime.Replay`'s `#US` user-string heap
-   (verified by `LiteralLint`). Map `S03-001`, `S18-019`, `S05-001`, `S07-001`,
-   `S08-001`, and `S11-027`–`S11-030` in `strings/strings.map.json` to behavior
-   tests in `Galaxy.Runtime.Replay.Tests`.
+   (verified by `LiteralLint`). Map each promoted ID in `strings/strings.map.json`
+   to behavior tests in `Galaxy.Runtime.Replay.Tests`.
 4. **Canonical request shape, pure string path normalization, and deep JSON
    diagnostics.**
    - `response_format` flattens `json_schema` / `jsonSchema` wrappers and

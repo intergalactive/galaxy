@@ -96,6 +96,14 @@ public class CatalogRecognizerTests {
         let customMismatch = ReplayRequestComparer.Compare(expected, customNormalized)
         Assert.False(customMismatch.IsEqual)
         Assert.Contains(customPrompt, customNormalized.ToJson(), StringComparison.Ordinal)
+
+        // Quoting S07-001 mid-prompt must NOT trigger compaction replacement.
+        let quotedMidPrompt = "Translate this literal: " + formatted
+        let quotedNormalized = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(quotedMidPrompt)}}]}"
+        )
+        Assert.False(ReplayRequestComparer.Compare(expected, quotedNormalized).IsEqual)
+        Assert.Equal(quotedMidPrompt, quotedNormalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -179,5 +187,95 @@ public class CatalogRecognizerTests {
         )
         Assert.Contains(ReplayPlaceholders.AgentIdle, idleWithTail.ToJson(), StringComparison.Ordinal)
         Assert.False(ReplayRequestComparer.Compare(idleWithTail, idleWithChangedTail).IsEqual)
+    }
+
+    @Fact
+    public func ShellNotFoundCatalogTextAndRecognizerNormalizeToInterrupted() {
+        Assert.Equal(
+            "shellId: <id> not found or was never created. Please supply a valid shell ID.",
+            InterfaceStrings.Resolve(StringKeys.S08_031).Pattern
+        )
+        let notFound = InterfaceStrings.Format(StringKeys.S08_031, []StringSlot{
+            StringSlot("id", "42")
+        })
+        Assert.Equal("shellId: 42 not found or was never created. Please supply a valid shell ID.", notFound)
+
+        let expected = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(InterfaceStrings.Format(StringKeys.S18_019))}}]}"
+        )
+        let actual = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":${JsonString(notFound)}}]}"
+        )
+        Assert.True(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+    }
+
+    @Fact
+    public func BackgroundStartCatalogTextsAndRecognizerSupportNamesWithSpaces() {
+        let expectedSentence = "Agent started in background with agent_id: <agent id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified."
+        Assert.Equal(expectedSentence, InterfaceStrings.Resolve(StringKeys.S18_029).Pattern)
+        Assert.Equal(
+            "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",
+            InterfaceStrings.Resolve(StringKeys.S11_006).Patterns[0]
+        )
+        Assert.Equal(
+            " The agent supports multi-turn conversations. <S11-020> <S11-021>",
+            InterfaceStrings.Resolve(StringKeys.S11_006).Patterns[1]
+        )
+
+        let startWithExtra = InterfaceStrings.Format(StringKeys.S11_006, 0, []StringSlot{
+            StringSlot("id", "ag-uuid-7")
+        }) + InterfaceStrings.Format(StringKeys.S11_006, 1, []StringSlot{
+            StringSlot("S11-020", "Use write_agent for follow-ups."),
+            StringSlot("S11-021", "Use task for unrelated work.")
+        })
+        let expectedWithSpaceName = InterfaceStrings.Format(StringKeys.S18_029, []StringSlot{
+            StringSlot("agent id", "Code Reviewer")
+        })
+
+        let request = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"Code Reviewer\\\",\\\"mode\\\":\\\"background\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(startWithExtra)}}" +
+        "]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+        Assert.Equal(expectedWithSpaceName, normalized.Messages[1]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies() {
+        let entry = InterfaceStrings.Resolve(StringKeys.SX_045)
+        Assert.Equal("Agent is idle (waiting for messages). <status_text>", entry.Patterns[4])
+        Assert.Equal(" <n> message(s) queued.", entry.Patterns[5])
+        Assert.Equal("Agent completed. <status_text>", entry.Patterns[6])
+
+        let idleHeader = InterfaceStrings.Format(StringKeys.SX_045, 4, []StringSlot{
+            StringSlot("status_text", "agent_id: ext-1, agent_type: explore, status: idle, description: Scan, elapsed: 14s, total_turns: 2, model: claude-sonnet-4.6, duration: 14s")
+        }) + InterfaceStrings.Format(StringKeys.SX_045, 5, []StringSlot{
+            StringSlot("n", "1")
+        })
+        let completedHeader = InterfaceStrings.Format(StringKeys.SX_045, 6, []StringSlot{
+            StringSlot("status_text", "agent_id: ext-2, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1, model: gpt-5.3-codex, duration: 3s")
+        })
+
+        let idleAlpha = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_agent\",\"arguments\":\"{\\\"agent_id\\\":\\\"ext-1\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(idleHeader + "\n\n[Turn 0]\nUse model: alpha")}}" +
+        "]}"
+        let completedAlpha = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_agent\",\"arguments\":\"{\\\"agent_id\\\":\\\"ext-2\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(completedHeader + "\n\n[Turn 0]\nUse model: alpha")}}" +
+        "]}"
+        let completedBeta = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_agent\",\"arguments\":\"{\\\"agent_id\\\":\\\"ext-2\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(completedHeader + "\n\n[Turn 0]\nUse model: beta")}}" +
+        "]}"
+
+        let nIdleAlpha = ReplayRequestNormalizer.NormalizeJson(idleAlpha)
+        let nCompletedAlpha = ReplayRequestNormalizer.NormalizeJson(completedAlpha)
+        let nCompletedBeta = ReplayRequestNormalizer.NormalizeJson(completedBeta)
+
+        Assert.True(ReplayRequestComparer.Compare(nIdleAlpha, nCompletedAlpha).IsEqual)
+        Assert.Contains("Use model: alpha", nIdleAlpha.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.Contains("Use model: beta", nCompletedBeta.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.False(ReplayRequestComparer.Compare(nCompletedAlpha, nCompletedBeta).IsEqual)
     }
 }

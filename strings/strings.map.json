@@ -59,6 +59,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
+  "S08-031": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "ShellNotFoundCatalogTextAndRecognizerNormalizeToInterrupted"
+  },
   "S08-064": {
     "sliceId": "P01.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -70,6 +76,12 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "XmlWrappersAreNotSlots"
+  },
+  "S11-006": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "BackgroundStartCatalogTextsAndRecognizerSupportNamesWithSpaces"
   },
   "S11-027": {
     "sliceId": "P01.14",
@@ -119,10 +131,22 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "PreviewFollowsBlankLine"
   },
+  "S18-029": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "BackgroundStartCatalogTextsAndRecognizerSupportNamesWithSpaces"
+  },
   "S18-035": {
     "sliceId": "P01.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "SharedWaitingInstructionIsStable"
+  },
+  "SX-045": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
   }
 }

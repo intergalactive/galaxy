@@ -41,15 +41,12 @@ internal class SystemMessagePlaceholderRule : IReplayNormalizationRule {
     public prop Order int32 -> 7
 
     public func Apply(state ReplayNormalizationState) {
-        for item in state.Messages {
-            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "system" {
-                msg["content"] = JsonValue.Create(ReplayPlaceholders.System)
-                let _ = msg.Remove("blocks")
-                let _ = msg.Remove("metadata")
-                let _ = msg.Remove("memoryIds")
-                let _ = msg.Remove("memory_ids")
-                let _ = msg.Remove("memorySnapshotId")
-                let _ = msg.Remove("cache_control")
+        for i in 0 ... state.Messages.Count {
+            if state.Messages[i] is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "system" {
+                let canonical = JsonObject()
+                canonical["role"] = JsonValue.Create("system")
+                canonical["content"] = JsonValue.Create(ReplayPlaceholders.System)
+                state.Messages[i] = canonical
             }
         }
     }
@@ -244,11 +241,11 @@ internal class CompactionPromptRule : IReplayNormalizationRule {
     public func Apply(state ReplayNormalizationState) {
         let opening = CatalogRecognizers.CompactionOpeningPrefix()
         state.TransformUserTexts(text -> {
-            let index = text.IndexOf(opening, StringComparison.Ordinal)
-            if index < 0 {
+            let trimmedStart = text.TrimStart()
+            if !trimmedStart.StartsWith(opening, StringComparison.Ordinal) {
                 return text
             }
-            return text.Substring(0, index) + ReplayPlaceholders.CompactionPrompt
+            return ReplayPlaceholders.CompactionPrompt
         }, false)
     }
 }
@@ -327,8 +324,113 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     )
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> NormalizeMcpBlocks(state, text), false)
-        state.TransformToolTexts(nil, text -> NormalizeMcpBlocks(state, text))
+        var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
+        var i = 0
+        while i < state.Messages.Count {
+            if state.Messages[i] is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "assistant" {
+                    lastCallOrder = ReadCallOrder(msg)
+                    i += 1
+                    continue
+                }
+                if role == "user" {
+                    NormalizeUserMessage(state, msg)
+                    i += 1
+                    continue
+                }
+                if role == "tool" {
+                    let run = List[(int32, int32, JsonObject)]()
+                    var offset = 0
+                    while i < state.Messages.Count &&
+                          state.Messages[i] is JsonObject toolMsg &&
+                          ReplayJson.GetStringOrEmpty(toolMsg, "role") == "tool" {
+                        let id = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
+                        let rank = if lastCallOrder.TryGetValue(id, out let r) { r } else { int32.MaxValue }
+                        run.Add((rank, offset, toolMsg))
+                        offset += 1
+                        i += 1
+                    }
+                    // Visit parallel tool results in assistant tool_calls order so aliases are arrival-order independent.
+                    run.Sort((a, b) -> {
+                        let byRank = a.Item1.CompareTo(b.Item1)
+                        return if byRank != 0 { byRank } else { a.Item2.CompareTo(b.Item2) }
+                    })
+                    for entry in run {
+                        NormalizeToolMessage(state, entry.Item3)
+                    }
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+
+    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, int32] {
+        let order = Dictionary[string, int32](StringComparer.Ordinal)
+        if assistantMsg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
+            for idx in 0 ... calls.Count {
+                if calls[idx] is JsonObject callObj {
+                    let id = ReplayJson.GetStringOrEmpty(callObj, "id")
+                    if id.Length > 0 && !order.ContainsKey(id) {
+                        order[id] = idx
+                    }
+                }
+            }
+        }
+        return order
+    }
+
+    private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
+        if state.UserParts.TryGetValue(msg, out let parts) {
+            var changed = false
+            for part in parts {
+                if part.IsImage {
+                    continue
+                }
+                let updated = NormalizeMcpBlocks(state, part.Text)
+                if updated != part.Text {
+                    part.Text = updated
+                    changed = true
+                }
+            }
+            if changed {
+                msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+            }
+            return
+        }
+        state.TransformMessageTextParts(msg, text -> NormalizeMcpBlocks(state, text))
+    }
+
+    private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
+        if msg.TryGetPropertyValue("content", out let content) && content is JsonObject envelopeObj {
+            if NormalizeSuccessEnvelopeObject(state, envelopeObj) {
+                return
+            }
+        }
+        state.TransformMessageTextParts(msg, text -> NormalizeToolTextOrEnvelope(state, text))
+    }
+
+    private func NormalizeToolTextOrEnvelope(state ReplayNormalizationState, text string) string {
+        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
+            if NormalizeSuccessEnvelopeObject(state, obj) {
+                return ReplayJson.WriteCompact(obj)
+            }
+        }
+        return NormalizeMcpBlocks(state, text)
+    }
+
+    private func NormalizeSuccessEnvelopeObject(state ReplayNormalizationState, obj JsonObject) bool {
+        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
+           obj.TryGetPropertyValue("textResultForLlm", out let inner) &&
+           ReplayJson.TryGetString(inner, out let innerText) {
+            let updated = NormalizeMcpBlocks(state, innerText)
+            if updated != innerText {
+                obj["textResultForLlm"] = JsonValue.Create(updated)
+            }
+            return true
+        }
+        return false
     }
 
     private func NormalizeMcpBlocks(state ReplayNormalizationState, text string) string {
@@ -442,11 +544,26 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
                         continue
                     }
                     msg["content"] = JsonValue.Create(NormalizeParsedToolJson(parsed))
-                } else if content is JsonObject || content is JsonArray {
-                    if content is JsonObject obj && TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
+                } else if content is JsonObject obj {
+                    if TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
                         msg["content"] = JsonValue.Create(unwrapped)
                     } else {
-                        msg["content"] = ReplayJson.CanonicalizeSorted(content)
+                        msg["content"] = ReplayJson.CanonicalizeSorted(obj)
+                    }
+                } else if content is JsonArray parts {
+                    let canonical = ReplayJson.CanonicalizeSorted(parts)
+                    if canonical is JsonArray sortedParts {
+                        for idx in 0 ... sortedParts.Count {
+                            if sortedParts[idx] is JsonObject partObj &&
+                               ReplayJson.GetStringOrEmpty(partObj, "type") == "text" &&
+                               partObj.TryGetPropertyValue("text", out let textNode) &&
+                               ReplayJson.TryGetString(textNode, out let partText) &&
+                               ReplayJson.TryParseJsonContainer(partText, out let parsedPart) &&
+                               parsedPart != nil {
+                                partObj["text"] = JsonValue.Create(NormalizeParsedToolJson(parsedPart))
+                            }
+                        }
+                        msg["content"] = sortedParts
                     }
                 }
             }
@@ -482,19 +599,12 @@ internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
     public prop Order int32 -> 25
 
     public func Apply(state ReplayNormalizationState) {
-        for item in state.Messages {
-            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
-                if msg.TryGetPropertyValue("content", out let content) && ReplayJson.TryGetString(content, out let text) {
-                    if ReplayJson.TryParseJsonContainer(text, out _) {
-                        continue
-                    }
-                    let trimmed = text.Trim()
-                    if trimmed != text {
-                        msg["content"] = JsonValue.Create(trimmed)
-                    }
-                }
+        state.TransformToolTexts(nil, text -> {
+            if ReplayJson.TryParseJsonContainer(text, out _) {
+                return text
             }
-        }
+            return text.Trim()
+        })
     }
 }
 

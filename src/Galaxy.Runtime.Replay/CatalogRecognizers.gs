@@ -13,9 +13,12 @@ internal shared class CatalogRecognizers {
     private let completedNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_027, 0)
     private let failedNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_027, 1)
     private let idleNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_028, 0)
-    private let completedTail Regex = BuildNotificationTailMatcher(StringKeys.S11_029)
-    private let idleTail Regex = BuildNotificationTailMatcher(StringKeys.S11_030)
+    private let shellNotFound Regex = BuildExactSlotMatcher(StringKeys.S08_031, 0, "id", "[^\\s\\r\\n]+")
+    private let backgroundStart Regex = BuildBackgroundStartMatcher()
     private let largeOutputHeader Regex = BuildLargeOutputHeaderMatcher()
+    private let readAgentIdlePrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 4, "<status_text>")
+    private let readAgentCompletedPrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 6, "<status_text>")
+    private let readAgentQueuedNote Regex = BuildInlineSlotMatcher(StringKeys.SX_045, 5, "n", "[0-9]+")
 
     internal func InterruptedToolText() string {
         // S03-001 is an alias of S18-019; reading through the catalog avoids embedding literal text.
@@ -23,6 +26,41 @@ internal shared class CatalogRecognizers {
     }
 
     internal func CompactionOpeningPrefix() string -> compactionPrefix
+
+    internal func IsShellNotFound(text string) bool -> shellNotFound.IsMatch(text)
+
+    internal func TryExtractBackgroundStartAgentId(text string, out agentId string) bool {
+        let match = backgroundStart.Match(text)
+        if match.Success {
+            agentId = match.Groups["id"].Value
+            return agentId.Length > 0
+        }
+        agentId = ""
+        return false
+    }
+
+    internal func TryNormalizeBackgroundStart(text string, resolveStableId Func[string, string], out normalized string) bool {
+        let match = backgroundStart.Match(text)
+        if !match.Success {
+            normalized = text
+            return false
+        }
+        let rawId = match.Groups["id"].Value
+        let stableId = resolveStableId(rawId)
+        normalized = InterfaceStrings.Format(StringKeys.S18_029, []StringSlot{
+            StringSlot("agent id", stableId)
+        })
+        return true
+    }
+
+    internal func NormalizeReadAgentStatusHeading(headerLine string) string {
+        var result = headerLine
+        if result.StartsWith(readAgentIdlePrefix, StringComparison.Ordinal) {
+            result = readAgentCompletedPrefix + result.Substring(readAgentIdlePrefix.Length)
+        }
+        result = readAgentQueuedNote.Replace(result, "")
+        return result
+    }
 
     internal func NormalizeUnknownToolError(content string) string {
         return unknownToolWithList.Replace(content, m -> {
@@ -43,29 +81,69 @@ internal shared class CatalogRecognizers {
         return result
     }
 
-    internal func ExtractNotificationTailAgentIds(text string) List[string] {
-        let ids = List[string]()
-        for m in completedTail.Matches(text) {
-            let id = m.Groups["agentId"].Value
-            if !string.IsNullOrEmpty(id) {
-                ids.Add(id)
-            }
-        }
-        for m in idleTail.Matches(text) {
-            let id = m.Groups["agentId"].Value
-            if !string.IsNullOrEmpty(id) {
-                ids.Add(id)
-            }
-        }
-        return ids
-    }
-
     internal func IsLargeOutputSpill(text string) bool -> largeOutputHeader.IsMatch(text)
 
     private func BuildCompactionOpeningPrefix() string {
         let pattern = InterfaceStrings.Resolve(StringKeys.S07_001).Pattern
         let marker = pattern.IndexOf("{contract}", StringComparison.Ordinal)
         return if marker >= 0 { pattern.Substring(0, marker) } else { pattern }
+    }
+
+    private func ExtractPrefixBeforeSlot(id string, variant int32, slot string) string {
+        let pattern = InterfaceStrings.Resolve(id).Patterns[variant]
+        let idx = pattern.IndexOf(slot, StringComparison.Ordinal)
+        if idx < 0 {
+            throw InvalidOperationException("$id[$variant]: expected slot $slot.")
+        }
+        return pattern.Substring(0, idx)
+    }
+
+    private func BuildExactSlotMatcher(id string, variant int32, slotName string, valuePattern string) Regex {
+        let pattern = InterfaceStrings.Resolve(id).Patterns[variant]
+        let builder = StringBuilder("^")
+        var cursor = 0
+        for match in slotToken.Matches(pattern) {
+            let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
+            if match.Groups[1].Value == slotName {
+                let _ = builder.Append("(?<value>").Append(valuePattern).Append(")")
+            } else {
+                let _ = builder.Append("[^\\r\\n]+")
+            }
+            cursor = match.Index + match.Length
+        }
+        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor))).Append("$")
+        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
+    }
+
+    private func BuildInlineSlotMatcher(id string, variant int32, slotName string, valuePattern string) Regex {
+        let pattern = InterfaceStrings.Resolve(id).Patterns[variant]
+        let builder = StringBuilder()
+        var cursor = 0
+        for match in slotToken.Matches(pattern) {
+            let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
+            if match.Groups[1].Value == slotName {
+                let _ = builder.Append(valuePattern)
+            } else {
+                let _ = builder.Append("[^\\r\\n]+")
+            }
+            cursor = match.Index + match.Length
+        }
+        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor)))
+        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
+    }
+
+    private func BuildBackgroundStartMatcher() Regex {
+        // S18-029 and S11-006[0] share the exact closing sentence; capture <agent id> lazily so names with spaces match.
+        let pattern = InterfaceStrings.Resolve(StringKeys.S18_029).Pattern
+        let builder = StringBuilder("^")
+        var cursor = 0
+        for match in slotToken.Matches(pattern) {
+            let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
+            let _ = builder.Append("(?<id>[^\\r\\n]+?)")
+            cursor = match.Index + match.Length
+        }
+        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor))).Append("[\\s\\S]*$")
+        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
     }
 
     private func BuildUnknownToolWithListMatcher() Regex {
@@ -111,24 +189,6 @@ internal shared class CatalogRecognizers {
         let _ = builder.Append(")")
         let _ = builder.Append(Regex.Escape(statePhrase))
         let _ = builder.Append("(?<dot>\\.)")
-        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
-    }
-
-    private func BuildNotificationTailMatcher(id string) Regex {
-        let pattern = InterfaceStrings.Resolve(id).Pattern
-        let builder = StringBuilder()
-        var cursor = 0
-        for match in slotToken.Matches(pattern) {
-            let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
-            let slotName = match.Groups[1].Value
-            if slotName == "agent id" {
-                let _ = builder.Append("(?<agentId>[^\"\\r\\n]+)")
-            } else {
-                let _ = builder.Append("[^\\r\\n]+?")
-            }
-            cursor = match.Index + match.Length
-        }
-        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor)))
         return Regex(builder.ToString(), RegexOptions.CultureInvariant)
     }
 

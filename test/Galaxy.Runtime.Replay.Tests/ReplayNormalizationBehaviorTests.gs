@@ -3,6 +3,7 @@ package Galaxy.Runtime.Replay.Tests
 import Galaxy.Runtime.Replay
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.Text.Json.Nodes
 import Xunit
 
@@ -246,14 +247,213 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
-    public func BackgroundTaskIdStabilizesIntoLaterNotificationTail() {
+    public func AgentIdStabilizationDoesNotMutateLiteralNotificationTails() {
         let run1 = "{\"messages\":[" +
             "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"indexer\\\",\\\"mode\\\":\\\"background\\\"}\"}}]}," +
-            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"Agent started in background with agent_id: ag-run1. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.\"}," +
-            "{\"role\":\"user\",\"content\":\"<system_notification>\\nAgent \\\"indexer\\\" (explore) has completed successfully. Use read_agent with agent_id \\\"ag-run1\\\" to retrieve the full results.\\n</system_notification>\"}" +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"Agent started in background with agent_id: ag-11111111. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.\"}," +
+            "{\"role\":\"user\",\"content\":\"<system_notification>\\nAgent \\\"indexer\\\" (explore) has completed successfully. Use read_agent with agent_id \\\"ag-11111111\\\" to retrieve the full results.\\n</system_notification>\"}" +
         "]}"
-        let run2 = run1.Replace("ag-run1", "ag-run2")
-        let diff = ReplayRequestComparer.CompareRaw(run1, run2)
+        let run2 = run1.Replace("ag-11111111", "ag-22222222")
+        let n1 = ReplayRequestNormalizer.NormalizeJson(run1)
+        let n2 = ReplayRequestNormalizer.NormalizeJson(run2)
+        // Tool result stabilizes to configured name, while S11-029 notification tails stay strictly literal.
+        Assert.Contains("agent_id: indexer.", n1.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.Contains("agent_id: indexer.", n2.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.Contains("agent_id \"ag-11111111\"", n1.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.Contains("agent_id \"ag-22222222\"", n2.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        let diff = ReplayRequestComparer.Compare(n1, n2)
+        Assert.False(diff.IsEqual)
+        Assert.Contains("messages[2].content", diff.FormatReport(), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func SpillPathMatchingIsLinearAndPreservesPrecedingDelimiters() {
+        let prev = "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"previous=/home/u/.galaxy/session-state/temp/123-galaxy-tool-output-abc.txt\"}]}"
+        let curr = "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"current=/home/u/.galaxy/session-state/temp/123-galaxy-tool-output-abc.txt\"}]}"
+        let nPrev = ReplayRequestNormalizer.NormalizeJson(prev)
+        let nCurr = ReplayRequestNormalizer.NormalizeJson(curr)
+        Assert.Equal("previous=" + ReplayPlaceholders.SpillFilePath, nPrev.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("current=" + ReplayPlaceholders.SpillFilePath, nCurr.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.Compare(nPrev, nCurr).IsEqual)
+
+        // 32 KiB adversarial input without spill path must complete in linear time (milliseconds).
+        let huge = String('a', 32768) + "/session-state/temp/no-match"
+        let hugeReq = "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":" + JsonValue.Create(huge).ToJsonString() + "}]}"
+        let sw = Stopwatch.StartNew()
+        let normalized = ReplayRequestNormalizer.NormalizeJson(hugeReq)
+        sw.Stop()
+        Assert.Equal(huge, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.True(sw.ElapsedMilliseconds < 500, "Expected linear-time spill normalization; took ${sw.ElapsedMilliseconds}ms")
+    }
+
+    @Fact
+    public func DuplicateJsonKeysInToolResultsAndFunctionArgumentsNeverCrash() {
+        let req = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}" +
+        "]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(req)
+        let args = normalized.Messages[0]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]()
+        let content = normalized.Messages[1]!!["content"]!!.GetValue[string]()
+        Assert.Equal("{\"x\":2}", args)
+        Assert.Equal("{\"x\":2}", content)
+    }
+
+    @Fact
+    public func FixtureAndInterruptionRecognizersDoNotMaskUnrelatedToolOutput() {
+        let unrelatedImage = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"Notes about invalid MCP image handling in docs.\"}" +
+        "]}"
+        let nImage = ReplayRequestNormalizer.NormalizeJson(unrelatedImage)
+        Assert.Equal("Notes about invalid MCP image handling in docs.", nImage.Messages[1]!!["content"]!!.GetValue[string]())
+
+        let reconfigProse = "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"The shell context was reconfigured successfully.\"}]}"
+        let nProse = ReplayRequestNormalizer.NormalizeJson(reconfigProse)
+        Assert.Equal("The shell context was reconfigured successfully.", nProse.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ParallelMcpSkillResultsAreArrivalOrderIndependentAndHandleSuccessEnvelopes() {
+        let blockA = "<skill-context source=\"mcp\" name=\"docs:alpha-1111aaaa\" server-id=\"srv-alpha\" server-name=\"docs\" uri=\"mcp://srv-alpha/alpha-1111aaaa/SKILL.md\" root-uri=\"mcp://srv-alpha/alpha-1111aaaa/\" manifest=\"aaaa1111\">\nAlpha\n</skill-context>"
+        let blockB = "<skill-context source=\"mcp\" name=\"docs:beta-2222bbbb\" server-id=\"srv-beta\" server-name=\"docs\" uri=\"mcp://srv-beta/beta-2222bbbb/SKILL.md\" root-uri=\"mcp://srv-beta/beta-2222bbbb/\" manifest=\"bbbb2222\">\nBeta\n</skill-context>"
+        let envA = JsonValue.Create("{\"resultType\":\"success\",\"textResultForLlm\":" + JsonValue.Create(blockA).ToJsonString() + "}").ToJsonString()
+        let envB = JsonValue.Create("{\"resultType\":\"success\",\"textResultForLlm\":" + JsonValue.Create(blockB).ToJsonString() + "}").ToJsonString()
+
+        let forwardPlain = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" +
+                "{\"id\":\"cA\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"a\\\"}\"}}," +
+                "{\"id\":\"cB\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"b\\\"}\"}}" +
+            "]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"cA\",\"content\":" + JsonValue.Create(blockA).ToJsonString() + "}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"cB\",\"content\":" + JsonValue.Create(blockB).ToJsonString() + "}" +
+        "]}"
+        let reversedEnveloped = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" +
+                "{\"id\":\"rA\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"a\\\"}\"}}," +
+                "{\"id\":\"rB\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"b\\\"}\"}}" +
+            "]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"rB\",\"content\":$envB}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"rA\",\"content\":$envA}" +
+        "]}"
+
+        let nForward = ReplayRequestNormalizer.NormalizeJson(forwardPlain)
+        let nReversed = ReplayRequestNormalizer.NormalizeJson(reversedEnveloped)
+        let diff = ReplayRequestComparer.Compare(nForward, nReversed)
         Assert.True(diff.IsEqual, diff.FormatReport())
+        Assert.Contains("server-id=\"mcp-server-0\"", nReversed.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.Contains("server-id=\"mcp-server-1\"", nReversed.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ExactJsonNumericComparisonDistinguishesExtremeAndHighPrecisionValues() {
+        let oneInt = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1}}")
+        let oneFloat = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1.0}}")
+        let oneSci = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1e0}}")
+        Assert.True(ReplayRequestComparer.Compare(oneInt, oneFloat).IsEqual)
+        Assert.True(ReplayRequestComparer.Compare(oneInt, oneSci).IsEqual)
+
+        let tiny = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1e-30}}")
+        let zero = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":0}}")
+        Assert.False(ReplayRequestComparer.Compare(tiny, zero).IsEqual)
+
+        let hugeA = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1e400}}")
+        let hugeB = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1e401}}")
+        Assert.False(ReplayRequestComparer.Compare(hugeA, hugeB).IsEqual)
+
+        let bigIntA = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":123456789012345678901234567890}}")
+        let bigIntB = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":123456789012345678901234567891}}")
+        Assert.False(ReplayRequestComparer.Compare(bigIntA, bigIntB).IsEqual)
+    }
+
+    @Fact
+    public func MultipartToolResultsTraverseEnvironmentToolResultAndExtraNormalizers() {
+        let options = ReplayNormalizationOptions(
+            workingDirectory: "/work/repo",
+            extraToolNormalizers: []ReplayToolResultNormalizer{
+                ReplayToolResultNormalizer.ForAllTools("mask-nonce", s -> s.Replace("nonce=55", "nonce=FIXED"))
+            }
+        )
+        let req = "{\"messages\":[" +
+            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"snap\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":[" +
+                "{\"type\":\"text\",\"text\":\"  path=/work/repo/out.png nonce=55\\n<shellId: 9 completed with exit code 0>  \"}," +
+                "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}" +
+            "]}" +
+        "]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(req, options)
+        let parts = normalized.Messages[1]!!["content"]
+        Assert.NotNull(parts)
+        Assert.Equal("path=${ReplayPlaceholders.Workdir}/out.png nonce=FIXED\n<exited with exit code 0>", parts!![0]!!["text"]!!.GetValue[string]())
+        Assert.Equal("data:image/png;base64,AAAA", parts!![1]!!["image_url"]!!["url"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func PathNormalizationPreservesUnrelatedJsonFormattingInMessageText() {
+        let winOpts = ReplayNormalizationOptions(workingDirectory: "C:\\work\\repo")
+        let unixOpts = ReplayNormalizationOptions(workingDirectory: "/work/repo")
+        let winJsonText = "{\n  \"z\": 1,\n  \"a\": \"C:\\\\work\\\\repo\\\\src\\\\Main.gs\"\n}"
+        let unixJsonText = "{\n  \"z\": 1,\n  \"a\": \"/work/repo/src/Main.gs\"\n}"
+        let reorderedUnixJsonText = "{\n  \"a\": \"/work/repo/src/Main.gs\",\n  \"z\": 1\n}"
+
+        let nWin = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":" + JsonValue.Create(winJsonText).ToJsonString() + "}]}",
+            winOpts
+        )
+        let nUnix = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":" + JsonValue.Create(unixJsonText).ToJsonString() + "}]}",
+            unixOpts
+        )
+        let nReordered = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":" + JsonValue.Create(reorderedUnixJsonText).ToJsonString() + "}]}",
+            unixOpts
+        )
+
+        Assert.True(ReplayRequestComparer.Compare(nUnix, nWin).IsEqual)
+        Assert.Equal("{\n  \"z\": 1,\n  \"a\": \"${ReplayPlaceholders.Workdir}/src/Main.gs\"\n}", nWin.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.Compare(nUnix, nReordered).IsEqual)
+    }
+
+    @Fact
+    public func WindowsPathsWithPunctuationAndFilesystemRootWorkdirsNormalizeCleanly() {
+        let winPunctOpts = ReplayNormalizationOptions(workingDirectory: "C:\\work")
+        let nPunct = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"Read (see C:\\\\work\\\\(docs)\\\\a.txt) and C:\\\\work\\\\[v2]\\\\b+1@2.txt.\"}]}",
+            winPunctOpts
+        )
+        Assert.Equal(
+            "Read (see ${ReplayPlaceholders.Workdir}/(docs)/a.txt) and ${ReplayPlaceholders.Workdir}/[v2]/b+1@2.txt.",
+            nPunct.Messages[0]!!["content"]!!.GetValue[string]()
+        )
+
+        let unixRootOpts = ReplayNormalizationOptions(workingDirectory: "/")
+        let nUnixRoot = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"Open /src/app.gs and visit https://example.com/x\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{\\\"cwd\\\":\\\"/\\\",\\\"path\\\":\\\"/src/app.gs\\\"}\"}}]}]}",
+            unixRootOpts
+        )
+        Assert.Equal("Open ${ReplayPlaceholders.Workdir}/src/app.gs and visit https://example.com/x", nUnixRoot.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("{\"cwd\":\"${ReplayPlaceholders.Workdir}\",\"path\":\"${ReplayPlaceholders.Workdir}/src/app.gs\"}", nUnixRoot.Messages[1]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]())
+
+        let winRootOpts = ReplayNormalizationOptions(workingDirectory: "C:\\")
+        let winRootArgs = JsonValue.Create("{\"cwd\":\"C:\\\\\",\"path\":\"C:\\\\src\\\\app.gs\"}").ToJsonString()
+        let nWinRoot = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"Open C:\\\\src\\\\app.gs and c:\\\\(docs)\\\\a.txt\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":$winRootArgs}}]}]}",
+            winRootOpts
+        )
+        Assert.Equal("Open ${ReplayPlaceholders.Workdir}/src/app.gs and ${ReplayPlaceholders.Workdir}/(docs)/a.txt", nWinRoot.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("{\"cwd\":\"${ReplayPlaceholders.Workdir}\",\"path\":\"${ReplayPlaceholders.Workdir}/src/app.gs\"}", nWinRoot.Messages[1]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func SystemMessagesIgnoreOptionalNameAndExtraFields() {
+        let sysA = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"system\",\"name\":\"A\",\"content\":\"Prompt A\"},{\"role\":\"user\",\"content\":\"hi\"}]}"
+        )
+        let sysB = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"system\",\"name\":\"B\",\"content\":\"Prompt B\",\"extra\":123},{\"role\":\"user\",\"content\":\"hi\"}]}"
+        )
+        let diff = ReplayRequestComparer.Compare(sysA, sysB)
+        Assert.True(diff.IsEqual, diff.FormatReport())
+        Assert.Equal("{\"messages\":[{\"role\":\"system\",\"content\":\"${ReplayPlaceholders.System}\"},{\"role\":\"user\",\"content\":\"hi\"}]}", sysA.ToJson())
     }
 }

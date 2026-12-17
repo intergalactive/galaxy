@@ -37,6 +37,8 @@ public class ReplayNormalizationState {
     internal let McpSkillHashMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let McpManifestMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
 
+    internal let CanonicalWorkingDirectory string
+    internal let CanonicalSessionDirectory string
     internal let WorkingDirectoryPattern Regex?
     internal let SessionDirectoryPattern Regex?
 
@@ -53,6 +55,8 @@ public class ReplayNormalizationState {
         Headers = input.Headers
         Endpoint = input.Endpoint
         Options = options
+        CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory)
+        CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory)
         WorkingDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.WorkingDirectory)
         SessionDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.SessionDirectory)
     }
@@ -129,6 +133,41 @@ public class ReplayNormalizationState {
         return name
     }
 
+    internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string]) {
+        if !msg.TryGetPropertyValue("content", out let content) || content == nil {
+            return
+        }
+        if ReplayJson.TryGetString(content, out let text) {
+            let updated = transform(text)
+            if updated != text {
+                msg["content"] = JsonValue.Create(updated)
+            }
+            return
+        }
+        if content is JsonArray parts {
+            for idx in 0 ... parts.Count {
+                let element = parts[idx]
+                if element is JsonObject partObj {
+                    let kind = ReplayJson.GetStringOrEmpty(partObj, "type")
+                    if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
+                        continue
+                    }
+                    if partObj.TryGetPropertyValue("text", out let textNode) && ReplayJson.TryGetString(textNode, out let partText) {
+                        let updated = transform(partText)
+                        if updated != partText {
+                            partObj["text"] = JsonValue.Create(updated)
+                        }
+                    }
+                } else if ReplayJson.TryGetString(element, out let rawPart) {
+                    let updated = transform(rawPart)
+                    if updated != rawPart {
+                        parts[idx] = JsonValue.Create(updated)
+                    }
+                }
+            }
+        }
+    }
+
     internal func TransformToolTexts(toolFilter string?, transform Func[string, string]) {
         for item in Messages {
             if item is JsonObject msg {
@@ -142,12 +181,7 @@ public class ReplayNormalizationState {
                         continue
                     }
                 }
-                if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
-                    let updated = transform(text)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                    }
-                }
+                TransformMessageTextParts(msg, transform)
             }
         }
     }

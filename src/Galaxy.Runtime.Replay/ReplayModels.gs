@@ -102,8 +102,7 @@ public class ReplayRequestInput {
             endpoint string? = nil
         ) ReplayRequestInput {
             ArgumentException.ThrowIfNullOrWhiteSpace(requestJson)
-            let node = JsonNode.Parse(requestJson)
-            if node is JsonObject obj {
+            if ReplayJson.TryParseJson(requestJson, out let node) && node is JsonObject obj {
                 return ReplayRequestInput(obj, headers, endpoint)
             }
             throw ArgumentException("Canonical replay request body must be a JSON object.", "requestJson")

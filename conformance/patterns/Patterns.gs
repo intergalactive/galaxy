@@ -78,7 +78,9 @@ public class PatternMatcher {
                 }
             }
             case JsonValueKind.Number {
-                if NumberKey(expected) != NumberKey(actual) {
+                let (expectedCoefficient, expectedExponent) = ExactJsonNumber.Normalize(expected)
+                let (actualCoefficient, actualExponent) = ExactJsonNumber.Normalize(actual)
+                if expectedCoefficient != actualCoefficient || expectedExponent != actualExponent {
                     throw InvalidDataException("$path: numbers differ")
                 }
             }
@@ -90,10 +92,20 @@ public class PatternMatcher {
             default { } // True, false and null are distinct value kinds.
         }
     }
+}
+
+public shared class ExactJsonNumber {
+    public func IsInteger(value JsonElement) bool {
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (_, exponent) = Normalize(value)
+        return exponent.Sign >= 0
+    }
 
     // Normalize the coefficient and exponent separately. Neither rounding nor
     // expansion to the (potentially enormous) number of decimal places is safe.
-    private func NumberKey(value JsonElement) string {
+    internal func Normalize(value JsonElement) (string, BigInteger) {
         let raw = value.GetRawText()
         let e = raw.IndexOfAny([]char{'e', 'E'})
         var exponent = BigInteger.Zero
@@ -109,11 +121,11 @@ public class PatternMatcher {
         }
         digits = digits.TrimStart('-').TrimStart('0')
         if digits.Length == 0 {
-            return "0"
+            return ("0", BigInteger.Zero)
         }
         let coefficient = digits.TrimEnd('0')
         exponent += BigInteger(digits.Length - coefficient.Length)
         let sign = if raw[0] == '-' { "-" } else { "" }
-        return sign + coefficient + "e" + exponent.ToString(CultureInfo.InvariantCulture)
+        return (sign + coefficient, exponent)
     }
 }

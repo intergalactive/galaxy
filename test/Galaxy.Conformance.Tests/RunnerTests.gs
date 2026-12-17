@@ -170,6 +170,23 @@ public class RunnerTests {
     }
 
     @Theory
+    @InlineData("2147483648", "2147483648", false)
+    @InlineData("-2147483649", "-2147483649", false)
+    @InlineData("9223372036854775808", "92233720368547758080e-1", false)
+    @InlineData("9007199254740992", "9007199254740993", true)
+    @InlineData("7", "7.0", false)
+    public async func ErrorCodeExpectationsCompareSchemaIntegersExactly(expected string, actual string, mismatch bool) Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"message\":\"error\",\"code\":$actual}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"rpcError\",\"code\":$expected}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        if mismatch {
+            Assert.Equal("s (client.ping): #: numbers differ", result.Failure)
+        } else {
+            Assert.True(result.Failure == nil, result.Failure)
+        }
+    }
+
+    @Theory
     @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"other\",\"message\":\"err\"}", "other")
     @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"unknown\",\"message\":\"err\"}", "unknown")
     @InlineData("{\"kind\":\"unknown\"}", "observation kind")
@@ -210,6 +227,7 @@ public class RunnerTests {
     @InlineData("{\"kind\":\"result\",\"step\":\"sample-step\",\"value\":1}", "unexpected or duplicate outcome")
     @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"sample-error\",\"message\":\"error\"}", "unknown errorKind")
     @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"message\":\"error\",\"code\":\"sample-code\"}", "code must be an integer")
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"message\":\"error\",\"code\":12.5}", "code must be an integer")
     public async func MalformedDriverEnvelopesHaveValueFreeJUnitDiagnostics(line string, diagnostic string) Task {
         using let directory = TestTempDirectory("conformance-report")
         let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\"}")

@@ -284,10 +284,9 @@ internal class Execution {
             default { throw InvalidDataException("unknown errorKind") }
         }
         let _ = DriverText(item, "message")
-        if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null {
-            if code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out _) {
-                throw InvalidDataException("code must be an integer")
-            }
+        if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null &&
+           !ExactJsonNumber.IsInteger(code) {
+            throw InvalidDataException("code must be an integer")
         }
         if item.TryGetProperty("problems", out let problems) && problems.ValueKind != JsonValueKind.Null {
             if problems.ValueKind != JsonValueKind.Array {

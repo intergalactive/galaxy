@@ -72,7 +72,8 @@ and `observe` are synchronous. `cancel` names the operation to the driver.
 current SDK or its own `expect`. If neither applies, it inherits the
 operation's expectation for that SDK. Unawaited calls
 are checked before shutdown. Optional error `code` and `problems` fields may
-be null or absent unless explicitly expected.
+be null or absent unless explicitly expected. A non-null `code` is a JSON
+Schema integer with no fixed-width bound and is compared exactly.
 
 `observe` takes expectations only in `args.expect` and consumes notifications
 in arrival order, never searching past a mismatch. One injected `TimeProvider`

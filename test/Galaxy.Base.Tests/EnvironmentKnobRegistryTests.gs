@@ -7,6 +7,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Linq
 import System.Text.Json
@@ -253,14 +254,44 @@ public class EnvironmentKnobRegistryTests {
         Assert.True(built.ExitCode == 0, built.StdoutUtf8 + built.StderrUtf8)
 
         let dll = Path.Combine(artifacts, "bin", "ConnectionTokenProbe", "release", "ConnectionTokenProbe.dll")
-        for mode in []string{"cold", "warm"} {
-            let options = ChildProcessOptions(dotnetPath)
-            options.Arguments.AddRange([]string{dll, mode})
-            options.EnvironmentVariables["GALAXY_CONNECTION_TOKEN"] = "synthetic-connection-token"
-            options.Timeout = TimeSpan.FromSeconds(30)
-            let result = await ChildProcessRunner.RunAsync(options)
-            Assert.False(result.TimedOut)
-            Assert.True(result.ExitCode == 0, "$mode: ${result.StderrUtf8}")
+        for mode in []string{"jit-startup", "warm", "warm-managed-only"} {
+            await RunTokenProbeAsync(dotnetPath, []string{dll, mode})
+        }
+
+        let output = temp.ChildPath("native")
+        let publish = ChildProcessOptions(dotnetPath)
+        publish.WorkingDirectory = root
+        publish.Arguments.AddRange([]string{"publish", project, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(),
+            "-nr:false", "-p:PublishAot=true", "-p:TrimMode=full",
+            "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=$artifacts", "-o", output})
+        let published = await ChildProcessRunner.RunAsync(publish)
+        Assert.True(published.ExitCode == 0, published.StdoutUtf8 + published.StderrUtf8)
+
+        for mode in []string{"cold", "warm", "warm-managed-only"} {
+            await RunTokenProbeAsync(Path.Combine(output, "ConnectionTokenProbe"), []string{mode})
+        }
+    }
+
+    private async func RunTokenProbeAsync(executable string, args []string) Task {
+        let options = ProcessStartInfo(executable)
+        options.UseShellExecute = false
+        options.RedirectStandardError = true
+        for arg in args {
+            options.ArgumentList.Add(arg)
+        }
+        options.Environment.Clear()
+        options.Environment["GALAXY_CONNECTION_TOKEN"] = "synthetic-connection-token"
+        options.Environment["ANTHROPIC_API_KEY"] = "synthetic-inherited-marker"
+        using let child = Process.Start(options)!!
+        let stderr = child.StandardError.ReadToEndAsync()
+        try {
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            let error = await stderr
+            Assert.True(child.ExitCode == 0, "${args[args.Length - 1]}: $error")
+        } finally {
+            if !child.HasExited {
+                child.Kill(true)
+            }
         }
     }
 }

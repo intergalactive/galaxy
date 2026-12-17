@@ -162,6 +162,7 @@ public class EnvironmentKnobRegistry {
         return TokenOrNone(ReadExact(connectionToken.Name, "ReadConnectionToken"))
     }
 
+    // Executable startup only; an in-process host must not modify its caller's environment.
     public func TakeConnectionToken() string? {
         lock gate {
             let value = source.TakeConnectionToken()
@@ -255,20 +256,24 @@ public class EnvironmentKnobRegistry {
 
         public func TakeConnectionToken() string? {
             let name = connectionToken.Name
-            var value string? = nil
-            if !OperatingSystem.IsWindows() {
+            let windows = OperatingSystem.IsWindows()
+            var nativeToken string? = nil
+            if !windows {
                 let mac = OperatingSystem.IsMacOS()
                 let pointer = if mac { MacGetEnv(name) } else { LinuxGetEnv(name) }
-                value = Marshal.PtrToStringUTF8(pointer)
-                // Clear native storage before a .NET call can initialize its environment cache.
+                nativeToken = Marshal.PtrToStringUTF8(pointer)
                 let result = if mac { MacUnsetEnv(name) } else { LinuxUnsetEnv(name) }
                 if result != 0 {
                     throw InvalidOperationException("Failed to remove '$name' from the native environment (errno ${Marshal.GetLastPInvokeError()}).")
                 }
             }
-            let token = value ?? Read(name)
-            Environment.SetEnvironmentVariable(name, nil)
-            return token
+            // After unsetenv, a managed hit on Unix identifies an existing copy in the AOT cache or CoreCLR PAL.
+            // An unconditional setter would populate a cold AOT cache from the entire environment.
+            let managedToken = Read(name)
+            if windows || managedToken != nil {
+                Environment.SetEnvironmentVariable(name, nil)
+            }
+            return nativeToken ?? managedToken
         }
     }
 }

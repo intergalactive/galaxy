@@ -7,12 +7,32 @@ import System.Runtime.InteropServices
 
 func Main(args []string) int32 {
     let name = "GALAXY_CONNECTION_TOKEN"
+    let sentinel = "ANTHROPIC_API_KEY"
+    let original = "synthetic-inherited-marker"
+    let mode = if args.Length == 1 { args[0] } else { "" }
+    if mode != "cold" && mode != "jit-startup" && mode != "warm" && mode != "warm-managed-only" {
+        return Fail("Expected a token probe mode.")
+    }
+    let warm = mode != "cold"
     let inherited = Marshal.PtrToStringUTF8(NativeEnvironment.Get(name))
     if string.IsNullOrEmpty(inherited) {
         return Fail("The probe did not inherit a native token.")
     }
-    if args.Length > 0 && args[0] == "warm" && Environment.GetEnvironmentVariable(name) != inherited {
-        return Fail("The managed environment did not initially contain the injected token.")
+    if mode == "warm" || mode == "warm-managed-only" {
+        let snapshot = Environment.GetEnvironmentVariables()
+        if !Object.Equals(snapshot[name], inherited) || !Object.Equals(snapshot[sentinel], original) {
+            return Fail("The managed snapshot did not contain both probe variables.")
+        }
+    }
+    // Cold AOT follows native changes; an initialized AOT cache or the JIT PAL does not.
+    let before = "synthetic-before-take-marker"
+    if NativeEnvironment.Set(sentinel, before) != 0 ||
+       Environment.GetEnvironmentVariable(sentinel) != (if warm { original } else { before }) {
+        return Fail("Unexpected managed cache state before token consumption.")
+    }
+    if mode == "warm-managed-only" && (NativeEnvironment.Unset(name) != 0 ||
+       NativeEnvironment.Get(name) != IntPtr.Zero || Environment.GetEnvironmentVariable(name) != inherited) {
+        return Fail("The token was not retained exclusively in the managed cache.")
     }
     if EnvironmentKnobRegistry.Process.TakeConnectionToken() != inherited {
         return Fail("TakeConnectionToken did not return the injected token.")
@@ -22,6 +42,11 @@ func Main(args []string) int32 {
     }
     if NativeEnvironment.Get(name) != IntPtr.Zero {
         return Fail("Native getenv still finds the token.")
+    }
+    let after = "synthetic-after-take-marker"
+    if NativeEnvironment.Set(sentinel, after) != 0 ||
+       Environment.GetEnvironmentVariable(sentinel) != (if warm { original } else { after }) {
+        return Fail("Unexpected managed cache state after token consumption.")
     }
 
     let options = ProcessStartInfo("/bin/sh")
@@ -51,5 +76,23 @@ shared class NativeEnvironment {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getenv", CharSet: CharSet.Ansi, ExactSpelling: true)
     private func MacGetEnv(name string) nint;
 
+    @DllImport("libc", EntryPoint: "setenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func LinuxSetEnv(name string, value string, overwrite int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func MacSetEnv(name string, value string, overwrite int32) int32;
+
+    @DllImport("libc", EntryPoint: "unsetenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func LinuxUnsetEnv(name string) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "unsetenv", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func MacUnsetEnv(name string) int32;
+
     public func Get(name string) nint -> if OperatingSystem.IsMacOS() { MacGetEnv(name) } else { LinuxGetEnv(name) }
+
+    public func Set(name string, value string) int32 ->
+        if OperatingSystem.IsMacOS() { MacSetEnv(name, value, 1) } else { LinuxSetEnv(name, value, 1) }
+
+    public func Unset(name string) int32 ->
+        if OperatingSystem.IsMacOS() { MacUnsetEnv(name) } else { LinuxUnsetEnv(name) }
 }

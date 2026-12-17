@@ -51,13 +51,26 @@ credential-bearing proxy URLs, and is not emitted to logs.
 
 Token consumption is serialized with other registry reads. On Unix it copies
 the native value from `getenv` and calls `unsetenv` (libc on Linux, libSystem
-on macOS) before the first managed environment call in the take operation.
-This keeps a newly initialized .NET cache from copying the token. If the
-native token was absent, the registry checks the managed cache for a value;
-it always clears that cache too. On Windows the managed API clears the
-native process environment directly. A failed native scrub aborts the take.
-Consume the token before starting concurrent runtime work or spawning
-children; the lock cannot coordinate independent native environment access.
+on macOS), then looks up only the token with the managed getter. In the
+pinned .NET 11.0.1 Unix NativeAOT implementation
+(`Environment.Variables.Unix.cs`), the getter does not initialize a cold cache,
+but the setter would copy every inherited variable. CoreCLR (JIT/ReadyToRun)
+instead copies the native environment into its PAL during initialization, before
+Galaxy can run. After successful native removal, a non-null managed result
+identifies an existing copy of the token in either implementation; only then
+does the registry call the setter. The registry does not trigger a bulk read.
+This does not prevent CoreCLR's own pre-entry copy.
+
+If both copies were present, the native value wins; a managed-only value is
+also consumed. On Windows the managed API clears the native process
+environment directly. A failed native scrub aborts the take.
+
+This is the standalone executable's single-threaded startup step, before
+starting runtime work or spawning children. An in-process host does not consume
+the executable token or mutate the caller's environment. The registry lock
+does not coordinate independent native environment access. A hermetic probe
+uses only synthetic variables to verify cold and already-cached behavior and
+that a shell descendant cannot inherit the token.
 
 ### Reconciliation with ADR-0020 and ADR-0002
 

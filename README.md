@@ -5,7 +5,7 @@ Galaxy Agent Runtime.
 ## Repository Layout
 
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), and controllable clock (`ManualTimeProvider`, `RuntimeClock`).
-- `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, and generated `ContractInfo` constants.
+- `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, DTOs, JSON contexts, admission tables, proxies, and client handlers.
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core (references `Galaxy.Base` only).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly (core and registered leaves).
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
@@ -36,9 +36,16 @@ inspect a standalone bundle from the repository root:
 ```bash
 dotnet run --project tools/Galaxy.SchemaGen -- lint --schema-dir schema
 dotnet run --project tools/Galaxy.SchemaGen -- bundle --schema-dir schema --runtime-version 0.1.0 --out-dir artifacts/contract
+dotnet run --project tools/Galaxy.SchemaGen -- generate
+dotnet run --project tools/Galaxy.SchemaGen -- generate --schema-dir test/Fixtures/GeneratedContracts/schema --out-dir artifacts/example
 ```
 
-Building `Galaxy.Contracts` generates the bundle automatically using the build
-version. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md) for
-the wire naming rules, diagnostic IDs and digest inputs.
+`generate` defaults to `schema/` and writes inspectable G# to the ignored
+`src/Galaxy.Contracts/Generated/` directory. `Galaxy.Contracts` builds the
+bundle and its own isolated copy of these sources automatically. Do not edit
+generated files. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md)
+for schema lint and digest rules and [ADR-0007](docs/adr/0007-generated-contracts.md)
+for wire types, SDK generation and the experimental diagnostic limitation.
 
+The schema tests publish and run a native fixture for the host RID, so they
+require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).

@@ -1,0 +1,116 @@
+package Galaxy.SchemaGen.Tests
+
+import Galaxy.Contracts
+import Galaxy.Testing.Common
+import Galaxy.Tools.SchemaGen
+import System
+import System.IO
+import System.Linq
+import System.Text.Json
+import System.Text.Json.Nodes
+import System.Threading.Tasks
+import Xunit
+
+public class GenerationTests {
+    private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
+
+    @Fact
+    public func ProductionContextsSerializeEmbeddedContractTypes() {
+        let rpc = RpcJsonContext.Default
+        let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!
+        Assert.Equal(JsonValueKind.Null, error.Data.ValueKind)
+        Assert.Equal("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", JsonSerializer.Serialize(error, rpc.JsonRpcError))
+        let events = SessionEventsJsonContext.Default
+        let json = "{\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null,\"type\":\"future\",\"data\":null}"
+        let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(json, events.SessionEvent))
+        Assert.Equal(JsonValueKind.Null, unknown.RawData.ValueKind)
+        Assert.Equal(json, JsonSerializer.Serialize[SessionEvent](unknown, events.SessionEvent))
+    }
+
+    @Fact
+    public func AccessOnlyChangesProxyDocumentation() {
+        using let temp = TestTempDirectory("access")
+        let schema = temp.ChildPath("schema")
+        let _ = Directory.CreateDirectory(schema)
+        for file in Directory.GetFiles(Path.Combine(fixture, "schema"), "*.json") {
+            File.Copy(file, Path.Combine(schema, Path.GetFileName(file)))
+        }
+        let generated = temp.ChildPath("generated")
+        Assert.Empty(ContractGenerator.Generate(schema, generated))
+        let proxies = Path.Combine(generated, "RpcProxies.g.gs")
+        let before = File.ReadAllLines(proxies)
+        let comment = Assert.Single(before.Where(line -> line.Contains("/// Runtime access:")))
+        Assert.Contains("ownerOnly: true", comment, StringComparison.Ordinal)
+        let path = Path.Combine(schema, "api.schema.json")
+        let api = JsonNode.Parse(File.ReadAllText(path))!!
+        Assert.True(api["session"]!!["send"]!!.AsObject().Remove("access"))
+        File.WriteAllText(path, api.ToJsonString())
+        Assert.Empty(ContractGenerator.Generate(schema, generated))
+        Assert.Equal(string.Join("\n", before.Where(line -> line != comment)) + "\n", File.ReadAllText(proxies))
+    }
+
+    @Fact
+    public async func GenerateTwiceProducesIdenticalSources() Task {
+        using let temp = TestTempDirectory("source")
+        let schema = Path.Combine(fixture, "schema")
+        let first = temp.ChildPath("first")
+        let second = temp.ChildPath("second")
+        let cli = typeof(ContractGenerator).Assembly.Location
+        for output in []string{first, second} {
+            let _ = await Run(RepoPaths.ResolveDotnetPath(), []string{cli, "generate", "--schema-dir", schema, "--out-dir", output})
+        }
+        let files = Directory.GetFiles(first)
+        Assert.NotEmpty(files)
+        Assert.Equal(files.Length, Directory.GetFiles(second).Length)
+        for file in files {
+            Assert.DoesNotContain("\r", File.ReadAllText(file), StringComparison.Ordinal)
+            Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(second, Path.GetFileName(file))))
+        }
+    }
+
+    @Fact
+    public async func GeneratedContractsPassUnsuppressedCompilerProbeAndMatchNativeAot() Task {
+        // Build below the repository so the probe inherits global.json and all
+        // warning-as-error settings, independent of the OS temp location.
+        let root = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts", "contract-test-${Guid.NewGuid():N}")
+        let project = Path.Combine(root, "project")
+        let host = RepoPaths.ResolveDotnetPath()
+        try {
+            let _ = Directory.CreateDirectory(project)
+            for file in []string{"GeneratedContracts.gsproj", "Program.gs"} {
+                File.Copy(Path.Combine(fixture, file), Path.Combine(project, file))
+            }
+            Assert.Empty(ContractGenerator.Generate(Path.Combine(fixture, "schema"), Path.Combine(project, "Generated")))
+            let jitDir = Path.Combine(root, "jit")
+            let build = await Run(host, []string{"build", project, "-c", "Release", "-o", jitDir, "-nr:false"})
+            Assert.DoesNotContain("GALAXY0001", build, StringComparison.Ordinal)
+            let jit = await Run(host, []string{Path.Combine(jitDir, "GeneratedContracts.dll")})
+            Assert.Contains("contract fixture passed", jit, StringComparison.Ordinal)
+            let nativeDir = Path.Combine(root, "native")
+            let publish = await Run(host, []string{
+                "publish", project, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(), "-o", nativeDir,
+                "-p:PublishAot=true", "-p:TrimMode=full", "-nr:false"
+            })
+            Assert.DoesNotMatch("IL[23][0-9]{3}", publish)
+            let exe = if OperatingSystem.IsWindows() { "GeneratedContracts.exe" } else { "GeneratedContracts" }
+            let native = await Run(Path.Combine(nativeDir, exe), Array.Empty[string]())
+            Assert.Equal(jit, native)
+        } finally {
+            if Directory.Exists(root) {
+                Directory.Delete(root, true)
+            }
+        }
+    }
+
+    private async func Run(executable string, arguments []string) Task[string] {
+        let options = ChildProcessOptions(executable)
+        options.WorkingDirectory = RepoPaths.FindRepoRoot()
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.AddRange(arguments)
+        options.Timeout = TimeSpan.FromMinutes(5)
+        let result = await ChildProcessRunner.RunAsync(options)
+        let output = result.StdoutUtf8 + result.StderrUtf8
+        Assert.True(!result.TimedOut && result.ExitCode == 0, "$executable ${string.Join(" ", arguments)} failed:\n$output")
+        return output
+    }
+}

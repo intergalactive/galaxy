@@ -8,6 +8,7 @@
 
   <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
   <ItemGroup>
+    <Compile Remove="Generated/**/*.gs" />
     <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
                       ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
                       Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"
@@ -25,13 +26,17 @@
     </PropertyGroup>
     <Exec Condition="'$(_BuildContractBundle)' == 'true'"
           Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <Exec Condition="'$(_BuildContractBundle)' == 'true'"
+          Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; generate --schema-dir &quot;$(_SchemaDir)&quot; --out-dir &quot;$(_ContractDir)/Generated&quot;" />
     <ItemGroup>
       <Compile Include="$(_ContractDir)/ContractInfo.g.gs"
                Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/ContractInfo.g.gs')" />
+      <_ContractSources Include="$(_ContractDir)/Generated/*.g.gs" />
+      <Compile Include="@(_ContractSources)" />
       <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />
       <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false"
                         Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/%(_ContractDocument.Identity)')" />
-      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(EmbeddedResource)" Condition="'$(_BuildContractBundle)' == 'true'" />
+      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(_ContractSources);@(EmbeddedResource)" Condition="'$(_BuildContractBundle)' == 'true'" />
     </ItemGroup>
   </Target>
 

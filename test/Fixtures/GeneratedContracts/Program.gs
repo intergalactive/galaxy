@@ -109,8 +109,34 @@ func CheckUnions() {
         "\"__galaxyNonObjectiveContinuationCount\":2,\"data\":{\"ignored\":2,\"text\":\"ok\",\"agentMode\":\"shell\"," +
         "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
     Check(known is UserMessageEvent && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
+    Check(known.RawData.GetProperty("ignored").GetInt32() == 2, "raw data kept beside typed view")
     Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
           "{\"text\":\"ok\",\"agentMode\":\"shell\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown and private fields")
+
+    // JsonNode transforms on both known and UnknownSessionEvent events (NativeAOT-safe).
+    let transformedUnknown = unknown.TransformDataObject(obj -> {
+        obj["added"] = "v2"
+    })
+    Check(transformedUnknown is UnknownSessionEvent && transformedUnknown.RawData.GetProperty("added").GetString() == "v2", "unknown JsonNode transform")
+    let transformedKnown = known.TransformDataObject(obj -> {
+        obj["text"] = "rewritten"
+    })
+    Check(transformedKnown is UserMessageEvent && cast[UserMessageEvent](transformedKnown).Data.Text == "rewritten", "known JsonNode transform")
+
+    // NativeAOT-safe generated record checks and required-field writer builders.
+    Check(SessionEventRecordValidator.IsKnownType("user.message") && !SessionEventRecordValidator.IsKnownType("FuTure.V2"), "known type table")
+    Check(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse("{\"text\":\"ok\",\"extra\":1}")).Status == SessionEventPayloadStatus.Valid, "valid payload with unknown field")
+    Check(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse("{}")).Status == SessionEventPayloadStatus.Invalid, "missing required field")
+    Check(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse("{\"text\":42}")).Status == SessionEventPayloadStatus.Invalid, "wrong field type")
+    var builderThrew = false
+    try {
+        let _ = UserMessageEventBuilder().BuildData()
+    } catch (InvalidOperationException) {
+        builderThrew = true
+    }
+    Check(builderThrew, "builder without required field must fail")
+    let builtMsg = UserMessageEventBuilder().WithText("hi").WithAgentMode("plan").BuildData()
+    Check(builtMsg.Text == "hi" && builtMsg.AgentMode == "plan", "builder with required field")
 
     let rpc = RpcJsonContext.Default
     let decision = "{\"payload\":$raw,\"kind\":\"vNext\"}"

@@ -9,6 +9,82 @@
     "timestamp": { "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
     "parentId": { "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$" }
   },
+  "oneOf": [
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.start" },
+        "data": { "$ref": "#/definitions/SessionStartData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.resume" },
+        "data": { "$ref": "#/definitions/SessionResumeData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.shutdown" },
+        "data": { "$ref": "#/definitions/SessionShutdownData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "const": "session.idle" },
+        "data": { "$ref": "#/definitions/SessionIdleData" },
+        "ephemeral": { "const": true }
+      }
+    },
+    {
+      "stability": "experimental",
+      "properties": {
+        "type": { "const": "session.run_settled" },
+        "data": { "$ref": "#/definitions/SessionRunSettledData" }
+      }
+    },
+    {
+      "stability": "experimental",
+      "properties": {
+        "type": { "const": "session.holder_registered" },
+        "data": { "$ref": "#/definitions/SessionHolderRegisteredData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "const": "assistant.idle" },
+        "data": { "$ref": "#/definitions/AssistantIdleData" },
+        "ephemeral": { "const": true }
+      }
+    },
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.error" },
+        "data": { "$ref": "#/definitions/SessionErrorData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.warning" },
+        "data": { "$ref": "#/definitions/SessionWarningData" }
+      }
+    },
+    {
+      "stability": "stable",
+      "properties": {
+        "type": { "const": "session.info" },
+        "data": { "$ref": "#/definitions/SessionInfoData" }
+      }
+    }
+  ],
   "definitions": {
     "SessionEventEnvelope": {
       "type": "object",
@@ -25,6 +101,357 @@
         "timestamp": { "type": "string", "description": "Creation time with an explicit UTC offset." },
         "parentId": { "type": ["string", "null"], "description": "Latest public durable event ID, or null at the start of the chain." },
         "checkpoint": { "type": "boolean", "description": "True only in a rotated journal's checkpoint prefix. Absent on live events." }
+      }
+    },
+    "SessionErrorType": {
+      "type": "string",
+      "description": "Category of a session.error event.",
+      "x-extensible-enum": [
+        "authentication",
+        "quota",
+        "rate_limit",
+        "context_limit",
+        "query",
+        "persistence",
+        "offline",
+        "budget",
+        "model_output",
+        "replay",
+        "model_call",
+        "hook"
+      ]
+    },
+    "SessionWarningType": {
+      "type": "string",
+      "description": "Category of a session.warning event.",
+      "x-extensible-enum": [
+        "policy",
+        "mcp",
+        "policy_blocked",
+        "interrupted_tools",
+        "plugin_activation",
+        "mcp_reconciliation_failed",
+        "queue_discarded",
+        "recovery_cap_reached",
+        "budget_unknown_cost",
+        "completion_rejected",
+        "autopilot_blocked",
+        "autopilot_background_timeout",
+        "autopilot_no_progress",
+        "autopilot_objective_no_progress",
+        "autopilot_cap_reached",
+        "objective_checks_untrusted",
+        "decision_provider_failed",
+        "model_resolve_failed",
+        "model_resolve_rejected",
+        "model_resolve_style_mismatch",
+        "message_threads_unavailable",
+        "served_window_smaller",
+        "context_truncated",
+        "effort_ignored",
+        "agent_backend",
+        "agent_backend_ended",
+        "plan_usage",
+        "instruction_budget",
+        "static_context_shed",
+        "memory_consolidation_failed",
+        "verifier",
+        "code_index",
+        "execution_target",
+        "github",
+        "ifc_blocked",
+        "trajectory_recording_stopped",
+        "event_mirror_failed",
+        "worktree_snapshots_disabled",
+        "rewind_budget",
+        "worktree",
+        "completion_review_unavailable",
+        "output_style",
+        "hook",
+        "managed_plugins",
+        "extension"
+      ]
+    },
+    "SessionInfoType": {
+      "type": "string",
+      "description": "Category of a session.info event.",
+      "x-extensible-enum": [
+        "notification",
+        "timing",
+        "context_window",
+        "mcp",
+        "snapshot",
+        "configuration",
+        "authentication",
+        "model",
+        "persistence",
+        "cancellation",
+        "model_retry",
+        "rate_limit_pause",
+        "budget_free_provider",
+        "local_boundary",
+        "model_fallback",
+        "served_window_unknown",
+        "service_tier",
+        "agent_backend",
+        "rewind_edit_tools_only",
+        "memory_consolidated"
+      ]
+    },
+    "SessionRemediation": {
+      "type": "string",
+      "description": "Suggested client recovery action carried by diagnostic events.",
+      "x-extensible-enum": [
+        "review_sandbox_policy",
+        "allow_sandbox_outbound",
+        "rewind_conversation"
+      ]
+    },
+    "WorkingDirectoryContext": {
+      "type": "object",
+      "description": "Working directory and repository metadata captured for a session.",
+      "required": ["cwd"],
+      "properties": {
+        "cwd": { "type": "string" },
+        "gitRoot": { "type": "string" },
+        "repository": { "type": "string" },
+        "hostType": { "type": "string", "enum": ["github", "ado"] },
+        "repositoryHost": { "type": "string" },
+        "branch": { "type": "string" },
+        "headCommit": { "type": "string" },
+        "baseCommit": { "type": "string" },
+        "pendingGitContext": { "type": "boolean" }
+      }
+    },
+    "ResponsesReasoning": {
+      "type": "object",
+      "description": "Reasoning-effort baseline anchored for cache-stable replay.",
+      "required": ["model", "initialEffort", "effort"],
+      "properties": {
+        "model": { "type": "string" },
+        "initialEffort": { "type": "string" },
+        "effort": { "type": "string" }
+      }
+    },
+    "SessionShutdownCodeChanges": {
+      "type": "object",
+      "description": "Cumulative code changes reported at session shutdown.",
+      "required": ["linesAdded", "linesRemoved", "filesModified"],
+      "properties": {
+        "linesAdded": { "type": "integer" },
+        "linesRemoved": { "type": "integer" },
+        "filesModified": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ModelMetricRequests": {
+      "type": "object",
+      "description": "Request count and optional cost subtotal for a model.",
+      "required": ["count"],
+      "properties": {
+        "count": { "type": "integer" },
+        "cost": { "type": "number", "x-type": "decimal" }
+      }
+    },
+    "ModelMetricUsage": {
+      "type": "object",
+      "description": "Cumulative token counts for a model.",
+      "required": ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"],
+      "properties": {
+        "inputTokens": { "type": "integer" },
+        "outputTokens": { "type": "integer" },
+        "cacheReadTokens": { "type": "integer" },
+        "cacheWriteTokens": { "type": "integer" },
+        "reasoningTokens": { "type": "integer" }
+      }
+    },
+    "ModelMetric": {
+      "type": "object",
+      "description": "Per-model request and token usage metrics.",
+      "required": ["requests", "usage"],
+      "properties": {
+        "requests": { "$ref": "#/definitions/ModelMetricRequests" },
+        "usage": { "$ref": "#/definitions/ModelMetricUsage" }
+      }
+    },
+    "AgentMetric": {
+      "type": "object",
+      "description": "Per-agent request and token usage bucket.",
+      "properties": {
+        "requests": { "$ref": "#/definitions/ModelMetricRequests" },
+        "usage": { "$ref": "#/definitions/ModelMetricUsage" },
+        "modelMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/ModelMetric" } }
+      }
+    },
+    "AccountingSnapshot": {
+      "type": "object",
+      "description": "Atomic accounting totals captured at shutdown or checkpoint.",
+      "additionalProperties": true,
+      "properties": {
+        "totalApiDurationMs": { "type": "integer" },
+        "totalUserRequests": { "type": "integer" },
+        "modelMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/ModelMetric" } },
+        "agentMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/AgentMetric" } },
+        "codeChanges": { "$ref": "#/definitions/SessionShutdownCodeChanges" }
+      }
+    },
+    "SessionStartData": {
+      "type": "object",
+      "description": "Payload for session.start.",
+      "required": ["sessionId", "version", "producer", "galaxyVersion", "startTime"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "version": { "type": "integer" },
+        "producer": { "type": "string" },
+        "galaxyVersion": { "type": "string" },
+        "startTime": { "type": "string", "format": "date-time" },
+        "selectedModel": { "type": "string" },
+        "providerId": { "type": "string" },
+        "reasoningEffort": { "type": "string" },
+        "reasoningEffortModel": { "type": "string" },
+        "reasoningEffortManaged": { "type": "boolean" },
+        "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"] },
+        "verbosity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "contextTier": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "enum": ["default", "long_context"] }
+          ]
+        },
+        "contextTierManaged": { "type": "boolean" },
+        "context": { "$ref": "#/definitions/WorkingDirectoryContext" },
+        "alreadyInUse": { "type": "boolean" },
+        "runtimeInstanceId": { "type": "string" },
+        "detachedFromSpawningParentSessionId": { "type": "string" }
+      }
+    },
+    "SessionResumeData": {
+      "type": "object",
+      "description": "Payload for session.resume.",
+      "required": ["resumeTime", "eventCount"],
+      "properties": {
+        "resumeTime": { "type": "string", "format": "date-time" },
+        "eventCount": { "type": "integer" },
+        "eventsFileSizeBytes": { "type": "integer" },
+        "sessionWasActive": { "type": "boolean" },
+        "continuePendingWork": { "type": "boolean" },
+        "selectedModel": { "type": "string" },
+        "providerId": { "type": "string" },
+        "reasoningEffort": { "type": "string" },
+        "reasoningEffortModel": { "type": "string" },
+        "reasoningEffortManaged": { "type": "boolean" },
+        "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"] },
+        "verbosity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "contextTier": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "enum": ["default", "long_context"] }
+          ]
+        },
+        "contextTierManaged": { "type": "boolean" },
+        "context": { "$ref": "#/definitions/WorkingDirectoryContext" },
+        "alreadyInUse": { "type": "boolean" },
+        "runtimeInstanceId": { "type": "string" }
+      }
+    },
+    "SessionShutdownData": {
+      "type": "object",
+      "description": "Payload for session.shutdown.",
+      "required": ["shutdownType", "totalApiDurationMs", "sessionStartTime", "codeChanges", "modelMetrics"],
+      "properties": {
+        "shutdownType": { "type": "string", "enum": ["routine", "error"] },
+        "runtimeInstanceId": { "type": "string" },
+        "errorReason": { "type": "string" },
+        "totalApiDurationMs": { "type": "integer" },
+        "sessionStartTime": { "type": "integer" },
+        "codeChanges": { "$ref": "#/definitions/SessionShutdownCodeChanges" },
+        "modelMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/ModelMetric" } },
+        "agentMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/AgentMetric" } },
+        "currentModel": { "type": "string" },
+        "currentTokens": { "type": "integer" },
+        "systemTokens": { "type": "integer" },
+        "conversationTokens": { "type": "integer" },
+        "toolDefinitionsTokens": { "type": "integer" },
+        "eventsFileSizeBytes": { "type": "integer" },
+        "accountingSnapshot": { "$ref": "#/definitions/AccountingSnapshot" },
+        "providerModelMetrics": { "type": "object", "additionalProperties": { "$ref": "#/definitions/ModelMetric" } },
+        "usageAccountingWatermarks": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "toolUsageRequestIds": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "SessionIdleData": {
+      "type": "object",
+      "description": "Payload for session.idle.",
+      "properties": {
+        "aborted": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["interactive", "plan", "autopilot"] }
+      }
+    },
+    "SessionRunSettledData": {
+      "type": "object",
+      "description": "Payload for session.run_settled.",
+      "properties": {
+        "aborted": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["interactive", "plan", "autopilot"] },
+        "cut": { "type": "boolean" }
+      }
+    },
+    "SessionHolderRegisteredData": {
+      "type": "object",
+      "description": "Payload for session.holder_registered.",
+      "required": ["runtimeInstanceId", "shared"],
+      "properties": {
+        "runtimeInstanceId": { "type": "string" },
+        "shared": { "type": "boolean" }
+      }
+    },
+    "AssistantIdleData": {
+      "type": "object",
+      "description": "Payload for assistant.idle.",
+      "properties": {
+        "aborted": { "type": "boolean" }
+      }
+    },
+    "SessionErrorData": {
+      "type": "object",
+      "description": "Payload for session.error.",
+      "required": ["errorType", "message"],
+      "properties": {
+        "errorType": { "$ref": "#/definitions/SessionErrorType" },
+        "message": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "providerErrorCode": { "type": "string" },
+        "providerErrorType": { "type": "string" },
+        "providerErrorParam": { "type": "string" },
+        "remediation": { "$ref": "#/definitions/SessionRemediation" },
+        "stack": { "type": "string", "x-stability": "experimental" },
+        "statusCode": { "type": "integer", "x-stability": "experimental" },
+        "providerCallId": { "type": "string", "x-stability": "experimental" },
+        "url": { "type": "string", "x-stability": "experimental" },
+        "originatingMessageId": { "type": "string" }
+      }
+    },
+    "SessionWarningData": {
+      "type": "object",
+      "description": "Payload for session.warning.",
+      "required": ["warningType", "message"],
+      "properties": {
+        "warningType": { "$ref": "#/definitions/SessionWarningType" },
+        "message": { "type": "string" },
+        "originatingMessageId": { "type": "string" },
+        "url": { "type": "string" },
+        "remediation": { "$ref": "#/definitions/SessionRemediation" }
+      }
+    },
+    "SessionInfoData": {
+      "type": "object",
+      "description": "Payload for session.info.",
+      "required": ["infoType", "message"],
+      "properties": {
+        "infoType": { "$ref": "#/definitions/SessionInfoType" },
+        "message": { "type": "string" },
+        "url": { "type": "string" },
+        "tip": { "type": "string" },
+        "responsesReasoning": { "$ref": "#/definitions/ResponsesReasoning" }
       }
     }
   }

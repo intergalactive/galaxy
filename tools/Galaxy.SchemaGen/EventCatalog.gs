@@ -8,10 +8,13 @@ import System.Text.Json
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, JsonElement] = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+    internal let AllCases SortedDictionary[string, JsonElement] = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
     private let seen HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let reportedMembers HashSet[JsonElement] = HashSet[JsonElement]()
     private let receipts SortedSet[string] = SortedSet[string](EventProtocolV1.Internal, StringComparer.Ordinal)
     private let pinned SortedSet[string] = SortedSet[string](EventProtocolV1.AlwaysEphemeral, StringComparer.Ordinal)
+
+    internal func IsAlwaysEphemeral(tag string) bool -> pinned.Contains(tag)
 
     internal func Check(root JsonElement, path string, errors List[string], rules SchemaRules) {
         // Values of the events map are payloads, not envelopes. A payload field named
@@ -72,6 +75,7 @@ internal class EventCatalog {
             errors.Add("SG025 $path: empty or duplicate event discriminator '$tag'.")
             return
         }
+        AllCases.Add(tag, payload)
         let markers = EventMarkers(root, node)
         if receipts.Contains(tag) && !markers.Internal {
             errors.Add("SG027 $path/visibility: '$tag' requires visibility: 'internal'.")

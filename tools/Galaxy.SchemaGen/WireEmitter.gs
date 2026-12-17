@@ -6,6 +6,62 @@ import System.Globalization
 import System.IO
 import System.Text.Json
 
+internal class EmittedPropertyInfo {
+    internal let Wire string
+    internal let Member string
+    internal let BaseKind string
+    internal let TypeName string
+    internal let Required bool
+    internal let IsExtensibleEnum bool
+    internal let IsNullableStringElement bool
+    internal let IsValueType bool
+
+    internal init(
+        wire string,
+        member string,
+        baseKind string,
+        typeName string,
+        required bool,
+        isExtensibleEnum bool,
+        isNullableStringElement bool,
+        isValueType bool
+    ) {
+        Wire = wire
+        Member = member
+        BaseKind = baseKind
+        TypeName = typeName
+        Required = required
+        IsExtensibleEnum = isExtensibleEnum
+        IsNullableStringElement = isNullableStringElement
+        IsValueType = isValueType
+    }
+}
+
+internal class EmittedObjectInfo {
+    internal let Name string
+    internal let Properties List[EmittedPropertyInfo] = List[EmittedPropertyInfo]()
+
+    internal init(name string) {
+        Name = name
+    }
+}
+
+internal class EmittedEventInfo {
+    internal let Tag string
+    internal let Stem string
+    internal let VariantName string
+    internal let PayloadName string
+    internal let AlwaysEphemeral bool
+
+    internal init(tag string, stem string, variantName string, payloadName string, alwaysEphemeral bool) {
+        Tag = tag
+        Stem = stem
+        VariantName = variantName
+        PayloadName = payloadName
+        AlwaysEphemeral = alwaysEphemeral
+    }
+}
+
 internal partial class WireEmitter {
     private let context string
     private let names HashSet[string]
@@ -13,6 +69,10 @@ internal partial class WireEmitter {
     private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let expandingCollections HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
+    internal let EmittedObjects Dictionary[string, EmittedObjectInfo] = Dictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
+    internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal let EmittedEvents List[EmittedEventInfo] = List[EmittedEventInfo]()
+    internal var EnvelopeShape ObjectShape? = nil
 
     internal init(context string, names HashSet[string]) {
         this.context = context
@@ -20,6 +80,9 @@ internal partial class WireEmitter {
         source.Line("import System")
         source.Line("import System.Collections.Generic")
         source.Line("import System.Text.Json")
+        if context == "SessionEventsJsonContext" {
+            source.Line("import System.Text.Json.Nodes")
+        }
         source.Line("import System.Text.Json.Serialization\n")
     }
 
@@ -99,6 +162,7 @@ internal partial class WireEmitter {
     }
 
     private func ObjectDto(root JsonElement, name string, shape ObjectShape) {
+        let objectInfo = EmittedObjectInfo(name)
         let members = List[string]()
         let initializers = List[string]()
         let unique = HashSet[string](StringComparer.Ordinal)
@@ -110,7 +174,10 @@ internal partial class WireEmitter {
             }
             let required = shape.Required.Contains(wire)
             let schema = ResolveSchema(root, field)
+            let nonNull = ResolveSchema(root, NonNullBranch(schema))
+            let isExtensibleEnum = Field(nonNull, "x-extensible-enum").ValueKind == JsonValueKind.Array
             var kind = MemberType(root, name + member, wire, field)
+            let origKind = kind
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && AllowsNull(schema)
             if optionalNull {
@@ -125,6 +192,11 @@ internal partial class WireEmitter {
             let raw = kind == "JsonElement"
             let nullable = !raw && !optionalNull && (!required || AllowsNull(schema) || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
+            let isNullableStringElement = optionalNull && origKind == "string" && kind == "JsonElement"
+            let isValueType = raw || optionalNull || (Primitive(kind) && kind != "string")
+            objectInfo.Properties.Add(EmittedPropertyInfo(
+                wire, member, kind, typeName, required, isExtensibleEnum, isNullableStringElement, isValueType
+            ))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             members.Add("    @JsonPropertyName(${Quote(wire)})")
             members.Add("    @JsonPropertyOrder(${order.ToString(CultureInfo.InvariantCulture)})")
@@ -157,6 +229,7 @@ internal partial class WireEmitter {
             source.Line(line)
         }
         source.Line("    }\n}\n")
+        EmittedObjects[name] = objectInfo
     }
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement) string {
@@ -242,6 +315,7 @@ internal partial class WireEmitter {
 
     // A scalar definition is a named DTO, not a one-property wire object.
     private func Scalar(name string, schema JsonElement, kind string) {
+        EmittedScalars[name] = kind
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public partial class $name {")
         let values = Field(schema, "x-extensible-enum")

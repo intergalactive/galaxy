@@ -19,11 +19,11 @@ internal partial class WireEmitter {
             }
             AddCase(cases, kind, branch)
         }
-        Union(root, name, cases, nil)
+        Union(root, name, cases, nil, nil)
         return true
     }
 
-    internal func Events(root JsonElement, publicCases SortedDictionary[string, JsonElement]) {
+    internal func Events(root JsonElement, catalog EventCatalog) {
         Definitions(root)
         let definitions = if Field(root, "definitions").ValueKind == JsonValueKind.Object { Field(root, "definitions") } else { Field(root, "$$defs") }
         let envelope = Field(definitions, "SessionEventEnvelope")
@@ -41,13 +41,14 @@ internal partial class WireEmitter {
         shape.Fields["data"] = defaults.RootElement.GetProperty("data")
         let _ = shape.Required.Add("type")
         let _ = shape.Required.Add("data")
+        EnvelopeShape = shape
         ObjectDto(root, "SessionEventEnvelope", shape)
 
         Register("SessionEvent")
-        Union(root, "SessionEvent", publicCases, shape)
+        Union(root, "SessionEvent", catalog.PublicCases, shape, catalog)
     }
 
-    private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?) {
+    private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?, catalog EventCatalog?) {
         let events = envelopeShape != nil
         let key = if events { "Type" } else { "Kind" }
         let arg = if events { "envelope SessionEventEnvelope" } else { "kind string" }
@@ -74,13 +75,51 @@ internal partial class WireEmitter {
                 throw InvalidDataException("Duplicate generated variant '$variant'.")
             }
             variants.Add(tag, variant)
+            if events {
+                let alwaysEph = catalog != nil && catalog.IsAlwaysEphemeral(tag)
+                EmittedEvents.Add(EmittedEventInfo(tag, stem, variant, payloads[tag], alwaysEph))
+            }
         }
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public sealed partial class $name {")
-        if events {
+        if let shape = envelopeShape {
             source.Line("    public let Envelope SessionEventEnvelope")
             source.Line("    public let Type string")
-            source.Line("    internal init($arg, tag string) {\n        Envelope = envelope\n        Type = tag\n    }")
+            source.Line("    public let RawData JsonElement")
+            source.Line("    internal init($arg, tag string, rawData JsonElement) {\n        Envelope = envelope\n        Type = tag\n        RawData = rawData.Clone()\n    }")
+            source.Line("    public func ToDataNode() JsonNode? -> ContractWire.ToJsonNode(RawData)")
+            source.Line("    public func WithDataNode(node JsonNode?) $name -> WithRawData(ContractWire.ToJsonElement(node))")
+            source.Line("    public func TransformData(transform Func[JsonNode?, JsonNode?]) $name {")
+            source.Line("        ArgumentNullException.ThrowIfNull(transform)")
+            source.Line("        return WithDataNode(transform(ToDataNode()))\n    }")
+            source.Line("    public func TransformDataObject(transform Action[JsonObject]) $name {")
+            source.Line("        ArgumentNullException.ThrowIfNull(transform)")
+            source.Line("        let node = ToDataNode()")
+            source.Line("        if node == nil || !(node is JsonObject) { throw InvalidOperationException(\"Event '$$Type' data is not a JSON object.\") }")
+            source.Line("        let obj = node.AsObject()")
+            source.Line("        transform(obj)")
+            source.Line("        return WithDataNode(obj)\n    }")
+            let copy = List[string]()
+            for wire in shape.Fields.Keys {
+                let member = Identifier(wire)
+                let expression = switch wire {
+                    case "type": "Type"
+                    case "data": "cloned"
+                    default: "Envelope.$member"
+                }
+                copy.Add("$member: $expression")
+            }
+            if shape.HasExtensionData {
+                copy.Add("AdditionalProperties: Envelope.AdditionalProperties")
+            }
+            source.Line("    public func WithRawData(rawData JsonElement) $name {")
+            source.Line("        let cloned = rawData.Clone()")
+            source.Line("        let nextEnvelope = SessionEventEnvelope{${string.Join(", ", copy)}}")
+            source.Line("        return switch this {")
+            for tag, variant in variants {
+                source.Line("            case _ is $variant: $variant(nextEnvelope, ContractWire.Read(cloned, $context.Default.${payloads[tag]}), cloned)")
+            }
+            source.Line("            case _ is Unknown$name: Unknown$name(nextEnvelope, cloned, JsonSerializer.SerializeToElement(nextEnvelope, $context.Default.SessionEventEnvelope))\n        }\n    }")
         } else {
             source.Line("    public let Kind string")
             source.Line("    internal init($arg) { Kind = kind }")
@@ -89,20 +128,30 @@ internal partial class WireEmitter {
         for tag, variant in variants {
             let payload = payloads[tag]
             let prefix = if events { "$arg, " } else { "" }
-            let value = if events { "envelope, ${Quote(tag)}" } else { Quote(tag) }
             source.Line("public class $variant : $name {")
             source.Line("    public let Data $payload")
-            source.Line("    public init(${prefix}data $payload) : base($value) { Data = data }\n}\n")
+            if events {
+                source.Line("    public init(${prefix}data $payload) : base(envelope, ${Quote(tag)}, if envelope.Data.ValueKind != JsonValueKind.Undefined { envelope.Data } else { JsonSerializer.SerializeToElement(data, $context.Default.$payload) }) { Data = data }")
+                source.Line("    public init(${prefix}data $payload, rawData JsonElement) : base(envelope, ${Quote(tag)}, rawData) { Data = data }\n}\n")
+            } else {
+                source.Line("    public init(${prefix}data $payload) : base(${Quote(tag)}) { Data = data }\n}\n")
+            }
         }
         source.Line("public class Unknown$name : $name {")
-        source.Line("    public let RawData JsonElement")
-        let unknownArg = if events { "envelope, envelope.Type" } else { "kind" }
-        source.Line("    public init($arg, rawData JsonElement) : base($unknownArg) { RawData = rawData.Clone() }\n}\n")
+        if events {
+            source.Line("    public let RawElement JsonElement")
+            source.Line("    public init($arg, rawData JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = default(JsonElement) }")
+            source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData) { RawElement = rawElement.Clone() }\n}\n")
+        } else {
+            source.Line("    public let RawData JsonElement")
+            source.Line("    public init($arg, rawData JsonElement) : base(kind) { RawData = rawData.Clone() }\n}\n")
+        }
 
         source.Line("public class ${name}Converter : JsonConverter[$name] {")
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
         if events {
-            source.Line("        let envelope = JsonSerializer.Deserialize(ref reader, $context.Default.SessionEventEnvelope) ?? throw JsonException()")
+            source.Line("        let rawRecord = JsonElement.ParseValue(ref reader)")
+            source.Line("        let envelope = JsonSerializer.Deserialize(rawRecord.GetRawText(), $context.Default.SessionEventEnvelope) ?? throw JsonException()")
             source.Line("        let raw = envelope.Data")
             source.Line("        let tag = envelope.Type")
             source.Line("        if raw.ValueKind == JsonValueKind.Undefined { throw JsonException(\"Missing event data.\") }")
@@ -113,16 +162,26 @@ internal partial class WireEmitter {
             source.Line("        let tag = kind.GetString()!!")
         }
         source.Line("        if string.IsNullOrEmpty(tag) { throw JsonException(\"Missing $key discriminator.\") }")
-        let fallback = if events { "envelope" } else { "tag" }
         if variants.Count > 0 {
             source.Line("        return switch tag {")
             for tag, variant in variants {
-                let prefix = if events { "envelope, " } else { "" }
-                source.Line("            case ${Quote(tag)}: $variant(${prefix}ContractWire.Read(raw, $context.Default.${payloads[tag]}))")
+                if events {
+                    source.Line("            case ${Quote(tag)}: $variant(envelope, ContractWire.Read(raw, $context.Default.${payloads[tag]}), raw)")
+                } else {
+                    source.Line("            case ${Quote(tag)}: $variant(ContractWire.Read(raw, $context.Default.${payloads[tag]}))")
+                }
             }
-            source.Line("            default: Unknown$name($fallback, raw)\n        }")
+            if events {
+                source.Line("            default: Unknown$name(envelope, raw, rawRecord)\n        }")
+            } else {
+                source.Line("            default: Unknown$name(tag, raw)\n        }")
+            }
         } else {
-            source.Line("        return Unknown$name($fallback, raw)")
+            if events {
+                source.Line("        return Unknown$name(envelope, raw, rawRecord)")
+            } else {
+                source.Line("        return Unknown$name(tag, raw)")
+            }
         }
         source.Line("    }")
         source.Line("    public override func Write(writer Utf8JsonWriter, value $name, options JsonSerializerOptions) {")

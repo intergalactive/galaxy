@@ -9,6 +9,32 @@ import System.Text.RegularExpressions
 
 public enum EnvelopeStatus { Valid, Invalid }
 
+public enum RecordClassification { Keep, Skip, Invalid }
+
+public class RecordReadResult {
+    public let Classification RecordClassification
+    public let Event SessionEvent?
+    public let Envelope SessionEventEnvelope?
+    public let ForwardCursor int64?
+    public let Reason string?
+
+    internal init(classification RecordClassification, reason string?) {
+        Classification = classification
+        Event = nil
+        Envelope = nil
+        ForwardCursor = nil
+        Reason = reason
+    }
+
+    internal init(event SessionEvent, envelope SessionEventEnvelope, cursor int64) {
+        Classification = RecordClassification.Keep
+        Event = event
+        Envelope = envelope
+        ForwardCursor = cursor
+        Reason = nil
+    }
+}
+
 public class EnvelopeReadResult {
     public let Envelope SessionEventEnvelope?
     public let ForwardCursor int64?
@@ -54,6 +80,41 @@ public class EventEnvelopeReader {
         }
     }
 
+    // Implements 03 §10.2 record classification in normative check order:
+    // non-object/missing type -> Skip; unknown type -> Skip; invalid envelope
+    // or invalid known-type payload -> Invalid; otherwise -> Keep.
+    public func Classify(record JsonElement, position int64) RecordReadResult {
+        try {
+            if record.ValueKind != JsonValueKind.Object {
+                return RecordReadResult(RecordClassification.Skip, "Record is not a JSON object.")
+            }
+            if !record.TryGetProperty("type", out let typeProp) || typeProp.ValueKind != JsonValueKind.String {
+                return RecordReadResult(RecordClassification.Skip, "Missing or non-string event type.")
+            }
+            let tag = typeProp.GetString()!!
+            if tag == "" {
+                return RecordReadResult(RecordClassification.Skip, "Empty event type.")
+            }
+            if !SessionEventRecordValidator.IsKnownType(tag) {
+                return RecordReadResult(RecordClassification.Skip, "Unknown event type '$tag'.")
+            }
+            let validated = Validate(record, position)
+            if validated.Status == EnvelopeStatus.Invalid {
+                return RecordReadResult(RecordClassification.Invalid, validated.Reason)
+            }
+            let envelope = validated.Envelope!!
+            let typed = JsonSerializer.Deserialize(
+                JsonSerializer.Serialize(envelope, SessionEventsJsonContext.Default.SessionEventEnvelope),
+                SessionEventsJsonContext.Default.SessionEvent
+            ) ?? throw JsonException("Failed to materialize event '$tag'.")
+            return RecordReadResult(typed, envelope, validated.ForwardCursor!!)
+        } catch (InvalidOperationException) {
+            return RecordReadResult(RecordClassification.Invalid, "Invalid string encoding in event record.")
+        } catch (e JsonException) {
+            return RecordReadResult(RecordClassification.Invalid, e.Message)
+        }
+    }
+
     private func Validate(record JsonElement, position int64) EnvelopeReadResult {
         if record.ValueKind != JsonValueKind.Object { return EnvelopeReadResult("Expected an event object.") }
         for key in []string{"galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
@@ -86,6 +147,10 @@ public class EventEnvelopeReader {
         }
         if !OptionalFlag(record, "checkpoint", out let checkpoint) {
             return EnvelopeReadResult("Expected boolean checkpoint.")
+        }
+        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
+            return EnvelopeReadResult(payloadValidation.Reason ?? "Invalid payload for event '$tag'.")
         }
         let envelope = SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: ephemeral, AgentId: agentId,

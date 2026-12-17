@@ -27,6 +27,16 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
+    public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
+
+    public func CreateEvent(builder SessionEventBuilder, id string?, ephemeral bool?) SessionEvent {
+        ArgumentNullException.ThrowIfNull(builder)
+        // Validate and serialize payload before advancing the parent chain.
+        let rawData = builder.BuildRawData()
+        let envelope = Emit(builder.EventType, rawData, id, ephemeral, nil)
+        return builder.BuildEvent(envelope)
+    }
+
     public func Bridge(child SessionEventEnvelope, agentId string) SessionEventEnvelope {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId)
         // Admission and payload adjustments belong to the bridge; only the

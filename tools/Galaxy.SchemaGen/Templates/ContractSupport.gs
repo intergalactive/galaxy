@@ -2,7 +2,10 @@
 package Galaxy.Contracts
 
 import System
+import System.IO
+import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 import System.Text.Json.Serialization.Metadata
 import System.Threading
@@ -19,6 +22,46 @@ public interface IContractRpcTransport {
 public data class ContractAccess(LocalAuthority bool, NoExtension bool, OwnerOnly bool)
 public data class ContractMetadata(Stability string, Feature string, Visibility string, Access ContractAccess, Handling string)
 public data class ContractRoute(Scope string, ImplementationPath string, ParamsArity int32, Visibility string, Access ContractAccess)
+
+public enum SessionEventPayloadStatus { Valid, Invalid, UnknownType }
+
+public data class SessionEventValidationResult(Status SessionEventPayloadStatus, Reason string?) {
+    public prop IsValid bool -> Status == SessionEventPayloadStatus.Valid
+}
+
+public open class SessionEventBuilder {
+    public let EventType string
+    public let IsAlwaysEphemeral bool
+
+    internal init(eventType string, isAlwaysEphemeral bool) {
+        EventType = eventType
+        IsAlwaysEphemeral = isAlwaysEphemeral
+    }
+
+    public open func BuildRawData() JsonElement;
+    public open func BuildEvent(envelope SessionEventEnvelope) SessionEvent;
+}
+
+internal shared class ContractValidation {
+    internal func IsInteger(value JsonElement) bool {
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        if value.TryGetInt64(out _) || value.TryGetUInt64(out _) {
+            return true
+        }
+        if value.TryGetDecimal(out let number) {
+            return decimal.Truncate(number) == number
+        }
+        if value.TryGetDouble(out let floating) {
+            return !double.IsNaN(floating) && !double.IsInfinity(floating) && double.IsInteger(floating)
+        }
+        return false
+    }
+
+    internal func IsBoolean(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
+}
 
 @JsonConverter(typeof(ContractOptionalMoneyConverter))
 public struct OptionalMoney {
@@ -72,6 +115,119 @@ internal shared class ContractWire {
             throw JsonException("Expected non-null contract payload.")
         }
         return value!!
+    }
+
+    internal func ToJsonNode(element JsonElement) JsonNode? {
+        if element.ValueKind == JsonValueKind.Undefined || element.ValueKind == JsonValueKind.Null {
+            return nil
+        }
+        let raw = element.GetRawText()
+        let safe = if raw.Contains("\\u", StringComparison.Ordinal) { SanitizeLoneSurrogates(raw) } else { raw }
+        return JsonNode.Parse(safe)
+    }
+
+    private func SanitizeLoneSurrogates(raw string) string {
+        var sb StringBuilder? = nil
+        var inString = false
+        var i = 0
+        let length = raw.Length
+        while i < length {
+            let c = raw[i]
+            if !inString {
+                if c == '"' { inString = true }
+                if let builder = sb { let _ = builder.Append(c) }
+                i++
+                continue
+            }
+            if c == '"' {
+                inString = false
+                if let builder = sb { let _ = builder.Append(c) }
+                i++
+                continue
+            }
+            if c == '\\' && i + 1 < length {
+                if raw[i + 1] == 'u' && i + 5 < length && TryParseHex4(raw, i + 2, out let unit) {
+                    if unit >= 0xD800 && unit <= 0xDBFF {
+                        if i + 11 < length && raw[i + 6] == '\\' && raw[i + 7] == 'u' &&
+                           TryParseHex4(raw, i + 8, out let low) && low >= 0xDC00 && low <= 0xDFFF {
+                            if let builder = sb { let _ = builder.Append(raw, i, 12) }
+                            i += 12
+                            continue
+                        }
+                        if sb == nil {
+                            sb = StringBuilder(length)
+                            let _ = sb.Append(raw, 0, i)
+                        }
+                        let _ = sb.Append("\\ufffd")
+                        i += 6
+                        continue
+                    }
+                    if unit >= 0xDC00 && unit <= 0xDFFF {
+                        if sb == nil {
+                            sb = StringBuilder(length)
+                            let _ = sb.Append(raw, 0, i)
+                        }
+                        let _ = sb.Append("\\ufffd")
+                        i += 6
+                        continue
+                    }
+                    if let builder = sb { let _ = builder.Append(raw, i, 6) }
+                    i += 6
+                    continue
+                }
+                if let builder = sb { let _ = builder.Append(raw, i, 2) }
+                i += 2
+                continue
+            }
+            if let builder = sb { let _ = builder.Append(c) }
+            i++
+        }
+        return if let builder = sb { builder.ToString() } else { raw }
+    }
+
+    private func TryParseHex4(text string, start int32, out value int32) bool {
+        value = 0
+        for offset in 0 ... 4 {
+            let c = text[start + offset]
+            let nibble = if c >= '0' && c <= '9' {
+                int32(c) - int32('0')
+            } else if c >= 'a' && c <= 'f' {
+                10 + int32(c) - int32('a')
+            } else if c >= 'A' && c <= 'F' {
+                10 + int32(c) - int32('A')
+            } else {
+                -1
+            }
+            if nibble < 0 { return false }
+            value = (value << 4) | nibble
+        }
+        return true
+    }
+
+    internal func ToJsonElement(node JsonNode?) JsonElement {
+        if node == nil {
+            using let nullDoc = JsonDocument.Parse("null")
+            return nullDoc.RootElement.Clone()
+        }
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        node.WriteTo(writer)
+        writer.Flush()
+        using let doc = JsonDocument.Parse(stream.ToArray())
+        return doc.RootElement.Clone()
+    }
+
+    internal func StringElement(value string?) JsonElement {
+        if value == nil {
+            using let nullDoc = JsonDocument.Parse("null")
+            return nullDoc.RootElement.Clone()
+        }
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        writer.WriteStringValue(value)
+        writer.Flush()
+        using let doc = JsonDocument.Parse(stream.ToArray())
+        return doc.RootElement.Clone()
     }
 
     internal async func RequestAsync[T](

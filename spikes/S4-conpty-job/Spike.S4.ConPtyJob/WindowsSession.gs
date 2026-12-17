@@ -11,13 +11,63 @@ import System.Runtime.InteropServices
 import System.Text
 import System.Threading
 
+// Sessions are sequential. Reuse one reader and two handoff events so the
+// handle census does not include a new managed thread's runtime state per run.
+internal class OutputPump : IDisposable {
+    private let ready AutoResetEvent = AutoResetEvent(false)
+    private let finished AutoResetEvent = AutoResetEvent(false)
+    private let thread Thread
+    private var pending Action? = nil
+
+    internal init() {
+        thread = Thread(() -> {
+            for {
+                let _ = ready.WaitOne()
+                if let read = pending {
+                    read.Invoke()
+                    let _ = finished.Set()
+                } else {
+                    return
+                }
+            }
+        })
+        thread.IsBackground = true
+        thread.Start()
+    }
+
+    internal func Start(read Action) {
+        if pending != nil {
+            throw InvalidOperationException("The previous session has not finished draining.")
+        }
+        pending = read
+        let _ = ready.Set()
+    }
+
+    internal func WaitForEof() {
+        if !finished.WaitOne(TimeSpan.FromSeconds(10)) {
+            throw TimeoutException("Output pipe did not reach EOF after closing the session.")
+        }
+        pending = nil
+    }
+
+    public func Dispose() {
+        pending = nil
+        let _ = ready.Set()
+        if !thread.Join(TimeSpan.FromSeconds(10)) {
+            throw TimeoutException("Output pump did not stop.")
+        }
+        ready.Dispose()
+        finished.Dispose()
+    }
+}
+
 // A single owner drives the session; only the output pump runs concurrently.
 internal class WindowsSession : IDisposable {
     private let job SafeJobHandle
     private let input PipePair
     private let output PipePair
     private let writer FileStream
-    private let drain Thread
+    private let pump OutputPump
     private var drainFailure ExceptionDispatchInfo? = nil
     private let text StringBuilder = StringBuilder()
     private var eof bool = false
@@ -28,7 +78,8 @@ internal class WindowsSession : IDisposable {
 
     internal prop ProcessId int32 -> pid
 
-    internal init(executable string, args []string, cwd string, env IDictionary[string, string], pty bool) {
+    internal init(pump OutputPump, executable string, args []string, cwd string, env IDictionary[string, string], pty bool) {
+        this.pump = pump
         if !Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(cwd) || cwd.Contains('\0') {
             throw ArgumentException("An absolute executable and working directory are required.")
         }
@@ -41,10 +92,7 @@ internal class WindowsSession : IDisposable {
                 output = PipePair(false, !pty)
                 try {
                     writer = FileStream(input.Write, FileAccess.Write, 1, false)
-                    // Do not let shared pool worker creation or retirement affect the handle census.
-                    drain = Thread(() -> DrainOutput())
-                    drain.IsBackground = true
-                    drain.Start()
+                    pump.Start(() -> DrainOutput())
                 } catch (Exception) {
                     output.Dispose()
                     rethrow
@@ -225,9 +273,7 @@ internal class WindowsSession : IDisposable {
         console?.Dispose()
         writer.Dispose()
         try {
-            if !drain.Join(TimeSpan.FromSeconds(10)) {
-                throw TimeoutException("Output pipe did not reach EOF after closing the session.")
-            }
+            pump.WaitForEof()
             drainFailure?.Throw()
         } finally {
             input.Dispose()

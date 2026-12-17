@@ -11,12 +11,14 @@ import System.Text
 import System.Threading
 
 internal class WindowsChecks {
+    private let pump OutputPump
     private let cwd string
     private let self string = Environment.ProcessPath!!
     private let cmd string = Path.Combine(Environment.SystemDirectory, "cmd.exe")
     private let env Dictionary[string, string] = Dictionary[string, string](StringComparer.OrdinalIgnoreCase)
 
-    internal init(cwd string) {
+    internal init(pump OutputPump, cwd string) {
+        this.pump = pump
         this.cwd = cwd
         env["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot")!!
         env["Z_S4"] = "α=β"
@@ -30,7 +32,7 @@ internal class WindowsChecks {
     }
 
     private func Echo(pty bool) {
-        using let session = WindowsSession(cmd, []string{"/d", "/c", "echo", "CMD-S4"}, cwd, env, pty)
+        using let session = WindowsSession(pump, cmd, []string{"/d", "/c", "echo", "CMD-S4"}, cwd, env, pty)
         let output = session.Complete()
         Require(output.Contains("CMD-S4", StringComparison.Ordinal), "cmd output: $output")
     }
@@ -54,7 +56,7 @@ internal class WindowsChecks {
                      "if ($$resize.ElapsedMilliseconds -ge 5000) { throw 'ConPTY resize timed out' }; " +
                      "[Threading.Thread]::Sleep(15) }; $printSize; [Console]::Error.WriteLine('STDERR-S4')"
         let args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script}
-        using let session = WindowsSession(powershell, args, cwd, shellEnv, true)
+        using let session = WindowsSession(pump, powershell, args, cwd, shellEnv, true)
         let _ = session.WaitFor("SIZE=120x40")
         session.Resize(97, 31)
         session.Send("continue\r")
@@ -67,29 +69,29 @@ internal class WindowsChecks {
         let block = WindowsStartup.EnvironmentBlock(env)
         let expected = Convert.ToBase64String(Encoding.Unicode.GetBytes(block))
         let args = []string{"--context", cwd, expected}
-        using let piped = WindowsSession(self, args, cwd, env, false)
+        using let piped = WindowsSession(pump, self, args, cwd, env, false)
         let output = piped.Complete().Replace("\r\n", "\n")
         Require(output == "CWD=$cwd\nENV_UTF16=$expected\nCONTEXT-MATCH\n", "Unexpected piped context.")
         // The terminal can reflow long lines and insert VT control sequences.
         // Compare the raw block inside the child before it renders the report.
-        using let pty = WindowsSession(self, args, cwd, env, true)
+        using let pty = WindowsSession(pump, self, args, cwd, env, true)
         let terminal = pty.Complete()
         Require(terminal.Contains("CONTEXT-MATCH", StringComparison.Ordinal), "Unexpected ConPTY context: $terminal")
     }
 
     internal func Window() {
-        using let piped = WindowsSession(self, []string{"--window"}, cwd, env, false)
+        using let piped = WindowsSession(pump, self, []string{"--window"}, cwd, env, false)
         let output = piped.Complete().Replace("\r\n", "\n")
         Require(output == "WINDOW=0\nVISIBLE=0\n", "Piped child unexpectedly has a console: $output")
         // A pseudoconsole may expose a message-only HWND. It must not be visible.
-        using let pty = WindowsSession(self, []string{"--window"}, cwd, env, true)
+        using let pty = WindowsSession(pump, self, []string{"--window"}, cwd, env, true)
         let terminal = pty.Complete()
         Require(terminal.Contains("VISIBLE=0", StringComparison.Ordinal), "Expected VISIBLE=0 from ConPTY: $terminal")
     }
 
     internal func Tree(action string) {
         for pty in []bool{false, true} {
-            using let session = WindowsSession(self, []string{"--tree"}, cwd, env, pty)
+            using let session = WindowsSession(pump, self, []string{"--tree"}, cwd, env, pty)
             let output = session.WaitFor(";READY")
             let start = output.IndexOf("GRANDCHILD=", StringComparison.Ordinal)
             let end = output.IndexOf(";READY", StringComparison.Ordinal)

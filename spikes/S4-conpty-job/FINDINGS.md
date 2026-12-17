@@ -18,7 +18,13 @@ sets `STARTF_USESTDHANDLES` with three non-null `INVALID_HANDLE_VALUE`
 sentinels, as in [portable-pty](https://github.com/wezterm/wezterm/blob/main/pty/src/win/pseudocon.rs).
 This prevents the copies and lets the pseudoconsole supply stdin, stdout and
 stderr. Only the piped path substitutes real inheritable handles and sets
-`CREATE_NO_WINDOW`. Native verification of the change is pending.
+`CREATE_NO_WINDOW`.
+
+The [first rerun](https://github.com/intergalactive/galaxy/actions/runs/50107309571)
+confirmed working terminal input, stdout and stderr, resize, window and tree
+tests on both architectures. The piped handle census then exposed an increase
+of exactly 200 handles per 100 launches on each JIT host. ARM64 also failed
+the piped context check, before starting that test's terminal session.
 
 ## Local evidence
 
@@ -102,8 +108,9 @@ executable on the host RID. The harness checks the reported architecture and
   probe advances the manual clock with elapsed time and checks both exits
   before closing the job. A separate process warms each path for 40 cycles
   and requires the exact same handle count after 100 cycles **per path**,
-  without forced GC. Each session joins its dedicated output thread after
-  console shutdown. Only the JIT handle-count probe disables tiered compilation.
+  without forced GC. Sequential sessions reuse one dedicated reader thread
+  and wait for its EOF signal after console shutdown. The scenario joins it
+  on disposal. Only the JIT handle-count probe disables tiered compilation.
 
 ## Reproduce from the repository root
 

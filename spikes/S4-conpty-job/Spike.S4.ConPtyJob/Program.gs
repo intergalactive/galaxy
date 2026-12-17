@@ -16,9 +16,20 @@ func Main(args[]string) int32 {
     try {
         if args[0] == "--context" && args.Length == 3 {
             let cwd = Environment.CurrentDirectory
-            let block = Convert.ToBase64String(Encoding.Unicode.GetBytes(ReadEnvironment()))
-            if cwd != args[1] || block != args[2] {
-                throw InvalidOperationException("Unexpected child cwd or environment.")
+            if cwd != args[1] {
+                throw InvalidOperationException("Expected child cwd '${args[1]}', got '$cwd'.")
+            }
+            let actual = ReadEnvironment()
+            let block = Convert.ToBase64String(Encoding.Unicode.GetBytes(actual))
+            if block != args[2] {
+                let keys = StringBuilder()
+                for entry in actual.Split('\0', StringSplitOptions.RemoveEmptyEntries) {
+                    let separator = entry.IndexOf('=', 1)
+                    if separator > 0 {
+                        let _ = keys.Append(' ').Append(entry.Substring(0, separator))
+                    }
+                }
+                throw InvalidOperationException("Unexpected child environment (${actual.Length} UTF-16 units); keys:$keys")
             }
             if Console.IsOutputRedirected {
                 Console.OutputEncoding = UTF8Encoding(false)
@@ -45,7 +56,8 @@ func Main(args[]string) int32 {
         if args.Length != 2 {
             throw ArgumentException("Supply a scenario and the child working directory.")
         }
-        let checks = WindowsChecks(args[1])
+        using let pump = OutputPump()
+        let checks = WindowsChecks(pump, args[1])
         switch args[0] {
             case "shells": checks.Shells()
             case "context": checks.Context()

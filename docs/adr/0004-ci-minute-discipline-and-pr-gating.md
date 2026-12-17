@@ -1,0 +1,81 @@
+# ADR-0004: CI Minute Discipline and PR Gating
+
+- **Status:** Accepted
+- **Date:** 2026-12-17
+
+## Context
+
+[ADR-0003](0003-build-identity-and-ci-matrix.md) defines the evidence required
+from the eight native targets in [the runner record](../../ci/runners.md).
+Repeating every executable publish for a test change, or provisioning macOS
+for a Windows-only spike, spends runner minutes without testing the change.
+This decision narrows PR work, not the release checks on `main`.
+
+## Decision
+
+[CI](../../.github/workflows/ci.yml) groups runs by workflow and PR number
+(otherwise ref). [Spike runs](../../.github/workflows/spike.yml) use a
+separate group that also includes the spike ID. Only a newer PR run cancels
+an in-progress run. A push to `main` never cancels a running build.
+
+| Event or PR change | Build, test, TRX and OS coverage | Publish, verify and upload executables | SpikeCheck |
+| --- | --- | --- | --- |
+| Push to `main`, manual dispatch, or any future scheduled run | All 8 | All 8 | Yes |
+| PR with an unavailable or inconclusive diff | All 8 | All 8 | Yes |
+| PR containing only lightweight paths | No | No | Yes |
+| Other PR touching a publish input | All 8 | All 8 | Yes |
+| Other PR, including tests or tools outside `IdentityProbe` | All 8 | No | Yes |
+
+The Ubuntu `changes` job compares the merge base of the PR event's base and
+head SHAs with the head. It reads NUL-delimited names with rename detection
+disabled so a move counts as a deletion and an addition. Missing history,
+checkout or classification failure, and empty diffs default to full CI.
+
+- Lightweight paths are `spikes/**`, `docs/**`, `.github/workflows/spike-*.yml`
+  and Markdown files (including `README.md`), **except** `ci/runners.md`.
+  A single other path enables the product matrix.
+- Within that matrix, any change to `ci/**`, root `Directory.Build.*`,
+  `Directory.Packages.props`, `version.props`, `global.json`, `Galaxy.slnx`,
+  `.github/workflows/ci.yml`, `src/galaxy-runtime/**`, `src/Galaxy.Cli/**`,
+  `src/Galaxy.Base/**` or `tools/IdentityProbe/**` enables publishing.
+
+The Unix, Alpine and Windows scripts stage native TRX before the optional
+publish phase. `os-coverage` runs after a successful or failed matrix unless
+cancelled. Full runs retain both unsigned `aot` and `r2r` builds of all three
+executables, `IdentityProbe` and entry-point identity checks, `codesign` and
+Authenticode checks, smoke tests and executable uploads. Independent
+`spikecheck` validates runner topology, both matrices and repository verdicts
+even when the product matrix is skipped.
+
+### Spike scope
+
+Callers may set `os_scope` to `all` (default, eight RIDs), `unix` (Linux,
+musl and macOS, six RIDs; e.g. S3), or `windows` (two RIDs; e.g. S4).
+Preflight rejects any other input before fan-out. The `spike` matrix keeps
+all eight rows and passes each row and its scope decision to the reusable
+[target job](../../.github/workflows/spike-target.yml). Its job-level `if`
+skips excluded targets **before** allocating a runner. `WorkflowMatrixValidator`
+checks the full matrix and follows the row into the runner and container
+bindings in the target workflow.
+
+The aggregate calls `galaxy-spikecheck --repo-root . --require-complete-spike
+<id> --os-scope <scope>` with the downloaded results. It requires exactly
+one JSON result per included RID and none for excluded RIDs. The matching
+`VERDICT.md` must cover all eight: excluded targets record `not-run`, while
+included native targets record `pass`, `pass-with-workaround` or `fail` with
+CI evidence. Existing cross-build-only restrictions, failure ownership and
+same-run consistency checks still apply. Other spikes keep their own verdicts.
+
+## Alternatives Considered
+
+- Workflow path filters can suppress `spikecheck` and leave required checks
+  pending. Classify changes inside the workflow instead.
+- A matrix job's own `if` is evaluated before matrix expansion, so it cannot
+  inspect `matrix.os_family`. Step conditions would still allocate runners.
+  Passing a boolean to a called job avoids both problems.
+
+## Consequences
+
+PR authors get narrower feedback. A packaging regression outside the publish
+inputs may first surface on `main`; update the list when adding a build input
+or entry point. Use manual dispatch to request full validation before merge.

@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -17,9 +21,70 @@ env:
   MSBUILDDISABLENODEREUSE: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      # Skipped (non-PR), missing, or failed classification always means full CI.
+      run_product_matrix: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
+      run_publish: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
+    steps:
+      - name: Fetch PR history for merge-base comparison
+        id: checkout
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: diff
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        shell: python
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          import os
+          import re
+          import subprocess
+
+          base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+              raise ValueError("Missing or invalid PR commit; running full CI")
+          # Count both sides of renames. NUL framing preserves even newlines in paths.
+          diff = subprocess.check_output([
+              "git", "diff", "--name-only", "-z", "--no-renames", f"{base}...{head}", "--"
+          ])
+          if not diff.endswith(b"\0"):
+              raise ValueError("Empty or incomplete diff; running full CI")
+          paths = [os.fsdecode(p) for p in diff[:-1].split(b"\0")]
+
+          def lightweight(path):
+              return path != "ci/runners.md" and (
+                  path.startswith(("spikes/", "docs/")) or path.endswith(".md")
+                  or re.fullmatch(r"\.github/workflows/spike-[^/]*\.yml", path)
+              )
+
+          def publish(path):
+              return (path.startswith(("ci/", "src/galaxy-runtime/", "src/Galaxy.Cli/",
+                                       "src/Galaxy.Base/", "tools/IdentityProbe/"))
+                      or path in {"Directory.Packages.props", "version.props", "global.json",
+                                  "Galaxy.slnx", ".github/workflows/ci.yml"}
+                      or re.fullmatch(r"Directory\.Build\.[^/]*", path))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("run_product_matrix=" + str(not all(map(lightweight, paths))).lower(), file=output)
+              print("run_publish=" + str(any(map(publish, paths))).lower(), file=output)
+
   build-and-test:
     name: ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    needs: changes
+    if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
     runs-on: ${{ matrix.runner }}
+    env:
+      RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +155,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev
 
-      - name: Build, test, publish, and verify (Unix native host)
+      - name: Build, test, and optionally publish and verify (Unix native host)
         if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
         shell: bash
         env:
@@ -100,7 +165,7 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: bash ci/publish-and-verify.sh
 
-      - name: Build, test, publish, and verify (Alpine musl container)
+      - name: Build, test, and optionally publish and verify (Alpine musl container)
         if: ${{ matrix.alpine }}
         shell: bash
         env:
@@ -121,6 +186,7 @@ jobs:
             -e GITHUB_RUN_ID="$CI_RUN_ID" \
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
+            -e RUN_PUBLISH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
@@ -141,7 +207,7 @@ jobs:
               exit "$rc"
             '
 
-      - name: Build, test, publish, and verify (Windows)
+      - name: Build, test, and optionally publish and verify (Windows)
         if: ${{ matrix.os_family == 'windows' }}
         shell: pwsh
         env:
@@ -162,7 +228,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ matrix.os_family != 'windows' }}
+        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family != 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -172,7 +238,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Windows)
-        if: ${{ matrix.os_family == 'windows' }}
+        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -183,8 +249,8 @@ jobs:
 
   os-coverage:
     name: os-coverage
-    needs: build-and-test
-    if: ${{ !cancelled() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
+    needs: [changes, build-and-test]
+    if: ${{ !cancelled() && needs.changes.outputs.run_product_matrix == 'true' && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

@@ -380,21 +380,16 @@ public class SpikeCheckTests {
         Assert.Contains(runsOnErrors, e -> e.Contains("runs-on", StringComparison.Ordinal) && e.Contains("ubuntu-24.04", StringComparison.Ordinal))
 
         let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
-        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, "drifted-spike.yml", runners)
+        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, spikePath, runners)
         Assert.Contains(containerErrors, e -> e.Contains("alpine:3.20", StringComparison.Ordinal))
 
-        // Hardcoding docker run image while leaving CONTAINER_IMAGE env binding intact must fail on both workflows.
+        // A fixed docker image must fail even with a valid CONTAINER_IMAGE binding.
         let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
         let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
-        let spikeContent = File.ReadAllText(spikePath).Replace("\r\n", "\n")
 
         let hardcodedCiDocker = ciContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
         let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedCiDocker, "hardcoded-docker-ci.yml", runners)
         Assert.Contains(hardcodedCiErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
-
-        let hardcodedSpikeDocker = spikeContent.Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
-        let hardcodedSpikeErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedSpikeDocker, "hardcoded-docker-spike.yml", runners)
-        Assert.Contains(hardcodedSpikeErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Extra matrix axis under strategy.matrix (anything other than 'include') must fail.
         let extraAxisCi = ciContent.Replace("      matrix:\n        include:", "      matrix:\n        flavor: [a, b]\n        include:")
@@ -429,7 +424,7 @@ public class SpikeCheckTests {
         let matrixContainerExpr = "$" + "{{ matrix.container_image }}"
         let jobEnvWithStepOverride = ciContent
             .Replace(
-                "    runs-on: $matrixRunnerExpr",
+                "    runs-on: $matrixRunnerExpr\n    env:",
                 "    runs-on: $matrixRunnerExpr\n    env:\n      CONTAINER_IMAGE: $matrixContainerExpr"
             )
             .Replace(
@@ -548,6 +543,37 @@ public class SpikeCheckTests {
         )
         let dashRunValidErrors = WorkflowMatrixValidator.ValidateYaml(dashRunStepValidYaml, "dash-run-valid-ci.yml", runners)
         Assert.True(dashRunValidErrors.Length == 0, string.Join("\n", dashRunValidErrors))
+    }
+
+    @Fact
+    public func SpikeMatrixValidatorFollowsTheTargetRowThroughTheRunnerGateAndDockerStep() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let workflows = Path.Combine(root, ".github", "workflows")
+        let caller = File.ReadAllText(Path.Combine(workflows, "spike.yml"))
+        let target = File.ReadAllText(Path.Combine(workflows, "spike-target.yml"))
+        using let temp = TestTempDirectory("spike-workflows")
+        let callerPath = temp.ChildPath("spike.yml")
+        let targetPath = temp.ChildPath("spike-target.yml")
+
+        File.WriteAllText(callerPath, caller)
+        let missing = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(missing, e -> e.Contains("missing called workflow", StringComparison.Ordinal))
+
+        File.WriteAllText(targetPath, target)
+        let wrongRow = WorkflowMatrixValidator.ValidateYaml(caller.Replace("toJSON(matrix)", "toJSON(inputs)"), callerPath, runners)
+        Assert.Contains(wrongRow, e -> e.Contains("toJSON(matrix)", StringComparison.Ordinal))
+
+        let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
+        let drifted = target
+            .Replace("inputs.enabled", "true")
+            .Replace("fromJSON(inputs.target).runner }}", "'ubuntu-24.04' }}")
+            .Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
+        File.WriteAllText(targetPath, drifted)
+        let errors = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(errors, e -> e.Contains("inputs.enabled", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("runs-on", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
     }
 
     @Fact
@@ -893,6 +919,78 @@ public class SpikeCheckTests {
 
         let wrongSpikeErrors = SpikeResultValidator.ValidateResultSet(files.ToArray(), "S3", runners)
         Assert.Contains(wrongSpikeErrors, e -> e.Contains("expected 'S3'", StringComparison.Ordinal))
+    }
+
+    @Theory
+    @InlineData("S3", "unix", "linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 osx-x64 osx-arm64", "win-x64")
+    @InlineData("S4", "windows", "win-x64 win-arm64", "osx-arm64")
+    public async func CliRequiresExactlyScopedResultsAndMatchingVerdictCoverage(
+        spikeId string, osScope string, expectedRids string, excludedRid string
+    ) Task {
+        using let temp = TestTempDirectory("spike-scope")
+        let runnersPath = Path.Combine(RepoPaths.FindRepoRoot(), "ci", "runners.md")
+        let spikesDir = temp.ChildPath("spikes")
+        let spikeDir = Path.Combine(spikesDir, "$spikeId-fixture")
+        let _ = Directory.CreateDirectory(spikeDir)
+        let verdictPath = Path.Combine(spikeDir, "VERDICT.md")
+        let rids = expectedRids.Split(' ')
+        let included = HashSet[string](rids, StringComparer.Ordinal)
+        let files = List[string]()
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--repo-root", temp.Path, "--runners-file", runnersPath,
+            "--require-complete-spike", spikeId, "--os-scope", osScope
+        })
+
+        var verdict = "# $spikeId: Scope\n\n| RID | Verdict | CI Run |\n| --- | --- | --- |\n"
+        for rid in SpikeCheckConstants.RequiredRids {
+            let path = temp.ChildPath("$rid.json")
+            File.WriteAllText(path,
+                "{\"spikeId\":\"$spikeId\",\"rid\":\"$rid\",\"runnerMode\":\"native\"," +
+                "\"status\":\"pass\",\"runUrl\":\"$SampleCiRun\",\"commit\":\"abc123\"," +
+                "\"timestampUtc\":\"2026-12-17T01:00:00Z\",\"metrics\":{}}")
+            if included.Contains(rid) {
+                files.Add(path)
+                opts.Arguments.AddRange([]string{"--check-result", path})
+                verdict += "| $rid | pass-with-workaround | $SampleCiRun |\n"
+            } else {
+                verdict += "| $rid | not-run | — |\n"
+            }
+        }
+        File.WriteAllText(verdictPath, verdict)
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+
+        let first = rids[0]
+        File.Delete(verdictPath)
+        let firstPath = files[0]
+        let validJson = File.ReadAllText(firstPath)
+        File.WriteAllText(firstPath, validJson.Replace("\"pass\"", "\"not-run\""))
+        let incomplete = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(incomplete.Errors, e -> e.Contains("Missing VERDICT.md", StringComparison.Ordinal))
+        Assert.Contains(incomplete.Errors, e -> e.Contains("cannot record 'not-run'", StringComparison.Ordinal))
+
+        let badVerdict = verdict
+            .Replace("| $first | pass-with-workaround | $SampleCiRun |", "| $first | not-run | — |")
+            .Replace("| $excludedRid | not-run | — |", "| $excludedRid | pass | $SampleCiRun |")
+        File.WriteAllText(verdictPath, badVerdict)
+        files[0] = temp.ChildPath("$excludedRid.json")
+        let report = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(report.Errors, e -> e.Contains("Missing spike result", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("unexpected spike result", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record 'not-run'", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record pass", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+    }
+
+    @Fact
+    public async func CliRejectsMultilineOsScope() Task {
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--require-complete-spike", "S3", "--os-scope", "unix\n"
+        })
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.Equal(2, result.ExitCode)
+        Assert.Contains("--os-scope", result.StderrUtf8, StringComparison.Ordinal)
     }
 
     @Fact

@@ -49,11 +49,6 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($EffectiveVersion)) {
 
 Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $VersionPrefix | Version: $EffectiveVersion | Commit: $CommitSha | CI Run: $CiRunId"
 
-$AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
-$R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
-New-Item -ItemType Directory -Force -Path $AotDir | Out-Null
-New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
-
 if ($RunnerMode -eq "native") {
     Write-Host "==> Building Galaxy.slnx (Release)"
     dotnet build Galaxy.slnx -c Release `
@@ -100,6 +95,16 @@ if ($RunnerMode -eq "native") {
         throw "dotnet test failed with exit code $testExitCode (TRX reports staged)."
     }
 }
+
+if ($env:RUN_PUBLISH -ceq 'false') {
+    Write-Host "==> Skipping executable publish and verification for $TargetRid."
+    return
+}
+
+$AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
+$R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
+New-Item -ItemType Directory -Force -Path $AotDir | Out-Null
+New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
 
 function Publish-Executable {
     param(

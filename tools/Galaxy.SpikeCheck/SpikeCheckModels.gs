@@ -99,6 +99,15 @@ public shared class SpikeCheckConstants {
         return RequiredRids.Contains(rid, StringComparer.Ordinal)
     }
 
+    public func IsValidOsScope(osScope string) bool {
+        return osScope == "all" || osScope == "unix" || osScope == "windows"
+    }
+
+    public func IsInOsScope(rid string, osScope string) bool {
+        let windows = rid.StartsWith("win-", StringComparison.Ordinal)
+        return osScope == "all" || (osScope == "unix" && !windows) || (osScope == "windows" && windows)
+    }
+
     public func IsValidVerdict(verdict string) bool {
         return ValidVerdicts.Contains(verdict, StringComparer.Ordinal)
     }

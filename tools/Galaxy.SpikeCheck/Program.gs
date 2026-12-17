@@ -29,6 +29,18 @@ public shared class SpikeCheckRunner {
         requireCompleteSpikeId string?,
         workflowFiles []string
     ) SpikeCheckReport {
+        return Run(runnersFile, spikesDir, requireSpikesDirExists, resultFiles, requireCompleteSpikeId, workflowFiles, "all")
+    }
+
+    public func Run(
+        runnersFile string,
+        spikesDir string?,
+        requireSpikesDirExists bool,
+        resultFiles []string,
+        requireCompleteSpikeId string?,
+        workflowFiles []string,
+        osScope string
+    ) SpikeCheckReport {
         let errors = List[string]()
         let runners = RunnerRecordParser.ParseFile(runnersFile)
         errors.AddRange(runners.Errors)
@@ -54,9 +66,12 @@ public shared class SpikeCheckRunner {
 
         let parsedResults = List[ParsedSpikeResult]()
         if let expectedSpike = requireCompleteSpikeId {
-            let (results, resultErrors) = SpikeResultValidator.ParseAndValidateResultSet(resultFiles, expectedSpike, runners)
+            let (results, resultErrors) = SpikeResultValidator.ParseAndValidateResultSet(resultFiles, expectedSpike, runners, osScope)
             errors.AddRange(resultErrors)
             parsedResults.AddRange(results)
+            if spikesDir != nil {
+                ValidateScopedVerdicts(verdictRows, expectedSpike.Trim(), osScope, runners, errors)
+            }
         } else {
             for resultFile in resultFiles {
                 let parsedResult = SpikeResultValidator.ParseAndValidateFile(resultFile, runners)
@@ -74,6 +89,32 @@ public shared class SpikeCheckRunner {
         }
 
         return SpikeCheckReport(runnersFile, verdictCount, resultFiles.Length, errors.ToArray())
+    }
+
+    private func ValidateScopedVerdicts(
+        rows List[VerdictTargetRow],
+        spikeId string,
+        osScope string,
+        runners RunnerRecord,
+        errors List[string]
+    ) {
+        var found = false
+        for row in rows {
+            if !string.Equals(row.SpikeId, spikeId, StringComparison.OrdinalIgnoreCase) {
+                continue
+            }
+            found = true
+            if !SpikeCheckConstants.IsInOsScope(row.Rid, osScope) {
+                if row.Verdict != "not-run" {
+                    errors.Add("${row.SourceName}:${row.LineNumber}: '${row.Rid}' outside OS scope '$osScope' must record 'not-run'.")
+                }
+            } else if row.Verdict == "not-run" && runners.Entries.TryGetValue(row.Rid, out let entry) && entry.Mode == "native" {
+                errors.Add("${row.SourceName}:${row.LineNumber}: native '${row.Rid}' in OS scope '$osScope' must record pass, pass-with-workaround, or fail.")
+            }
+        }
+        if !found {
+            errors.Add("Missing VERDICT.md for spike '$spikeId'.")
+        }
     }
 
     private func CrossCheckVerdictsAgainstResults(
@@ -162,6 +203,7 @@ func Main(args[]string) int32 {
     var runnersFile string? = nil
     var spikesDir string? = nil
     var requireCompleteSpikeId string? = nil
+    var osScope string? = nil
     let resultFiles = List[string]()
     let workflowFiles = List[string]()
 
@@ -217,6 +259,15 @@ func Main(args[]string) int32 {
             i += 2
             continue
         }
+        if arg == "--os-scope" {
+            if i + 1 >= args.Length || !SpikeCheckConstants.IsValidOsScope(args[i + 1]) {
+                Console.Error.WriteLine("Expected '--os-scope' to be all, unix, or windows.")
+                return 2
+            }
+            osScope = args[i + 1]
+            i += 2
+            continue
+        }
         if arg == "--check-workflow" {
             if i + 1 >= args.Length {
                 Console.Error.WriteLine("Missing value for '--check-workflow'.")
@@ -228,6 +279,11 @@ func Main(args[]string) int32 {
         }
         Console.Error.WriteLine("Unknown argument: '$arg'.")
         PrintUsage()
+        return 2
+    }
+
+    if osScope != nil && requireCompleteSpikeId == nil {
+        Console.Error.WriteLine("'--os-scope' requires '--require-complete-spike'.")
         return 2
     }
 
@@ -248,7 +304,8 @@ func Main(args[]string) int32 {
         requireSpikesDirExists,
         resultFiles.ToArray(),
         requireCompleteSpikeId,
-        workflowFiles.ToArray()
+        workflowFiles.ToArray(),
+        osScope ?? "all"
     )
     let formatted = SpikeCheckRunner.FormatReport(report)
     if report.IsSuccess {
@@ -262,6 +319,6 @@ func Main(args[]string) int32 {
 
 func PrintUsage() {
     Console.Error.WriteLine(
-        "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--require-complete-spike <spikeId>] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
+        "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--require-complete-spike <spikeId> [--os-scope <all|unix|windows>]] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
     )
 }

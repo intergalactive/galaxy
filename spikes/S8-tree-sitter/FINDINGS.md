@@ -72,7 +72,9 @@ are copied to `licenses/` beside the output.
 
 The shared and static build directories are separate. NativeAOT uses
 `DirectPInvoke` for `s8_tree_sitter` and `NativeLibrary` for the archive;
-the package is referenced only by the test project.
+the package is referenced only by the test project. On Windows, `vswhere`
+selects the latest installation (including previews) with the target VC++
+toolset. The NativeAOT archive uses `/MT`; the JIT DLL uses `/MD`.
 
 ## P05: range and lifetime contract
 

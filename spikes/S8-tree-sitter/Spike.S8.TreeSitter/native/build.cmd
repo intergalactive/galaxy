@@ -1,12 +1,24 @@
 @echo off
 setlocal
-for /f "usebackq tokens=*" %%v in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "vs=%%v"
-if not defined vs exit /b 1
 set "arch=x64"
-if "%~2"=="win-arm64" set "arch=arm64"
+set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+if "%~2"=="win-arm64" (
+    set "arch=arm64"
+    set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+)
+set "vs="
+for /f "usebackq tokens=*" %%v in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -requires %component% -property installationPath`) do set "vs=%%v"
+if not defined vs (
+    echo No Visual Studio installation provides %component%. 1>&2
+    exit /b 1
+)
 call "%vs%\VC\Auxiliary\Build\vcvarsall.bat" %arch% || exit /b 1
-set "flags=/nologo /std:c11 /utf-8 /O2 /MD /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /c"
-if "%~x1"==".lib" set "flags=%flags% /DTREE_SITTER_HIDE_SYMBOLS"
+set "flags=/nologo /std:c11 /utf-8 /O2 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /c"
+if "%~x1"==".lib" (
+    set "flags=%flags% /MT /DTREE_SITTER_HIDE_SYMBOLS"
+) else (
+    set "flags=%flags% /MD"
+)
 cl %flags% "%~dp0allocations.c" /Foallocations.obj || exit /b 1
 cl %flags% /FI"%~dp0allocations.h" /Icore\lib\include /Icore\lib\src core\lib\src\lib.c /Focore.obj || exit /b 1
 for %%l in (bash powershell) do (

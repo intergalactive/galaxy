@@ -56,6 +56,7 @@ public class RunningChildProcess : IDisposable {
     private let process Process
     private let stdoutTask Task[[]uint8]
     private let stderrTask Task[[]uint8]
+    private let stdinTask Task
     private let clockServer ClockHookServer?
     private let timeoutTimer ITimer?
     private var timedOut int32 = 0
@@ -68,6 +69,7 @@ public class RunningChildProcess : IDisposable {
         process Process,
         stdoutTask Task[[]uint8],
         stderrTask Task[[]uint8],
+        stdinBytes ([]uint8)?,
         clockServer ClockHookServer?,
         timeout TimeSpan?,
         timeProvider TimeProvider?
@@ -82,6 +84,27 @@ public class RunningChildProcess : IDisposable {
             timeoutTimer = tp.CreateTimer((_) -> OnTimeout(), nil, timeout.Value, Timeout.InfiniteTimeSpan)
         } else {
             timeoutTimer = nil
+        }
+
+        if let bytes = stdinBytes {
+            stdinTask = Task.Run(() -> PumpStdin(process, bytes))
+        } else {
+            stdinTask = Task.CompletedTask
+        }
+    }
+
+    private func PumpStdin(proc Process, bytes []uint8) {
+        try {
+            let stream = proc.StandardInput.BaseStream
+            stream.Write(bytes, 0, bytes.Length)
+            stream.Flush()
+        } catch (IOException) {
+        } catch (ObjectDisposedException) {
+        } catch (InvalidOperationException) {
+        } finally {
+            try {
+                proc.StandardInput.Close()
+            } catch (Exception) { }
         }
     }
 
@@ -103,6 +126,7 @@ public class RunningChildProcess : IDisposable {
     public async func WaitForExitAsync() Task[ChildProcessResult] {
         await process.WaitForExitAsync()
         timeoutTimer?.Dispose()
+        await stdinTask
         let stdoutBytes = await stdoutTask
         let stderrBytes = await stderrTask
         let wasTimedOut = Volatile.Read(in timedOut) != 0
@@ -162,22 +186,30 @@ public shared class ChildProcessRunner {
         let process = Process()
         process.StartInfo = psi
 
-        if !process.Start() {
+        try {
+            if !process.Start() {
+                clockServer?.Dispose()
+                process.Dispose()
+                throw InvalidOperationException("Failed to start child process '${options.FileName}'.")
+            }
+        } catch (Exception) {
             clockServer?.Dispose()
             process.Dispose()
-            throw InvalidOperationException("Failed to start child process '${options.FileName}'.")
-        }
-
-        if let stdinBytes = options.StdinBytes {
-            process.StandardInput.BaseStream.Write(stdinBytes, 0, stdinBytes.Length)
-            process.StandardInput.BaseStream.Flush()
-            process.StandardInput.Close()
+            rethrow
         }
 
         let stdoutTask = Task.Run(() -> ReadAllBytes(process.StandardOutput.BaseStream, options.OnStdoutLine))
         let stderrTask = Task.Run(() -> ReadAllBytes(process.StandardError.BaseStream, options.OnStderrLine))
 
-        return RunningChildProcess(process, stdoutTask, stderrTask, clockServer, options.Timeout, options.TimeProvider)
+        return RunningChildProcess(
+            process,
+            stdoutTask,
+            stderrTask,
+            options.StdinBytes,
+            clockServer,
+            options.Timeout,
+            options.TimeProvider
+        )
     }
 
     public async func RunAsync(options ChildProcessOptions) Task[ChildProcessResult] {

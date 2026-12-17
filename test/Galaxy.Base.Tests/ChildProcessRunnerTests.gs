@@ -31,6 +31,45 @@ public class ChildProcessRunnerTests {
     }
 
     @Fact
+    public async func LargeStdin_WhenChildExitsWithoutReading_CompletesCleanlyWithoutDeadlock() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-large-stdin")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        // 4 MiB exceeds standard OS pipe buffers (64 KiB on Linux/Windows).
+        let largeStdin = [4 * 1024 * 1024]uint8
+        for i in 0 ... largeStdin.Length {
+            largeStdin[i] = uint8(i & 0xFF)
+        }
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("raw-bytes")
+        options.StdinBytes = largeStdin
+
+        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TimeSpan.FromSeconds(30))
+
+        Assert.Equal(0, result.ExitCode)
+        Assert.False(result.TimedOut)
+        Assert.Equal([]uint8{0x00, 0x01, 0x02, 0xFF, 0xFE, 0x0D, 0x0A, 0x41}, result.StdoutBytes)
+        Assert.Equal([]uint8{0xDE, 0xAD, 0xBE, 0xEF, 0x0A}, result.StderrBytes)
+    }
+
+    @Fact
+    public func Start_NonexistentExecutable_ThrowsAndCleansUpClockHookServer() {
+        let clock = ManualTimeProvider()
+        let options = ChildProcessOptions("galaxy-nonexistent-executable-${Guid.NewGuid():N}")
+        options.TimeProvider = clock
+        options.EnableClockHook = true
+
+        let _ = Assert.ThrowsAny[Exception](() -> ChildProcessRunner.Start(options))
+
+        // Advancing the clock after failed Start must remain clean with no lingering subscription errors.
+        clock.Advance(TimeSpan.FromSeconds(1))
+    }
+
+    @Fact
     public async func TimeoutOnControllableClock_KillsChildAndGrandchildProcessTree() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-tree-kill")

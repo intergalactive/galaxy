@@ -77,6 +77,13 @@ internal class TestClockHookClient : IDisposable {
         } catch (IOException) {
         } catch (ObjectDisposedException) {
         } catch (SocketException) {
+        } finally {
+            try {
+                reader.Dispose()
+            } catch (Exception) { }
+            try {
+                writer.Dispose()
+            } catch (Exception) { }
         }
     }
 
@@ -84,14 +91,10 @@ internal class TestClockHookClient : IDisposable {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
             return
         }
+        // Only dispose the underlying TcpClient here to unblock PumpLoop;
+        // PumpLoop's finally block solely owns disposing reader and writer (leaveOpen: true).
         try {
             tcp.Dispose()
-        } catch (Exception) { }
-        try {
-            reader.Dispose()
-        } catch (Exception) { }
-        try {
-            writer.Dispose()
         } catch (Exception) { }
     }
 
@@ -119,34 +122,49 @@ internal class TestClockHookClient : IDisposable {
             }
 
             let tcp = TcpClient()
-            tcp.NoDelay = true
-            tcp.Connect(ip, port)
+            var reader StreamReader? = nil
+            var writer StreamWriter? = nil
+            try {
+                tcp.NoDelay = true
+                tcp.Connect(ip, port)
 
-            let stream = tcp.GetStream()
-            let utf8 = UTF8Encoding(false)
-            let reader = StreamReader(stream, utf8, false, 1024, true)
-            let writer = StreamWriter(stream, utf8, 1024, true)
-            writer.NewLine = "\n"
+                let stream = tcp.GetStream()
+                let utf8 = UTF8Encoding(false)
+                let localReader = StreamReader(stream, utf8, false, 1024, true)
+                let localWriter = StreamWriter(stream, utf8, 1024, true)
+                reader = localReader
+                writer = localWriter
+                localWriter.NewLine = "\n"
 
-            writer.WriteLine("HELLO $token")
-            writer.Flush()
+                localWriter.WriteLine("HELLO $token")
+                localWriter.Flush()
 
-            let initLine = reader.ReadLine()
-            if initLine == nil || !initLine.StartsWith("INIT ", StringComparison.Ordinal) {
-                tcp.Dispose()
-                throw InvalidOperationException("Clock hook handshake failed: unexpected response '${initLine ?? "<eof>"}'.")
+                let initLine = localReader.ReadLine()
+                if initLine == nil || !initLine.StartsWith("INIT ", StringComparison.Ordinal) {
+                    throw InvalidOperationException("Clock hook handshake failed: unexpected response '${initLine ?? "<eof>"}'.")
+                }
+                let initTicksText = initLine.Substring(5).Trim()
+                if !int64.TryParse(initTicksText, NumberStyles.Integer, CultureInfo.InvariantCulture, out let initTicks) {
+                    throw FormatException("Clock hook handshake returned invalid ticks '$initTicksText'.")
+                }
+
+                let clock = ManualTimeProvider(DateTimeOffset(initTicks, TimeSpan.Zero))
+                localWriter.WriteLine("READY")
+                localWriter.Flush()
+
+                return TestClockHookClient(tcp, localReader, localWriter, clock)
+            } catch (Exception) {
+                try {
+                    reader?.Dispose()
+                } catch (Exception) { }
+                try {
+                    writer?.Dispose()
+                } catch (Exception) { }
+                try {
+                    tcp.Dispose()
+                } catch (Exception) { }
+                rethrow
             }
-            let initTicksText = initLine.Substring(5).Trim()
-            if !int64.TryParse(initTicksText, NumberStyles.Integer, CultureInfo.InvariantCulture, out let initTicks) {
-                tcp.Dispose()
-                throw FormatException("Clock hook handshake returned invalid ticks '$initTicksText'.")
-            }
-
-            let clock = ManualTimeProvider(DateTimeOffset(initTicks, TimeSpan.Zero))
-            writer.WriteLine("READY")
-            writer.Flush()
-
-            return TestClockHookClient(tcp, reader, writer, clock)
         }
     }
 }

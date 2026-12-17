@@ -50,13 +50,24 @@ public shared class RepoPaths {
         if OperatingSystem.IsLinux() {
             let rid = RuntimeInformation.RuntimeIdentifier
             let isMusl = rid.Contains("musl", StringComparison.OrdinalIgnoreCase) ||
-                         File.Exists("/lib/ld-musl-x86_64.so.1") ||
-                         File.Exists("/lib/ld-musl-aarch64.so.1")
+                         rid.Contains("alpine", StringComparison.OrdinalIgnoreCase) ||
+                         IsCurrentProcessUsingMusl()
             if isMusl {
                 return "linux-musl-$arch"
             }
             return "linux-$arch"
         }
         return RuntimeInformation.RuntimeIdentifier
+    }
+
+    private func IsCurrentProcessUsingMusl() bool {
+        try {
+            if File.Exists("/proc/self/maps") {
+                let maps = File.ReadAllText("/proc/self/maps")
+                return maps.Contains("ld-musl-", StringComparison.OrdinalIgnoreCase) ||
+                       maps.Contains("libc.musl-", StringComparison.OrdinalIgnoreCase)
+            }
+        } catch (Exception) { }
+        return false
     }
 }

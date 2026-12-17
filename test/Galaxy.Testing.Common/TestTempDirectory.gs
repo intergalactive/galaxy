@@ -17,7 +17,7 @@ public class TestTempDirectory : IDisposable {
         if string.IsNullOrWhiteSpace(prefix) {
             throw ArgumentException("Prefix must be non-empty.", "prefix")
         }
-        Path = CreateDirectory(prefix.Trim())
+        Path = CreateDirectory("galaxy-test-${prefix.Trim()}")
     }
 
     public func ChildPath(relativePath string) string {
@@ -33,9 +33,7 @@ public class TestTempDirectory : IDisposable {
     }
 
     private func CreateDirectory(prefix string) string {
-        let baseRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "galaxy-tests")
-        let _ = Directory.CreateDirectory(baseRoot)
-        let dirPath = System.IO.Path.Combine(baseRoot, "$prefix-${Guid.NewGuid():N}")
+        let dirPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "$prefix-${Guid.NewGuid():N}")
 
         if OperatingSystem.IsWindows() {
             let _ = Directory.CreateDirectory(dirPath)

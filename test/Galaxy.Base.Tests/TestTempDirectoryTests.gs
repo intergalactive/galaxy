@@ -22,11 +22,15 @@ public class TestTempDirectoryTests {
     }
 
     @Fact
-    public func TempDirectory_IsWritableAndCleanedUpOnDispose() {
+    public func TempDirectory_IsCreatedDirectlyUnderTempPath_Writable_AndCleanedUpOnDispose() {
         var dirPath = ""
         {
             using let temp = TestTempDirectory("cleanup-check")
             dirPath = temp.Path
+            let parentDir = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dirPath) ?? "")
+            let tempRoot = Path.TrimEndingDirectorySeparator(Path.GetTempPath())
+            Assert.Equal(tempRoot, parentDir)
+
             let filePath = temp.ChildPath("data.txt")
             File.WriteAllText(filePath, "hello")
             Assert.True(File.Exists(filePath))

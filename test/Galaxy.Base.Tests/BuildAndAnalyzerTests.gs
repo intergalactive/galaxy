@@ -89,6 +89,7 @@ public class BuildAndAnalyzerTests {
         ilcOptions.Arguments.Add("-p:RuntimeIdentifier=$rid")
         ilcOptions.Arguments.Add("-p:PublishAot=true")
         ilcOptions.Arguments.Add("-p:SelfContained=true")
+        ilcOptions.Arguments.Add("-p:IlcUseEnvironmentalTools=true")
         ilcOptions.Arguments.Add("-p:UseArtifactsOutput=true")
         ilcOptions.Arguments.Add("-p:ArtifactsPath=$aotArtifacts")
         ilcOptions.Arguments.Add("--nologo")

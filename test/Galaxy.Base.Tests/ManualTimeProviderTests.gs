@@ -54,6 +54,36 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public func Advance_ReentrantAdvanceInsideTimerCallback_DoesNotThrowOrRollBack() {
+        let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        let clock = ManualTimeProvider(start)
+        let events = List[string]()
+
+        using let t20 = clock.CreateTimer(
+            (_) -> events.Add("t20@${(clock.GetUtcNow() - start).TotalSeconds}"),
+            nil,
+            TimeSpan.FromSeconds(20),
+            Timeout.InfiniteTimeSpan
+        )
+        using let t10 = clock.CreateTimer(
+            (_) -> {
+                events.Add("t10-start@${(clock.GetUtcNow() - start).TotalSeconds}")
+                clock.Advance(TimeSpan.FromSeconds(30))
+                events.Add("t10-end@${(clock.GetUtcNow() - start).TotalSeconds}")
+            },
+            nil,
+            TimeSpan.FromSeconds(10),
+            Timeout.InfiniteTimeSpan
+        )
+
+        // Outer target is +15s, while t10 re-entrantly advances the clock to +40s.
+        clock.Advance(TimeSpan.FromSeconds(15))
+
+        Assert.Equal([]string{"t10-start@10", "t20@20", "t10-end@40"}, events.ToArray())
+        Assert.Equal(start + TimeSpan.FromSeconds(40), clock.GetUtcNow())
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

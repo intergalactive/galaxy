@@ -18,10 +18,11 @@
     <_GalaxyTestHooksEffective Condition="'$(GalaxyTestHooks)' == 'true' and '$(Configuration)' != 'Release'">true</_GalaxyTestHooksEffective>
     <_GalaxyTestHooksEffective Condition="'$(_GalaxyTestHooksEffective)' == ''">false</_GalaxyTestHooksEffective>
 
-    <!-- Normalized project path for directory-scoped build rules. -->
-    <_GalaxyNormalizedProjectDir>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\', '/'))/</_GalaxyNormalizedProjectDir>
-    <_GalaxyIsProductProject Condition="$(_GalaxyNormalizedProjectDir.Contains('/src/'))">true</_GalaxyIsProductProject>
-    <_GalaxyIsTestTreeProject Condition="$(_GalaxyNormalizedProjectDir.Contains('/test/'))">true</_GalaxyIsTestTreeProject>
+    <!-- Repository-relative project path for directory-scoped build rules. -->
+    <_GalaxyRelativeProjectDirRaw>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)'))</_GalaxyRelativeProjectDirRaw>
+    <_GalaxyRelativeProjectDir>$([System.String]::Copy('$(_GalaxyRelativeProjectDirRaw)').Replace('\', '/'))/</_GalaxyRelativeProjectDir>
+    <_GalaxyIsProductProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('src/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsProductProject>
+    <_GalaxyIsTestTreeProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('test/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsTestTreeProject>
   </PropertyGroup>
 
   <!-- Every project under src/ builds with trim and AOT analyzers on and reflection JSON off. -->

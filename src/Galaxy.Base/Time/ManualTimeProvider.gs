@@ -75,45 +75,53 @@ public class ManualTimeProvider : TimeProvider {
     }
 
     internal func AdvanceToTicks(targetTicks int64) {
+        lock gate {
+            if targetTicks < utcNowTicks {
+                throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
+            }
+        }
+
         for {
             var dueCallback TimerCallback? = nil
             var dueState object? = nil
             var done = false
 
             lock gate {
-                if targetTicks < utcNowTicks {
-                    throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
-                }
-
-                var earliest ManualTimer? = nil
-                for timer in timers {
-                    if timer.Disposed || !timer.Scheduled {
-                        continue
-                    }
-                    if timer.DueTicks <= targetTicks {
-                        if earliest == nil ||
-                           timer.DueTicks < earliest.DueTicks ||
-                           (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
-                            earliest = timer
-                        }
-                    }
-                }
-
-                if earliest == nil {
-                    utcNowTicks = targetTicks
+                if utcNowTicks > targetTicks {
                     done = true
                 } else {
-                    let firing = earliest
-                    if firing.DueTicks > utcNowTicks {
-                        utcNowTicks = firing.DueTicks
+                    var earliest ManualTimer? = nil
+                    for timer in timers {
+                        if timer.Disposed || !timer.Scheduled {
+                            continue
+                        }
+                        if timer.DueTicks <= targetTicks {
+                            if earliest == nil ||
+                               timer.DueTicks < earliest.DueTicks ||
+                               (timer.DueTicks == earliest.DueTicks && timer.Order < earliest.Order) {
+                                earliest = timer
+                            }
+                        }
                     }
-                    if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                        firing.DueTicks = utcNowTicks + firing.PeriodTicks
+
+                    if earliest == nil {
+                        if targetTicks > utcNowTicks {
+                            utcNowTicks = targetTicks
+                        }
+                        done = true
                     } else {
-                        firing.Scheduled = false
+                        let firing = earliest
+                        if firing.DueTicks > utcNowTicks {
+                            utcNowTicks = firing.DueTicks
+                        }
+                        if firing.PeriodTicks > 0L && firing.PeriodTicks <= DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                            firing.DueTicks = utcNowTicks + firing.PeriodTicks
+                        } else {
+                            firing.Scheduled = false
+                        }
+                        dueCallback = firing.Callback
+                        dueState = firing.State
                     }
-                    dueCallback = firing.Callback
-                    dueState = firing.State
                 }
             }
 

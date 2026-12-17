@@ -11,6 +11,7 @@
   <Folder Name="/src/">
     <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime/Galaxy.Runtime.gsproj" Type="C#" />
     <Project Path="src/galaxy-runtime/galaxy-runtime.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Cli/Galaxy.Cli.gsproj" Type="C#" />
@@ -26,6 +27,7 @@
     <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Runtime.Replay.Tests/Galaxy.Runtime.Replay.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>

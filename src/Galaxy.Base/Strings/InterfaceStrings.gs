@@ -5,6 +5,14 @@ import System.Collections.Generic
 
 public shared class StringKeys {
     public let S01_001 string = "S01-001"
+    public let S03_001 string = "S03-001"
+    public let S05_001 string = "S05-001"
+    public let S07_001 string = "S07-001"
+    public let S08_001 string = "S08-001"
+    public let S11_027 string = "S11-027"
+    public let S11_028 string = "S11-028"
+    public let S11_029 string = "S11-029"
+    public let S11_030 string = "S11-030"
     public prop S18_019 string -> "S18-019"
 }
 
@@ -18,12 +26,30 @@ public shared class InterfaceStrings {
             "Failed to flush native runtime process log: <error>"
         }),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
-        StringEntry.Alias("S03-001", StringKeys.S18_019),
+        StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist."),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S07_001,
+            "Please create a detailed summary of the conversation so far. The history is being compacted{contract}",
+            " and earlier conversation history will be dropped from this point, leaving only your summary to continue from."),
+        StringEntry(StringKeys.S08_001,
+            []string{"Tool '<name>' does not exist. Available tools that can be called are <names joined by \", \">."},
+            "",
+            []SlotBinding{
+                SlotBinding("name", "tool name"),
+                SlotBinding("names joined by \", \"", "available tools")
+            }),
         StringEntry.Alias("S08-013", "S18-027", 2),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>"),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry(StringKeys.S11_027, []string{
+            "Agent \"<display name>\" (<agent type>) has completed successfully.",
+            "Agent \"<display name>\" (<agent type>) has failed."
+        }),
+        StringEntry(StringKeys.S11_028, "Agent \"<display name>\" (<agent type>) has finished processing and is now idle."),
+        StringEntry(StringKeys.S11_029, " Use read_agent with agent_id \"<agent id>\" to retrieve the full results."),
+        StringEntry(StringKeys.S11_030, " Use read_agent with agent_id \"<agent id>\" to read the results. <S11-020> <S11-021>"),
         StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
             "<userCode>\nThe code expires in <m:ss>."),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),

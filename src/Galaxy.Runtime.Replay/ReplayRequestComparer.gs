@@ -1,0 +1,214 @@
+package Galaxy.Runtime.Replay
+
+import System
+import System.Collections.Generic
+import System.Text
+import System.Text.Json
+import System.Text.Json.Nodes
+
+public enum ReplayDifferenceKind {
+    ValueMismatch,
+    TypeMismatch,
+    MissingProperty,
+    UnexpectedProperty,
+    ArrayLengthMismatch,
+    MissingMessage,
+    UnexpectedMessage
+}
+
+public class ReplayDifference {
+    public let Path string
+    public let Kind ReplayDifferenceKind
+    public let Expected string
+    public let Actual string
+    public prop Summary string -> "$Path ($Kind): expected $Expected, actual $Actual"
+
+    public init(path string, kind ReplayDifferenceKind, expected string, actual string) {
+        Path = path
+        Kind = kind
+        Expected = expected
+        Actual = actual
+    }
+}
+
+public class ReplayComparisonResult {
+    public let Differences IReadOnlyList[ReplayDifference]
+    public prop IsEqual bool -> Differences.Count == 0
+
+    internal init(differences List[ReplayDifference]) {
+        Differences = differences.AsReadOnly()
+    }
+
+    public func FormatReport() string {
+        if IsEqual {
+            return "Replay requests match."
+        }
+        let builder = StringBuilder()
+        let _ = builder.AppendLine("Replay request mismatch (${Differences.Count} difference(s)):")
+        for diff in Differences {
+            let _ = builder.Append("  - ").AppendLine(diff.Summary)
+        }
+        return builder.ToString().TrimEnd()
+    }
+}
+
+public shared class ReplayRequestComparer {
+    public func Compare(expected NormalizedReplayRequest, actual NormalizedReplayRequest) ReplayComparisonResult {
+        ArgumentNullException.ThrowIfNull(expected)
+        ArgumentNullException.ThrowIfNull(actual)
+        let diffs = List[ReplayDifference]()
+        CompareNodes("$" + ".response_format", expected.ResponseFormat, actual.ResponseFormat, diffs)
+        CompareMessages(expected.Messages, actual.Messages, diffs)
+        return ReplayComparisonResult(diffs)
+    }
+
+    public func CompareRaw(
+        expectedJson string,
+        actualJson string,
+        options ReplayNormalizationOptions? = nil
+    ) ReplayComparisonResult {
+        let left = ReplayRequestNormalizer.NormalizeJson(expectedJson, options)
+        let right = ReplayRequestNormalizer.NormalizeJson(actualJson, options)
+        return Compare(left, right)
+    }
+
+    private func CompareMessages(expected JsonArray, actual JsonArray, diffs List[ReplayDifference]) {
+        let common = Math.Min(expected.Count, actual.Count)
+        for i in 0 ... common {
+            CompareNodes("$" + ".messages[$i]", expected[i], actual[i], diffs)
+        }
+        if expected.Count > actual.Count {
+            diffs.Add(ReplayDifference(
+                "$" + ".messages.length",
+                ReplayDifferenceKind.ArrayLengthMismatch,
+                expected.Count.ToString(),
+                actual.Count.ToString()
+            ))
+            for i in actual.Count ... expected.Count {
+                diffs.Add(ReplayDifference(
+                    "$" + ".messages[$i]",
+                    ReplayDifferenceKind.MissingMessage,
+                    FormatPreview(expected[i]),
+                    "<absent>"
+                ))
+            }
+        } else if actual.Count > expected.Count {
+            diffs.Add(ReplayDifference(
+                "$" + ".messages.length",
+                ReplayDifferenceKind.ArrayLengthMismatch,
+                expected.Count.ToString(),
+                actual.Count.ToString()
+            ))
+            for i in expected.Count ... actual.Count {
+                diffs.Add(ReplayDifference(
+                    "$" + ".messages[$i]",
+                    ReplayDifferenceKind.UnexpectedMessage,
+                    "<absent>",
+                    FormatPreview(actual[i])
+                ))
+            }
+        }
+    }
+
+    private func CompareNodes(path string, expected JsonNode?, actual JsonNode?, diffs List[ReplayDifference]) {
+        if expected == nil && actual == nil {
+            return
+        }
+        if expected == nil || actual == nil {
+            diffs.Add(ReplayDifference(
+                path,
+                ReplayDifferenceKind.ValueMismatch,
+                FormatPreview(expected),
+                FormatPreview(actual)
+            ))
+            return
+        }
+        if expected is JsonObject expObj && actual is JsonObject actObj {
+            CompareObjects(path, expObj, actObj, diffs)
+            return
+        }
+        if expected is JsonArray expArr && actual is JsonArray actArr {
+            CompareArrays(path, expArr, actArr, diffs)
+            return
+        }
+        if expected is JsonValue expVal && actual is JsonValue actVal {
+            CompareValues(path, expVal, actVal, diffs)
+            return
+        }
+        diffs.Add(ReplayDifference(
+            path,
+            ReplayDifferenceKind.TypeMismatch,
+            FormatPreview(expected),
+            FormatPreview(actual)
+        ))
+    }
+
+    private func CompareObjects(path string, expected JsonObject, actual JsonObject, diffs List[ReplayDifference]) {
+        let allKeys = SortedSet[string](StringComparer.Ordinal)
+        for pair in expected {
+            let _ = allKeys.Add(pair.Key)
+        }
+        for pair in actual {
+            let _ = allKeys.Add(pair.Key)
+        }
+        for key in allKeys {
+            let childPath = "$path.$key"
+            let hasExp = expected.TryGetPropertyValue(key, out let expNode)
+            let hasAct = actual.TryGetPropertyValue(key, out let actNode)
+            if hasExp && !hasAct {
+                diffs.Add(ReplayDifference(childPath, ReplayDifferenceKind.MissingProperty, FormatPreview(expNode), "<absent>"))
+            } else if !hasExp && hasAct {
+                diffs.Add(ReplayDifference(childPath, ReplayDifferenceKind.UnexpectedProperty, "<absent>", FormatPreview(actNode)))
+            } else {
+                CompareNodes(childPath, expNode, actNode, diffs)
+            }
+        }
+    }
+
+    private func CompareArrays(path string, expected JsonArray, actual JsonArray, diffs List[ReplayDifference]) {
+        let common = Math.Min(expected.Count, actual.Count)
+        for i in 0 ... common {
+            CompareNodes("$path[$i]", expected[i], actual[i], diffs)
+        }
+        if expected.Count != actual.Count {
+            diffs.Add(ReplayDifference(
+                "$path.length",
+                ReplayDifferenceKind.ArrayLengthMismatch,
+                expected.Count.ToString(),
+                actual.Count.ToString()
+            ))
+        }
+    }
+
+    private func CompareValues(path string, expected JsonValue, actual JsonValue, diffs List[ReplayDifference]) {
+        let expKind = expected.GetValueKind()
+        let actKind = actual.GetValueKind()
+        if expKind != actKind {
+            diffs.Add(ReplayDifference(path, ReplayDifferenceKind.TypeMismatch, FormatPreview(expected), FormatPreview(actual)))
+            return
+        }
+        if expKind == JsonValueKind.Number {
+            if expected.TryGetValue[Decimal](out let expDec) && actual.TryGetValue[Decimal](out let actDec) {
+                if expDec == actDec {
+                    return
+                }
+            } else if expected.TryGetValue[float64](out let expDbl) && actual.TryGetValue[float64](out let actDbl) {
+                if expDbl == actDbl {
+                    return
+                }
+            }
+        }
+        let expJson = ReplayJson.WriteCompact(expected)
+        let actJson = ReplayJson.WriteCompact(actual)
+        if expJson != actJson {
+            diffs.Add(ReplayDifference(path, ReplayDifferenceKind.ValueMismatch, expJson, actJson))
+        }
+    }
+
+    private func FormatPreview(node JsonNode?) string {
+        if node == nil {
+            return "<absent>"
+        }
+        return ReplayJson.WriteCompact(node)
+    }
+}

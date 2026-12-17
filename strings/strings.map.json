@@ -18,10 +18,16 @@
     "testMethod": "ReadinessAliasesShareResource"
   },
   "S03-001": {
-    "sliceId": "P01.11",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "InterruptionAliasesShareResource"
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
+  },
+  "S05-001": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
   },
   "S06-003": {
     "sliceId": "P01.11",
@@ -34,6 +40,18 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
+  },
+  "S07-001": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "CompactionPromptOpeningAndRecognizerMatchCatalogText"
+  },
+  "S08-001": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
   },
   "S08-013": {
     "sliceId": "P01.11",
@@ -53,6 +71,30 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "XmlWrappersAreNotSlots"
   },
+  "S11-027": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails"
+  },
+  "S11-028": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails"
+  },
+  "S11-029": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails"
+  },
+  "S11-030": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails"
+  },
   "S14-018": {
     "sliceId": "P01.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -66,10 +108,10 @@
     "testMethod": "OmissionProseIsLiteral"
   },
   "S18-019": {
-    "sliceId": "P01.11",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "InterruptionAliasesShareResource"
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
   "S18-027": {
     "sliceId": "P01.11",

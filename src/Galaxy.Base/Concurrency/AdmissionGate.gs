@@ -56,6 +56,7 @@ public class AdmissionGate {
     }
 
     internal func WaitForDrainAsync(cancellationToken CancellationToken) Task {
+        var waitTask Task
         lock gate {
             if count == 0L {
                 return Task.CompletedTask
@@ -63,18 +64,22 @@ public class AdmissionGate {
             if drained == nil {
                 drained = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             }
-            // Cancellation belongs to this waiter, not to the shared drain.
-            return drained!!.Task.WaitAsync(cancellationToken)
+            waitTask = drained!!.Task
         }
+        // Cancellation belongs to this waiter, not to the shared drain.
+        return waitTask.WaitAsync(cancellationToken)
     }
 
     internal func Release() {
+        var toComplete TaskCompletionSource? = nil
         lock gate {
             count -= 1L
             if count == 0L {
-                let _ = drained?.TrySetResult()
+                toComplete = drained
                 drained = nil
             }
         }
+        // Even asynchronous continuations can synchronously call a dispatcher's Post.
+        let _ = toComplete?.TrySetResult()
     }
 }

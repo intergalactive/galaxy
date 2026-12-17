@@ -40,6 +40,9 @@ chooses when to publish a result, close a gate, and wait for outstanding work.
    concurrent or mixed synchronous and asynchronous disposal. Leases retain
    bookkeeping only. Waiters share a completion source with asynchronous
    continuations; cancellation abandons one wait, not the retirement.
+   Waiters register cancellation outside the bookkeeping lock. The last
+   release detaches the signal under the lock and completes it afterward:
+   scheduling a continuation can synchronously enter a host dispatcher.
 5. **Commit and registration gates.** `CommitGate.Close` sets the closed
    flag without waiting. A commit checks it again after acquiring the async
    mutex, which stays held until the callback completes or faults. After

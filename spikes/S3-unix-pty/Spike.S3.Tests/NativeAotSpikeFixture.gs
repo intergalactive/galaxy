@@ -11,11 +11,9 @@ public class NativeAotSpikeFixture : IAsyncLifetime {
     private var tempDir TestTempDirectory? = nil
     private var executablePath string? = nil
     private var publishLog string = ""
-    private var posixSpawnProbeOutput string = ""
 
     public prop ExecutablePath string -> executablePath ?? throw InvalidOperationException("NativeAOT binary was not published.")
     public prop PublishLog string -> publishLog
-    public prop PosixSpawnProbeOutput string -> posixSpawnProbeOutput
 
     public async func InitializeAsync() Task {
         if !UnixPtySession.IsSupported {
@@ -72,10 +70,7 @@ public class NativeAotSpikeFixture : IAsyncLifetime {
 
         let runtimeInfo = await RunAotCommandAsync("--runtime-info", dir.Path)
         Assert.Contains("IsDynamicCodeSupported=False", runtimeInfo.StdoutUtf8, StringComparison.Ordinal)
-
-        let probe = await RunAotCommandAsync("--probe-posix-spawn", dir.Path)
-        posixSpawnProbeOutput = probe.StdoutUtf8.Trim()
-        Console.Error.WriteLine("[Spike.S3][$rid] NativeAOT published cleanly; ${posixSpawnProbeOutput}")
+        Console.Error.WriteLine("[Spike.S3][$rid] NativeAOT published cleanly (0 IL2xxx/IL3xxx warnings, IsDynamicCodeSupported=False).")
     }
 
     public async func RunAotCommandAsync(command string, workDir string) Task[ChildProcessResult] {

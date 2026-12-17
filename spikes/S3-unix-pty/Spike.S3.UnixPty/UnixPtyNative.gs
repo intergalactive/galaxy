@@ -45,6 +45,7 @@ public shared class UnixPtyNative {
     public const DarwinEAgain int32 = 35
 
     public const WNoHang int32 = 1
+    public const WUntraced int32 = 2
     public const PPid int32 = 1
     public const WExited int32 = 4
     public const LinuxWNoWait int32 = 0x01000000
@@ -233,7 +234,7 @@ public shared class UnixPtyNative {
 
     internal func Poll(ref fds UnixPollFd, nfds nuint, timeoutMs int32) int32 {
         if OperatingSystem.IsMacOS() {
-            return DarwinPtyNative.Poll(ref fds, nfds, timeoutMs)
+            return DarwinPtyNative.Poll(ref fds, uint32(nfds), timeoutMs)
         }
         return LinuxPtyNative.Poll(ref fds, nfds, timeoutMs)
     }
@@ -489,7 +490,7 @@ internal shared class DarwinPtyNative {
     internal func Close(fd int32) int32;
 
     @LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint: "poll", SetLastError: true)
-    internal func Poll(ref fds UnixPollFd, nfds nuint, timeoutMs int32) int32;
+    internal func Poll(ref fds UnixPollFd, nfds uint32, timeoutMs int32) int32;
 
     @LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint: "kill", SetLastError: true)
     internal func Kill(pid int32, sig int32) int32;

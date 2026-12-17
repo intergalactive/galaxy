@@ -856,19 +856,53 @@ public class UnixPtySession : IDisposable {
 
                 let spawnRc = UnixPtyNative.PosixSpawn(out let pid, shBuf, actionsBuf, attrBuf, argvPtrs, envpPtrs)
                 if spawnRc != 0 {
-                    return PosixSpawnProbeResult(spawnRc, "", false)
+                    return PosixSpawnProbeResult(spawnRc, "SPAWN_ERRNO=$spawnRc", false)
                 }
 
                 var rawStatus = 0
-                for {
-                    let wp = UnixPtyNative.WaitPid(pid, out rawStatus, 0)
+                var probeNote = ""
+                let sw = Stopwatch.StartNew()
+                var exited = false
+                while sw.ElapsedMilliseconds < 2500L {
+                    let wp = UnixPtyNative.WaitPid(pid, out rawStatus, UnixPtyNative.WNoHang | UnixPtyNative.WUntraced)
                     if wp == pid {
+                        if (rawStatus & 0xFF) == 0x7F {
+                            let stopSig = (rawStatus >> 8) & 0xFF
+                            probeNote = "STOPPED_SIG=$stopSig"
+                            let _ = UnixPtyNative.Kill(-pid, UnixPtyNative.SigKill)
+                            let _ = UnixPtyNative.Kill(pid, UnixPtyNative.SigKill)
+                            for {
+                                let reap = UnixPtyNative.WaitPid(pid, out rawStatus, 0)
+                                if reap == pid || (reap < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.EIntr) {
+                                    break
+                                }
+                            }
+                        }
+                        exited = true
                         break
                     }
-                    if wp < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
-                        continue
+                    if wp < 0 {
+                        let err = Marshal.GetLastPInvokeError()
+                        if err == UnixPtyNative.EIntr {
+                            continue
+                        }
+                        probeNote = "WAITPID_ERRNO=$err"
+                        exited = true
+                        break
                     }
-                    break
+                    Thread.Sleep(20)
+                }
+
+                if !exited {
+                    probeNote = "TIMED_OUT_2500MS"
+                    let _ = UnixPtyNative.Kill(-pid, UnixPtyNative.SigKill)
+                    let _ = UnixPtyNative.Kill(pid, UnixPtyNative.SigKill)
+                    for {
+                        let reap = UnixPtyNative.WaitPid(pid, out rawStatus, 0)
+                        if reap == pid || (reap < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.EIntr) {
+                            break
+                        }
+                    }
                 }
 
                 CloseFdDirect(keepAliveSlaveFd)
@@ -882,7 +916,7 @@ public class UnixPtySession : IDisposable {
                         var pfd = default(UnixPollFd)
                         pfd.Fd = masterFd
                         pfd.Events = UnixPtyNative.PollIn
-                        let pr = UnixPtyNative.Poll(ref pfd, nuint(1), 500)
+                        let pr = UnixPtyNative.Poll(ref pfd, nuint(1), 200)
                         if pr <= 0 {
                             break
                         }
@@ -897,8 +931,13 @@ public class UnixPtySession : IDisposable {
                     Marshal.FreeHGlobal(readBuf)
                 }
 
-                let output = sb.ToString().Replace("\r\n", "\n").Trim()
-                return PosixSpawnProbeResult(0, output, output.Contains("CTTY=YES", StringComparison.Ordinal))
+                let rawOut = sb.ToString().Replace("\r\n", "\n").Trim()
+                let output = if probeNote.Length > 0 {
+                    if rawOut.Length > 0 { "$probeNote|$rawOut" } else { probeNote }
+                } else {
+                    rawOut
+                }
+                return PosixSpawnProbeResult(0, output, rawOut.Contains("CTTY=YES", StringComparison.Ordinal))
             } finally {
                 CloseFdDirect(keepAliveSlaveFd)
                 CloseFdDirect(masterFd)

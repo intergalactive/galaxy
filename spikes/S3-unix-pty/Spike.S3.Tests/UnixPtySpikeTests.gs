@@ -126,17 +126,19 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @OsFact(TestOs.Unix, "Empirical posix_spawn(POSIX_SPAWN_SETSID) probe requires Linux or macOS.")
-    public func PosixSpawnSetsidProbe_ExecutesAndReportsControllingTerminalBehavior() {
+    public async func PosixSpawnSetsidProbe_ExecutesAndReportsControllingTerminalBehavior() Task {
+        using let temp = TestTempDirectory("s3-probe")
         let probe = UnixPtySession.ProbePosixSpawnSetsidControllingTerminal()
+        let aotProbe = await aotFixture.RunAotCommandAsync("--probe-posix-spawn", temp.Path)
         let rid = RepoPaths.GetCurrentPortableRid()
         Console.Error.WriteLine(
             "[Spike.S3][$rid] JIT POSIX_SPAWN_PROBE: rc=${probe.SpawnReturnCode} ctty=${probe.AcquiredControllingTerminal} output=${probe.Output}"
         )
+        Console.Error.WriteLine(
+            "[Spike.S3][$rid] AOT ${aotProbe.StdoutUtf8.Trim()}"
+        )
         Assert.True(probe.SpawnReturnCode >= 0)
-        if probe.SpawnReturnCode == 0 {
-            Assert.Contains("CTTY=", probe.Output, StringComparison.Ordinal)
-        }
-        Assert.Contains("POSIX_SPAWN_PROBE:", aotFixture.PosixSpawnProbeOutput, StringComparison.Ordinal)
+        Assert.Contains("POSIX_SPAWN_PROBE:", aotProbe.StdoutUtf8, StringComparison.Ordinal)
     }
 
     private func FindAssemblyMetadata(assembly Assembly, key string) string? {

@@ -65,12 +65,18 @@ data directory for owned connections, and sends compact UTF-8 NDJSON commands
 with IDs. The duplex transport drains stderr separately; the common child
 test harness's one-shot stdin cannot drive interactive steps.
 
-`async` leaves an operation pending. `cancel` names it to the driver;
-`await` is a runner-side check of the correlated completion. Unawaited calls
-are checked before shutdown. `observe` consumes buffered notifications in
-arrival order, never searching past a mismatch. One injected `TimeProvider`
-measures the whole sequence's `withinMs` (default 5,000); tests advance the
-manual clock, while the CLI uses system time. Ordinary driver operations have
+`async` leaves a driver operation pending. The control steps `cancel`, `await`
+and `observe` are synchronous. `cancel` names the operation to the driver.
+`await` checks its completion once, using its own `expect` or `expectFor` if
+specified, otherwise inheriting the operation's expectation. Unawaited calls
+are checked before shutdown. Optional error `code` and `problems` fields may
+be null or absent unless explicitly expected.
+
+`observe` takes expectations only in `args.expect` and consumes notifications
+in arrival order, never searching past a mismatch. One injected `TimeProvider`
+measures the whole sequence's `withinMs` (default 5,000); zero checks only
+already-buffered notifications. Tests advance the manual clock, while the
+CLI uses system time. Ordinary driver operations have
 a five-minute safety budget, and the final drain has five seconds. Unknown
 observations, duplicate outcomes and `other` errors fail. Never retry.
 Write one JUnit case per scenario, including skips, failure details and

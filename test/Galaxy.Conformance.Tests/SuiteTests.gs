@@ -69,6 +69,11 @@ public class SuiteTests {
     @InlineData("{\"op\":\"client.new\",\"args\":{\"onUserInputRequest\":{\"sequence\":[{\"noResult\":true}]}}}", "")
     @InlineData("{\"op\":\"client.new\",\"args\":{\"onPermissionRequest\":{\"delayMs\":1,\"then\":{\"store\":\"memory\"}}}}", "")
     @InlineData("{\"op\":\"observe\",\"args\":{\"expect\":[{}],\"withinMs\":-1}}", "")
+    @InlineData("{\"op\":\"observe\",\"args\":{\"expect\":[{}]},\"async\":true}", "")
+    @InlineData("{\"op\":\"observe\",\"args\":{\"expect\":[{}]},\"expect\":{\"result\":null}}", "")
+    @InlineData("{\"op\":\"observe\",\"args\":{\"expect\":[{}]},\"expectFor\":{\"python\":{\"divergence\":\"Cancelling a call (§5.1)\",\"expect\":{\"result\":null}}}}", "")
+    @InlineData("{\"op\":\"client.ping\",\"id\":\"s\",\"async\":true},{\"op\":\"await\",\"args\":{\"step\":\"s\"},\"async\":true}", "")
+    @InlineData("{\"op\":\"client.ping\",\"id\":\"s\",\"async\":true},{\"op\":\"cancel\",\"args\":{\"step\":\"s\"},\"async\":true}", "")
     @InlineData("{\"op\":\"cancel\"}", "")
     @InlineData("{\"op\":\"rpc\",\"args\":{\"method\":\"ping\"}}", "")
     @InlineData("{\"op\":\"client.start\"}", ",\"peer\":[{\"anyOrder\":[{\"exit\":{\"code\":1}}]}]")
@@ -79,6 +84,17 @@ public class SuiteTests {
         using let fixture = SuiteFixture()
         fixture.Scenario(step, extra)
         fixture.Reject("schema validation")
+    }
+
+    @Fact
+    public func SynchronousControlsAcceptPendingCallAndExplicitErrorProblems() {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"client.new\",\"id\":\"s\",\"async\":true}," +
+                         "{\"op\":\"cancel\",\"async\":false,\"args\":{\"step\":\"s\"}}," +
+                         "{\"op\":\"await\",\"async\":false,\"args\":{\"step\":\"s\"}," +
+                         "\"expect\":{\"error\":{\"kind\":\"optionsError\",\"problems\":[\"invalid option\"]}}}," +
+                         "{\"op\":\"observe\",\"async\":false,\"args\":{\"expect\":[{}],\"withinMs\":0}}", "")
+        let _ = ConformanceSuite(fixture.Root)
     }
 
     @Fact

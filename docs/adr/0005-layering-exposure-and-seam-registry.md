@@ -85,3 +85,16 @@ stay outside the product solution. The architecture suite builds them in
 isolated outputs and compares actual registration output between JIT and
 fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`), rejecting
 `IL2xxx` and `IL3xxx` diagnostics. Native build prerequisites are required.
+
+Separately from registration parity, the same host's `--dispatch` probe
+compares R5's metadata-selected bodies with the bodies that write trace
+markers under JIT and full-trim NativeAOT:
+
+- `IOverload<int>` dispatch to an inherited virtual `Apply(T)` on a closed
+  generic base that also declares a distinct virtual `Apply(int)` overload.
+- Dispatch on the same derived instance through an interface with an
+  inherited explicit `MethodImpl`, then through a visible base virtual slot
+  overridden by that derived type.
+
+These are differential checks for those shapes, not validation of general CLR
+dispatch equivalence or runtime type forwarding.

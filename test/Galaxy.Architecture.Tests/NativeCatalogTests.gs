@@ -1,34 +1,73 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Architecture.Metadata
 import Galaxy.Runtime
 import Galaxy.Testing.Common
 import System
 import System.IO
+import System.Linq
 import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
+import Xunit.Abstractions
 
 public class NativeCatalogTests {
+    private let output ITestOutputHelper
+
+    public init(output ITestOutputHelper) {
+        this.output = output
+    }
+
     @Fact
     public async func FullyTrimmedNativeHostEnumeratesSameRegistrationsAsJit() Task {
         using let directory = TestTempDirectory("seam-host")
         let sdk = RepoPaths.ResolveDotnetPath()
         let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
-        let jit = await FixtureTools.Run(sdk, []string{Path.Combine(managed, "SeamHost.dll")})
+        let image = Path.Combine(managed, "SeamHost.dll")
+        let jit = await FixtureTools.Run(sdk, []string{image})
         let registrations = FeatureRegistrationCatalog.CreateRegistry().Registrations()
         Assert.NotEmpty(registrations)
         Assert.Equal(string.Join(Environment.NewLine, registrations) + Environment.NewLine, jit)
 
-        let output = directory.ChildPath("published")
+        let publishDir = directory.ChildPath("published")
         let log = await FixtureTools.Run(sdk, []string{
             "publish", FixtureTools.Project("SeamHost"), "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(),
             "-p:PublishAot=true", "-p:TrimMode=full", "-p:UseArtifactsOutput=true",
             "-p:ArtifactsPath=${directory.ChildPath("aot")}",
-            "-o", output, "-nr:false"
+            "-o", publishDir, "-nr:false"
         })
         Assert.False(Regex.IsMatch(log, "\\bIL[23][0-9]{3}\\b"), log)
         let executable = if OperatingSystem.IsWindows() { "SeamHost.exe" } else { "SeamHost" }
-        let native = await FixtureTools.Run(Path.Combine(output, executable), Array.Empty[string]())
+        let nativePath = Path.Combine(publishDir, executable)
+        let native = await FixtureTools.Run(nativePath, Array.Empty[string]())
         Assert.Equal(jit, native)
+
+        await CompareDispatch(image, nativePath, sdk)
+    }
+
+    private async func CompareDispatch(image string, nativePath string, sdk string) Task {
+        using let assembly = ManagedAssembly(image)
+        let exposure = CoreExposure(assembly)
+        let candidates = exposure.Check(exposure.Entries.ToArray())
+        Assert.True(candidates.Length == 3, string.Join(Environment.NewLine, candidates))
+        // Match by receiver route, not merely by the set of bodies across all calls.
+        let expected = string.Join(Environment.NewLine, []string{
+            Candidate(candidates, "OverloadBase`1"),
+            Candidate(candidates, "ExplicitDispatchBase"),
+            Candidate(candidates, "InheritedDispatch")
+        }) + Environment.NewLine
+
+        let jit = await FixtureTools.Run(sdk, []string{image, "--dispatch"})
+        let native = await FixtureTools.Run(nativePath, []string{"--dispatch"})
+        output.WriteLine("Dispatch on ${RepoPaths.GetCurrentPortableRid()}\nAnalyzer:\n$expected\nJIT:\n$jit\nNativeAOT:\n$native")
+        Assert.Equal(expected, jit)
+        Assert.Equal(expected, native)
+    }
+
+    private func Candidate(candidates []string, name string) string {
+        let prefix = "ProcessGlobalMutator: method "
+        let candidate = Assert.Single(candidates.Where(line -> line.Contains(" SeamHost.$name::", StringComparison.Ordinal)))
+        Assert.StartsWith(prefix, candidate, StringComparison.Ordinal)
+        return candidate.Substring(prefix.Length)
     }
 }

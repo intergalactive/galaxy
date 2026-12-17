@@ -3,15 +3,17 @@ package Galaxy.Architecture.Tests
 import Galaxy.Architecture.Metadata
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Reflection.Metadata
 
 internal data class BlockingAllowlistEntry(
     Assembly string,
     TypeName string,
-    MethodName string,
+    MethodSignature string,
+    CallTarget string,
     Rationale string
 ) {
-    internal func Key() string -> "$Assembly|$TypeName|$MethodName"
+    internal func Key() string -> "$Assembly|$TypeName|$MethodSignature|$CallTarget"
 }
 
 internal class BlockingAllowlist {
@@ -35,20 +37,29 @@ internal class BlockingAllowlist {
                 if raw.Length == 0 || raw.StartsWith("#", StringComparison.Ordinal) {
                     continue
                 }
-                let parts = raw.Split('|', 4)
-                if parts.Length != 4 {
-                    errors.Add("Allowlist line ${i + 1}: expected '<Assembly>|<TypeName>|<MethodName>|<Rationale>'")
+                let parts = raw.Split('|', 5)
+                if parts.Length != 5 {
+                    errors.Add("Allowlist line ${i + 1}: expected '<Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>'")
                     continue
                 }
                 let asm = parts[0].Trim()
                 let typeName = parts[1].Trim()
-                let methodName = parts[2].Trim()
-                let rationale = parts[3].Trim()
-                if asm.Length == 0 || typeName.Length == 0 || methodName.Length == 0 || rationale.Length == 0 {
-                    errors.Add("Allowlist line ${i + 1}: assembly, type, method, and rationale must all be non-empty")
+                let methodSig = parts[2].Trim()
+                let callTarget = parts[3].Trim()
+                let rationale = parts[4].Trim()
+                if asm.Length == 0 || typeName.Length == 0 || methodSig.Length == 0 || callTarget.Length == 0 || rationale.Length == 0 {
+                    errors.Add("Allowlist line ${i + 1}: assembly, type, method signature, call target, and rationale must all be non-empty")
                     continue
                 }
-                let entry = BlockingAllowlistEntry(asm, typeName, methodName, rationale)
+                if !methodSig.Contains('(') || !methodSig.Contains("):") {
+                    errors.Add("Allowlist line ${i + 1}: method entry '$methodSig' must include full signature '<Name>(<Params>):<Return>'")
+                    continue
+                }
+                if !callTarget.Contains("::") || !callTarget.Contains('(') || !callTarget.Contains("):") {
+                    errors.Add("Allowlist line ${i + 1}: call target '$callTarget' must include '<DeclaringType>::<MethodName>(<Params>):<Return>'")
+                    continue
+                }
+                let entry = BlockingAllowlistEntry(asm, typeName, methodSig, callTarget, rationale)
                 let key = entry.Key()
                 if !entries.TryAdd(key, entry) {
                     errors.Add("Allowlist line ${i + 1}: duplicate entry '$key'")
@@ -60,9 +71,6 @@ internal class BlockingAllowlist {
 }
 
 internal class AsyncDiscipline {
-    private const LockFamilyCount int32 = 6
-    private const MaxLockDepth int32 = 4
-
     shared {
         internal func CheckAssemblies(assemblies []ManagedAssembly, allowlist BlockingAllowlist) []string {
             let violations = List[string](allowlist.FormatErrors)
@@ -121,86 +129,60 @@ internal class AsyncDiscipline {
                     continue
                 }
                 let rawMethodName = reader.GetString(methodDef.Name)
+                let rawSignature = typeNames.FormatMethodSignature(methodDef)
                 let isMoveNext = isAsyncStateMachine &&
                     (rawMethodName == "MoveNext" || rawMethodName.EndsWith(".MoveNext", StringComparison.Ordinal))
-                let site = ResolveLogicalSite(rawTypeName, rawMethodName, isMoveNext)
+                let site = ResolveLogicalSite(rawTypeName, rawMethodName, rawSignature, isMoveNext)
+                let siteKey = SiteKey(site)
 
-                CheckDiscardedSpawns(site, body, violations)
-                CheckBlockingWaits(site, isMoveNext, body, violations)
+                let discardAnalyzer = DiscardedTaskAnalyzer(typeNames, rawTypeName, isMoveNext, siteKey)
+                discardAnalyzer.Analyze(body, violations)
+
+                CheckBlockingWaits(siteKey, rawTypeName, isMoveNext, body, violations)
+
+                let pollingAnalyzer = PollingLoopAnalyzer(typeNames, isMoveNext, siteKey, allowlist, matchedAllowlistKeys)
+                pollingAnalyzer.Analyze(body, violations)
+
                 if isMoveNext {
-                    CheckSyncLockAcrossAwait(site, body, violations)
+                    let lockAnalyzer = SyncLockAnalyzer(typeNames, siteKey)
+                    lockAnalyzer.Analyze(body, violations)
                 }
             }
         }
         return violations.ToArray()
     }
 
-    private func ResolveLogicalSite(rawTypeName string, rawMethodName string, isMoveNext bool) MethodOrigin {
+    private func ResolveLogicalSite(
+        rawTypeName string,
+        rawMethodName string,
+        rawSignature string,
+        isMoveNext bool
+    ) MethodOrigin {
         if isMoveNext {
             if stateMachines.TryGetValue(rawTypeName, out let origin) {
                 return origin
             }
         }
-        return MethodOrigin(rawTypeName, rawMethodName)
+        return MethodOrigin(rawTypeName, rawMethodName, rawSignature)
     }
 
-    private func SiteKey(site MethodOrigin) string -> "${assembly.Name}|${site.TypeName}|${site.MethodName}"
+    private func SiteKey(site MethodOrigin) string -> "${assembly.Name}|${site.TypeName}|${site.MethodKey()}"
 
-    // Rule 1: Detect fire-and-forget spawns and discarded Task / ValueTask / OwnedTaskHandle calls.
-    private func CheckDiscardedSpawns(site MethodOrigin, body DecodedMethodBody, violations List[string]) {
-        let ins = body.Instructions
-        let readLocals = CollectReadLocals(ins)
-
-        for i in 0 ... ins.Length {
-            let inst = ins[i]
-            if !inst.IsCall {
-                continue
-            }
-            let target = typeNames.ResolveCallTarget(inst.Token)
-            if target == nil {
-                continue
-            }
-            var isTrackedSpawn = IsSpawnTarget(target)
-            if !isTrackedSpawn {
-                if let returnType = typeNames.ResolveCallReturnType(inst.Token) {
-                    isTrackedSpawn = IsTaskLikeReturnType(returnType)
-                }
-            }
-            if !isTrackedSpawn {
-                continue
-            }
-            let nextIndex = SkipNops(ins, i + 1)
-            if nextIndex >= ins.Length {
-                continue
-            }
-            let next = ins[nextIndex]
-            if next.OpCode == ILOpCode.Pop {
-                violations.Add(
-                    "DiscardedTask: ${SiteKey(site)} discards ${target.DeclaringType}::${target.MethodName} at IL_${inst.Offset:X4}"
-                )
-            } else if next.IsLocalStore && next.LocalOrArgIndex >= 0 && !readLocals.Contains(next.LocalOrArgIndex) {
-                violations.Add(
-                    "DiscardedTask: ${SiteKey(site)} discards ${target.DeclaringType}::${target.MethodName} into unread local V_${next.LocalOrArgIndex} at IL_${inst.Offset:X4}"
-                )
-            }
-        }
-    }
-
-    // Rule 2: Detect blocking waits outside the explicit allowlist.
+    // Rule 2: Detect blocking waits outside the explicit signature- and call-target-scoped allowlist.
     private func CheckBlockingWaits(
-        site MethodOrigin,
+        siteKey string,
+        rawTypeName string,
         isMoveNext bool,
         body DecodedMethodBody,
         violations List[string]
     ) {
         let ins = body.Instructions
-        let uncheckedAwaiterCalls = if isMoveNext {
-            FindUncheckedAwaiterGetResultIndices(ins)
+        let provenCompilerAwaitCalls = if isMoveNext {
+            FindProvenCompilerAwaitGetResultIndices(ins, body.ExceptionRegions, rawTypeName)
         } else {
             HashSet[int32]()
         }
 
-        let key = SiteKey(site)
         for i in 0 ... ins.Length {
             let inst = ins[i]
             if !inst.IsCall {
@@ -212,29 +194,37 @@ internal class AsyncDiscipline {
             }
             var isBlocking = IsAlwaysBlockingTarget(target)
             if !isBlocking && IsAwaiterGetResultTarget(target) {
-                if !isMoveNext || uncheckedAwaiterCalls.Contains(i) {
+                if !isMoveNext || !provenCompilerAwaitCalls.Contains(i) {
                     isBlocking = true
                 }
             }
             if !isBlocking {
                 continue
             }
-            if allowlist.Entries.ContainsKey(key) {
-                let _ = matchedAllowlistKeys.Add(key)
+            let targetKey = target.FullKey()
+            let allowKey = "$siteKey|$targetKey"
+            if allowlist.Entries.ContainsKey(allowKey) {
+                let _ = matchedAllowlistKeys.Add(allowKey)
             } else {
-                violations.Add(
-                    "BlockingWait: $key calls ${target.DeclaringType}::${target.MethodName} at IL_${inst.Offset:X4}"
-                )
+                violations.Add("BlockingWait: $siteKey calls $targetKey at IL_${inst.Offset:X4}")
             }
         }
     }
 
-    // Rule 3: Detect any sync lock held across an async suspension point inside IAsyncStateMachine.MoveNext().
-    private func CheckSyncLockAcrossAwait(site MethodOrigin, body DecodedMethodBody, violations List[string]) {
-        let ins = body.Instructions
+    // Identifies ONLY proven compiler-generated await-resume `GetResult()` calls inside
+    // IAsyncStateMachine.MoveNext(). All exception-handler regions (catch/finally/fault/filter)
+    // are seeded and propagated, and both local awaiters (`ldloca`) and hoisted state-machine
+    // field awaiters (`ldflda`) are tracked so explicit `task.GetAwaiter().GetResult()` inside
+    // handlers or reusing an earlier awaiter slot is never exempted.
+    private func FindProvenCompilerAwaitGetResultIndices(
+        ins []ILInstruction,
+        regions ImmutableArray[ExceptionRegion],
+        rawTypeName string
+    ) HashSet[int32] {
         let count = ins.Length
+        let proven = HashSet[int32]()
         if count == 0 {
-            return
+            return proven
         }
 
         let offsetToIndex = Dictionary[int32, int32](count)
@@ -242,366 +232,68 @@ internal class AsyncDiscipline {
             offsetToIndex[ins[i].Offset] = i
         }
 
-        // Precompute which lock families each Finally handler releases.
-        let regions = body.ExceptionRegions
-        let finallyReleases = [regions.Length][]int32
-        for r in 0 ... regions.Length {
-            let region = regions[r]
-            if region.Kind != ExceptionRegionKind.Finally {
-                finallyReleases[r] = Array.Empty[int32]()
-                continue
-            }
-            let released = [LockFamilyCount]int32
-            let hStart = region.HandlerOffset
-            let hEnd = hStart + region.HandlerLength
-            for i in 0 ... count {
-                let off = ins[i].Offset
-                if off < hStart || off >= hEnd {
-                    continue
-                }
-                if !ins[i].IsCall {
-                    continue
-                }
-                if let target = typeNames.ResolveCallTarget(ins[i].Token) {
-                    let fam = ResolveLockReleaseFamily(target)
-                    if fam >= 0 {
-                        released[fam] += 1
-                    }
-                }
-            }
-            finallyReleases[r] = released
-        }
+        // State-machine fields that store compiler-managed awaiters for Await*OnCompleted
+        // hold already-completed awaiters when MoveNext() re-enters at a resume state.
+        let compilerAwaiterFields = CollectCompilerAwaiterFields(ins, rawTypeName)
 
-        // Identify boolean guard locals/fields populated by TryEnter or Enter(..., ref bool lockTaken) calls
-        // so false branches clear the speculative acquisition (covers both locals and hoisted async fields).
-        let tryEnterGuardLocals = Dictionary[int32, int32]()
-        let tryEnterGuardFields = Dictionary[string, int32](StringComparer.Ordinal)
-        let directTryEnterBranches = Dictionary[int32, int32]()
-        for i in 0 ... count {
-            let inst = ins[i]
-            if !inst.IsCall {
-                continue
-            }
-            let target = typeNames.ResolveCallTarget(inst.Token)
-            if target == nil {
-                continue
-            }
-            let acqFam = ResolveLockAcquireFamily(target)
-            if acqFam >= 0 {
-                let prevIdx = FindPrecedingNonNop(ins, i)
-                if prevIdx >= 0 {
-                    let prev = ins[prevIdx]
-                    if prev.IsLocalAddressLoad && prev.LocalOrArgIndex >= 0 {
-                        tryEnterGuardLocals[prev.LocalOrArgIndex] = acqFam
-                    } else if prev.OpCode == ILOpCode.Ldflda {
-                        if let fieldName = typeNames.ResolveFieldName(prev.Token) {
-                            tryEnterGuardFields[fieldName] = acqFam
-                        }
-                    }
-                }
-            }
-            let tryFam = ResolveTryEnterFamily(target)
-            if tryFam < 0 {
-                continue
-            }
-            // Check boolean return value stored to local/field or immediately branched on
-            let nextIdx = SkipNops(ins, i + 1)
-            if nextIdx < count {
-                let next = ins[nextIdx]
-                if next.IsLocalStore && next.LocalOrArgIndex >= 0 {
-                    tryEnterGuardLocals[next.LocalOrArgIndex] = tryFam
-                } else if next.OpCode == ILOpCode.Stfld {
-                    if let fieldName = typeNames.ResolveFieldName(next.Token) {
-                        tryEnterGuardFields[fieldName] = tryFam
-                    }
-                } else if IsZeroBranch(next.OpCode) || IsNonZeroBranch(next.OpCode) {
-                    directTryEnterBranches[nextIdx] = tryFam
-                }
-            }
-        }
-
-        // Propagate 1-hop copies from guard fields into temp locals (`ldfld guard -> stloc tmp`).
-        for i in 0 ... count {
-            let inst = ins[i]
-            if inst.IsLocalStore && inst.LocalOrArgIndex >= 0 {
-                let prevIdx = FindPrecedingNonNop(ins, i)
-                if prevIdx >= 0 && ins[prevIdx].OpCode == ILOpCode.Ldfld {
-                    if let fieldName = typeNames.ResolveFieldName(ins[prevIdx].Token) {
-                        if tryEnterGuardFields.TryGetValue(fieldName, out let fam) {
-                            tryEnterGuardLocals[inst.LocalOrArgIndex] = fam
-                        }
-                    }
-                }
-            }
-        }
-
-        // Precompute branch instructions testing a TryEnter guard local or field (`ldloc/ldfld; brfalse/brtrue`).
-        let guardBranchFamily = Dictionary[int32, int32]()
-        for kv in directTryEnterBranches {
-            guardBranchFamily[kv.Key] = kv.Value
-        }
-        for i in 0 ... count {
-            let op = ins[i].OpCode
-            if !IsZeroBranch(op) && !IsNonZeroBranch(op) {
-                continue
-            }
-            if guardBranchFamily.ContainsKey(i) {
-                continue
-            }
-            let prevIdx = FindPrecedingNonNop(ins, i)
-            if prevIdx >= 0 {
-                let prev = ins[prevIdx]
-                if prev.IsLocalLoad {
-                    if tryEnterGuardLocals.TryGetValue(prev.LocalOrArgIndex, out let fam) {
-                        guardBranchFamily[i] = fam
-                    }
-                } else if prev.OpCode == ILOpCode.Ldfld {
-                    if let fieldName = typeNames.ResolveFieldName(prev.Token) {
-                        if tryEnterGuardFields.TryGetValue(fieldName, out let fam) {
-                            guardBranchFamily[i] = fam
-                        }
-                    }
-                }
-            }
-        }
-
-        // Forward worklist dataflow analysis tracking max held depth per lock family at each instruction.
-        let inState = [count][]int32
+        let inUnchecked = [count]HashSet[string]?
+        let inChecked = [count]HashSet[string]?
         let visited = [count]bool
         let queue = Queue[int32]()
-        inState[0] = [LockFamilyCount]int32
-        visited[0] = true
-        queue.Enqueue(0)
 
-        let reported = HashSet[string](StringComparer.Ordinal)
+        SeedAwaiterState(0, HashSet[string](StringComparer.Ordinal), HashSet[string](compilerAwaiterFields, StringComparer.Ordinal), inUnchecked, inChecked, visited, queue)
+        for region in regions {
+            if offsetToIndex.TryGetValue(region.HandlerOffset, out let handlerIdx) {
+                SeedAwaiterState(handlerIdx, HashSet[string](StringComparer.Ordinal), HashSet[string](StringComparer.Ordinal), inUnchecked, inChecked, visited, queue)
+            }
+            if region.Kind == ExceptionRegionKind.Filter && offsetToIndex.TryGetValue(region.FilterOffset, out let filterIdx) {
+                SeedAwaiterState(filterIdx, HashSet[string](StringComparer.Ordinal), HashSet[string](StringComparer.Ordinal), inUnchecked, inChecked, visited, queue)
+            }
+        }
+
+        let unsafeGetResult = HashSet[int32]()
+        let seenGetResult = HashSet[int32]()
 
         while queue.Count > 0 {
             let i = queue.Dequeue()
             let inst = ins[i]
-            let state = CloneState(inState[i])
+            let unchecked = HashSet[string](inUnchecked[i]!!, StringComparer.Ordinal)
+            let checked = HashSet[string](inChecked[i]!!, StringComparer.Ordinal)
 
-            if inst.IsCall {
-                if let target = typeNames.ResolveCallTarget(inst.Token) {
-                    if IsAsyncSuspension(target) {
-                        for fam in 0 ... LockFamilyCount {
-                            if state[fam] > 0 {
-                                let famName = LockFamilyName(fam)
-                                let key = "$famName@${inst.Offset:X4}"
-                                if reported.Add(key) {
-                                    violations.Add(
-                                        "SyncLockAcrossAwait: ${SiteKey(site)} holds $famName across await suspension (${target.DeclaringType}::${target.MethodName}) at IL_${inst.Offset:X4}"
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    let acqFam = ResolveLockAcquireFamily(target)
-                    if acqFam >= 0 && state[acqFam] < MaxLockDepth {
-                        state[acqFam] += 1
-                    }
-                    let relFam = ResolveLockReleaseFamily(target)
-                    if relFam >= 0 && state[relFam] > 0 {
-                        state[relFam] -= 1
-                    }
-                }
-            }
-
-            // Propagate exception edges into enclosing Catch/Filter handlers after running intervening Finally handlers.
-            for r in 0 ... regions.Length {
-                let region = regions[r]
-                if region.Kind != ExceptionRegionKind.Catch && region.Kind != ExceptionRegionKind.Filter {
-                    continue
-                }
+            // Propagate exception edges into enclosing handlers before applying inst.
+            for region in regions {
                 if inst.Offset < region.TryOffset || inst.Offset >= region.TryOffset + region.TryLength {
                     continue
                 }
                 if offsetToIndex.TryGetValue(region.HandlerOffset, out let handlerIdx) {
-                    let catchState = ApplyExitedFinallyRegions(inst.Offset, region.HandlerOffset, state, regions, finallyReleases)
-                    EnqueueState(handlerIdx, catchState, inState, visited, queue)
+                    SeedAwaiterState(handlerIdx, unchecked, checked, inUnchecked, inChecked, visited, queue)
+                }
+                if region.Kind == ExceptionRegionKind.Filter && offsetToIndex.TryGetValue(region.FilterOffset, out let filterIdx) {
+                    SeedAwaiterState(filterIdx, unchecked, checked, inUnchecked, inChecked, visited, queue)
                 }
             }
-
-            let op = inst.OpCode
-            if op == ILOpCode.Ret || op == ILOpCode.Throw || op == ILOpCode.Rethrow ||
-               op == ILOpCode.Endfinally || op == ILOpCode.Endfilter {
-                continue
-            }
-
-            if op == ILOpCode.Br || op == ILOpCode.Br_s {
-                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    EnqueueState(targetIdx, state, inState, visited, queue)
-                }
-                continue
-            }
-
-            if op == ILOpCode.Leave || op == ILOpCode.Leave_s {
-                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    let afterFinally = ApplyExitedFinallyRegions(inst.Offset, inst.BranchTarget, state, regions, finallyReleases)
-                    EnqueueState(targetIdx, afterFinally, inState, visited, queue)
-                }
-                continue
-            }
-
-            if op == ILOpCode.Switch {
-                for targetOffset in inst.SwitchTargets {
-                    if offsetToIndex.TryGetValue(targetOffset, out let targetIdx) {
-                        EnqueueState(targetIdx, state, inState, visited, queue)
-                    }
-                }
-                if i + 1 < count {
-                    EnqueueState(i + 1, state, inState, visited, queue)
-                }
-                continue
-            }
-
-            if inst.BranchTarget >= 0 {
-                let branchState = CloneState(state)
-                let fallthroughState = CloneState(state)
-                if guardBranchFamily.TryGetValue(i, out let fam) {
-                    if IsZeroBranch(op) {
-                        if branchState[fam] > 0 {
-                            branchState[fam] -= 1
-                        }
-                    } else if IsNonZeroBranch(op) {
-                        if fallthroughState[fam] > 0 {
-                            fallthroughState[fam] -= 1
-                        }
-                    }
-                }
-                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    EnqueueState(targetIdx, branchState, inState, visited, queue)
-                }
-                if i + 1 < count {
-                    EnqueueState(i + 1, fallthroughState, inState, visited, queue)
-                }
-                continue
-            }
-
-            if i + 1 < count {
-                EnqueueState(i + 1, state, inState, visited, queue)
-            }
-        }
-    }
-
-    private func ApplyExitedFinallyRegions(
-        fromOffset int32,
-        toOffset int32,
-        state []int32,
-        regions System.Collections.Immutable.ImmutableArray[ExceptionRegion],
-        finallyReleases [][]int32
-    ) []int32 {
-        let next = CloneState(state)
-        for r in 0 ... regions.Length {
-            let region = regions[r]
-            if region.Kind != ExceptionRegionKind.Finally {
-                continue
-            }
-            let tryStart = region.TryOffset
-            let tryEnd = tryStart + region.TryLength
-            if fromOffset >= tryStart && fromOffset < tryEnd && (toOffset < tryStart || toOffset >= tryEnd) {
-                let releases = finallyReleases[r]
-                if releases.Length == LockFamilyCount {
-                    for fam in 0 ... LockFamilyCount {
-                        if releases[fam] > 0 {
-                            let updated = next[fam] - releases[fam]
-                            next[fam] = if updated > 0 { updated } else { 0 }
-                        }
-                    }
-                }
-            }
-        }
-        return next
-    }
-
-    private func EnqueueState(
-        index int32,
-        candidate []int32,
-        inState [][]int32,
-        visited []bool,
-        queue Queue[int32]
-    ) {
-        if !visited[index] {
-            inState[index] = CloneState(candidate)
-            visited[index] = true
-            queue.Enqueue(index)
-            return
-        }
-        let existing = inState[index]
-        var changed = false
-        for fam in 0 ... LockFamilyCount {
-            if candidate[fam] > existing[fam] {
-                existing[fam] = candidate[fam]
-                changed = true
-            }
-        }
-        if changed {
-            queue.Enqueue(index)
-        }
-    }
-
-    private func CloneState(state []int32) []int32 {
-        let copy = [LockFamilyCount]int32
-        for i in 0 ... LockFamilyCount {
-            copy[i] = state[i]
-        }
-        return copy
-    }
-
-    private func CollectReadLocals(ins []ILInstruction) HashSet[int32] {
-        let reads = HashSet[int32]()
-        for inst in ins {
-            if (inst.IsLocalLoad || inst.IsLocalAddressLoad) && inst.LocalOrArgIndex >= 0 {
-                let _ = reads.Add(inst.LocalOrArgIndex)
-            }
-        }
-        return reads
-    }
-
-    // Tracks per-instruction unchecked awaiter locals inside IAsyncStateMachine.MoveNext().
-    // A local becomes unchecked when populated by `GetAwaiter() -> stloc N` and becomes checked
-    // once `get_IsCompleted()` / `Await*OnCompleted()` runs on it or it is restored from a field
-    // (`ldfld -> stloc N`). This catches explicit `task.GetAwaiter().GetResult()` inside async
-    // methods even when Release compilation reuses the same local slot as an earlier `await`.
-    private func FindUncheckedAwaiterGetResultIndices(ins []ILInstruction) HashSet[int32] {
-        let count = ins.Length
-        let flagged = HashSet[int32]()
-        if count == 0 {
-            return flagged
-        }
-
-        let offsetToIndex = Dictionary[int32, int32](count)
-        for i in 0 ... count {
-            offsetToIndex[ins[i].Offset] = i
-        }
-
-        let inUnchecked = [count]HashSet[int32]?
-        let queue = Queue[int32]()
-        inUnchecked[0] = HashSet[int32]()
-        queue.Enqueue(0)
-
-        while queue.Count > 0 {
-            let i = queue.Dequeue()
-            let inst = ins[i]
-            let current = HashSet[int32](inUnchecked[i]!!)
 
             if inst.IsCall {
                 if let target = typeNames.ResolveCallTarget(inst.Token) {
                     if IsAwaiterGetResultTarget(target) {
-                        let receiverLocal = FindPrecedingLocalAddress(ins, i)
-                        if receiverLocal < 0 || current.Contains(receiverLocal) {
-                            let _ = flagged.Add(i)
+                        let _ = seenGetResult.Add(i)
+                        let slot = FindPrecedingAwaiterSlot(ins, i, rawTypeName)
+                        if slot == nil || unchecked.Contains(slot) || !checked.Contains(slot) {
+                            let _ = unsafeGetResult.Add(i)
                         }
                     } else if target.MethodName == "GetAwaiter" {
-                        let nextIdx = SkipNops(ins, i + 1)
-                        if nextIdx < count && ins[nextIdx].IsLocalStore && ins[nextIdx].LocalOrArgIndex >= 0 {
-                            let _ = current.Add(ins[nextIdx].LocalOrArgIndex)
+                        let nextIdx = SkipNopsAndDup(ins, i + 1)
+                        if nextIdx < count {
+                            if let slot = ResolveStoreSlot(ins[nextIdx], rawTypeName) {
+                                let _ = unchecked.Add(slot)
+                                let _ = checked.Remove(slot)
+                            }
                         }
                     } else if target.MethodName == "get_IsCompleted" &&
                               target.DeclaringType.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) {
-                        let receiverLocal = FindPrecedingLocalAddress(ins, i)
-                        if receiverLocal >= 0 {
-                            let _ = current.Remove(receiverLocal)
+                        if let slot = FindPrecedingAwaiterSlot(ins, i, rawTypeName) {
+                            let _ = unchecked.Remove(slot)
+                            let _ = checked.Add(slot)
                         }
                     } else if IsAsyncSuspension(target) {
                         for back in 1 ... 6 {
@@ -609,23 +301,30 @@ internal class AsyncDiscipline {
                             if idx < 0 {
                                 break
                             }
-                            if ins[idx].IsLocalAddressLoad && ins[idx].LocalOrArgIndex >= 0 {
-                                let _ = current.Remove(ins[idx].LocalOrArgIndex)
+                            if let slot = ResolveAddressSlot(ins[idx], rawTypeName) {
+                                let _ = unchecked.Remove(slot)
+                                let _ = checked.Add(slot)
                             }
                         }
                     }
                 }
-            } else if inst.IsLocalStore && inst.LocalOrArgIndex >= 0 {
-                // Any non-GetAwaiter store into local N (including ldfld resume restore) clears unchecked state.
-                let prevIdx = FindPrecedingNonNop(ins, i)
-                var fromGetAwaiter = false
-                if prevIdx >= 0 && ins[prevIdx].IsCall {
-                    if let prevTarget = typeNames.ResolveCallTarget(ins[prevIdx].Token) {
-                        fromGetAwaiter = prevTarget.MethodName == "GetAwaiter"
+            } else if let slot = ResolveStoreSlot(inst, rawTypeName) {
+                let prevIdx = FindPrecedingNonNopOrDup(ins, i)
+                if prevIdx >= 0 && ins[prevIdx].OpCode == ILOpCode.Ldfld && IsCompilerAwaiterField(ins[prevIdx], rawTypeName, compilerAwaiterFields) {
+                    // Compiler async resume restores awaiter from a compiler-saved awaiter field (`ldfld [dup] -> stloc`).
+                    let _ = unchecked.Remove(slot)
+                    let _ = checked.Add(slot)
+                } else {
+                    var fromGetAwaiter = false
+                    if prevIdx >= 0 && ins[prevIdx].IsCall {
+                        if let prevTarget = typeNames.ResolveCallTarget(ins[prevIdx].Token) {
+                            fromGetAwaiter = prevTarget.MethodName == "GetAwaiter"
+                        }
                     }
-                }
-                if !fromGetAwaiter {
-                    let _ = current.Remove(inst.LocalOrArgIndex)
+                    if !fromGetAwaiter {
+                        let _ = unchecked.Remove(slot)
+                        let _ = checked.Remove(slot)
+                    }
                 }
             }
 
@@ -636,73 +335,123 @@ internal class AsyncDiscipline {
             }
             if op == ILOpCode.Br || op == ILOpCode.Br_s || op == ILOpCode.Leave || op == ILOpCode.Leave_s {
                 if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    MergeUncheckedLocals(targetIdx, current, inUnchecked, queue)
+                    SeedAwaiterState(targetIdx, unchecked, checked, inUnchecked, inChecked, visited, queue)
                 }
                 continue
             }
             if op == ILOpCode.Switch {
                 for targetOffset in inst.SwitchTargets {
                     if offsetToIndex.TryGetValue(targetOffset, out let targetIdx) {
-                        MergeUncheckedLocals(targetIdx, current, inUnchecked, queue)
+                        SeedAwaiterState(targetIdx, unchecked, checked, inUnchecked, inChecked, visited, queue)
                     }
                 }
                 if i + 1 < count {
-                    MergeUncheckedLocals(i + 1, current, inUnchecked, queue)
+                    SeedAwaiterState(i + 1, unchecked, checked, inUnchecked, inChecked, visited, queue)
                 }
                 continue
             }
             if inst.BranchTarget >= 0 {
                 if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    MergeUncheckedLocals(targetIdx, current, inUnchecked, queue)
+                    SeedAwaiterState(targetIdx, unchecked, checked, inUnchecked, inChecked, visited, queue)
                 }
                 if i + 1 < count {
-                    MergeUncheckedLocals(i + 1, current, inUnchecked, queue)
+                    SeedAwaiterState(i + 1, unchecked, checked, inUnchecked, inChecked, visited, queue)
                 }
                 continue
             }
             if i + 1 < count {
-                MergeUncheckedLocals(i + 1, current, inUnchecked, queue)
+                SeedAwaiterState(i + 1, unchecked, checked, inUnchecked, inChecked, visited, queue)
             }
         }
 
-        return flagged
+        for idx in seenGetResult {
+            if !unsafeGetResult.Contains(idx) {
+                let _ = proven.Add(idx)
+            }
+        }
+        return proven
     }
 
-    private func MergeUncheckedLocals(
-        index int32,
-        candidate HashSet[int32],
-        inUnchecked []HashSet[int32]?,
-        queue Queue[int32]
-    ) {
-        if let existing = inUnchecked[index] {
-            var changed = false
-            for local in candidate {
-                if existing.Add(local) {
-                    changed = true
+    private func CollectCompilerAwaiterFields(ins []ILInstruction, rawTypeName string) HashSet[string] {
+        let fields = HashSet[string](StringComparer.Ordinal)
+        let awaiterLocals = HashSet[int32]()
+        for i in 0 ... ins.Length {
+            if !ins[i].IsCall {
+                continue
+            }
+            let target = typeNames.ResolveCallTarget(ins[i].Token)
+            if target == nil || !IsAsyncSuspension(target) {
+                continue
+            }
+            for back in 1 ... 6 {
+                let idx = i - back
+                if idx < 0 {
+                    break
+                }
+                if ins[idx].OpCode == ILOpCode.Ldflda {
+                    if let field = typeNames.ResolveFieldTarget(ins[idx].Token) {
+                        if field.OwnerType == rawTypeName {
+                            let _ = fields.Add("F:${field.FieldName}")
+                        }
+                    }
+                } else if ins[idx].IsLocalAddressLoad && ins[idx].LocalOrArgIndex >= 0 {
+                    let _ = awaiterLocals.Add(ins[idx].LocalOrArgIndex)
                 }
             }
-            if changed {
-                queue.Enqueue(index)
+        }
+        // Also collect fields into which a compiler awaiter local is saved (`ldloc V_awaiter -> stfld <>u__N`).
+        for i in 0 ... ins.Length {
+            if ins[i].OpCode != ILOpCode.Stfld {
+                continue
             }
-            return
+            let prevIdx = FindPrecedingNonNopOrDup(ins, i)
+            if prevIdx >= 0 && ins[prevIdx].IsLocalLoad && awaiterLocals.Contains(ins[prevIdx].LocalOrArgIndex) {
+                if let field = typeNames.ResolveFieldTarget(ins[i].Token) {
+                    if field.OwnerType == rawTypeName {
+                        let _ = fields.Add("F:${field.FieldName}")
+                    }
+                }
+            }
         }
-        inUnchecked[index] = HashSet[int32](candidate)
-        queue.Enqueue(index)
+        return fields
     }
 
-    private func IsTaskLikeReturnType(returnType string) bool {
-        return switch returnType {
-            case "System.Threading.Tasks.Task" or
-                 "System.Threading.Tasks.Task`1" or
-                 "System.Threading.Tasks.ValueTask" or
-                 "System.Threading.Tasks.ValueTask`1" or
-                 "Galaxy.Base.Concurrency.OwnedTaskHandle" or
-                 "Galaxy.Base.Concurrency.OwnedTaskHandle`1": true
-            default: false
+    private func IsCompilerAwaiterField(inst ILInstruction, rawTypeName string, compilerAwaiterFields HashSet[string]) bool {
+        if let field = typeNames.ResolveFieldTarget(inst.Token) {
+            return field.OwnerType == rawTypeName && compilerAwaiterFields.Contains("F:${field.FieldName}")
         }
+        return false
     }
 
-    private func FindPrecedingLocalAddress(ins []ILInstruction, callIndex int32) int32 {
+    private func ResolveAddressSlot(inst ILInstruction, rawTypeName string) string? {
+        if inst.IsLocalAddressLoad && inst.LocalOrArgIndex >= 0 {
+            return "L:${inst.LocalOrArgIndex}"
+        }
+        if inst.OpCode == ILOpCode.Ldflda {
+            if let field = typeNames.ResolveFieldTarget(inst.Token) {
+                if field.OwnerType == rawTypeName {
+                    return "F:${field.FieldName}"
+                }
+            }
+        }
+        return nil
+    }
+
+    private func ResolveStoreSlot(inst ILInstruction, rawTypeName string) string? {
+        if inst.IsLocalStore && inst.LocalOrArgIndex >= 0 {
+            return "L:${inst.LocalOrArgIndex}"
+        }
+        if inst.OpCode == ILOpCode.Stfld {
+            if let field = typeNames.ResolveFieldTarget(inst.Token) {
+                if field.OwnerType == rawTypeName {
+                    return "F:${field.FieldName}"
+                }
+            }
+        }
+        return nil
+    }
+
+    private func FindPrecedingAwaiterSlot(ins []ILInstruction, callIndex int32, rawTypeName string) string? {
         var idx = callIndex - 1
         while idx >= 0 {
             let op = ins[idx].OpCode
@@ -710,18 +459,57 @@ internal class AsyncDiscipline {
                 idx -= 1
                 continue
             }
-            if ins[idx].IsLocalAddressLoad {
-                return ins[idx].LocalOrArgIndex
-            }
-            return -1
+            return ResolveAddressSlot(ins[idx], rawTypeName)
         }
-        return -1
+        return nil
     }
 
-    private func FindPrecedingNonNop(ins []ILInstruction, index int32) int32 {
+    private func SeedAwaiterState(
+        index int32,
+        unchecked HashSet[string],
+        checked HashSet[string],
+        inUnchecked []HashSet[string]?,
+        inChecked []HashSet[string]?,
+        visited []bool,
+        queue Queue[int32]
+    ) {
+        if !visited[index] {
+            visited[index] = true
+            inUnchecked[index] = HashSet[string](unchecked, StringComparer.Ordinal)
+            inChecked[index] = HashSet[string](checked, StringComparer.Ordinal)
+            queue.Enqueue(index)
+            return
+        }
+        var changed = false
+        let existingUnchecked = inUnchecked[index]!!
+        for slot in unchecked {
+            if existingUnchecked.Add(slot) {
+                changed = true
+            }
+        }
+        // Checked slots use MUST (intersection) semantics so an awaiter is only proven checked
+        // when EVERY path reaching the GetResult() call checked it.
+        let existingChecked = inChecked[index]!!
+        let toRemove = List[string]()
+        for slot in existingChecked {
+            if !checked.Contains(slot) {
+                toRemove.Add(slot)
+            }
+        }
+        for slot in toRemove {
+            let _ = existingChecked.Remove(slot)
+            changed = true
+        }
+        if changed {
+            queue.Enqueue(index)
+        }
+    }
+
+    private func FindPrecedingNonNopOrDup(ins []ILInstruction, index int32) int32 {
         var idx = index - 1
         while idx >= 0 {
-            if ins[idx].OpCode != ILOpCode.Nop {
+            let op = ins[idx].OpCode
+            if op != ILOpCode.Nop && op != ILOpCode.Dup {
                 return idx
             }
             idx -= 1
@@ -729,33 +517,12 @@ internal class AsyncDiscipline {
         return -1
     }
 
-    private func SkipNops(ins []ILInstruction, startIndex int32) int32 {
+    private func SkipNopsAndDup(ins []ILInstruction, startIndex int32) int32 {
         var idx = startIndex
-        while idx < ins.Length && ins[idx].OpCode == ILOpCode.Nop {
+        while idx < ins.Length && (ins[idx].OpCode == ILOpCode.Nop || ins[idx].OpCode == ILOpCode.Dup) {
             idx += 1
         }
         return idx
-    }
-
-    private func IsZeroBranch(op ILOpCode) bool ->
-        op == ILOpCode.Brfalse || op == ILOpCode.Brfalse_s
-
-    private func IsNonZeroBranch(op ILOpCode) bool ->
-        op == ILOpCode.Brtrue || op == ILOpCode.Brtrue_s
-
-    private func IsSpawnTarget(target CallTarget) bool {
-        if target.MethodName == "Run" && target.DeclaringType == "System.Threading.Tasks.Task" {
-            return true
-        }
-        if target.MethodName == "StartNew" &&
-           (target.DeclaringType == "System.Threading.Tasks.TaskFactory" ||
-            target.DeclaringType == "System.Threading.Tasks.TaskFactory`1") {
-            return true
-        }
-        if target.MethodName == "Spawn" && target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskScope" {
-            return true
-        }
-        return false
     }
 
     private func IsAlwaysBlockingTarget(target CallTarget) bool {
@@ -794,84 +561,5 @@ internal class AsyncDiscipline {
     private func IsAsyncSuspension(target CallTarget) bool {
         return (target.MethodName == "AwaitUnsafeOnCompleted" || target.MethodName == "AwaitOnCompleted") &&
                target.DeclaringType.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal)
-    }
-
-    private func ResolveLockAcquireFamily(target CallTarget) int32 {
-        if target.DeclaringType == "System.Threading.Monitor" &&
-           (target.MethodName == "Enter" || target.MethodName == "TryEnter") {
-            return 0
-        }
-        if target.DeclaringType == "System.Threading.ReaderWriterLockSlim" {
-            return switch target.MethodName {
-                case "EnterReadLock" or "TryEnterReadLock": 1
-                case "EnterUpgradeableReadLock" or "TryEnterUpgradeableReadLock": 2
-                case "EnterWriteLock" or "TryEnterWriteLock": 3
-                default: -1
-            }
-        }
-        if target.DeclaringType == "System.Threading.SpinLock" &&
-           (target.MethodName == "Enter" || target.MethodName == "TryEnter") {
-            return 4
-        }
-        if target.DeclaringType == "System.Threading.Lock" &&
-           (target.MethodName == "Enter" || target.MethodName == "TryEnter" || target.MethodName == "EnterScope") {
-            return 5
-        }
-        return -1
-    }
-
-    private func ResolveTryEnterFamily(target CallTarget) int32 {
-        if target.DeclaringType == "System.Threading.Monitor" && target.MethodName == "TryEnter" {
-            return 0
-        }
-        if target.DeclaringType == "System.Threading.ReaderWriterLockSlim" {
-            return switch target.MethodName {
-                case "TryEnterReadLock": 1
-                case "TryEnterUpgradeableReadLock": 2
-                case "TryEnterWriteLock": 3
-                default: -1
-            }
-        }
-        if target.DeclaringType == "System.Threading.SpinLock" && target.MethodName == "TryEnter" {
-            return 4
-        }
-        if target.DeclaringType == "System.Threading.Lock" && target.MethodName == "TryEnter" {
-            return 5
-        }
-        return -1
-    }
-
-    private func ResolveLockReleaseFamily(target CallTarget) int32 {
-        if target.DeclaringType == "System.Threading.Monitor" && target.MethodName == "Exit" {
-            return 0
-        }
-        if target.DeclaringType == "System.Threading.ReaderWriterLockSlim" {
-            return switch target.MethodName {
-                case "ExitReadLock": 1
-                case "ExitUpgradeableReadLock": 2
-                case "ExitWriteLock": 3
-                default: -1
-            }
-        }
-        if target.DeclaringType == "System.Threading.SpinLock" && target.MethodName == "Exit" {
-            return 4
-        }
-        if (target.DeclaringType == "System.Threading.Lock" && target.MethodName == "Exit") ||
-           (target.DeclaringType == "System.Threading.Lock+Scope" && target.MethodName == "Dispose") {
-            return 5
-        }
-        return -1
-    }
-
-    private func LockFamilyName(family int32) string {
-        return switch family {
-            case 0: "Monitor"
-            case 1: "ReaderWriterLockSlim(Read)"
-            case 2: "ReaderWriterLockSlim(UpgradeableRead)"
-            case 3: "ReaderWriterLockSlim(Write)"
-            case 4: "SpinLock"
-            case 5: "System.Threading.Lock"
-            default: "SyncLock"
-        }
     }
 }

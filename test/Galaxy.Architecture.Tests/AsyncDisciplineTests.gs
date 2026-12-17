@@ -39,77 +39,123 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let discarded = violations.Where(v -> v.StartsWith("DiscardedTask:", StringComparison.Ordinal)).ToArray()
         let report = string.Join("\n", discarded)
 
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardTaskRun discards System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardGenericTaskRun discards System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardTaskFactoryStartNew discards System.Threading.Tasks.TaskFactory::StartNew", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardOwnedTaskSpawn discards Galaxy.Base.Concurrency.OwnedTaskScope::Spawn", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardGenericOwnedTaskSpawn discards Galaxy.Base.Concurrency.OwnedTaskScope::Spawn", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardValueTaskMethod discards Fixture.Async.AsyncViolationsFixture::ProduceValueTaskAsync", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardTaskRun():Void discards System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardGenericTaskRun():Void discards System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardTaskFactoryStartNew():Void discards System.Threading.Tasks.TaskFactory::StartNew", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardOwnedTaskSpawn(Galaxy.Base.Concurrency.OwnedTaskScope):Void discards Galaxy.Base.Concurrency.OwnedTaskScope::Spawn", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardGenericOwnedTaskSpawn(Galaxy.Base.Concurrency.OwnedTaskScope):Void discards Galaxy.Base.Concurrency.OwnedTaskScope::Spawn", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardValueTaskMethod():Void discards Fixture.Async.AsyncViolationsFixture::ProduceValueTaskAsync", report, StringComparison.Ordinal)
+
+        // Issue #10: concrete generic return resolution (`Func<Task>`, `InvokeGeneric<Task>`) & `newobj ValueTask(task)`.
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardFuncTaskInvoke(System.Func`1<System.Threading.Tasks.Task>):Void discards System.Func`1::Invoke", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardGenericInvokeTask(System.Func`1<System.Threading.Tasks.Task>):Void discards Fixture.Async.AsyncViolationsFixture::InvokeGeneric", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|DiscardNewValueTask(System.Threading.Tasks.Task):Void discards System.Threading.Tasks.ValueTask::.ctor", report, StringComparison.Ordinal)
+
+        // Issue #6: fire-and-forget spawns inside async methods (hoisted state-machine fields) & overwritten locals.
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|AsyncDiscardTaskRunAsync():System.Threading.Tasks.Task ", report, StringComparison.Ordinal)
+        Assert.Contains("System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|AsyncDiscardOwnedTaskSpawnAsync(Galaxy.Base.Concurrency.OwnedTaskScope):System.Threading.Tasks.Task ", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|OverwriteLocalTaskBeforeConsumptionAsync():System.Threading.Tasks.Task overwrites unconsumed System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|OverwriteHoistedTaskAcrossAwaitAsync():System.Threading.Tasks.Task overwrites unconsumed System.Threading.Tasks.Task::Run", report, StringComparison.Ordinal)
 
         Assert.DoesNotContain("AwaitedTaskRunAsync", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("ConsumeThenOverwriteLocalTaskAsync", report, StringComparison.Ordinal)
         Assert.DoesNotContain("ReturnedOwnedTaskSpawn", report, StringComparison.Ordinal)
     }
 
     @Fact
-    public func BlockingWaitsAreReportedUnlessExplicitlyAllowlisted() {
+    public func BlockingWaitsAreReportedUnlessExactSignatureAndCallTargetAreAllowlisted() {
         using let assembly = fixture.Open()
         let withoutAllowlist = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
             .Where(v -> v.StartsWith("BlockingWait:", StringComparison.Ordinal))
             .ToArray()
         let report = string.Join("\n", withoutAllowlist)
 
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait calls System.Threading.Tasks.Task::Wait", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWaitAll calls System.Threading.Tasks.Task::WaitAll", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWaitAny calls System.Threading.Tasks.Task::WaitAny", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskResult calls System.Threading.Tasks.Task`1::get_Result", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResult calls System.Runtime.CompilerServices.TaskAwaiter::GetResult", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallValueTaskAwaiterGetResult calls System.Runtime.CompilerServices.ValueTaskAwaiter::GetResult", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep calls System.Threading.Thread::Sleep", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResultInsideAsync calls System.Runtime.CompilerServices.TaskAwaiter::GetResult", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResultAfterSameTypeAwaitAsync calls System.Runtime.CompilerServices.TaskAwaiter::GetResult", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait(System.Threading.Tasks.Task):Void calls System.Threading.Tasks.Task::Wait():Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWaitAll(System.Threading.Tasks.Task):Void calls System.Threading.Tasks.Task::WaitAll(System.Threading.Tasks.Task[]):Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWaitAny(System.Threading.Tasks.Task):Void calls System.Threading.Tasks.Task::WaitAny(System.Threading.Tasks.Task[]):Int32", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskResult(System.Threading.Tasks.Task`1<Int32>):Int32 calls System.Threading.Tasks.Task`1::get_Result():Int32", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResult(System.Threading.Tasks.Task):Void calls System.Runtime.CompilerServices.TaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallValueTaskAwaiterGetResult(System.Threading.Tasks.ValueTask):Void calls System.Runtime.CompilerServices.ValueTaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep():Void calls System.Threading.Thread::Sleep(Int32):Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResultInsideAsync(System.Threading.Tasks.Task):System.Threading.Tasks.Task calls System.Runtime.CompilerServices.TaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResultAfterSameTypeAwaitAsync(System.Threading.Tasks.Task):System.Threading.Tasks.Task calls System.Runtime.CompilerServices.TaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
+        // Issue #9: explicit blocking awaiter inside catch handler or hoisted across await must be reported.
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResultInsideCatchAsync(System.Threading.Tasks.Task):System.Threading.Tasks.Task calls System.Runtime.CompilerServices.TaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallHoistedAwaiterGetResultAcrossAwaitAsync(System.Threading.Tasks.Task):System.Threading.Tasks.Task calls System.Runtime.CompilerServices.TaskAwaiter::GetResult():Void", report, StringComparison.Ordinal)
 
         // Legitimate compiler-generated await resumes must never be flagged as blocking waits.
         Assert.DoesNotContain("LegitimateAwaitsAsync", report, StringComparison.Ordinal)
         Assert.DoesNotContain("AwaitedTaskRunAsync", report, StringComparison.Ordinal)
 
-        // Adding the exact blocking sites to an allowlist permits those sites while leaving others flagged.
+        // Issue #11: allowlisting ONE overload & ONE call target must NEVER exempt a sibling overload
+        // or a second blocking call inside the same method.
         let allowlist = BlockingAllowlist.Parse([]string{
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait|Fixture allowlist test",
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskResult|Fixture allowlist test",
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep|Fixture allowlist test"
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|OverloadedWait(System.Threading.Tasks.Task, System.TimeSpan):Boolean|System.Threading.Tasks.Task::Wait(System.TimeSpan):Boolean|Bounded fixture overload",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|TwoBlockingCallsInOneMethod(System.Threading.Tasks.Task):Void|System.Threading.Tasks.Task::Wait(System.TimeSpan):Boolean|Bounded wait only",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep():Void|System.Threading.Thread::Sleep(Int32):Void|Fixture allowlist test"
         })
         Assert.Empty(allowlist.FormatErrors)
 
         let withAllowlist = AsyncDiscipline.CheckAssembly(assembly, allowlist)
         let allowedReport = string.Join("\n", withAllowlist)
 
-        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait ", allowedReport, StringComparison.Ordinal)
-        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskResult ", allowedReport, StringComparison.Ordinal)
-        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep ", allowedReport, StringComparison.Ordinal)
+        // Allowlisted sites pass without stale warnings.
+        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|OverloadedWait(System.Threading.Tasks.Task, System.TimeSpan):Boolean ", allowedReport, StringComparison.Ordinal)
+        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|TwoBlockingCallsInOneMethod(System.Threading.Tasks.Task):Void calls System.Threading.Tasks.Task::Wait(System.TimeSpan):Boolean", allowedReport, StringComparison.Ordinal)
+        Assert.DoesNotContain("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep():Void ", allowedReport, StringComparison.Ordinal)
         Assert.DoesNotContain("StaleBlockingAllowlist:", allowedReport, StringComparison.Ordinal)
 
-        // Unallowlisted blocking sites remain reported.
-        Assert.Contains("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWaitAll ", allowedReport, StringComparison.Ordinal)
-        Assert.Contains("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskAwaiterGetResult ", allowedReport, StringComparison.Ordinal)
+        // Sibling overload (unbounded Task.Wait()) and second call (Thread.Sleep) in the same method MUST remain flagged!
+        Assert.Contains("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|OverloadedWait(System.Threading.Tasks.Task):Void calls System.Threading.Tasks.Task::Wait():Void", allowedReport, StringComparison.Ordinal)
+        Assert.Contains("BlockingWait: AsyncViolations|Fixture.Async.AsyncViolationsFixture|TwoBlockingCallsInOneMethod(System.Threading.Tasks.Task):Void calls System.Threading.Thread::Sleep(Int32):Void", allowedReport, StringComparison.Ordinal)
     }
 
     @Fact
-    public func AllowlistRejectsMissingRationaleDuplicatesAndStaleEntries() {
-        let invalid = BlockingAllowlist.Parse([]string{
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep|",
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep",
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait|Valid rationale",
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait|Duplicate entry"
+    public func PollingLoopsAreReportedUnlessAllowlistedWithoutFlaggingNormalLoops() {
+        // Issue #7: polling loops (`while !task.IsCompleted`, `Thread.SpinWait`, tight cancellation spin) fail unless allowlisted.
+        using let assembly = fixture.Open()
+        let polling = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+            .Where(v -> v.StartsWith("PollingLoop:", StringComparison.Ordinal))
+            .ToArray()
+        let report = string.Join("\n", polling)
+
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollTaskIsCompletedLoop(System.Threading.Tasks.Task):Void polls System.Threading.Tasks.Task::get_IsCompleted():Boolean", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollWithThreadSpinWaitLoop():Void polls System.Threading.Thread::SpinWait(Int32):Void", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollCancellationTokenSpinLoop(System.Threading.CancellationToken):Void polls System.Threading.CancellationToken::get_IsCancellationRequested():Boolean", report, StringComparison.Ordinal)
+
+        Assert.DoesNotContain("AsyncLoopAwaitingTasksAsync", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("SingleTaskIsCompletedCheck", report, StringComparison.Ordinal)
+
+        // Explicitly allowlisting one polling loop exempts only that exact site.
+        let allowlist = BlockingAllowlist.Parse([]string{
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollWithThreadSpinWaitLoop():Void|System.Threading.Thread::SpinWait(Int32):Void|Fixture spin-loop allowlist test"
         })
-        Assert.Equal(3, invalid.FormatErrors.Length)
+        Assert.Empty(allowlist.FormatErrors)
+        let afterAllow = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, allowlist))
+        Assert.DoesNotContain("PollingLoop: AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollWithThreadSpinWaitLoop():Void ", afterAllow, StringComparison.Ordinal)
+        Assert.Contains("PollingLoop: AsyncViolations|Fixture.Async.AsyncViolationsFixture|PollTaskIsCompletedLoop(System.Threading.Tasks.Task):Void ", afterAllow, StringComparison.Ordinal)
+        Assert.DoesNotContain("StaleBlockingAllowlist:", afterAllow, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func AllowlistRejectsMissingFieldsMissingSignaturesDuplicatesAndStaleEntries() {
+        let invalid = BlockingAllowlist.Parse([]string{
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep():Void|System.Threading.Thread::Sleep(Int32):Void|",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep|System.Threading.Thread::Sleep(Int32):Void|Missing method signature",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallThreadSleep():Void|System.Threading.Thread::Sleep|Missing target signature",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait(System.Threading.Tasks.Task):Void|System.Threading.Tasks.Task::Wait():Void|Valid rationale",
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|CallTaskWait(System.Threading.Tasks.Task):Void|System.Threading.Tasks.Task::Wait():Void|Duplicate entry"
+        })
+        Assert.Equal(4, invalid.FormatErrors.Length)
 
         using let assembly = fixture.Open()
         let staleList = BlockingAllowlist.Parse([]string{
-            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|NonExistentMethod|No longer needed"
+            "AsyncViolations|Fixture.Async.AsyncViolationsFixture|NonExistentMethod():Void|System.Threading.Thread::Sleep(Int32):Void|No longer needed"
         })
         Assert.Empty(staleList.FormatErrors)
         let violations = AsyncDiscipline.CheckAssembly(assembly, staleList)
-        Assert.Contains("StaleBlockingAllowlist: AsyncViolations|Fixture.Async.AsyncViolationsFixture|NonExistentMethod", violations)
+        Assert.Contains("StaleBlockingAllowlist: AsyncViolations|Fixture.Async.AsyncViolationsFixture|NonExistentMethod():Void|System.Threading.Thread::Sleep(Int32):Void", violations)
     }
 
     @Fact
@@ -120,12 +166,17 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             .ToArray()
         let report = string.Join("\n", violations)
 
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorEnterAcrossAwaitAsync holds Monitor across await suspension", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorTryEnterAcrossAwaitAsync holds Monitor across await suspension", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorTryEnterRefBoolAcrossAwaitAsync holds Monitor across await suspension", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|ReaderWriterReadAcrossAwaitAsync holds ReaderWriterLockSlim(Read) across await suspension", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|ReaderWriterWriteAcrossAwaitAsync holds ReaderWriterLockSlim(Write) across await suspension", report, StringComparison.Ordinal)
-        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|SpinLockAcrossAwaitAsync holds SpinLock across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorEnterAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorTryEnterAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|MonitorTryEnterRefBoolAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|ReaderWriterReadAcrossAwaitAsync():System.Threading.Tasks.Task holds ReaderWriterLockSlim(Read) across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|ReaderWriterWriteAcrossAwaitAsync():System.Threading.Tasks.Task holds ReaderWriterLockSlim(Write) across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|SpinLockAcrossAwaitAsync():System.Threading.Tasks.Task holds SpinLock across await suspension", report, StringComparison.Ordinal)
+        // Issue #8: conditional finally release, lock acquire in finally, and 5 nested enters + 4 exits.
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|ConditionalExitInFinallyAcrossAwaitAsync(Boolean):System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|AcquireInFinallyAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|FiveNestedEntersFourExitsAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
+        Assert.Contains("AsyncViolations|Fixture.Async.AsyncViolationsFixture|EighteenNestedEntersSeventeenExitsAcrossAwaitAsync():System.Threading.Tasks.Task holds Monitor across await suspension", report, StringComparison.Ordinal)
 
         // Locks released before await must NOT produce false positives.
         Assert.DoesNotContain("LockBeforeAndAfterAwaitAsync", report, StringComparison.Ordinal)

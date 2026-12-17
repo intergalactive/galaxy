@@ -1,3 +1,3 @@
-# Explicit bounded one-shot allowlist for synchronous blocking waits in product assemblies.
-# Format: <Assembly>|<TypeName>|<MethodName>|<Rationale>
-# Keep active entries sorted ordinally and LF-terminated. Empty means zero blocking waits are permitted.
+# Explicit bounded one-shot allowlist for synchronous blocking waits and polling loops in product assemblies.
+# Format: <Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>
+# Keep active entries sorted ordinally and LF-terminated. Empty means zero blocking waits or polling loops are permitted.

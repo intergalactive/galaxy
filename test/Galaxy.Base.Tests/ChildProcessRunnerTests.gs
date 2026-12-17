@@ -471,6 +471,64 @@ public class ChildProcessRunnerTests {
         Assert.Empty(result.StderrBytes)
     }
 
+    @Fact
+    public async func EchoStdin_EmptyAndNullStdin_DeliversImmediateEof() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-echo-stdin-eof")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let emptyOptions = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        emptyOptions.WorkingDirectory = root
+        emptyOptions.Arguments.Add(fixtureDll)
+        emptyOptions.Arguments.Add("echo-stdin")
+        emptyOptions.StdinBytes = []uint8{}
+
+        let emptyResult = await ChildProcessRunner.RunAsync(emptyOptions).WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal(0, emptyResult.ExitCode)
+        Assert.False(emptyResult.TimedOut)
+        Assert.Empty(emptyResult.StdoutBytes)
+        Assert.Empty(emptyResult.StderrBytes)
+
+        let nullOptions = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        nullOptions.WorkingDirectory = root
+        nullOptions.Arguments.Add(fixtureDll)
+        nullOptions.Arguments.Add("echo-stdin")
+        nullOptions.StdinBytes = nil
+
+        let nullResult = await ChildProcessRunner.RunAsync(nullOptions).WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal(0, nullResult.ExitCode)
+        Assert.False(nullResult.TimedOut)
+        Assert.Empty(nullResult.StdoutBytes)
+        Assert.Empty(nullResult.StderrBytes)
+    }
+
+    @OsFact(TestOs.Unix, "Detached stdio-redirected descendant cleanup on Dispose uses Unix process groups and /bin/sh.")
+    public async func RunAsync_NormalExitWithDetachedStdioDescendant_CleansUpDescendantOnDispose() Task {
+        let options = ChildProcessOptions("/bin/sh")
+        options.Arguments.Add("-c")
+        options.Arguments.Add("/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $!")
+
+        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TimeSpan.FromSeconds(15))
+
+        Assert.Equal(0, result.ExitCode)
+        Assert.False(result.TimedOut)
+
+        let pidText = result.StdoutUtf8.Trim()
+        Assert.True(int32.TryParse(pidText, NumberStyles.Integer, CultureInfo.InvariantCulture, out let detachedPid), "Expected detached PID, got '$pidText'.")
+
+        try {
+            let detachedDead = await WaitForProcessExitAsync(detachedPid, TimeSpan.FromSeconds(10))
+            Assert.True(detachedDead, "Expected detached descendant $detachedPid to be killed when RunAsync disposed the runner.")
+        } finally {
+            try {
+                using let proc = Process.GetProcessById(detachedPid)
+                if !proc.HasExited {
+                    proc.Kill(true)
+                }
+            } catch (Exception) { }
+        }
+    }
+
     @OsFact(TestOs.Unix, "Process-group containment of cleared-environment (env -i) descendants uses posix_spawnp/kill(-pgid) on Unix.")
     public async func ClearedEnvironmentOrphanDescendant_KilledByProcessGroupOnTimeout() Task {
         let clock = ManualTimeProvider()

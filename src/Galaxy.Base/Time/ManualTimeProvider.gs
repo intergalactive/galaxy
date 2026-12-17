@@ -6,11 +6,11 @@ import System.Threading
 import System.Threading.Tasks
 
 public class ManualTimeProvider : TimeProvider {
-    private let advanceGate object = Object()
     private let gate object = Object()
     private var utcNowTicks int64
     private var nextOrder int64 = 0L
     private var drainOwnerActive bool = false
+    private var drainOwnerThreadId int32 = 0
     private var drainDepth int32 = 0
     private var notifyPending bool = false
     private var notifyingListeners bool = false
@@ -60,39 +60,51 @@ public class ManualTimeProvider : TimeProvider {
         if delta < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("delta", "Cannot advance clock backwards.")
         }
-        lock advanceGate {
-            var targetTicks int64 = 0L
-            lock gate {
-                if delta.Ticks > DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
-                    throw ArgumentOutOfRangeException("delta", "Advancing clock would exceed DateTimeOffset.MaxValue.")
-                }
-                targetTicks = utcNowTicks + delta.Ticks
+        var targetTicks int64 = 0L
+        lock gate {
+            let currentThread = Environment.CurrentManagedThreadId
+            while drainOwnerActive && drainOwnerThreadId != currentThread {
+                let _ = Monitor.Wait(gate)
             }
-            AdvanceUnderLock(targetTicks, true)
+            if delta.Ticks > DateTimeOffset.MaxValue.UtcTicks - utcNowTicks {
+                throw ArgumentOutOfRangeException("delta", "Advancing clock would exceed DateTimeOffset.MaxValue.")
+            }
+            targetTicks = utcNowTicks + delta.Ticks
+            drainOwnerActive = true
+            drainOwnerThreadId = currentThread
         }
+        DrainUnderOwnership(targetTicks, true)
     }
 
     public func AdvanceTo(targetUtc DateTimeOffset) {
         let targetTicks = targetUtc.UtcTicks
-        lock advanceGate {
-            lock gate {
-                if targetTicks < utcNowTicks {
-                    throw ArgumentOutOfRangeException("targetUtc", "Cannot advance clock backwards.")
-                }
+        lock gate {
+            let currentThread = Environment.CurrentManagedThreadId
+            while drainOwnerActive && drainOwnerThreadId != currentThread {
+                let _ = Monitor.Wait(gate)
             }
-            AdvanceUnderLock(targetTicks, true)
+            if targetTicks < utcNowTicks {
+                throw ArgumentOutOfRangeException("targetUtc", "Cannot advance clock backwards.")
+            }
+            drainOwnerActive = true
+            drainOwnerThreadId = currentThread
         }
+        DrainUnderOwnership(targetTicks, true)
     }
 
     internal func AdvanceToTicks(targetTicks int64) {
-        lock advanceGate {
-            lock gate {
-                if targetTicks < utcNowTicks {
-                    throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
-                }
+        lock gate {
+            let currentThread = Environment.CurrentManagedThreadId
+            while drainOwnerActive && drainOwnerThreadId != currentThread {
+                let _ = Monitor.Wait(gate)
             }
-            AdvanceUnderLock(targetTicks, true)
+            if targetTicks < utcNowTicks {
+                throw ArgumentOutOfRangeException("targetTicks", "Cannot advance clock backwards.")
+            }
+            drainOwnerActive = true
+            drainOwnerThreadId = currentThread
         }
+        DrainUnderOwnership(targetTicks, true)
     }
 
     private func HasAnyDueTimerLocked() bool {
@@ -104,43 +116,15 @@ public class ManualTimeProvider : TimeProvider {
         return false
     }
 
-    private func TryDrainDueAtCurrentTime() {
-        for {
-            lock gate {
-                if !HasAnyDueTimerLocked() || drainOwnerActive {
-                    return
-                }
-            }
-            if Monitor.TryEnter(advanceGate) {
-                try {
-                    var currentTicks int64 = 0L
-                    lock gate {
-                        currentTicks = utcNowTicks
-                    }
-                    AdvanceUnderLock(currentTicks, false)
-                } finally {
-                    Monitor.Exit(advanceGate)
-                }
-                return
-            }
-            let _ = Thread.Yield()
-        }
-    }
-
-    private func AdvanceUnderLock(targetTicks int64, notifyListeners bool) {
+    private func DrainUnderOwnership(targetTicks int64, notifyListeners bool) {
         if notifyListeners {
             notifyPending = true
         }
         drainDepth += 1
-        if drainDepth == 1 {
-            lock gate {
-                drainOwnerActive = true
-            }
-        }
+        var releasedOwnership = false
 
-        var releasedOwner = false
         try {
-            DrainTimersLocked(targetTicks)
+            DrainTimersUnderOwnership(targetTicks)
 
             if drainDepth == 1 && !notifyingListeners {
                 notifyingListeners = true
@@ -171,12 +155,14 @@ public class ManualTimeProvider : TimeProvider {
                             hasDueTimers = HasAnyDueTimerLocked()
                             if !hasDueTimers && !notifyPending {
                                 drainOwnerActive = false
-                                releasedOwner = true
+                                drainOwnerThreadId = 0
+                                releasedOwnership = true
+                                Monitor.PulseAll(gate)
                             }
                         }
 
                         if hasDueTimers {
-                            DrainTimersLocked(nowTicks)
+                            DrainTimersUnderOwnership(nowTicks)
                             continue
                         }
                         if !notifyPending {
@@ -189,15 +175,17 @@ public class ManualTimeProvider : TimeProvider {
             }
         } finally {
             drainDepth -= 1
-            if drainDepth == 0 && !releasedOwner {
+            if drainDepth == 0 && !releasedOwnership {
                 lock gate {
                     drainOwnerActive = false
+                    drainOwnerThreadId = 0
+                    Monitor.PulseAll(gate)
                 }
             }
         }
     }
 
-    private func DrainTimersLocked(targetTicks int64) {
+    private func DrainTimersUnderOwnership(targetTicks int64) {
         for {
             var dueCallback TimerCallback? = nil
             var dueState object? = nil
@@ -265,16 +253,23 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(period, "period")
 
         let capturedContext = ExecutionContext.Capture()
-        var isZeroDue = false
+        var claimedDrain = false
+        var currentTicks int64 = 0L
         var timer ManualTimer
         lock gate {
             nextOrder += 1L
             timer = ManualTimer(this, callback, state, capturedContext, nextOrder)
             timers.Add(timer)
-            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            if isZeroDue && !drainOwnerActive {
+                drainOwnerActive = true
+                drainOwnerThreadId = Environment.CurrentManagedThreadId
+                currentTicks = utcNowTicks
+                claimedDrain = true
+            }
         }
-        if isZeroDue {
-            TryDrainDueAtCurrentTime()
+        if claimedDrain {
+            DrainUnderOwnership(currentTicks, false)
         }
         return timer
     }
@@ -283,17 +278,24 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var isZeroDue = false
+        var claimedDrain = false
+        var currentTicks int64 = 0L
         lock gate {
             if timer.Disposed {
                 return false
             }
             nextOrder += 1L
             timer.Order = nextOrder
-            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
+            if isZeroDue && !drainOwnerActive {
+                drainOwnerActive = true
+                drainOwnerThreadId = Environment.CurrentManagedThreadId
+                currentTicks = utcNowTicks
+                claimedDrain = true
+            }
         }
-        if isZeroDue {
-            TryDrainDueAtCurrentTime()
+        if claimedDrain {
+            DrainUnderOwnership(currentTicks, false)
         }
         return true
     }

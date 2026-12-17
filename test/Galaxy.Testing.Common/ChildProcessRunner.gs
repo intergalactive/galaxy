@@ -57,6 +57,14 @@ public class ChildProcessResult {
     }
 }
 
+internal class PgidOwnershipFlag {
+    internal var Owned int32
+
+    public init(owned bool) {
+        Owned = if owned { 1 } else { 0 }
+    }
+}
+
 public class RunningChildProcess : IDisposable {
     private const StateRunning int32 = 0
     private const StateCompleted int32 = 1
@@ -66,6 +74,7 @@ public class RunningChildProcess : IDisposable {
     private let process Process?
     private let processId int32
     private let processGroupId int32
+    private let pgidOwnership PgidOwnershipFlag
     private let unixExitTask Task[int32]?
     private let stdoutStream Stream
     private let stderrStream Stream
@@ -93,6 +102,7 @@ public class RunningChildProcess : IDisposable {
         process Process?,
         processId int32,
         processGroupId int32,
+        pgidOwnership PgidOwnershipFlag,
         unixExitTask Task[int32]?,
         stdoutStream Stream,
         stderrStream Stream,
@@ -113,6 +123,7 @@ public class RunningChildProcess : IDisposable {
         this.process = process
         this.processId = processId
         this.processGroupId = processGroupId
+        this.pgidOwnership = pgidOwnership
         this.unixExitTask = unixExitTask
         this.stdoutStream = stdoutStream
         this.stderrStream = stderrStream
@@ -326,7 +337,7 @@ public class RunningChildProcess : IDisposable {
 
     public func KillProcessTree() {
         windowsJob?.TerminateAndClose()
-        if processGroupId > 1 && Volatile.Read(in state) != StateCompleted {
+        if processGroupId > 1 && Interlocked.Exchange(ref pgidOwnership.Owned, 0) == 1 {
             try {
                 let _ = UnixPosixNative.Kill(-processGroupId, UnixPosixNative.SigKill)
             } catch (Exception) { }
@@ -339,9 +350,7 @@ public class RunningChildProcess : IDisposable {
             } catch (InvalidOperationException) {
             } catch (Exception) { }
         }
-        if Volatile.Read(in state) != StateCompleted {
-            ChildProcessRunner.KillTaggedDescendants(runId)
-        }
+        ChildProcessRunner.KillTaggedDescendants(runId)
     }
 
     public func WaitForExitAsync() Task[ChildProcessResult] -> completionTask
@@ -351,12 +360,12 @@ public class RunningChildProcess : IDisposable {
             return
         }
         timeoutTimer?.Dispose()
+        // Terminate any live process/descendant tree BEFORE cancelling disposeCts so
+        // cancellation cannot race with MonitorCompletionAsync before cleanup runs.
+        KillProcessTree()
         try {
             disposeCts.Cancel()
         } catch (ObjectDisposedException) { }
-        if Volatile.Read(in state) != StateCompleted {
-            KillProcessTree()
-        }
         CancelAndCloseStdin()
         CancelAndCloseOutputStreams()
         windowsJob?.Dispose()
@@ -496,7 +505,12 @@ public shared class ChildProcessRunner {
             }
             attrInitialized = true
 
-            let setFlagsRc = UnixPosixNative.SpawnAttrSetFlags(attrBuf, UnixPosixNative.PosixSpawnSetPgroup)
+            let spawnFlags = if OperatingSystem.IsMacOS() {
+                int16(int32(UnixPosixNative.PosixSpawnSetPgroup) | int32(UnixPosixNative.PosixSpawnCloExecDefault))
+            } else {
+                UnixPosixNative.PosixSpawnSetPgroup
+            }
+            let setFlagsRc = UnixPosixNative.SpawnAttrSetFlags(attrBuf, spawnFlags)
             if setFlagsRc != 0 {
                 throw Win32Exception(setFlagsRc, "posix_spawnattr_setflags failed with errno $setFlagsRc.")
             }
@@ -505,18 +519,20 @@ public shared class ChildProcessRunner {
                 throw Win32Exception(setPgroupRc, "posix_spawnattr_setpgroup failed with errno $setPgroupRc.")
             }
 
-            // Serialize pipe + FD_CLOEXEC + posix_spawnp + child-end close so concurrent spawns never leak fds.
+            // Serialize pipe + posix_spawnp + child-end close so concurrent spawns never leak fds.
+            // On Linux, pipe2(O_CLOEXEC) sets close-on-exec atomically; on macOS, POSIX_SPAWN_CLOEXEC_DEFAULT
+            // closes all inherited fds except stdin/stdout/stderr mapped via adddup2/addopen.
             lock unixSpawnLock {
-                let (outR, outW) = CreateCloExecPipe()
+                let (outR, outW) = CreateUnixPipe()
                 stdoutRead = outR
                 stdoutWrite = outW
 
-                let (errR, errW) = CreateCloExecPipe()
+                let (errR, errW) = CreateUnixPipe()
                 stderrRead = errR
                 stderrWrite = errW
 
                 if options.StdinBytes != nil {
-                    let (inR, inW) = CreateCloExecPipe()
+                    let (inR, inW) = CreateUnixPipe()
                     stdinRead = inR
                     stdinWrite = inW
                     ConfigureDup2(actionsBuf, stdinRead, 0)
@@ -568,8 +584,9 @@ public shared class ChildProcessRunner {
             }
 
             let spawnedPid = childPid
+            let pgidOwnership = PgidOwnershipFlag(true)
             let unixExitTask = Task.Factory.StartNew(
-                () -> ReapUnixChild(spawnedPid),
+                () -> ReapUnixChild(spawnedPid, pgidOwnership),
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default
@@ -605,6 +622,7 @@ public shared class ChildProcessRunner {
                 nil,
                 spawnedPid,
                 spawnedPid,
+                pgidOwnership,
                 unixExitTask,
                 localStdoutStream,
                 localStderrStream,
@@ -627,7 +645,7 @@ public shared class ChildProcessRunner {
                 try {
                     let _ = UnixPosixNative.Kill(-childPid, UnixPosixNative.SigKill)
                 } catch (Exception) { }
-                let _ = ReapUnixChild(childPid)
+                let _ = WaitPidLoop(childPid)
                 KillTaggedDescendants(runId)
             }
             CloseUnixFdReset(ref stdoutWrite)
@@ -688,22 +706,20 @@ public shared class ChildProcessRunner {
         }
     }
 
-    private func CreateCloExecPipe() (int32, int32) {
+    private func CreateUnixPipe() (int32, int32) {
         let buf = Marshal.AllocHGlobal(8)
         try {
-            if UnixPosixNative.Pipe(buf) != 0 {
+            let rc = if OperatingSystem.IsMacOS() {
+                DarwinPosixNative.Pipe(buf)
+            } else {
+                LinuxPosixNative.Pipe2(buf, UnixPosixNative.LinuxOCloExec)
+            }
+            if rc != 0 {
                 let err = Marshal.GetLastWin32Error()
-                throw Win32Exception(err, "pipe() failed with errno $err.")
+                throw Win32Exception(err, "pipe creation failed with errno $err.")
             }
             let r = Marshal.ReadInt32(buf, 0)
             let w = Marshal.ReadInt32(buf, 4)
-            if UnixPosixNative.Fcntl(r, UnixPosixNative.FSetFd, UnixPosixNative.FdCloExec) != 0 ||
-               UnixPosixNative.Fcntl(w, UnixPosixNative.FSetFd, UnixPosixNative.FdCloExec) != 0 {
-                let err = Marshal.GetLastWin32Error()
-                let _ = UnixPosixNative.Close(r)
-                let _ = UnixPosixNative.Close(w)
-                throw Win32Exception(err, "fcntl(FD_CLOEXEC) failed with errno $err.")
-            }
             return (r, w)
         } finally {
             Marshal.FreeHGlobal(buf)
@@ -712,7 +728,6 @@ public shared class ChildProcessRunner {
 
     private func ConfigureDup2(actionsBuf nint, sourceFd int32, targetFd int32) {
         if sourceFd == targetFd {
-            let _ = UnixPosixNative.Fcntl(sourceFd, UnixPosixNative.FSetFd, 0)
             return
         }
         let rc = UnixPosixNative.FileActionsAddDup2(actionsBuf, sourceFd, targetFd)
@@ -721,7 +736,17 @@ public shared class ChildProcessRunner {
         }
     }
 
-    private func ReapUnixChild(pid int32) int32 {
+    private func ReapUnixChild(pid int32, pgidOwnership PgidOwnershipFlag) int32 {
+        let exitCode = WaitPidLoop(pid)
+        // Probe PGID after reaping root: non-zero (ESRCH) means no members remain in this PGID,
+        // so clear ownership immediately before the kernel can recycle the PGID.
+        if UnixPosixNative.Kill(-pid, 0) != 0 {
+            let _ = Interlocked.Exchange(ref pgidOwnership.Owned, 0)
+        }
+        return exitCode
+    }
+
+    private func WaitPidLoop(pid int32) int32 {
         var status = 0
         for {
             let res = UnixPosixNative.WaitPid(pid, out status, 0)
@@ -989,6 +1014,7 @@ public shared class ChildProcessRunner {
                 managedProcess,
                 managedProcess.Id,
                 0,
+                PgidOwnershipFlag(false),
                 nil,
                 localStdoutStream,
                 localStderrStream,
@@ -1630,26 +1656,12 @@ internal shared class WindowsJobNative {
 }
 
 internal shared class UnixPosixNative {
-    internal const FSetFd int32 = 2
-    internal const FdCloExec int32 = 1
+    internal const LinuxOCloExec int32 = 0x80000
     internal const OReadOnly int32 = 0
     internal const PosixSpawnSetPgroup int16 = int16(0x02)
+    internal const PosixSpawnCloExecDefault int16 = int16(0x4000)
     internal const EIntr int32 = 4
     internal const SigKill int32 = 9
-
-    internal func Pipe(fds nint) int32 {
-        if OperatingSystem.IsMacOS() {
-            return DarwinPosixNative.Pipe(fds)
-        }
-        return LinuxPosixNative.Pipe(fds)
-    }
-
-    internal func Fcntl(fd int32, cmd int32, arg int32) int32 {
-        if OperatingSystem.IsMacOS() {
-            return DarwinPosixNative.Fcntl(fd, cmd, arg)
-        }
-        return LinuxPosixNative.Fcntl(fd, cmd, arg)
-    }
 
     internal func Close(fd int32) int32 {
         if OperatingSystem.IsMacOS() {
@@ -1751,11 +1763,8 @@ internal shared class UnixPosixNative {
 }
 
 internal shared class LinuxPosixNative {
-    @DllImport("libc", EntryPoint: "pipe", SetLastError: true)
-    internal func Pipe(fds nint) int32;
-
-    @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
-    internal func Fcntl(fd int32, cmd int32, arg int32) int32;
+    @DllImport("libc", EntryPoint: "pipe2", SetLastError: true)
+    internal func Pipe2(fds nint, flags int32) int32;
 
     @DllImport("libc", EntryPoint: "close", SetLastError: true)
     internal func Close(fd int32) int32;
@@ -1807,9 +1816,6 @@ internal shared class LinuxPosixNative {
 internal shared class DarwinPosixNative {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "pipe", SetLastError: true)
     internal func Pipe(fds nint) int32;
-
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
-    internal func Fcntl(fd int32, cmd int32, arg int32) int32;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "close", SetLastError: true)
     internal func Close(fd int32) int32;

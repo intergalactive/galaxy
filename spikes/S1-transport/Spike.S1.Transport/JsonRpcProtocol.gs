@@ -37,6 +37,21 @@ public shared class JsonRpcProtocol {
     // Maximum non-infinite timeout accepted by .NET Task.Delay / TimeProvider.CreateTimer (uint.MaxValue - 1 ms).
     public const MaxSleepMs float64 = 4294967294.0
 
+    private const MaxEncodedErrorMessageBytes int32 = 96
+    private let errorDetailsTooLarge JsonEncodedText = JsonEncodedText.Encode("Error details exceeded the response limit.")
+    // Measure the widest envelopes using a one-byte ID; error text is bounded after JSON escaping.
+    private let maxReplyEnvelopeBytes int32 = Math.Max(
+        Math.Max(
+            BuildPongPayload("0", int64.MinValue).Length,
+            BuildSleepResultPayload("0", float64.MinValue, int64.MinValue).Length
+        ),
+        Math.Max(
+            BuildStatsPayload("0", int64.MinValue, int64.MinValue, int64.MinValue, int32.MinValue).Length,
+            BuildErrorPayload("0", int32.MinValue, String('x', MaxEncodedErrorMessageBytes)).Length
+        )
+    ) - 1
+    public prop MaxIdBytes int32 -> ContentLengthFramer.MaxBodyBytes - maxReplyEnvelopeBytes
+
     public func ParseMessage(payload []uint8) ParsedRpcMessage {
         try {
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
@@ -56,10 +71,21 @@ public shared class JsonRpcProtocol {
 
             let hasId = root.TryGetProperty("id", out let idProp)
             var idKey string? = nil
-            var idRawJson string? = nil
-            var hasValidId = false
-            if hasId && idProp.ValueKind != JsonValueKind.Null && TryFormatId(idProp, out idKey, out idRawJson) {
-                hasValidId = true
+            let idRawJson = if hasId { GetRawId(idProp) } else { nil }
+            if let raw = idRawJson {
+                if Encoding.UTF8.GetByteCount(raw) > MaxIdBytes {
+                    return ParsedRpcMessage(
+                        RpcMessageKind.InvalidRequest,
+                        nil,
+                        nil,
+                        nil,
+                        nil,
+                        0.0,
+                        nil,
+                        "JSON-RPC 'id' is too large to echo in a response."
+                    )
+                }
+                idKey = FormatIdKey(idProp, raw)
             }
 
             if !root.TryGetProperty("jsonrpc", out let versionProp) ||
@@ -91,7 +117,7 @@ public shared class JsonRpcProtocol {
             }
             let method = methodProp.GetString() ?? ""
 
-            if hasId && !hasValidId {
+            if hasId && idRawJson == nil {
                 return ParsedRpcMessage(
                     RpcMessageKind.InvalidRequest,
                     nil,
@@ -109,7 +135,9 @@ public shared class JsonRpcProtocol {
                 if root.TryGetProperty("params", out let cancelParams) &&
                    cancelParams.ValueKind == JsonValueKind.Object &&
                    cancelParams.TryGetProperty("id", out let cancelIdProp) {
-                    let _ = TryFormatId(cancelIdProp, out cancelTargetKey, out _)
+                    if let raw = GetRawId(cancelIdProp) {
+                        cancelTargetKey = FormatIdKey(cancelIdProp, raw)
+                    }
                 }
                 return ParsedRpcMessage(
                     RpcMessageKind.CancelRequest,
@@ -196,7 +224,7 @@ public shared class JsonRpcProtocol {
                 nil,
                 0.0,
                 nil,
-                "Method not found: '$method'."
+                if method.Length <= MaxEncodedErrorMessageBytes { "Method not found: '$method'." } else { "Method not found." }
             )
         } catch (ex JsonException) {
             return MakeParseError(ex.Message)
@@ -223,22 +251,19 @@ public shared class JsonRpcProtocol {
         )
     }
 
-    private func TryFormatId(idProp JsonElement, out idKey string?, out idRawJson string?) bool {
-        idKey = nil
-        idRawJson = nil
-        if idProp.ValueKind == JsonValueKind.Number {
-            let raw = idProp.GetRawText()
-            idKey = "n:${CanonicalizeJsonNumber(raw)}"
-            idRawJson = raw
-            return true
+    private func GetRawId(idProp JsonElement) string? {
+        if idProp.ValueKind == JsonValueKind.Number || idProp.ValueKind == JsonValueKind.String {
+            return idProp.GetRawText()
         }
-        if idProp.ValueKind == JsonValueKind.String {
-            let str = idProp.GetString() ?? ""
-            idKey = "s:$str"
-            idRawJson = idProp.GetRawText()
-            return true
+        return nil
+    }
+
+    private func FormatIdKey(idProp JsonElement, raw string) string {
+        return if idProp.ValueKind == JsonValueKind.Number {
+            "n:${CanonicalizeJsonNumber(raw)}"
+        } else {
+            "s:${idProp.GetString() ?? ""}"
         }
-        return false
     }
 
     private func CanonicalizeJsonNumber(raw string) string {
@@ -463,7 +488,14 @@ public shared class JsonRpcProtocol {
         writer.WritePropertyName("error")
         writer.WriteStartObject()
         writer.WriteNumber("code", code)
-        writer.WriteString("message", message)
+        var errorMessage = errorDetailsTooLarge
+        if message.Length <= MaxEncodedErrorMessageBytes {
+            let encoded = JsonEncodedText.Encode(message)
+            if encoded.EncodedUtf8Bytes.Length <= MaxEncodedErrorMessageBytes {
+                errorMessage = encoded
+            }
+        }
+        writer.WriteString("message", errorMessage)
         writer.WriteEndObject()
         writer.WriteEndObject()
         writer.Flush()

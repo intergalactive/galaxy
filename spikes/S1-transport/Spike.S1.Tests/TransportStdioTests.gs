@@ -1022,6 +1022,73 @@ public class TransportStdioTests {
         Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
     }
 
+    @Theory
+    @InlineData(TransportRuntimeMode.Jit, false)
+    @InlineData(TransportRuntimeMode.Jit, true)
+    @InlineData(TransportRuntimeMode.NativeAot, false)
+    @InlineData(TransportRuntimeMode.NativeAot, true)
+    public async func EchoedIds_RespectUtf8ReplyBudgetAndKeepConnectionOpen(
+        mode TransportRuntimeMode,
+        numeric bool
+    ) Task {
+        let invocation = artifacts.GetReleaseInvocation(mode)
+        using let session = TransportProcessSession.Start(invocation, artifacts.RepoRoot, nil)
+        let timeout = TimeSpan.FromSeconds(30)
+        using let writeTimeout = CancellationTokenSource(TimeSpan.FromSeconds(90))
+        let maxId = BuildBoundaryId(JsonRpcProtocol.MaxIdBytes, numeric)
+
+        let ping = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$maxId,\"method\":\"ping\"}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(ping), writeTimeout.Token)
+        {
+            let reply = await session.ReadNextFrameAsync(timeout)
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(maxId, doc.RootElement.GetProperty("id").GetRawText())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        // The method fits in the request but its escaped error text would exceed the reserved envelope.
+        let method = String('<', 24)
+        let unknown = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$maxId,\"method\":\"$method\"}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(unknown), writeTimeout.Token)
+        {
+            let reply = await session.ReadNextFrameAsync(timeout)
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(maxId, doc.RootElement.GetProperty("id").GetRawText())
+            Assert.Equal(JsonRpcProtocol.MethodNotFoundCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        let oversizedId = BuildBoundaryId(JsonRpcProtocol.MaxIdBytes + 1, numeric)
+        let oversized = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$oversizedId,\"method\":\"ping\"}")
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(oversized), writeTimeout.Token)
+        {
+            let reply = await session.ReadNextFrameAsync(timeout)
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("id").ValueKind)
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(42, 42)), writeTimeout.Token)
+        let reply = await session.ReadNextFrameAsync(timeout)
+        Assert.NotNull(reply)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+        Assert.Equal(42, doc.RootElement.GetProperty("id").GetInt32())
+        Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        let summary = await session.WaitForCleanExitAsync(timeout)
+        Assert.Equal(0, summary.ExitCode)
+        Assert.Equal(4L, summary.ReportedOutboundFrames)
+    }
+
+    private func BuildBoundaryId(bytes int32, numeric bool) string {
+        if numeric {
+            return "1" + String('0', bytes - 1)
+        }
+        let contentBytes = bytes - 2
+        return "\"" + String('é', contentBytes / 2) + String('x', contentBytes % 2) + "\""
+    }
+
     @Fact
     public func JsonRpcProtocol_CanonicalizesNumericIdsAndPreservesRawSpelling() {
         let oneVariants = []string{"1", "1.0", "1.00", "1e0", "1E+0", "1e-0", "10e-1", "0.1e1", "0.001e+3", "1.000e+00"}

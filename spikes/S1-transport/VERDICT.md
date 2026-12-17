@@ -10,7 +10,7 @@
 
 All eight native targets passed the 24 cases in `Spike.S1.Tests` at `1a6f1f1`. Each total includes JIT and NativeAOT (`PublishAot=true`) subprocess cases, async surface tests and compiler/analyzer probes. No transport publish emitted `IL2xxx`/`IL3xxx` warnings.
 
-The table does **not** cover the two producer-capacity cases added in `41d1181` ([26-case run](https://github.com/intergalactive/galaxy/actions/runs/50117217416)), the broken-stdout/open-stdin regression (JIT and NativeAOT), the mixed-request blocked-stdout admission regression, or the malformed Unicode escape and numeric-ID canonicalization regressions (parser unit + JIT and NativeAOT). The expanded suite passed 34/34 locally on `linux-x64`.
+The table does **not** cover the two producer-capacity cases added in `41d1181` ([26-case run](https://github.com/intergalactive/galaxy/actions/runs/50117217416)), the broken-stdout/open-stdin regression (JIT and NativeAOT), the mixed-request blocked-stdout admission regression, or the malformed Unicode escape, numeric-ID canonicalization, and reply-size boundary regressions. The expanded suite passed 38/38 locally on `linux-x64`.
 
 | RID | Verdict | CI Run | Notes |
 | --- | --- | --- | --- |
@@ -28,6 +28,7 @@ The table does **not** cover the two producer-capacity cases added in `41d1181` 
 1. **Framing (`PipeReader` + `SequenceReader<byte>`):**
    - `Spike.S1.Transport` reads raw `stdin` through `System.IO.Pipelines.PipeReader` and parses `Content-Length: <n>\r\n\r\n<body>` frames inside `ContentLengthFrameReader.TryReadFrame` using `System.Buffers.SequenceReader<byte>` (`ref struct` kept strictly out of `async` methods). Incomplete headers retain the scan offset with three bytes of overlap for split delimiters. Each completed header is parsed once.
    - Header names are matched case-insensitively (`StringComparison.OrdinalIgnoreCase`), extra headers are ignored, and the 64 KiB (`65536` bytes including `\r\n\r\n`) header cap is enforced on both terminated and unterminated streams.
+   - Within the 16 MiB body limit, string and numeric IDs are budgeted by their raw UTF-8 byte length, reserving room for the largest result or error envelope. An ID over budget receives `-32600` with `id: null` without closing the connection.
 2. **10,000-Frame Random-Chunking Verification (JIT + NativeAOT):**
    - Sending 10,000 `ping` frames split across deterministic random chunk sizes (`1 B–64 KiB`, fixed seed `10003`) with mixed header casing and extra headers returned all 10,000 replies complete and in exact sequence order on both JIT and NativeAOT across all 8 native targets.
    - The child's reported `OUTBOUND_BYTES` matched the driver's exact raw stdout byte count to the single byte on every run.

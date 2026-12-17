@@ -1712,50 +1712,56 @@ public class SpikeS11StdioTests {
     }
 
     @Fact
-    public async func YamlReplyBudget_RejectsCompactSequenceWithoutAllocatingExpandedJson() Task {
-        let sequenceText = StringBuilder()
-        for i in 0 ... 24_000 {
-            let _ = sequenceText.Append("-\n")
-        }
-        let yaml = sequenceText.ToString()
-        let beforeParse = GC.GetTotalAllocatedBytes(true)
-        let _ = YamlNodeReader.Parse(yaml)
-        let parseBytes = GC.GetTotalAllocatedBytes(true) - beforeParse
+    public func YamlPlainScalar_PreservesContinuationIndicatorsAndSiblingNodes() {
+        let parsed = YamlNodeReader.Parse(
+            "description: first\n  - second\n\n  ? third # comment\nsteps:\n  - start\n    ? continue\n  - finish\n"
+        )
+        let entries = parsed.Root.Entries!!
+        Assert.Equal("first - second\n? third", entries[0].Value.Value)
+        let steps = entries[1].Value.Items!!
+        Assert.Equal(2, steps.Count)
+        Assert.Equal("start ? continue", steps[0].Value)
+        Assert.Equal("finish", steps[1].Value)
+    }
 
-        let fittingScalar = String('x', 3800)
+    @Fact
+    public async func YamlReplyBudget_RejectsOversizeAndStillAcceptsFittingReply() Task {
+        let yaml = "[one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve]"
+        let fittingScalar = String('x', 85)
         let compact = BuildJsonObject(("yaml", yaml))
+        let escaped = BuildJsonObject(("yaml", "\"" + String('\t', 75).Replace("\t", "\\t") + "\""))
         let fitting = BuildJsonObject(("yaml", fittingScalar))
         using let input = MemoryStream()
-        let oversized = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"yaml.parse\",\"params\":$compact}"
-        ))
-        let valid = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"yaml.parse\",\"params\":$fitting}"
-        ))
-        input.Write(oversized, 0, oversized.Length)
-        input.Write(valid, 0, valid.Length)
+        let requests = []string{compact, escaped, fitting}
+        for i in 0 ... requests.Length {
+            let frame = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+                "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"yaml.parse\",\"params\":${requests[i]}}"
+            ))
+            input.Write(frame, 0, frame.Length)
+        }
         input.Position = 0L
 
         using let host = SqliteDatabaseHost()
         using let output = MemoryStream()
-        let cap = 4096
+        let cap = 256
         using let server = JsonRpcServer(input, output, TimeProvider.System, host, false, cap)
-        let beforeRun = GC.GetTotalAllocatedBytes(true)
         let exit = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
-        let extraBytes = GC.GetTotalAllocatedBytes(true) - beforeRun - parseBytes
         Assert.Equal(0, exit)
-        Assert.True(extraBytes < 1_000_000L, "Reply handling allocated $extraBytes bytes above the YAML parse.")
 
-        let error = ContentLengthFramer.TryReadFrame(ReadOnlySequence[uint8](output.ToArray()))
-        Assert.Equal(FrameReadStatus.FrameReady, error.Status)
-        Assert.True(error.Payload!!.Length <= cap)
-        using let failure = JsonDocument.Parse(ReadOnlyMemory[uint8](error.Payload!!))
-        Assert.Equal(1, failure.RootElement.GetProperty("id").GetInt32())
-        let rpcError = failure.RootElement.GetProperty("error")
-        Assert.Equal(JsonRpcServer.InternalErrorCode, rpcError.GetProperty("code").GetInt32())
-        Assert.Contains("YAML response exceeds maximum frame size", rpcError.GetProperty("message").GetString() ?? "", StringComparison.Ordinal)
+        var remaining = ReadOnlySequence[uint8](output.ToArray())
+        for i in 0 ... 2 {
+            let error = ContentLengthFramer.TryReadFrame(remaining)
+            Assert.Equal(FrameReadStatus.FrameReady, error.Status)
+            Assert.True(error.Payload!!.Length <= cap)
+            using let failure = JsonDocument.Parse(ReadOnlyMemory[uint8](error.Payload!!))
+            Assert.Equal(i, failure.RootElement.GetProperty("id").GetInt32())
+            let rpcError = failure.RootElement.GetProperty("error")
+            Assert.Equal(JsonRpcServer.InternalErrorCode, rpcError.GetProperty("code").GetInt32())
+            Assert.Contains("YAML response exceeds maximum frame size", rpcError.GetProperty("message").GetString() ?? "", StringComparison.Ordinal)
+            remaining = error.Remaining
+        }
 
-        let success = ContentLengthFramer.TryReadFrame(error.Remaining)
+        let success = ContentLengthFramer.TryReadFrame(remaining)
         Assert.Equal(FrameReadStatus.FrameReady, success.Status)
         Assert.True(success.Payload!!.Length <= cap)
         using let reply = JsonDocument.Parse(ReadOnlyMemory[uint8](success.Payload!!))

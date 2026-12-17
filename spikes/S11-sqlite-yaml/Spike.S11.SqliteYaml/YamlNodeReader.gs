@@ -50,8 +50,12 @@ public class YamlNodeReader {
     private const MaxNodeRecords int32 = 32_768
     private const MaxScalarBytes int32 = 1024 * 1024
     private const MaxTotalScalarBytes int32 = 4 * 1024 * 1024
+    // Each serialized node, entry, or feature has at least this much fixed JSON overhead.
+    private const MinRecordJsonBytes int32 = 20
 
     private let lines []YamlSourceLine
+    private let maxReplyBytes int32?
+    private var minimumReplyBytes int32 = 0
     private var lineIndex int32 = 0
     private var nodeRecords int32 = 0
     private var totalScalarBytes int32 = 0
@@ -59,19 +63,28 @@ public class YamlNodeReader {
     private let aliases List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
     private let tags List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
 
-    private init(lines []YamlSourceLine) {
+    private init(lines []YamlSourceLine, maxReplyBytes int32?) {
         this.lines = lines
+        this.maxReplyBytes = maxReplyBytes
     }
 
     shared {
         public func Parse(yamlText string) YamlParseResult {
+            return ParseCore(yamlText, nil)
+        }
+
+        internal func ParseForReply(yamlText string, maxReplyBytes int32) YamlParseResult {
+            return ParseCore(yamlText, maxReplyBytes)
+        }
+
+        private func ParseCore(yamlText string, maxReplyBytes int32?) YamlParseResult {
             ArgumentNullException.ThrowIfNull(yamlText)
             if Encoding.UTF8.GetByteCount(yamlText) > ContentLengthFramer.MaxBodyBytes {
                 throw YamlParseException("YAML input exceeds maximum byte size (${ContentLengthFramer.MaxBodyBytes}).", 1)
             }
             let normalized = NormalizeInput(yamlText)
             let sourceLines = SplitSourceLines(normalized)
-            let reader = YamlNodeReader(sourceLines)
+            let reader = YamlNodeReader(sourceLines, maxReplyBytes)
             return reader.ParseDocument()
         }
 
@@ -205,15 +218,18 @@ public class YamlNodeReader {
                    string.Equals(value, "~", StringComparison.Ordinal)
         }
 
-        private func StripInlineComment(raw string, start int32) string {
+        private func PlainScalarEnd(raw string, start int32) int32 {
             var i = start
             while i < raw.Length {
                 if raw[i] == '#' && (i == start || raw[i - 1] == ' ' || raw[i - 1] == '\t') {
-                    return raw.Substring(start, i - start).TrimEnd(' ', '\t')
+                    break
                 }
                 i += 1
             }
-            return raw.Substring(start).TrimEnd(' ', '\t')
+            while i > start && (raw[i - 1] == ' ' || raw[i - 1] == '\t') {
+                i -= 1
+            }
+            return i
         }
     }
 
@@ -276,7 +292,7 @@ public class YamlNodeReader {
 
         SkipBlankAndComments()
         if lineIndex < lines.Length {
-            throw YamlParseException("Unexpected trailing content at top level: '${lines[lineIndex].Raw.Trim()}'.", lines[lineIndex].Number)
+            throw YamlParseException("Unexpected trailing content at top level.", lines[lineIndex].Number)
         }
 
         let res = YamlParseResult()
@@ -321,18 +337,40 @@ public class YamlNodeReader {
         if nodeRecords >= MaxNodeRecords {
             throw YamlParseException("YAML node record limit ($MaxNodeRecords) exceeded.", lineNumber)
         }
+        CountMinimumReplyBytes(MinRecordJsonBytes)
         nodeRecords += 1
     }
 
     private func CountScalarBytes(value string, lineNumber int32) {
-        let bytes = Encoding.UTF8.GetByteCount(value)
+        CountScalarBytes(Encoding.UTF8.GetByteCount(value), lineNumber)
+    }
+
+    private func CountScalarBytes(bytes int32, lineNumber int32) {
+        CheckScalarBytes(bytes, lineNumber)
+        CountMinimumReplyBytes(bytes)
+        totalScalarBytes += bytes
+    }
+
+    private func CheckScalarBytes(bytes int32, lineNumber int32) {
         if bytes > MaxScalarBytes {
             throw YamlParseException("YAML scalar exceeds maximum byte size ($MaxScalarBytes).", lineNumber)
         }
         if bytes > MaxTotalScalarBytes - totalScalarBytes {
             throw YamlParseException("YAML total scalar byte limit ($MaxTotalScalarBytes) exceeded.", lineNumber)
         }
-        totalScalarBytes += bytes
+    }
+
+    private func CheckMinimumReplyBytes(bytes int32) {
+        if let limit = maxReplyBytes {
+            if bytes > limit - minimumReplyBytes {
+                throw ResponseSizeLimitExceededException.ForYaml(limit)
+            }
+        }
+    }
+
+    private func CountMinimumReplyBytes(bytes int32) {
+        CheckMinimumReplyBytes(bytes)
+        minimumReplyBytes += bytes
     }
 
     private func CreateNode(lineNumber int32) YamlNodeDto {
@@ -815,7 +853,6 @@ public class YamlNodeReader {
 
         // Plain scalar (with optional multi-line continuation lines indented deeper than parentIndent).
         let plainText = ParseMultilinePlainScalar(line, pos, parentIndent)
-        CountScalarBytes(plainText, line.Number)
         let node = CreateNode(line.Number)
         node.Kind = "scalar"
         node.Style = "plain"
@@ -835,7 +872,7 @@ public class YamlNodeReader {
         }
         let trailing = SkipSpaces(raw, nameEnd)
         if trailing < raw.Length && raw[trailing] != '#' {
-            throw YamlParseException("Unexpected trailing tokens after alias '*${raw.Substring(nameStart, nameEnd - nameStart)}'.", lineNumber)
+            throw YamlParseException("Unexpected trailing tokens after alias.", lineNumber)
         }
 
         let name = raw.Substring(nameStart, nameEnd - nameStart)
@@ -1041,8 +1078,12 @@ public class YamlNodeReader {
     }
 
     private func ParseMultilinePlainScalar(firstLine YamlSourceLine, startPos int32, parentIndent int32) string {
-        let firstPart = StripInlineComment(firstLine.Raw, startPos)
-        let sb = StringBuilder(firstPart)
+        let firstPart = firstLine.Raw.AsSpan(startPos, PlainScalarEnd(firstLine.Raw, startPos) - startPos)
+        var scalarBytes = Encoding.UTF8.GetByteCount(firstPart)
+        CheckScalarBytes(scalarBytes, firstLine.Number)
+        CheckMinimumReplyBytes(scalarBytes)
+        let sb = StringBuilder()
+        let _ = sb.Append(firstPart)
         var pendingBlanks = 0
 
         while lineIndex < lines.Length {
@@ -1062,14 +1103,16 @@ public class YamlNodeReader {
             if cur.Indent <= parentIndent {
                 break
             }
-            if IsSequenceDashAt(cur.Raw, cur.Indent) || IsExplicitKeyIndicatorAt(cur.Raw, cur.Indent) {
-                break
-            }
-            if TrySplitMappingEntry(cur.Raw, cur.Indent, cur.Number, false).Found {
+            // Inside a plain scalar, leading '-' and '?' are content, but a mapping separator isn't.
+            let end = PlainScalarEnd(cur.Raw, cur.Indent)
+            let part = cur.Raw.AsSpan(cur.Indent, end - cur.Indent)
+            if ContainsPlainMappingSeparator(part) {
                 break
             }
 
-            let part = StripInlineComment(cur.Raw, cur.Indent)
+            scalarBytes += Math.Max(1, pendingBlanks) + Encoding.UTF8.GetByteCount(part)
+            CheckScalarBytes(scalarBytes, firstLine.Number)
+            CheckMinimumReplyBytes(scalarBytes)
             if pendingBlanks > 0 {
                 for _ in 0 ... pendingBlanks {
                     let _ = sb.Append('\n')
@@ -1082,7 +1125,17 @@ public class YamlNodeReader {
             lineIndex += 1
         }
 
+        CountScalarBytes(scalarBytes, firstLine.Number)
         return sb.ToString()
+    }
+
+    private func ContainsPlainMappingSeparator(part ReadOnlySpan[char]) bool {
+        for i in 0 ... part.Length {
+            if part[i] == ':' && (i + 1 == part.Length || part[i + 1] == ' ' || part[i + 1] == '\t') {
+                return true
+            }
+        }
+        return false
     }
 
     private func ParseBlockQuotedScalar(startLine YamlSourceLine, startCol int32) YamlNodeDto {

@@ -537,9 +537,11 @@ public class JsonRpcServer : IDisposable {
             if method == "yaml.parse" {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let yamlText = RequireStringParam(paramsObj, "yaml")
-                let parsed = YamlNodeReader.Parse(yamlText)
                 if let id = reqId {
+                    let parsed = YamlNodeReader.ParseForReply(yamlText, maxOutboundBodyBytes)
                     outboundWriter.WriteFromReader(EncodeYamlReply(id, parsed))
+                } else {
+                    let _ = YamlNodeReader.Parse(yamlText)
                 }
                 return
             }
@@ -1153,7 +1155,7 @@ internal class BoundedBufferWriter : IBufferWriter[uint8] {
 
     public func Advance(count int32) {
         if count > maxBytes - written {
-            throw SizeLimitExceeded()
+            throw ResponseSizeLimitExceededException.ForYaml(maxBytes)
         }
         written += count
     }
@@ -1174,16 +1176,12 @@ internal class BoundedBufferWriter : IBufferWriter[uint8] {
         // per UTF-16 code unit. Bound the reservation separately from bytes committed.
         let requested = Math.Max(1, sizeHint)
         if remaining == 0 || requested > Math.Max(4096, 3 * remaining + 16) {
-            throw SizeLimitExceeded()
+            throw ResponseSizeLimitExceededException.ForYaml(maxBytes)
         }
         if requested > buffer.Length - written {
             let capacity = Math.Max(written + requested, Math.Min(maxBytes, buffer.Length * 2))
             Array.Resize[uint8](ref buffer, capacity)
         }
-    }
-
-    private func SizeLimitExceeded() ResponseSizeLimitExceededException {
-        return ResponseSizeLimitExceededException("YAML response exceeds maximum frame size ($maxBytes bytes).")
     }
 }
 

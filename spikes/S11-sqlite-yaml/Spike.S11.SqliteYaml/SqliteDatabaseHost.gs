@@ -18,6 +18,12 @@ public class InvalidRpcParamsException : Exception {
 }
 
 public class ResponseSizeLimitExceededException : Exception {
+    shared {
+        internal func ForYaml(maxBytes int32) ResponseSizeLimitExceededException {
+            return ResponseSizeLimitExceededException("YAML response exceeds maximum frame size ($maxBytes bytes).")
+        }
+    }
+
     public init(message string) : base(message) { }
 }
 
@@ -516,7 +522,7 @@ public class SqliteDatabaseHost : IDisposable {
                         writer.WriteEndObject()
                         return FinishQueryResult(writer, ms, maxResultJsonBytes)
                     } catch (Exception) {
-                        AbortQueryBatchLocked(conn.Handle!!, reader)
+                        AbortBatchLocked(conn.Handle!!, reader)
                         rethrow
                     }
                 } finally {
@@ -569,7 +575,7 @@ public class SqliteDatabaseHost : IDisposable {
         return ms.ToArray()
     }
 
-    private func AbortQueryBatchLocked(handle sqlite3, reader SqliteDataReader) {
+    private func AbortBatchLocked(handle sqlite3, reader SqliteDataReader) {
         // Dispose resets the current statement before lazily preparing the tail, which can clear
         // the interrupt. Block new prepares until disposal finishes, then restore before rollback.
         let previousLimit = raw.sqlite3_limit(handle, raw.SQLITE_LIMIT_SQL_LENGTH, 0)
@@ -887,12 +893,17 @@ public class SqliteDatabaseHost : IDisposable {
         cmd.CommandTimeout = commandTimeoutSeconds
         BindParameters(cmd, parameters)
         using let reader = cmd.ExecuteReader()
-        var hasMore = true
-        while hasMore {
-            while reader.Read() { }
-            hasMore = reader.NextResult()
+        try {
+            var hasMore = true
+            while hasMore {
+                while reader.Read() { }
+                hasMore = reader.NextResult()
+            }
+            return reader.RecordsAffected
+        } catch (Exception) {
+            AbortBatchLocked(conn.Handle!!, reader)
+            rethrow
         }
-        return reader.RecordsAffected
     }
 
     private func ExecuteScalarStringLocked(conn SqliteConnection, sql string) string {

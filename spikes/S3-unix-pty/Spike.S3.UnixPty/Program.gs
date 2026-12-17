@@ -8,6 +8,7 @@ import System.IO
 import System.Linq
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
+import System.Text
 import System.Threading
 import System.Threading.Tasks
 
@@ -423,9 +424,8 @@ public shared class SpikeS3AcceptanceChecks {
         }
 
         // On Linux (with pidfd), verify a late same-group child also receives one identity-bound
-        // SIGTERM while the root itself stays alive waiting for it, without repeating SIGTERM to root,
-        // and also verify the pidfd-less reserved-group fallback path used on macOS / older kernels.
-        if OperatingSystem.IsLinux() {
+        // SIGTERM while the root stays alive waiting for it, without repeating delivery to either.
+        if UnixPtySession.LinuxPidFdAvailable() {
             let subDir = Path.Combine(workingDir, "root-waits")
             let _ = Directory.CreateDirectory(subDir)
             let waitClock = ManualTimeProvider()
@@ -435,9 +435,9 @@ public shared class SpikeS3AcceptanceChecks {
             waitOptions.Arguments.Add(
                 "trap '' HUP; " +
                 "trap 'echo TERM >> root-term; " +
-                "(trap \"echo TERM >> late-term; exit 0\" TERM; " +
+                "(trap \"echo TERM >> late-term\" TERM; " +
                 "echo READY > late-ready; " +
-                "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
+                "while [ ! -f finish ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
                 "while [ ! -s late-ready ]; do sleep 0.02; done; " +
                 "wait; exit 0' TERM; " +
                 "echo ROOT_READY; " +
@@ -445,7 +445,18 @@ public shared class SpikeS3AcceptanceChecks {
             )
             using let waitSession = UnixPtySession.Start(waitOptions)
             let _ = await waitSession.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
-            let waitResult = await waitSession.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+            let waitTeardown = waitSession.TeardownAsync(TimeSpan.FromSeconds(5))
+            try {
+                let deadline = Stopwatch.StartNew()
+                while !File.Exists(Path.Combine(subDir, "late-term")) && deadline.ElapsedMilliseconds < 5000L {
+                    await Task.Delay(20)
+                }
+                // Keep both recipients alive through several scans to expose duplicate sends.
+                await Task.Delay(150)
+            } finally {
+                File.WriteAllText(Path.Combine(subDir, "finish"), "")
+            }
+            let waitResult = await waitTeardown.WaitAsync(TimeSpan.FromSeconds(10))
             let waitRootTerms = File.ReadAllLines(Path.Combine(subDir, "root-term")).Length
             let waitLateTerms = File.ReadAllLines(Path.Combine(subDir, "late-term")).Length
             if !waitResult.GracefulExit || waitResult.ForcedKillSent || waitResult.ExitStatus.ExitCode != 0 ||
@@ -455,6 +466,9 @@ public shared class SpikeS3AcceptanceChecks {
                 )
             }
 
+        }
+
+        if OperatingSystem.IsLinux() {
             let noPidFdDir = Path.Combine(workingDir, "no-pidfd")
             let _ = Directory.CreateDirectory(noPidFdDir)
             let noPidFdClock = ManualTimeProvider()
@@ -469,23 +483,39 @@ public shared class SpikeS3AcceptanceChecks {
                 "echo READY > late-ready; " +
                 "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
                 "echo $! > late-pid; " +
-                "while [ ! -s late-ready ]; do sleep 0.02; done; " +
+                "while [ ! -f release-existing ]; do sleep 0.02; done; " +
                 "exit 0' TERM; " +
-                "(trap 'echo TERM >> existing-term; (trap \"\" TERM; sleep 0.25); exit 0' TERM; " +
+                "(trap 'echo TERM >> existing-term' TERM; " +
                 "echo EXISTING_READY; " +
-                "while [ ! -s existing-term ]; do sleep 0.05; done) & " +
+                "while [ ! -f release-existing ]; do sleep 0.05; done) & " +
                 "echo ROOT_READY; " +
                 "while [ ! -s root-term ]; do sleep 0.05; done"
             )
             using let noPidFdSession = UnixPtySession.Start(noPidFdOptions)
             let _ = await noPidFdSession.WaitForOutputAsync("EXISTING_READY", TimeSpan.FromSeconds(5))
             let _ = await noPidFdSession.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
-            let noPidFdResult = await noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+            let initial = noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5))
+            let deadline = Stopwatch.StartNew()
+            while !File.Exists(Path.Combine(noPidFdDir, "late-ready")) && deadline.ElapsedMilliseconds < 5000L {
+                await Task.Delay(20)
+            }
+            let retry = noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5))
+            try {
+                await Task.Delay(150)
+                if File.Exists(Path.Combine(noPidFdDir, "late-term")) {
+                    throw InvalidOperationException("Fallback retried a group TERM while its original recipients were alive.")
+                }
+            } finally {
+                File.WriteAllText(Path.Combine(noPidFdDir, "release-existing"), "")
+            }
+            let noPidFdResult = await initial.WaitAsync(TimeSpan.FromSeconds(10))
+            let retryResult = await retry.WaitAsync(TimeSpan.FromSeconds(10))
             let noPidFdLatePid = int32.Parse(File.ReadAllText(Path.Combine(noPidFdDir, "late-pid")).Trim())
             let noPidFdRootTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "root-term")).Length
             let noPidFdExistingTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "existing-term")).Length
             let noPidFdLateTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "late-term")).Length
-            if !noPidFdResult.GracefulExit || noPidFdResult.ForcedKillSent || noPidFdResult.ExitStatus.ExitCode != 0 ||
+            if !noPidFdResult.GracefulExit || !retryResult.GracefulExit ||
+                noPidFdResult.ForcedKillSent || noPidFdResult.ExitStatus.ExitCode != 0 ||
                 noPidFdRootTerms != 1 || noPidFdExistingTerms != 1 || noPidFdLateTerms != 1 ||
                 !noPidFdResult.CapturedDescendants.Any(e -> e.Pid == noPidFdLatePid) {
                 throw InvalidOperationException(
@@ -1011,6 +1041,69 @@ public shared class SpikeS3AcceptanceChecks {
         Console.WriteLine("CLEANED_ROOT=${session.ProcessId}")
     }
 
+    public async func VerifyLinuxSupervisorLossAfterStatusAsync(workingDir string, executable string, prefix []string) Task {
+        let options = HelperOptions(workingDir, executable, prefix, "--lose-supervisor-after-status", workingDir)
+        using let host = UnixPtySession.Start(options)
+        let status = await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let output = await host.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        if status.ExitCode != 0 {
+            throw InvalidOperationException("Post-status supervisor-loss helper failed:\n$output")
+        }
+        let pid = ParseTaggedPid(output, "CLEANED_CHILD=")
+        let _ = await host.TeardownAsync(TimeSpan.FromSeconds(2)).WaitAsync(TimeSpan.FromSeconds(5))
+        if ProcessTreeScanner.IsProcessPresent(pid) {
+            throw InvalidOperationException("The outer test supervisor did not reap orphan $pid.")
+        }
+    }
+
+    internal async func LoseSupervisorAfterStatusAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.DisableLinuxPidFd = true
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; (trap '' TERM; touch ready; while [ ! -f stop ]; do sleep 0.02; done) " +
+            "</dev/null >/dev/null 2>&1 & " +
+            "echo CHILD_PID=$!; while [ ! -f ready ]; do sleep 0.02; done; echo ROOT_READY; read go; exit 37"
+        )
+        using let session = UnixPtySession.Start(options)
+        try {
+            let output = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+            let supervisor = GetLinuxSupervisorPid(session)
+            let pid = ParseTaggedPid(output, "CHILD_PID=")
+            let token = ProcessTreeScanner.TryReadProcessStartTimeToken(pid) ??
+                throw InvalidOperationException("The owned test descendant did not start.")
+            let entry = DescendantEntry(pid, 1, token)
+            session.WriteToMaster(Encoding.UTF8.GetBytes("go\n"))
+            let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            if status.ExitCode != 37 || !ProcessTreeScanner.IsMatchingProcessLive(entry) ||
+                UnixPtyNative.Kill(supervisor, UnixPtyNative.SigKill) != 0 {
+                throw InvalidOperationException("Could not establish post-status supervisor loss with an owned live descendant.")
+            }
+            let deadline = Stopwatch.StartNew()
+            while ProcessTreeScanner.IsProcessPresent(supervisor) && deadline.ElapsedMilliseconds < 3000L {
+                await Task.Delay(20)
+            }
+            if ProcessTreeScanner.IsProcessPresent(supervisor) {
+                throw TimeoutException("The stopped test supervisor was not reaped.")
+            }
+            try {
+                let _ = await session.TeardownAsync(TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5))
+                throw InvalidOperationException("Teardown reported success after losing the reservation.")
+            } catch (ex IOException) {
+                if !ex.Message.Contains("after reporting its exit status", StringComparison.Ordinal) {
+                    rethrow
+                }
+            }
+            let preserved = await session.WaitForExitAsync()
+            if preserved.ExitCode != 37 || session.ExitReportCount != 1 || !ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                throw InvalidOperationException("Reservation loss changed the root exit status or signaled the child without a pidfd.")
+            }
+            Console.WriteLine("CLEANED_CHILD=$pid")
+        } finally {
+            File.WriteAllText(Path.Combine(workingDir, "stop"), "")
+        }
+    }
+
     public async func VerifyLinuxOrphanIsolationAsync(workingDir string, executable string, prefix []string) Task {
         // The outer supervisor is the test's reaper so even a container with a
         // non-reaping PID 1 does not accumulate the deliberately orphaned helper.
@@ -1374,6 +1467,15 @@ func Main(args []string) int32 {
             }
             case "--lose-supervisor" {
                 SpikeS3AcceptanceChecks.LoseSupervisorAsync(workDir).GetAwaiter().GetResult()
+                return 0
+            }
+            case "--verify-supervisor-loss-after-status" {
+                SpikeS3AcceptanceChecks.VerifyLinuxSupervisorLossAfterStatusAsync(workDir, Environment.ProcessPath!!, Array.Empty[string]()).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:supervisor-loss-after-status")
+                return 0
+            }
+            case "--lose-supervisor-after-status" {
+                SpikeS3AcceptanceChecks.LoseSupervisorAfterStatusAsync(workDir).GetAwaiter().GetResult()
                 return 0
             }
             case "--verify-orphan-isolation" {

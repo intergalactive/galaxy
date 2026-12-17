@@ -88,6 +88,7 @@ public class UnixPtySession : IDisposable {
     private let outputLock object = Object()
     private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
     private let signaledIdentities HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let groupTermRecipients Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
     private let outputBuffer MemoryStream = MemoryStream()
     private let timeProvider TimeProvider
@@ -99,7 +100,7 @@ public class UnixPtySession : IDisposable {
     private let sessionStart string?
     private let useLinuxPidFd bool
     private let supervisorPid int32
-    private let supervisorChannel int32
+    private var supervisorChannel int32
     private let beforeInitialTeardownSignal Action[UnixPtySession]?
     private let exitTcs TaskCompletionSource[PtyExitStatus] = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
     private let readerStopCts CancellationTokenSource = CancellationTokenSource()
@@ -321,13 +322,9 @@ public class UnixPtySession : IDisposable {
         let initialDescendants = RefreshTrackedDescendants()
         beforeInitialTeardownSignal?.Invoke(this)
 
-        let groupSignaled = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
         if useLinuxPidFd {
             SignalTermByIdentity(initialDescendants)
         } else {
-            for entry in initialDescendants {
-                groupSignaled[DescendantIdentityKey(entry)] = entry
-            }
             SignalInitialReservedTerm()
         }
 
@@ -339,7 +336,7 @@ public class UnixPtySession : IDisposable {
             Timeout.InfiniteTimeSpan
         )
 
-        await WaitForRootAndDescendantsTerminatedAsync(groupSignaled, graceElapsedTcs.Task)
+        await WaitForRootAndDescendantsTerminatedAsync(graceElapsedTcs.Task)
 
         // Refresh before deciding graceful vs forced so children spawned during SIGTERM handling
         // or by surviving descendants are never missed.
@@ -351,6 +348,11 @@ public class UnixPtySession : IDisposable {
 
         let exitStatus = await exitTcs.Task
         let finalDescendants = FinishCleanup(false, out let killedAfterExit, out let surviving)
+        lock signalLock {
+            if supervisorLost {
+                throw IOException("Linux PTY supervisor $supervisorPid ended the reservation for root $rootPid unexpectedly after reporting its exit status.")
+            }
+        }
         if surviving.Length > 0 {
             throw BuildCleanupException(exitStatus, surviving, finalDescendants)
         }
@@ -366,19 +368,21 @@ public class UnixPtySession : IDisposable {
         )
     }
 
-    private async func WaitForRootAndDescendantsTerminatedAsync(
-        groupSignaled Dictionary[string, DescendantEntry],
-        graceElapsedTask Task[bool]
-    ) Task {
+    private async func WaitForRootAndDescendantsTerminatedAsync(graceElapsedTask Task[bool]) Task {
         if !exitTcs.Task.IsCompleted && !graceElapsedTask.IsCompleted {
             let _ = await Task.WhenAny(exitTcs.Task, Task.Delay(20), graceElapsedTask)
         }
         while !graceElapsedTask.IsCompleted && !exitTcs.Task.IsFaulted {
             let current = RefreshTrackedDescendants()
+            lock signalLock {
+                if supervisorLost {
+                    return
+                }
+            }
             if useLinuxPidFd {
                 SignalTermByIdentity(current)
             } else if HasExited {
-                SignalLateGroupMembers(current, groupSignaled)
+                SignalLateGroupMembers(current)
             }
 
             if HasExited && !HasAnyLiveMatchingDescendant(current) {
@@ -411,21 +415,22 @@ public class UnixPtySession : IDisposable {
         }
     }
 
-    private func SignalLateGroupMembers(current []DescendantEntry, groupSignaled Dictionary[string, DescendantEntry]) {
-        // Without pidfd, repeat a group TERM only after every known recipient has exited.
-        if HasAnyLiveSignaledMemberInReservedGroup(groupSignaled) {
-            return
-        }
-        let pending = List[DescendantEntry]()
-        for entry in current {
-            if !groupSignaled.ContainsKey(DescendantIdentityKey(entry)) && IsLiveInReservedGroup(entry) {
-                pending.Add(entry)
+    private func SignalLateGroupMembers(current []DescendantEntry) {
+        lock signalLock {
+            // Without pidfd, repeat a group TERM only after known recipients have left the group.
+            if HasAnyLiveSignaledMemberInReservedGroup(groupTermRecipients) {
+                return
             }
-        }
-        if pending.Count > 0 {
-            SignalReservedGroup(UnixPtyNative.SigTerm)
-            for entry in pending {
-                groupSignaled[DescendantIdentityKey(entry)] = entry
+            let pending = List[DescendantEntry]()
+            for entry in current {
+                if !groupTermRecipients.ContainsKey(DescendantIdentityKey(entry)) && IsLiveInReservedGroup(entry) {
+                    pending.Add(entry)
+                }
+            }
+            if pending.Count > 0 && SignalReservedLocked(UnixPtyNative.SigTerm, false) {
+                for entry in pending {
+                    groupTermRecipients[DescendantIdentityKey(entry)] = entry
+                }
             }
         }
     }
@@ -436,7 +441,7 @@ public class UnixPtySession : IDisposable {
         // After supervisor loss only pidfd-verified root ancestry and previously tracked
         // identities are safe; the numeric PGID, SID and supervisor PID are no longer reserved.
         lock signalLock {
-            let reserved = !reaped && !supervisorLost
+            let reserved = HasReservationLocked()
             let hasBoundRootIdentity = supervisorLost && rootPidFd >= 0
             let captured = ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(
                 if reserved || hasBoundRootIdentity { rootPid } else { -1 },
@@ -447,6 +452,10 @@ public class UnixPtySession : IDisposable {
                 if reserved { supervisorPid } else { -1 },
                 if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil }
             )
+            if reserved && !HasReservationLocked() {
+                // Discard observations made while ownership could have changed.
+                return BuildDeepestFirstList(trackedDescendants)
+            }
             for entry in captured {
                 if entry.Pid <= 1 || entry.Pid == ProcessId || string.IsNullOrEmpty(entry.StartTimeToken) {
                     continue
@@ -541,38 +550,75 @@ public class UnixPtySession : IDisposable {
         }
     }
 
-    private func SignalReservedGroup(sig int32) {
-        lock signalLock {
-            // WNOWAIT keeps this PGID reserved even after the root exits.
-            if !reaped && !supervisorLost && reservedPgid > 1 {
-                let _ = UnixPtyNative.Kill(-reservedPgid, sig)
+    private func HasReservationLocked() bool {
+        if reaped || supervisorLost {
+            return false
+        }
+        if supervisorPid > 1 {
+            var pfd = default(UnixPollFd)
+            pfd.Fd = supervisorChannel
+            // POLLHUP/POLLERR are reported even without requesting POLLIN;
+            // a complete status message alone is not loss of the reservation.
+            for {
+                let rc = UnixPtyNative.Poll(ref pfd, nuint(1), 0)
+                if rc == 0 {
+                    return true
+                }
+                if rc < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                    continue
+                }
+                supervisorLost = true
+                Monitor.PulseAll(signalLock)
+                return false
             }
         }
+        return true
+    }
+
+    private func SignalReservedLocked(sig int32, includeRoot bool) bool {
+        if !HasReservationLocked() || reservedPgid <= 1 {
+            return false
+        }
+        if supervisorPid > 1 {
+            // Checking the socket alone cannot protect a subsequent host kill
+            // if the supervisor dies between those two calls.
+            return S3PtyShimNative.SignalReserved(supervisorChannel, sig, if includeRoot { 1 } else { 0 }) == 0
+        }
+        let rootOutsideGroup = includeRoot && !rootExitObserved &&
+            ProcessTreeScanner.TryReadProcessGroupAndStartTime(rootPid, out let pgid, out let isZombie, out _) &&
+            !isZombie && pgid != reservedPgid
+        let sent = UnixPtyNative.Kill(-reservedPgid, sig) == 0
+        if rootOutsideGroup {
+            return (UnixPtyNative.Kill(rootPid, sig) == 0) || sent
+        }
+        return sent
     }
 
     private func SignalInitialReservedTerm() {
         lock signalLock {
-            if reaped || supervisorLost {
+            if rootTermSent {
                 return
             }
-            let rootOutsideGroup = !rootExitObserved &&
-                ProcessTreeScanner.TryReadProcessGroupAndStartTime(rootPid, out let pgid, out let isZombie, out _) &&
-                !isZombie && pgid != reservedPgid
-            SignalReservedGroup(UnixPtyNative.SigTerm)
-            if rootOutsideGroup {
-                let _ = UnixPtyNative.Kill(rootPid, UnixPtyNative.SigTerm)
+            let recipients = List[DescendantEntry]()
+            for entry in RefreshTrackedDescendants() {
+                if IsLiveInReservedGroup(entry) {
+                    recipients.Add(entry)
+                }
+            }
+            if SignalReservedLocked(UnixPtyNative.SigTerm, true) {
+                rootTermSent = true
+                for entry in recipients {
+                    groupTermRecipients[DescendantIdentityKey(entry)] = entry
+                }
             }
         }
     }
 
     private func KillOwnedProcesses(descendants []DescendantEntry) {
         lock signalLock {
-            SignalReservedGroup(UnixPtyNative.SigKill)
-            // Stdio-only roots may move to another process group.
+            let _ = SignalReservedLocked(UnixPtyNative.SigKill, !useLinuxPidFd)
             if rootPidFd >= 0 && (useLinuxPidFd || supervisorLost) {
                 let _ = S3PtyShimNative.PidFdSendSignal(rootPidFd, UnixPtyNative.SigKill)
-            } else if !reaped && !supervisorLost {
-                let _ = UnixPtyNative.Kill(rootPid, UnixPtyNative.SigKill)
             }
             if useLinuxPidFd {
                 for entry in descendants {
@@ -591,7 +637,7 @@ public class UnixPtySession : IDisposable {
             killedAfterExit = false
             let deadline = Stopwatch.StartNew()
             var descendants = RefreshTrackedDescendants()
-            while !reaped && deadline.ElapsedMilliseconds < 2000L {
+            while !reaped && (!supervisorLost || useLinuxPidFd) && deadline.ElapsedMilliseconds < 2000L {
                 let live = HasAnyLiveMatchingDescendant(descendants)
                 if live {
                     killedAfterExit = true
@@ -692,8 +738,21 @@ public class UnixPtySession : IDisposable {
             }
 
             ReportExitOnce(status)
+            if supervisorPid > 1 {
+                lock signalLock {
+                    while HasReservationLocked() {
+                        let _ = Monitor.Wait(signalLock, 20)
+                    }
+                }
+            }
         } finally {
             if supervisorPid > 1 {
+                lock signalLock {
+                    if !reaped {
+                        supervisorLost = true
+                    }
+                    CloseFdAtomic(ref supervisorChannel)
+                }
                 let _ = WaitForChild(supervisorPid, out _)
             }
         }
@@ -703,7 +762,6 @@ public class UnixPtySession : IDisposable {
         var rootStopped = false
         lock signalLock {
             supervisorLost = true
-            CloseFdDirect(supervisorChannel)
             KillOwnedProcesses(RefreshTrackedDescendants())
             if rootPidFd >= 0 {
                 let rc = PollRootPidFd(2000, out let revents)
@@ -755,8 +813,11 @@ public class UnixPtySession : IDisposable {
     }
 
     private func ReleaseSupervisorLocked() {
-        reaped = true
-        CloseFdDirect(supervisorChannel)
+        if HasReservationLocked() {
+            reaped = true
+            CloseFdAtomic(ref supervisorChannel)
+            Monitor.PulseAll(signalLock)
+        }
     }
 
     private func ReapDirectChildLocked(out rawStatus int32) bool {

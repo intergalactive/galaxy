@@ -257,6 +257,22 @@ S3_EXPORT int32_t s3_pty_read_supervised_status(int32_t fd, int32_t *status) {
     return read_exact(fd, status, sizeof(*status)) == sizeof(*status) ? 0 : EIO;
 }
 
+S3_EXPORT int32_t s3_pty_signal_reserved(int32_t fd, int32_t sig, int32_t include_root) {
+#ifdef __linux__
+    int32_t command[] = { sig, include_root };
+    ssize_t n;
+    do {
+        n = send(fd, command, sizeof(command), MSG_NOSIGNAL | MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(command) ? 0 : errno;
+#else
+    (void)fd;
+    (void)sig;
+    (void)include_root;
+    return ENOSYS;
+#endif
+}
+
 S3_EXPORT int32_t s3_pty_set_process_group(int32_t group) {
     return setpgid(0, (pid_t)group) == 0 ? 0 : errno;
 }
@@ -326,15 +342,18 @@ static void reap_child_nohang(pid_t child) {
 
 static int observe_root_exit(pid_t root, int32_t *status) {
     for (;;) {
-        siginfo_t info;
-        if (waitid(P_ALL, 0, &info, WEXITED | WNOWAIT) != 0) {
+        siginfo_t info = {0};
+        if (waitid(P_ALL, 0, &info, WEXITED | WNOWAIT | WNOHANG) != 0) {
             if (errno == EINTR) {
                 continue;
             }
+            return -1;
+        }
+        if (info.si_pid == 0) {
             return 0;
         }
         if (info.si_pid == root) {
-            return s3_pty_wait_status(&info, (int32_t)root, status) == 0;
+            return s3_pty_wait_status(&info, (int32_t)root, status) == 0 ? 1 : -1;
         }
         reap_child_nohang(info.si_pid);
     }
@@ -374,13 +393,41 @@ static void reap_adopted_children(pid_t root) {
     }
 }
 
-static void wait_for_release(pid_t root, int channel) {
-    struct pollfd release = { .fd = channel, .events = POLLIN };
+static void hold_reservation(pid_t root, int channel) {
+    struct pollfd request = { .fd = channel, .events = POLLIN };
+    int reported = 0;
     for (;;) {
-        reap_adopted_children(root);
-        int rc = poll(&release, 1, 25);
-        if (rc > 0 || (rc < 0 && errno != EINTR)) {
+        if (!reported) {
+            int32_t status;
+            int result = observe_root_exit(root, &status);
+            if (result < 0 || (result > 0 && !send_value(channel, status, -1))) {
+                return;
+            }
+            reported = result > 0;
+        } else {
+            reap_adopted_children(root);
+        }
+        int rc = poll(&request, 1, 10);
+        if (rc < 0 && errno != EINTR) {
             return;
+        }
+        if (rc > 0) {
+            int32_t command[2];
+            ssize_t n;
+            do {
+                n = recv(channel, command, sizeof(command), MSG_TRUNC);
+            } while (n < 0 && errno == EINTR);
+            // Only the supervisor can issue numeric signals: it still owns the
+            // unreaped root while executing this request.
+            if (n != (ssize_t)sizeof(command) ||
+                (command[0] != SIGTERM && command[0] != SIGKILL)) {
+                return;
+            }
+            int root_outside_group = command[1] && getpgid(root) != root;
+            (void)kill(-root, command[0]);
+            if (root_outside_group) {
+                (void)kill(root, command[0]);
+            }
         }
     }
 }
@@ -404,10 +451,7 @@ static _Noreturn void supervise_command(pid_t pid, int channel) {
     if (!started) {
         (void)kill(pid, SIGKILL);
     } else {
-        int32_t status;
-        if (observe_root_exit(pid, &status) && send_value(channel, status, -1)) {
-            wait_for_release(pid, channel);
-        }
+        hold_reservation(pid, channel);
     }
 
     close(channel);

@@ -291,6 +291,21 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:supervisor-loss", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Linux, "The Linux supervisor owns the root reservation.")
+    public async func Jit_SupervisorLossAfterStatusRevokesReservation() Task {
+        using let temp = TestTempDirectory("s3-jit-supervisor-loss-after-status")
+        await SpikeS3AcceptanceChecks.VerifyLinuxSupervisorLossAfterStatusAsync(
+            temp.Path, RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll")}
+        )
+    }
+
+    @OsFact(TestOs.Linux, "The Linux supervisor owns the root reservation.")
+    public async func Aot_SupervisorLossAfterStatusRevokesReservation() Task {
+        using let temp = TestTempDirectory("s3-aot-supervisor-loss-after-status")
+        let result = await aotFixture.RunAotCommandAsync("--verify-supervisor-loss-after-status", temp.Path)
+        Assert.Contains("PASS:supervisor-loss-after-status", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
     public async func Jit_PtyHostDoesNotAdoptUnrelatedOrphans() Task {
         using let temp = TestTempDirectory("s3-jit-orphan-isolation")

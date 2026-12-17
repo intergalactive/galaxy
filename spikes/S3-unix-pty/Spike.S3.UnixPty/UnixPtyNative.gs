@@ -448,6 +448,9 @@ internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_read_supervised_status")
     internal func ReadSupervisedStatus(fd int32, out status int32) int32;
 
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_signal_reserved")
+    internal func SignalReserved(fd int32, sig int32, includeRoot int32) int32;
+
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_set_process_group")
     internal func SetProcessGroup(group int32) int32;
 

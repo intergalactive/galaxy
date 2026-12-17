@@ -10,6 +10,82 @@ import System.Threading.Tasks
 import Xunit
 
 public class CompatEdgeCaseTests {
+    @Fact
+    public func EnvelopeAllowsFirstTypedMessageAndUsageReceiptWithoutWaivers() {
+        using let original = SchemaFixture()
+        using let candidate = SchemaFixture()
+        let path = Path.Combine(candidate.Dir, "session-events.schema.json")
+        let schema = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        // Model the first payload-owning changes: a typed attachment union and
+        // required members inside optional objects and a durable receipt.
+        schema["$$ref"] = JsonValue.Create("#/definitions/SessionEvent")
+        schema["definitions"]!!.AsObject()["SessionEvent"] = JsonNode.Parse(
+            "{\"$$ref\":\"#/definitions/SessionEventEnvelope\",\"oneOf\":[{\"stability\":\"stable\",\"properties\":{\"type\":{\"const\":\"user.message\"}," +
+            "\"data\":{\"type\":\"object\",\"required\":[\"content\"],\"properties\":{\"content\":{\"type\":\"string\"}," +
+            "\"agentMode\":{\"type\":\"string\",\"enum\":[\"interactive\",\"plan\",\"autopilot\",\"shell\"]}," +
+            "\"attachments\":{\"type\":\"array\",\"items\":{\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"file\"}}}]}}," +
+            "\"responsesReasoning\":{\"type\":\"object\",\"required\":[\"model\"],\"properties\":{\"model\":{\"type\":\"string\"}}}," +
+            "\"codeContext\":{\"type\":\"object\",\"x-stability\":\"experimental\",\"required\":[\"indexKey\"]," +
+            "\"properties\":{\"indexKey\":{\"type\":\"string\"}}}}}}}," +
+            "{\"visibility\":\"internal\",\"properties\":{\"type\":{\"const\":\"session.usage_record\"}," +
+            "\"data\":{\"type\":\"object\",\"required\":[\"usage\"],\"properties\":{\"usage\":{\"type\":\"object\"," +
+            "\"required\":[\"model\"],\"properties\":{\"model\":{\"type\":\"string\"}}}}}}}]}")
+        File.WriteAllText(path, schema.ToJsonString())
+        Assert.Empty(SchemaLint.Check(candidate.Dir))
+        let report = SchemaCompat.CheckDirectories(original.Dir, candidate.Dir, Array.Empty[string]())
+        Assert.Empty(report.Errors)
+        Assert.Empty(report.Findings)
+    }
+
+    @Theory
+    @InlineData("root", true, false)
+    @InlineData("SessionEvent", true, false)
+    @InlineData("SessionEvent", true, true)
+    @InlineData("SessionEventEnvelope", true, false)
+    @InlineData("SessionEventEnvelope", true, true)
+    @InlineData("root", false, false)
+    @InlineData("map", false, false)
+    public func InternalBreaksAreExperimentalButOnlyEphemeralChangesCanBeWaived(container string, ephemeral bool, inlinePayload bool) {
+        using let pair = CompatFixturePair()
+        let tag = if ephemeral { "model.call_start" } else { "session.usage_record" }
+        let pin = if ephemeral { "\"required\":[\"ephemeral\"]," } else { "" }
+        let flag = if ephemeral { "\"ephemeral\":{\"const\":true}," } else { "" }
+        let payload = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"detail\"],\"properties\":{\"detail\":{\"type\":\"string\"}}}")!!.AsObject()
+        let events = JsonNode.Parse(MinimalEvents())!!.AsObject()
+        let _ = events.Remove("oneOf")
+        let defs = events["definitions"]!!.AsObject()
+        if !inlinePayload { defs["Payload"] = payload }
+        if container == "map" {
+            events["events"] = JsonNode.Parse("{\"$tag\":{\"visibility\":\"internal\",\"$$ref\":\"#/definitions/Payload\"}}")
+        } else {
+            let union = JsonNode.Parse("[{\"allOf\":[{\"visibility\":\"internal\"}],$pin\"properties\":{" +
+                "${flag}\"type\":{\"const\":\"$tag\"},\"data\":{\"$$ref\":\"#/definitions/Payload\"}}}]")!!
+            if inlinePayload { union[0]!!["properties"]!!.AsObject()["data"] = payload }
+            if container == "root" {
+                events["oneOf"] = union
+            } else {
+                if container == "SessionEvent" { defs[container] = JsonObject() }
+                defs[container]!!.AsObject()["oneOf"] = union
+            }
+        }
+        SeedMinimal(pair, MinimalApi(), events.ToJsonString())
+        let _ = payload.Remove("required")
+        let _ = payload["properties"]!!.AsObject().Remove("detail")
+        pair.WriteCand("session-events.schema.json", events)
+        let strict = SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, Array.Empty[string]())
+        Assert.Empty(strict.Errors)
+        Assert.True(strict.HasBlocking)
+        let labeled = SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, []string{"schema-break-ok"})
+        Assert.Empty(labeled.Errors)
+        Assert.NotEmpty(labeled.Findings)
+        for finding in labeled.Findings {
+            Assert.Equal("experimental", finding.Stability)
+            Assert.Equal(ephemeral, finding.Waivable)
+            Assert.Equal(ephemeral, finding.Waived)
+        }
+        Assert.Equal(!ephemeral, labeled.HasBlocking)
+    }
+
     // Issue 1: git dubious-ownership (root-in-Alpine container against host-owned /work).
     @Fact
     public async func CompatCliSucceedsUnderDifferentOwnerEnvironment() Task {

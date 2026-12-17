@@ -136,7 +136,11 @@ public shared class SchemaCompat {
             differ.DiffApiDocument("api.schema.json", baseApi, candApi, false, apiVersionBumped)
         }
         if let baseEvents = baseSet.SessionEvents, let candEvents = candSet.SessionEvents {
-            differ.DiffSessionEvents("session-events.schema.json", baseEvents, candEvents)
+            try {
+                differ.DiffSessionEvents("session-events.schema.json", baseEvents, candEvents)
+            } catch (e InvalidDataException) {
+                errors.Add("COMPAT session-events.schema.json: ${e.Message}")
+            }
         }
         if let baseDiag = baseSet.LifecycleDiagnostics, let candDiag = candSet.LifecycleDiagnostics {
             differ.DiffDefinitionsDocument("lifecycle-diagnostics.schema.json", baseDiag, candDiag, apiVersionBumped)

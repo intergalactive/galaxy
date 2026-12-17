@@ -20,6 +20,7 @@
       "required": ["text"],
       "properties": {
         "text": { "type": "string" },
+        "agentMode": { "type": "string", "enum": ["interactive", "plan", "autopilot", "shell"] },
         "details": { "type": "object", "properties": { "n": { "type": "integer" } } },
         "raw": {}
       }

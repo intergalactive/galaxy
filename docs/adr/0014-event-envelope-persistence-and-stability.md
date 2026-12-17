@@ -21,11 +21,13 @@ assembly is referenced by Core.
 ### Wire contract
 
 In [the schema](../../schema/session-events.schema.json), `SessionEventEnvelope`
-retains the open raw `data` slot for forward compatibility. `SessionEvent`
-adds the writer constraints (object payload, canonical ID and timestamp) and
-the discriminated branches for authored payloads. This separates writer
-requirements from the established persisted shape without relaxing the
-[compatibility gate](0011-schema-compat-and-golden-gates.md).
+retains the open raw `data` slot for forward compatibility. The schema root
+adds the writer constraints (object payload, canonical ID and timestamp).
+Payload owners add discriminated branches when they can declare the persisted
+shape. Do not reserve a payload with a generic object placeholder: adding
+required members or introducing an attachment union later would break the
+[compatibility gate](0011-schema-compat-and-golden-gates.md). Until then,
+exercise typed variants in the [generator fixture](../../test/Fixtures/GeneratedContracts/).
 
 The schema property order is the live writer order: `type`, `data`, optional
 `ephemeral` and `agentId`, `id`, `timestamp`, `parentId`. `checkpoint` is
@@ -46,6 +48,9 @@ envelope declarations for both lint and generation:
   `"experimental"`. Listed experimental members of stable types require
   `x-stability: "experimental"` as soon as they appear.
 - A receipt has `visibility: "internal"`, no stability and no public union case.
+  Compatibility treats internal branches and their private definitions as
+  experimental. Only always-ephemeral changes can be waived with
+  `schema-break-ok`; persisted receipt changes remain non-waivable.
 - A pinned envelope requires `ephemeral` with `const: true`. A payload field
   of the same name is unrelated. New pins and receipts join the generated
   persistence lookup. Emission-site overrides do not become schema pins.

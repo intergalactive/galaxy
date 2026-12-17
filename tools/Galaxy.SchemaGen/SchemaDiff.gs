@@ -57,6 +57,7 @@ internal class EventEntry {
     internal let AlwaysEphemeral bool
     internal let ExplicitStability string
     internal let EffectiveStability string
+    internal prop Mode DiffMode -> if AlwaysEphemeral { DiffMode.Api } else { DiffMode.PersistedEvent }
 
     internal init(
         tag string,
@@ -109,6 +110,7 @@ internal class SchemaDiffEngine {
     private let hasBreakOk bool
     private let asOf DateTimeOffset
     private let findings List[CompatFinding] = List[CompatFinding]()
+    private let eventBranches Dictionary[JsonElement, EventEntry] = Dictionary[JsonElement, EventEntry]()
     private let standardApiGroups []string = []string{"server", "session", "clientSession", "clientGlobal"}
     private let schemaKeywords HashSet[string] = HashSet[string](StringComparer.Ordinal){
         "$$schema", "$$id", "$$ref", "$$defs", "$$comment", "$$anchor", "$$vocabulary",
@@ -667,6 +669,9 @@ internal class SchemaDiffEngine {
         if node.ValueKind != JsonValueKind.Object {
             return
         }
+        if eventBranches.TryGetValue(node, out let branch) && branch.AlwaysEphemeral {
+            return
+        }
         let pointer = Text(node, "$$ref")
         if pointer != "" {
             if let defName = LocalDefinitionName(pointer) {
@@ -758,6 +763,11 @@ internal class SchemaDiffEngine {
     internal func DiffSessionEvents(file string, baseRoot JsonElement, candRoot JsonElement) {
         let baseEvents = ExtractSessionEvents(baseRoot)
         let candEvents = ExtractSessionEvents(candRoot)
+        // A named event union is also visited by the generic definition walker.
+        // Its branches retain their own durability and stability on that pass.
+        for _, ev in baseEvents {
+            if ev.IsEnvelopeBranch { eventBranches.Add(ev.Branch, ev) }
+        }
 
         // Identify ALL definitions reachable from the complete persisted envelope AND every persistable event.
         let persistedDefs = HashSet[string](StringComparer.Ordinal)
@@ -868,7 +878,6 @@ internal class SchemaDiffEngine {
                 continue
             }
 
-            let mode = if !baseEv.AlwaysEphemeral { DiffMode.PersistedEvent } else { DiffMode.Api }
             if baseEv.DataFragments.Count > 0 && candEv.DataFragments.Count > 0 {
                 let dataPath = if baseEv.IsEnvelopeBranch { "${candEv.JsonPath}/properties/data" } else { candEv.JsonPath }
                 DiffComposedNodes(
@@ -879,7 +888,7 @@ internal class SchemaDiffEngine {
                     file,
                     dataPath,
                     baseEv.EffectiveStability,
-                    mode,
+                    baseEv.Mode,
                     SchemaDirection.Invariant,
                     false,
                     HashSet[string](StringComparer.Ordinal)
@@ -900,7 +909,7 @@ internal class SchemaDiffEngine {
                 let payloadNode = item.Value
                 let composed = ComposedSchema(root, payloadNode)
                 let explicitStab = composed.ExplicitStability
-                let effStab = if explicitStab == "experimental" { "experimental" } else { "stable" }
+                let effStab = EventStability(root, payloadNode, explicitStab)
                 result[tag] = EventEntry(
                     tag,
                     "/events/$tag",
@@ -940,7 +949,7 @@ internal class SchemaDiffEngine {
                         List[JsonElement]()
                     }
                     let explicitStab = composedBranch.ExplicitStability
-                    let effStab = if explicitStab == "experimental" { "experimental" } else { "stable" }
+                    let effStab = EventStability(root, branch, explicitStab)
                     let alwaysEph = IsAlwaysEphemeralEnvelope(root, composedBranch)
                     result[tag] = EventEntry(
                         tag,
@@ -957,6 +966,10 @@ internal class SchemaDiffEngine {
             }
         }
         return result
+    }
+
+    private func EventStability(root JsonElement, node JsonElement, explicit string) string {
+        return if explicit == "experimental" || EventMarkers(root, node).Internal { "experimental" } else { "stable" }
     }
 
     private func ExtractEnvelopeStringConst(root JsonElement, envelope ComposedSchema, propName string) string {
@@ -1260,6 +1273,8 @@ internal class SchemaDiffEngine {
                             forceNonWaivable,
                             "Discriminated union member '$discProp=$tag' was removed."
                         )
+                    } else if eventBranches.TryGetValue(bBranch, out let ev) {
+                        DiffSchemaNode(baseRoot, bBranch, candRoot, cBranch, file, "$path/$candKey/$tag", ev.EffectiveStability, ev.Mode, direction, versionBumped, activePairs)
                     } else {
                         DiffSchemaNode(baseRoot, bBranch, candRoot, cBranch, file, "$path/$candKey/$tag", effStability, mode, direction, versionBumped, activePairs)
                     }

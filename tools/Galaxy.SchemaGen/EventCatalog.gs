@@ -9,6 +9,7 @@ import System.Text.Json
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, JsonElement] = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
     private let seen HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let reportedMembers HashSet[JsonElement] = HashSet[JsonElement]()
     private let receipts SortedSet[string] = SortedSet[string](EventProtocolV1.Internal, StringComparer.Ordinal)
     private let pinned SortedSet[string] = SortedSet[string](EventProtocolV1.AlwaysEphemeral, StringComparer.Ordinal)
 
@@ -27,11 +28,14 @@ internal class EventCatalog {
         }
         let defs = if Field(root, "definitions").ValueKind == JsonValueKind.Object { "definitions" } else { "$$defs" }
         let definitions = Field(root, defs)
-        let envelope = Field(definitions, "SessionEventEnvelope")
-        CheckNames(ObjectShape(root, envelope), "$path/$defs/SessionEventEnvelope", errors)
-        CheckBranches(root, root, path, errors)
-        CheckBranches(root, Field(definitions, "SessionEvent"), "$path/$defs/SessionEvent", errors)
-        CheckBranches(root, envelope, "$path/$defs/SessionEventEnvelope", errors)
+        CheckContainer(root, Field(definitions, "SessionEventEnvelope"), "$path/$defs/SessionEventEnvelope", errors)
+        CheckContainer(root, Field(definitions, "SessionEvent"), "$path/$defs/SessionEvent", errors)
+        CheckContainer(root, root, path, errors)
+    }
+
+    private func CheckContainer(root JsonElement, container JsonElement, path string, errors List[string]) {
+        CheckBranches(root, container, path, errors)
+        CheckNames(ObjectShape(root, container), path, errors)
     }
 
     private func CheckBranches(root JsonElement, container JsonElement, path string, errors List[string]) {
@@ -53,9 +57,10 @@ internal class EventCatalog {
     }
 
     private func CheckNames(shape ObjectShape, path string, errors List[string]) {
-        for name in shape.Fields.Keys {
-            if name.StartsWith("__galaxy", StringComparison.Ordinal) ||
-               name == "galaxyArchive" || name == "galaxyTranscript" || name == "galaxyTrajectory" {
+        for name, field in shape.Fields {
+            // A root $ref can expose the same declaration again.
+            if (name.StartsWith("__galaxy", StringComparison.Ordinal) ||
+                name == "galaxyArchive" || name == "galaxyTranscript" || name == "galaxyTrajectory") && reportedMembers.Add(field) {
                 errors.Add("SG026 $path/properties/$name: reserved top-level event member.")
             }
         }

@@ -102,11 +102,15 @@ func CheckUnions() {
         let checkpoint = JsonSerializer.Deserialize(eventJson, context.SessionEvent)
         Check(checkpoint.Envelope.Checkpoint == true && JsonSerializer.Serialize(checkpoint, context.SessionEvent) == eventJson, "additive envelope field")
     }
-    let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"data\":{\"ignored\":2,\"text\":\"ok\"," +
+    for property in context.SessionEventEnvelope.Properties.Concat(context.MessageData.Properties) {
+        Check(!property.Name.StartsWith("__galaxy", StringComparison.Ordinal), "private user.message member")
+    }
+    let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"__galaxyOriginatingMessageId\":\"private\"," +
+        "\"__galaxyNonObjectiveContinuationCount\":2,\"data\":{\"ignored\":2,\"text\":\"ok\",\"agentMode\":\"shell\"," +
         "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
     Check(known is UserMessageEvent && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
     Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
-          "{\"text\":\"ok\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown fields")
+          "{\"text\":\"ok\",\"agentMode\":\"shell\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown and private fields")
 
     let rpc = RpcJsonContext.Default
     let decision = "{\"payload\":$raw,\"kind\":\"vNext\"}"

@@ -1,10 +1,8 @@
 package Galaxy.SchemaGen.Tests
 
-import Galaxy.Contracts
 import Galaxy.Tools.SchemaGen
 import System
 import System.IO
-import System.Text.Json
 import Xunit
 
 public class EventLintTests {
@@ -106,19 +104,17 @@ public class EventLintTests {
         Assert.Contains("\"private.branch\"", policy, StringComparison.Ordinal)
     }
 
-    @Fact
-    public func PrivateRootStateIsNotAPublicUserMessageMember() {
-        let context = SessionEventsJsonContext.Default
-        for property in context.SessionEventEnvelope.Properties {
-            Assert.False(property.Name.StartsWith("__galaxy", StringComparison.Ordinal))
-        }
-        for property in context.UserMessageData.Properties {
-            Assert.False(property.Name.StartsWith("__galaxy", StringComparison.Ordinal))
-        }
-        let json = "{\"type\":\"user.message\",\"data\":{\"content\":\"hello\"}," +
-            "\"__galaxyNonObjectiveContinuationCount\":2,\"__galaxyOriginatingMessageId\":\"private\"}"
-        let message = Assert.IsType[UserMessageEvent](JsonSerializer.Deserialize(json, context.SessionEvent))
-        Assert.Equal("hello", message.Data.Content)
-        Assert.DoesNotContain("__galaxy", JsonSerializer.Serialize[SessionEvent](message, context.SessionEvent), StringComparison.Ordinal)
+    @Theory
+    @InlineData("galaxyArchive")
+    @InlineData("galaxyTranscript")
+    @InlineData("galaxyTrajectory")
+    @InlineData("__galaxyOriginatingMessageId")
+    public func ReservedNamesAreRejectedOnRootAndNamedEventSchemas(name string) {
+        using let fixture = SchemaFixture()
+        let properties = "\"properties\":{\"$name\":{\"type\":\"string\"}}"
+        Write(fixture, properties)
+        fixture.Reject("SG026", "#/properties/$name")
+        Write(fixture, "\"$$ref\":\"#/definitions/SessionEvent\",\"definitions\":{\"SessionEvent\":{$properties}}")
+        fixture.Reject("SG026", "#/definitions/SessionEvent/properties/$name")
     }
 }

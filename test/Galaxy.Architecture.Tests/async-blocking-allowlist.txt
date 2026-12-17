@@ -1,0 +1,3 @@
+# Explicit bounded one-shot allowlist for synchronous blocking waits in product assemblies.
+# Format: <Assembly>|<TypeName>|<MethodName>|<Rationale>
+# Keep active entries sorted ordinally and LF-terminated. Empty means zero blocking waits are permitted.

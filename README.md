@@ -4,7 +4,7 @@ Galaxy Agent Runtime.
 
 ## Repository Layout
 
-- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), and controllable clock (`ManualTimeProvider`, `RuntimeClock`).
+- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives (`OwnedTaskScope`, `DedicatedThreadFactory`, `DedicatedThreadNames`).
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core and typed seam registry (references `Galaxy.Base` only).
 - `src/Galaxy.Runtime/` — Composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.

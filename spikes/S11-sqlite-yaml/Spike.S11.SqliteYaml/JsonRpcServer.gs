@@ -29,6 +29,7 @@ public class JsonRpcServer : IDisposable {
     private const BoundedErrorEnvelopeOverheadBytes int32 = 144
     public const MinOutboundBodyBytes int32 = 160
     public const DefaultMaxPendingDbOperations int32 = 32
+    public const DefaultMaxOutboundQueuedBytes int32 = 32 * 1024 * 1024
     private const MaxPendingReplies int32 = 256
 
     private let input Stream
@@ -39,6 +40,7 @@ public class JsonRpcServer : IDisposable {
     private let maxOutboundBodyBytes int32
     private let maxAdmittedIdBytes int32
     private let maxPendingDbOperations int32
+    private let maxOutboundQueuedBytes int32
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
@@ -47,75 +49,15 @@ public class JsonRpcServer : IDisposable {
     private let inflightTasks List[Task] = List[Task]()
     private var disposed int32 = 0
 
-    public init(input Stream, output Stream, clock TimeProvider, dbHost SqliteDatabaseHost) {
-        ArgumentNullException.ThrowIfNull(input)
-        ArgumentNullException.ThrowIfNull(output)
-        ArgumentNullException.ThrowIfNull(clock)
-        ArgumentNullException.ThrowIfNull(dbHost)
-        this.input = input
-        this.output = output
-        this.clock = clock
-        this.dbHost = dbHost
-        this.emitClockHookMarkers = false
-        this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
-        this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
-        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
-    }
-
     public init(
         input Stream,
         output Stream,
         clock TimeProvider,
         dbHost SqliteDatabaseHost,
-        emitClockHookMarkers bool
-    ) {
-        ArgumentNullException.ThrowIfNull(input)
-        ArgumentNullException.ThrowIfNull(output)
-        ArgumentNullException.ThrowIfNull(clock)
-        ArgumentNullException.ThrowIfNull(dbHost)
-        this.input = input
-        this.output = output
-        this.clock = clock
-        this.dbHost = dbHost
-        this.emitClockHookMarkers = emitClockHookMarkers
-        this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
-        this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
-        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
-    }
-
-    public init(
-        input Stream,
-        output Stream,
-        clock TimeProvider,
-        dbHost SqliteDatabaseHost,
-        emitClockHookMarkers bool,
-        maxOutboundBodyBytes int32
-    ) {
-        ArgumentNullException.ThrowIfNull(input)
-        ArgumentNullException.ThrowIfNull(output)
-        ArgumentNullException.ThrowIfNull(clock)
-        ArgumentNullException.ThrowIfNull(dbHost)
-        if maxOutboundBodyBytes < MinOutboundBodyBytes || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
-            throw ArgumentOutOfRangeException("maxOutboundBodyBytes")
-        }
-        this.input = input
-        this.output = output
-        this.clock = clock
-        this.dbHost = dbHost
-        this.emitClockHookMarkers = emitClockHookMarkers
-        this.maxOutboundBodyBytes = maxOutboundBodyBytes
-        this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
-        this.maxPendingDbOperations = DefaultMaxPendingDbOperations
-    }
-
-    public init(
-        input Stream,
-        output Stream,
-        clock TimeProvider,
-        dbHost SqliteDatabaseHost,
-        emitClockHookMarkers bool,
-        maxOutboundBodyBytes int32,
-        maxPendingDbOperations int32
+        emitClockHookMarkers bool = false,
+        maxOutboundBodyBytes int32 = ContentLengthFramer.MaxBodyBytes,
+        maxPendingDbOperations int32 = DefaultMaxPendingDbOperations,
+        maxOutboundQueuedBytes int32 = DefaultMaxOutboundQueuedBytes
     ) {
         ArgumentNullException.ThrowIfNull(input)
         ArgumentNullException.ThrowIfNull(output)
@@ -127,6 +69,7 @@ public class JsonRpcServer : IDisposable {
         if maxPendingDbOperations < 1 {
             throw ArgumentOutOfRangeException("maxPendingDbOperations")
         }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxOutboundQueuedBytes)
         this.input = input
         this.output = output
         this.clock = clock
@@ -135,25 +78,25 @@ public class JsonRpcServer : IDisposable {
         this.maxOutboundBodyBytes = maxOutboundBodyBytes
         this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
         this.maxPendingDbOperations = maxPendingDbOperations
+        this.maxOutboundQueuedBytes = maxOutboundQueuedBytes
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
-        let channelOptions = BoundedChannelOptions(MaxPendingReplies)
-        channelOptions.SingleReader = true
-        channelOptions.SingleWriter = false
-        channelOptions.FullMode = BoundedChannelFullMode.Wait
-        let outbound = Channel.CreateBounded[[]uint8](channelOptions)
-
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
         using let writerAbortCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
         using let dbQueue = DbWorkQueue(maxPendingDbOperations)
         let writerFaultTcs = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let outbound = OutboundReplyQueue(MaxPendingReplies, maxOutboundQueuedBytes, (ex) -> {
+            if writerFaultTcs.TrySetResult(ex) {
+                connectionCts.Cancel()
+                writerAbortCts.Cancel()
+            }
+        })
         let pipeReader = PipeReader.Create(input)
 
         let writerTask = Task.Run(async () -> await RunOutboundWriterLoopAsync(
             output,
-            outbound.Reader,
-            outbound.Writer,
+            outbound,
             connectionCts,
             writerFaultTcs,
             writerAbortCts.Token
@@ -161,7 +104,7 @@ public class JsonRpcServer : IDisposable {
 
         let dbExecutorTask = Task.Run(async () -> await RunDbExecutorLoopAsync(
             dbQueue,
-            outbound.Writer,
+            outbound,
             connectionCts.Token
         ))
 
@@ -195,7 +138,7 @@ public class JsonRpcServer : IDisposable {
                     let outcome = ContentLengthFramer.TryReadFrame(buffer)
                     if outcome.Status == FrameReadStatus.FrameReady {
                         buffer = outcome.Remaining
-                        DispatchFrame(outcome.Payload!!, dbQueue, outbound.Writer, connectionCts.Token)
+                        DispatchFrame(outcome.Payload!!, dbQueue, outbound, connectionCts.Token)
                     } else if outcome.Status == FrameReadStatus.ProtocolError {
                         protocolFailed = true
                         Console.Error.WriteLine("PROTOCOL_ERROR=${outcome.ErrorMessage ?? "invalid frame"}")
@@ -226,7 +169,6 @@ public class JsonRpcServer : IDisposable {
             writerFailed = true
         } catch (OutboundQueueFullException) {
             writerFailed = true
-            Console.Error.WriteLine("WRITER_ERROR=Outbound reply queue limit ($MaxPendingReplies) exceeded.")
         } catch (ex Exception) {
             ingestionFailure = ExceptionDispatchInfo.Capture(ex)
         } finally {
@@ -244,7 +186,8 @@ public class JsonRpcServer : IDisposable {
                 } catch (ObjectDisposedException) { }
 
                 dbQueue.AbortAndDrain()
-                let _ = outbound.Writer.TryComplete()
+                outbound.Complete()
+                outbound.DiscardQueuedFrames()
             }
 
             if !readInFlight {
@@ -298,7 +241,7 @@ public class JsonRpcServer : IDisposable {
                 try {
                     connectionCts.Cancel()
                 } catch (ObjectDisposedException) { }
-                let _ = outbound.Writer.TryComplete()
+                outbound.Complete()
 
                 try {
                     await writerTask.WaitAsync(cancellationToken)
@@ -314,6 +257,12 @@ public class JsonRpcServer : IDisposable {
             }
         }
 
+        if writerFaultTcs.Task.IsCompletedSuccessfully {
+            writerFailed = true
+            if writerFaultTcs.Task.Result is OutboundQueueFullException overload {
+                Console.Error.WriteLine("WRITER_ERROR=${overload.Message}")
+            }
+        }
         ingestionFailure?.Throw()
         if writerFailed {
             return 1
@@ -324,7 +273,7 @@ public class JsonRpcServer : IDisposable {
     private func DispatchFrame(
         payload []uint8,
         dbQueue DbWorkQueue,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         ct CancellationToken
     ) {
         var doc JsonDocument? = nil
@@ -590,7 +539,7 @@ public class JsonRpcServer : IDisposable {
                 let yamlText = RequireStringParam(paramsObj, "yaml")
                 let parsed = YamlNodeReader.Parse(yamlText)
                 if let id = reqId {
-                    AdmitReaderFrame(outboundWriter, EncodeYamlReply(id, parsed))
+                    outboundWriter.WriteFromReader(EncodeYamlReply(id, parsed))
                 }
                 return
             }
@@ -632,7 +581,7 @@ public class JsonRpcServer : IDisposable {
             }
         } catch (ex ResponseSizeLimitExceededException) {
             if !isNotification {
-                AdmitReaderFrame(outboundWriter, EncodeBoundedFallbackError(idRawJson, InternalErrorCode, ex.Message))
+                outboundWriter.WriteFromReader(EncodeBoundedFallbackError(idRawJson, InternalErrorCode, ex.Message))
             }
         } catch (ex YamlParseException) {
             if !isNotification {
@@ -679,7 +628,7 @@ public class JsonRpcServer : IDisposable {
     private func OnQueuedQuerySignaled(
         item DbWorkItem,
         dbQueue DbWorkQueue,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         connectionCt CancellationToken
     ) {
         let pending = item.PendingQuery
@@ -706,7 +655,7 @@ public class JsonRpcServer : IDisposable {
     private async func CompleteQueuedTimeoutAsync(
         item DbWorkItem,
         dbQueue DbWorkQueue,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         connectionCt CancellationToken
     ) Task {
         try {
@@ -735,7 +684,7 @@ public class JsonRpcServer : IDisposable {
 
     private async func RunDbExecutorLoopAsync(
         dbQueue DbWorkQueue,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         connectionCt CancellationToken
     ) Task {
         while true {
@@ -750,7 +699,7 @@ public class JsonRpcServer : IDisposable {
     private async func ExecuteDbWorkItemAsync(
         item DbWorkItem,
         dbQueue DbWorkQueue,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         connectionCt CancellationToken
     ) Task {
         let isOpen = item.Kind == DbWorkKind.Open
@@ -875,7 +824,7 @@ public class JsonRpcServer : IDisposable {
     }
 
     private async func EnqueueReplyAsync(
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter OutboundReplyQueue,
         idRawJson string?,
         replyPayload []uint8,
         ct CancellationToken
@@ -883,15 +832,8 @@ public class JsonRpcServer : IDisposable {
         await outboundWriter.WriteAsync(EncodeReply(idRawJson, replyPayload), ct)
     }
 
-    private func EnqueueReaderReply(outboundWriter ChannelWriter[[]uint8], idRawJson string?, replyPayload []uint8) {
-        AdmitReaderFrame(outboundWriter, EncodeReply(idRawJson, replyPayload))
-    }
-
-    private func AdmitReaderFrame(outboundWriter ChannelWriter[[]uint8], encodedFrame []uint8) {
-        // Never block framing on stalled stdout: a full reply queue aborts the connection.
-        if !outboundWriter.TryWrite(encodedFrame) {
-            throw OutboundQueueFullException()
-        }
+    private func EnqueueReaderReply(outboundWriter OutboundReplyQueue, idRawJson string?, replyPayload []uint8) {
+        outboundWriter.WriteFromReader(EncodeReply(idRawJson, replyPayload))
     }
 
     private func EncodeReply(idRawJson string?, replyPayload []uint8) []uint8 {
@@ -1071,16 +1013,20 @@ public class JsonRpcServer : IDisposable {
 
     private async func RunOutboundWriterLoopAsync(
         outputStream Stream,
-        reader ChannelReader[[]uint8],
-        writer ChannelWriter[[]uint8],
+        outbound OutboundReplyQueue,
         connectionCts CancellationTokenSource,
         writerFaultTcs TaskCompletionSource[Exception],
         writerAbortToken CancellationToken
     ) Task {
+        let reader = outbound.Reader
         try {
             while await reader.WaitToReadAsync(writerAbortToken) {
                 while !writerAbortToken.IsCancellationRequested && reader.TryRead(out let frame) {
-                    await outputStream.WriteAsync(ReadOnlyMemory[uint8](frame), writerAbortToken)
+                    try {
+                        await outputStream.WriteAsync(ReadOnlyMemory[uint8](frame), writerAbortToken)
+                    } finally {
+                        outbound.Release(frame.Length)
+                    }
                 }
                 if writerAbortToken.IsCancellationRequested {
                     break
@@ -1089,7 +1035,7 @@ public class JsonRpcServer : IDisposable {
             }
         } catch (ex OperationCanceledException) {
             if !writerAbortToken.IsCancellationRequested {
-                let _ = writer.TryComplete(ex)
+                outbound.Complete(ex)
                 let _ = writerFaultTcs.TrySetResult(ex)
                 try {
                     connectionCts.Cancel()
@@ -1097,12 +1043,15 @@ public class JsonRpcServer : IDisposable {
                 rethrow
             }
         } catch (ex Exception) {
-            let _ = writer.TryComplete(ex)
+            outbound.Complete(ex)
             let _ = writerFaultTcs.TrySetResult(ex)
             try {
                 connectionCts.Cancel()
             } catch (ObjectDisposedException) { }
             rethrow
+        } finally {
+            outbound.Complete()
+            outbound.DiscardQueuedFrames()
         }
     }
 
@@ -1114,7 +1063,82 @@ public class JsonRpcServer : IDisposable {
     }
 }
 
-internal class OutboundQueueFullException : Exception { }
+internal class OutboundQueueFullException : Exception {
+    public init(message string) : base(message) { }
+}
+
+internal class OutboundReplyQueue {
+    private let channel Channel[[]uint8]
+    private let maxReplies int32
+    private let maxBytes int32
+    private let onOverload Action[Exception]
+    private var reservedBytes int32 = 0
+
+    public init(maxReplies int32, maxBytes int32, onOverload Action[Exception]) {
+        this.maxReplies = maxReplies
+        this.maxBytes = maxBytes
+        this.onOverload = onOverload
+        channel = Channel.CreateBounded[[]uint8](maxReplies)
+    }
+
+    public prop Reader ChannelReader[[]uint8] -> channel.Reader
+
+    public func WriteFromReader(frame []uint8) {
+        Reserve(frame.Length)
+        // Never block stdin framing or control messages on stalled stdout.
+        if !channel.Writer.TryWrite(frame) {
+            Release(frame.Length)
+            throw FailOverload("Outbound reply queue limit ($maxReplies) exceeded.")
+        }
+    }
+
+    public async func WriteAsync(frame []uint8, ct CancellationToken) Task {
+        ct.ThrowIfCancellationRequested()
+        Reserve(frame.Length)
+        var handedOff = false
+        try {
+            await channel.Writer.WriteAsync(frame, ct)
+            handedOff = true
+        } finally {
+            if !handedOff {
+                Release(frame.Length)
+            }
+        }
+    }
+
+    public func Complete(error Exception? = nil) {
+        let _ = channel.Writer.TryComplete(error)
+    }
+
+    public func DiscardQueuedFrames() {
+        while channel.Reader.TryRead(out let frame) {
+            Release(frame.Length)
+        }
+    }
+
+    public func Release(bytes int32) {
+        let _ = Interlocked.Add(ref reservedBytes, -bytes)
+    }
+
+    private func Reserve(bytes int32) {
+        for {
+            let current = Volatile.Read(in reservedBytes)
+            if bytes > maxBytes - current {
+                throw FailOverload("Outbound reply byte budget ($maxBytes bytes) exceeded.")
+            }
+            if Interlocked.CompareExchange(ref reservedBytes, current + bytes, current) == current {
+                return
+            }
+        }
+    }
+
+    private func FailOverload(message string) OutboundQueueFullException {
+        let ex = OutboundQueueFullException(message)
+        onOverload.Invoke(ex)
+        Complete()
+        return ex
+    }
+}
 
 internal class BoundedBufferWriter : IBufferWriter[uint8] {
     private let maxBytes int32

@@ -1023,6 +1023,47 @@ public class SpikeS11StdioTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func StalledStdout_ReaderAndDbRepliesShareByteBudget(dbReplyFirst bool) Task {
+        using let dbTemp = TestTempDirectory("s11-queued-bytes")
+        using let host = SqliteDatabaseHost()
+        let _ = host.Open(dbTemp.ChildPath("queued-bytes.db"))
+        let pipe = Pipe()
+        using let input = pipe.Reader.AsStream()
+        using let output = BlockingCancellableOutputStream()
+        using let shutdown = CancellationTokenSource()
+        using let server = JsonRpcServer(input, output, TimeProvider.System, host, false, 64 * 1024, 32, 48 * 1024)
+        let timeout = TimeSpan.FromSeconds(5)
+        let run = server.RunAsync(shutdown.Token)
+
+        let dbFrame = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"db.query\",\"params\":{\"sql\":\"SELECT hex(zeroblob(10000));\"}}"
+        ))
+        let scalar = String('x', 20000)
+        let yamlFrame = ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"yaml.parse\",\"params\":{\"yaml\":\"$scalar\"}}"
+        ))
+        let first = if dbReplyFirst { dbFrame } else { yamlFrame }
+        let next = if dbReplyFirst { yamlFrame } else { dbFrame }
+        try {
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](first))
+            let _ = await output.FirstWriteEntered.Task.WaitAsync(timeout)
+
+            // Either producer can fill the budget after the other has a write in progress.
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](next))
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](next))
+            Assert.Equal(1, await run.WaitAsync(timeout))
+            Assert.True(output.WasCancelled)
+            Assert.Equal(1, output.WriteAttempts)
+        } finally {
+            shutdown.Cancel()
+            await pipe.Writer.CompleteAsync()
+            let _ = await run.WaitAsync(timeout)
+        }
+    }
+
+    @Theory
     @InlineData(S11RuntimeMode.Jit, false)
     @InlineData(S11RuntimeMode.NativeAot, false)
     @InlineData(S11RuntimeMode.Jit, true)
@@ -1141,6 +1182,45 @@ public class SpikeS11StdioTests {
     }
 
     @Fact
+    public async func ExecCancellationAfterHandleBinding_DoesNotAffectNextGateHolder() Task {
+        using let dbTemp = TestTempDirectory("s11-exec-binding-cancel")
+        using let host = SqliteDatabaseHost()
+        using let cancel = CancellationTokenSource()
+        let parameters = Array.Empty[DbParameterBinding]()
+        let timeout = TimeSpan.FromSeconds(5)
+        let _ = host.Open(dbTemp.ChildPath("exec-binding-cancel.db"))
+        let _ = host.Exec("CREATE TABLE writes (x INTEGER);", parameters)
+
+        let bound = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let nextQueued = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let first = Task.Run(async () -> await host.ExecAsync(
+            "INSERT INTO writes VALUES (1);",
+            parameters,
+            cancel.Token,
+            () -> {
+                let _ = bound.TrySetResult(true)
+                let _ = nextQueued.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+                cancel.Cancel()
+            }
+        ))
+        let _ = await bound.Task.WaitAsync(timeout)
+        let next = host.BeginQuery(
+            "SELECT count(*) FROM writes;", parameters, 0L, TimeProvider.System, CancellationToken.None
+        )
+        let queued = host.ExecuteQueryToJsonUtf8Async(next, 1024, nil)
+        let _ = nextQueued.TrySetResult(true)
+
+        let error = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
+            let _ = await first.WaitAsync(timeout)
+        })
+        Assert.True(error.Interrupted)
+        Assert.Contains("before execution", error.Message, StringComparison.Ordinal)
+        let result = await queued.WaitAsync(timeout)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](result))
+        Assert.Equal(0L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
+    }
+
+    @Fact
     public async func SqliteDatabaseHost_ExecAsync_CancelsActiveRecursiveStatementAndUnblocksDispose() Task {
         using let dbTemp = TestTempDirectory("s11-exec-cancel")
         let dbPath = dbTemp.ChildPath("exec-cancel.db")
@@ -1203,6 +1283,39 @@ public class SpikeS11StdioTests {
         } finally {
             host.Dispose()
         }
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
+    public async func OversizedQueryBatch_DoesNotCommitTrailingTransaction(mode S11RuntimeMode) Task {
+        using let dbTemp = TestTempDirectory("s11-budget-rollback")
+        using let session = S11ProcessSession.Start(
+            fixture.GetReleaseInvocation(mode),
+            fixture.RepoRoot,
+            []string{"--db", dbTemp.ChildPath("budget-rollback.db")},
+            nil
+        )
+        let _ = await session.SendRpcRequestAsync(
+            1, "db.exec", BuildJsonObject(("sql", "CREATE TABLE writes (x INTEGER);")), defaultTimeout
+        )
+        let sql = "BEGIN; INSERT INTO writes VALUES (1); SELECT zeroblob(200000000); COMMIT;"
+        let failed = await session.SendRpcRequestAsync(2, "db.query", BuildJsonObject(("sql", sql)), defaultTimeout)
+        using let failedDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](failed))
+        let error = failedDoc.RootElement.GetProperty("error")
+        Assert.Equal(JsonRpcServer.InternalErrorCode, error.GetProperty("code").GetInt32())
+        Assert.Contains("budget", error.GetProperty("message").GetString() ?? "", StringComparison.OrdinalIgnoreCase)
+
+        let checked = await session.SendRpcRequestAsync(
+            3,
+            "db.query",
+            BuildJsonObject(("sql", "BEGIN; SELECT count(*) FROM writes; COMMIT;")),
+            defaultTimeout
+        )
+        using let checkedDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](checked))
+        Assert.Equal(0L, checkedDoc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+        let summary = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, summary.ExitCode)
     }
 
     @Theory
@@ -2043,7 +2156,10 @@ public class SpikeS11StdioTests {
             "d5: \"one\\t  \n  two\"\n" +
             "d6: \"one  \\\n  two\"\n" +
             "s1: 'one  \n  two'\n" +
-            "s2: 'one \t \n  \n  two'\n"
+            "s2: 'one \t \n  \n  two'\n" +
+            "block1: \"a\\\n\n  b\"\n" +
+            "block2: \"a\\\n\n\n  b\"\n" +
+            "flow: [\"a\\\n\n  b\", \"a\\\n\n\n  b\"]\n"
         let quotedFoldReply = await session.SendRpcRequestAsync(
             reqId,
             "yaml.parse",
@@ -2054,7 +2170,7 @@ public class SpikeS11StdioTests {
         {
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](quotedFoldReply))
             let entries = doc.RootElement.GetProperty("result").GetProperty("root").GetProperty("entries")
-            Assert.Equal(8, entries.GetArrayLength())
+            Assert.Equal(11, entries.GetArrayLength())
             Assert.Equal("one two", entries[0].GetProperty("value").GetProperty("value").GetString())
             Assert.Equal("one two", entries[1].GetProperty("value").GetProperty("value").GetString())
             Assert.Equal("one  two", entries[2].GetProperty("value").GetProperty("value").GetString())
@@ -2063,6 +2179,11 @@ public class SpikeS11StdioTests {
             Assert.Equal("one  two", entries[5].GetProperty("value").GetProperty("value").GetString())
             Assert.Equal("one two", entries[6].GetProperty("value").GetProperty("value").GetString())
             Assert.Equal("one\ntwo", entries[7].GetProperty("value").GetProperty("value").GetString())
+            Assert.Equal("a\nb", entries[8].GetProperty("value").GetProperty("value").GetString())
+            Assert.Equal("a\n\nb", entries[9].GetProperty("value").GetProperty("value").GetString())
+            let flow = entries[10].GetProperty("value").GetProperty("items")
+            Assert.Equal("a\nb", flow[0].GetProperty("value").GetString())
+            Assert.Equal("a\n\nb", flow[1].GetProperty("value").GetString())
         }
 
         // Fix #24: Support empty mapping keys such as `: !custom value\n` and detect tags/anchors/aliases on their values.

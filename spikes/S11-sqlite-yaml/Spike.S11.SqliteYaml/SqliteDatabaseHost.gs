@@ -320,7 +320,11 @@ public class SqliteDatabaseHost : IDisposable {
         try {
             ThrowIfDisposed()
             let conn = RequireOpenConnectionForGenerationLocked(expectedGen)
-            if !interruptGuard.TryBindHandle(conn.Handle) || !interruptGuard.TryEnterExecution() {
+            let bound = interruptGuard.TryBindHandle(conn.Handle)
+            if bound {
+                onExecutionStarting?.Invoke()
+            }
+            if !bound || !interruptGuard.TryEnterExecution() {
                 throw SqliteOperationException(
                     "SQLite exec statement was cancelled before execution started.",
                     SqliteInterruptCode,
@@ -335,8 +339,7 @@ public class SqliteDatabaseHost : IDisposable {
                         conn,
                         sql,
                         parameters,
-                        DefaultCommandTimeoutSeconds,
-                        onExecutionStarting
+                        DefaultCommandTimeoutSeconds
                     )
                     let res = DbExecResult()
                     res.AffectedRows = affected
@@ -373,6 +376,7 @@ public class SqliteDatabaseHost : IDisposable {
                 rethrow
             }
         } finally {
+            interruptGuard.MarkFinished()
             let _ = dbGate.Release()
         }
     }
@@ -481,27 +485,27 @@ public class SqliteDatabaseHost : IDisposable {
 
                     onExecutionStarting?.Invoke()
 
-                    using let reader = cmd.ExecuteReader()
-
                     using let ms = MemoryStream()
                     using let writer = Utf8JsonWriter(ms, writerOptions)
-                    var capturedResultSet = false
-
-                    var hasResultSet = true
-                    while hasResultSet {
-                        if !capturedResultSet && reader.FieldCount > 0 {
-                            capturedResultSet = true
-                            WriteResultSetWithBudget(writer, reader, maxResultJsonBytes)
-                        } else {
-                            // Drain every row of subsequent (or schema-less) result sets so any error
-                            // or interrupt in later statements in a batch surfaces cleanly.
-                            while reader.Read() { }
+                    EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+                    using let reader = cmd.ExecuteReader()
+                    try {
+                        var result ([]uint8)? = nil
+                        var hasResultSet = true
+                        while hasResultSet {
+                            if result == nil && reader.FieldCount > 0 {
+                                WriteResultSetWithBudget(writer, reader, maxResultJsonBytes)
+                                result = FinishQueryResult(writer, ms, maxResultJsonBytes)
+                            } else {
+                                // Drain later result sets so batch errors and interrupts still surface.
+                                while reader.Read() { }
+                            }
+                            hasResultSet = reader.NextResult()
                         }
-                        hasResultSet = reader.NextResult()
-                    }
 
-                    if !capturedResultSet {
-                        EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+                        if let captured = result {
+                            return captured
+                        }
                         writer.WriteStartObject()
                         writer.WritePropertyName("columns")
                         writer.WriteStartArray()
@@ -510,15 +514,11 @@ public class SqliteDatabaseHost : IDisposable {
                         writer.WriteStartArray()
                         writer.WriteEndArray()
                         writer.WriteEndObject()
+                        return FinishQueryResult(writer, ms, maxResultJsonBytes)
+                    } catch (Exception) {
+                        AbortQueryBatchLocked(conn.Handle!!, reader)
+                        rethrow
                     }
-
-                    writer.Flush()
-                    if ms.Length > int64(maxResultJsonBytes) {
-                        throw ResponseSizeLimitExceededException(
-                            "Serialized SQLite query result (${ms.Length} bytes) exceeds maximum response budget ($maxResultJsonBytes bytes)."
-                        )
-                    }
-                    return ms.ToArray()
                 } finally {
                     // Guarantee no interrupt signal can ever fire during rollback or touch the next query.
                     pending.MarkFinished()
@@ -551,10 +551,33 @@ public class SqliteDatabaseHost : IDisposable {
                 rethrow
             }
         } finally {
+            pending.MarkFinished()
             pending.Dispose()
             if gateHeld {
                 let _ = dbGate.Release()
             }
+        }
+    }
+
+    private func FinishQueryResult(writer Utf8JsonWriter, ms MemoryStream, maxResultJsonBytes int32) []uint8 {
+        writer.Flush()
+        if ms.Length > int64(maxResultJsonBytes) {
+            throw ResponseSizeLimitExceededException(
+                "Serialized SQLite query result (${ms.Length} bytes) exceeds maximum response budget ($maxResultJsonBytes bytes)."
+            )
+        }
+        return ms.ToArray()
+    }
+
+    private func AbortQueryBatchLocked(handle sqlite3, reader SqliteDataReader) {
+        // Dispose resets the current statement before lazily preparing the tail, which can clear
+        // the interrupt. Block new prepares until disposal finishes, then restore before rollback.
+        let previousLimit = raw.sqlite3_limit(handle, raw.SQLITE_LIMIT_SQL_LENGTH, 0)
+        try {
+            raw.sqlite3_interrupt(handle)
+            reader.Dispose()
+        } finally {
+            let _ = raw.sqlite3_limit(handle, raw.SQLITE_LIMIT_SQL_LENGTH, previousLimit)
         }
     }
 
@@ -859,21 +882,10 @@ public class SqliteDatabaseHost : IDisposable {
         parameters []DbParameterBinding,
         commandTimeoutSeconds int32
     ) int32 {
-        return ExecuteAllResultSetsLocked(conn, sql, parameters, commandTimeoutSeconds, nil)
-    }
-
-    private func ExecuteAllResultSetsLocked(
-        conn SqliteConnection,
-        sql string,
-        parameters []DbParameterBinding,
-        commandTimeoutSeconds int32,
-        onExecutionStarting Action?
-    ) int32 {
         using let cmd = conn.CreateCommand()
         cmd.CommandText = sql
         cmd.CommandTimeout = commandTimeoutSeconds
         BindParameters(cmd, parameters)
-        onExecutionStarting?.Invoke()
         using let reader = cmd.ExecuteReader()
         var hasMore = true
         while hasMore {

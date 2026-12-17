@@ -1244,11 +1244,15 @@ public class YamlNodeReader {
                 }
                 let esc = text[i + 1]
                 if esc == '\n' {
-                    // Escaped line break: preserve any preceding spaces, strip newline and leading spaces on next line.
+                    // Skip the escaped break itself, not the empty lines that follow it.
                     unescapedTrailingWsCount = 0
                     i += 2
                     lineNo += 1
-                    while i < text.Length && (text[i] == ' ' || text[i] == '\t') {
+                    while i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
+                        if text[i] == '\n' {
+                            let _ = sb.Append('\n')
+                            lineNo += 1
+                        }
                         i += 1
                     }
                     continue

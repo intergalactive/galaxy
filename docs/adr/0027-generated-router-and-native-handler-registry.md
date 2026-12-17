@@ -33,7 +33,12 @@ or runtime discovery.
   not schema leaves and may only route on the engine's single direct
   connection. In-memory SDK-protocol connections use the transport door.
 - Connection registration maps start empty. The engine computes its sorted
-  complete features once. Transport admission, token authentication,
+  complete features once. `core` requires every canonical protocol §5.6
+  member to be declared under `core` and implemented, including cancellation
+  in both directions. Other features still use their declared contract rows.
+  The P02 plan leaves `core` absent until P04 supplies the remaining surfaces,
+  including resync and `sessions.open` attach (P04.33); there is no runtime phase switch.
+  Transport admission, token authentication,
   experimental opt-in, session lookup, and callback delivery are separate.
 
 ## Combined-base refresh

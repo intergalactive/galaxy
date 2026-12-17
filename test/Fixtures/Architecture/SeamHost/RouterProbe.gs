@@ -5,6 +5,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Generic
 import System.Linq
 import System.Text
 import System.Text.Json
@@ -52,7 +53,51 @@ func CallOverDuplex(connection ProtocolConnection) int32 {
     return id
 }
 
+func CheckCanonicalCoreFeature() {
+    let rows = List[NativeContractRoute]()
+    let handlers = NativeHandlerRegistry()
+    for method in []string{"ping", "runtime.getSchema", "runtime.shutdown", "models.list", "sessions.open"} {
+        rows.Add(Route(method, "server", "core"))
+        handlers.RegisterServer(method, (value, _) -> Reply(value))
+    }
+    for method in []string{
+        "connect", "status.get", "session.create", "session.resume", "session.detach", "session.destroy",
+        "session.delete", "session.list", "session.getMetadata", "session.getLastId", "session.getMessages", "$/cancelRequest"
+    } {
+        rows.Add(Route(method, "server", "core", handling: "engine"))
+        handlers.RegisterEngineHandled("server", method)
+    }
+    for method in []string{
+        "session.abort", "session.eventLog.read", "session.eventLog.tail", "session.tools.handlePendingToolCall",
+        "session.tools.listPendingRequests", "session.permissions.handlePendingPermissionRequest", "session.permissions.pendingRequests"
+    } {
+        rows.Add(Route(method, "session", "core"))
+        handlers.RegisterSession(method, (_, value, _) -> Reply(value))
+    }
+    for method in []string{"session.event", "session.resyncRequired"} {
+        rows.Add(Route(method, "clientSession", "core", handling: "engine"))
+        handlers.RegisterEngineHandled("clientSession", method)
+    }
+    rows.Add(Route("session.lifecycle", "clientGlobal", "core", handling: "engine"))
+    handlers.RegisterEngineHandled("clientGlobal", "session.lifecycle")
+    let outboundCancel = Route("$/cancelRequest", "clientGlobal", "core", handling: "engine")
+    rows.Add(outboundCancel)
+    handlers.RegisterEngineHandled("clientGlobal", "$/cancelRequest")
+
+    Check(!ProtocolEngine(rows, handlers).Features.Contains("core"), "registered authored rows omit session.send")
+    rows.Add(Route("session.send", "session", "core"))
+    handlers.DeclareLeafProvided("session", "session.send")
+    Check(!ProtocolEngine(rows, handlers).Features.Contains("core"), "declared leaf has no implementation")
+    handlers.RegisterSession("session.send", (_, value, _) -> Reply(value))
+    Check(ProtocolEngine(rows, handlers).Features.SequenceEqual([]string{"core"}), "complete canonical core")
+    let _ = rows.Remove(outboundCancel)
+    rows.Add(Route("$/cancelRequest", "clientGlobal", "test.cancel", handling: "engine"))
+    Check(ProtocolEngine(rows, handlers).Features.SequenceEqual([]string{"test.cancel"}),
+        "incoming cancellation does not cover the outgoing core member")
+}
+
 func CheckProtocolRouter() {
+    CheckCanonicalCoreFeature()
     Check(RuntimeHost.CreateProtocolEngine().Features.Count == 0, "empty production schema")
     let handlers = NativeHandlerRegistry()
     let publicRoute = Route("catalog", "server", "catalog", declaresParams: false)

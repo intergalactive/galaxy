@@ -129,6 +129,7 @@ public sealed class ProtocolEngine {
         }
         let complete = SortedSet[string](StringComparer.Ordinal)
         let incomplete = HashSet[string](StringComparer.Ordinal)
+        let implementedCore = HashSet[(bool, string)]()
         for route in contract {
             let key = (route.Scope, route.WireName)
             let implemented = if route.Handling == "engine" { engineHandled.Contains(key) }
@@ -136,6 +137,9 @@ public sealed class ProtocolEngine {
                 else { registry.Outbound.Contains(key) }
             if implemented {
                 let _ = complete.Add(route.Feature)
+                if route.Feature == "core" {
+                    let _ = implementedCore.Add((IsInbound(route.Scope), route.WireName))
+                }
             } else {
                 if route.Handling != "engine" && !registry.LeafProvided.Contains(key) {
                     throw InvalidOperationException("Missing required method '${route.WireName}' in '${route.Scope}'.")
@@ -144,8 +148,28 @@ public sealed class ProtocolEngine {
             }
         }
         complete.ExceptWith(incomplete)
+        if complete.Contains("core") && !HasCanonicalCore(implementedCore) {
+            let _ = complete.Remove("core")
+        }
         Features = Array.AsReadOnly(complete.ToArray())
         DirectConnection = ProtocolConnection(this, true, true, false)
+    }
+
+    // Protocol §5.6 defines core membership independently of a partial schema.
+    // Use the wire direction so the two cancellation notifications count separately.
+    private func HasCanonicalCore(implemented HashSet[(bool, string)]) bool {
+        let inbound = []string{
+            "connect", "ping", "status.get", "runtime.getSchema", "runtime.shutdown", "models.list",
+            "session.create", "session.resume", "session.detach", "session.destroy", "session.delete",
+            "session.list", "session.getMetadata", "session.getLastId", "session.getMessages",
+            "session.send", "session.abort", "session.eventLog.read", "session.eventLog.tail",
+            "session.tools.handlePendingToolCall", "session.tools.listPendingRequests",
+            "session.permissions.handlePendingPermissionRequest", "session.permissions.pendingRequests",
+            "sessions.open", "$/cancelRequest"
+        }
+        let outbound = []string{"session.event", "session.lifecycle", "session.resyncRequired", "$/cancelRequest"}
+        return inbound.All(method -> implemented.Contains((true, method))) &&
+            outbound.All(method -> implemented.Contains((false, method)))
     }
 
     // The host supplies connection state; RPC parameters never set these flags.

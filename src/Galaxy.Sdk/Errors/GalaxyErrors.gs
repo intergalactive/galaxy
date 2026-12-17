@@ -1,0 +1,66 @@
+package Galaxy.Sdk
+
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+
+public open class GalaxyError : Exception {
+    public init(message string, innerException Exception? = nil) : base(message, innerException) { }
+}
+
+public class GalaxyClientOptionsException : ArgumentException {
+    public prop Problems IReadOnlyList[string] { get; }
+
+    public convenience init(problems IEnumerable[string]) {
+        init(problems.ToArray())
+    }
+
+    private init(problems []string) : base(string.Join("\n", problems)) {
+        Problems = Array.AsReadOnly(problems)
+    }
+}
+
+public class GalaxyStartupException : GalaxyError {
+    public init(message string, innerException Exception? = nil) : base(message, innerException) { }
+}
+
+public class GalaxyProtocolException : GalaxyError {
+    public init(message string, innerException Exception? = nil) : base(message, innerException) { }
+}
+
+public class GalaxyRpcException : GalaxyError {
+    public prop Code int32 { get; }
+    public prop Data JsonElement? { get; }
+
+    public init(code int32, message string, data JsonElement? = nil) : base(message) {
+        Code = code
+        if let payload = data {
+            if payload.ValueKind != JsonValueKind.Undefined {
+                Data = payload.Clone()
+            }
+        }
+    }
+}
+
+public class FeatureUnavailableException : GalaxyError {
+    public prop Feature string { get; }
+
+    public init(feature string) : base(SdkErrorMessages.S16021(feature)) {
+        Feature = feature
+    }
+}
+
+public class ExperimentalNotEnabledException : GalaxyError {
+    public prop Method string { get; }
+    public prop Fields IReadOnlyList[string] { get; }
+
+    public convenience init(method string, fields IEnumerable[string]) {
+        init(method, fields.ToArray())
+    }
+
+    private init(method string, fields []string) : base(SdkErrorMessages.S16022(fields)) {
+        Method = method
+        Fields = Array.AsReadOnly(fields)
+    }
+}

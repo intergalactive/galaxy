@@ -1,0 +1,47 @@
+# Configure a .NET SDK connection
+
+`GalaxyClient` construction validates configuration only; it does not start
+a runtime, open a connection, or read the filesystem or environment. The
+application creates a private, absolute data directory before starting an
+owned runtime. Neither the SDK nor the runtime creates this directory.
+
+```csharp
+using Galaxy.Sdk;
+
+var client = new GalaxyClient(new GalaxyClientOptions
+{
+    DataDirectory = absolutePrivateDataDirectory,
+    ApplicationName = "my-application",
+    ApplicationVersion = "1.0"
+});
+```
+
+| Connection | Configuration | Ownership |
+| --- | --- | --- |
+| Default or `RuntimeConnection.ForStdio()` | Optional executable path, runtime arguments, child environment, framing | Owns a child |
+| `RuntimeConnection.ForTcp()` | Same options as stdio, plus a port and connection token. Missing port or `0` requests an ephemeral port. An explicit token cannot be empty. | Owns a child |
+| `RuntimeConnection.ForUri("localhost:8080")` | `port`, `host:port`, `[ipv6]:port`, or `http://host:port`, with a port from 1 to 65535. `http://` is an alias for plaintext TCP, not HTTP. | Attaches; never owns the runtime |
+
+`RuntimeFraming.ContentLength` is the default. Set `RuntimeFraming.Ndjson`
+explicitly when needed; an external listener must already use the selected
+framing. WebSocket and local-socket connections are not supported here.
+
+| Options | Rules |
+| --- | --- |
+| `DataDirectory`, `ConfigSources` | Absolute paths. Configuration sources are checked in order and must exist at startup. |
+| `SecretStore` | Memory by default; may also be file, OS keychain, or encrypted file with a valid key source. Key availability is checked at startup. |
+| `ProxyMode`, `LogLevel`, `FileLogging` | Optional launch settings. The runtime supplies the defaults when unset. |
+| `SessionIdleTimeoutSeconds`, `RuntimeMemoryLimitBytes` | Idle timeout is nonnegative; zero disables it. A supplied memory limit must be positive. |
+| `WorkingDirectory`, `Env` | Child process settings; do not set `Env` together with `RuntimeConnection`'s `env`. |
+| `ApplicationName`, `ApplicationVersion`, `IntegrationName`, `IntegrationVersion`, `Experimental` | Optional connection identity and experimental opt-in. |
+
+An external runtime's launcher owns its configuration: do not set its data
+directory, config sources, secret store, proxy mode, logging, idle timeout, or
+memory limit. The constructor reports invalid options together as
+`GalaxyClientOptionsException`. Read `Problems` for the individual messages.
+Construction does not guarantee that the runtime can start, that a directory
+is readable, or that a listener is reachable.
+
+The package targets .NET 8, .NET 10, and .NET Standard 2.0. Trimming and
+NativeAOT are supported on the .NET 8 and .NET 10 targets. This package
+foundation does not yet expose runtime start or RPC methods.

@@ -249,11 +249,16 @@ public shared class ProcessTreeScanner {
             return ProcessReadState.Disappeared
         } catch (DirectoryNotFoundException) {
             return ProcessReadState.Disappeared
-        } catch (IOException) {
-            return ProcessReadState.Failed
+        } catch (ex IOException) {
+            return ClassifyLinuxProcStatIOException(ex)
         } catch (UnauthorizedAccessException) {
             return ProcessReadState.Failed
         }
+    }
+
+    internal func ClassifyLinuxProcStatIOException(error IOException) ProcessReadState {
+        // A procfs stat read can lose its task after open. .NET stores raw errno in this IOException.
+        return if error.HResult == UnixPtyNative.Esrch { ProcessReadState.Disappeared } else { ProcessReadState.Failed }
     }
 
     internal func CollectSnapshot(

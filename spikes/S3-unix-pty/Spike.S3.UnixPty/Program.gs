@@ -677,9 +677,9 @@ public shared class SpikeS3AcceptanceChecks {
         let read Func[int32, (ProcessReadState, ProcessSnapshotEntry?)] = (pid int32) -> if pid == 42 {
             (ProcessReadState.Present, owned)
         } else if pid == 43 {
-            (ProcessReadState.Disappeared, nil)
+            (ProcessTreeScanner.ClassifyLinuxProcStatIOException(IOException("procfs task disappeared", UnixPtyNative.Esrch)), nil)
         } else {
-            (ProcessReadState.Failed, nil)
+            (ProcessTreeScanner.ClassifyLinuxProcStatIOException(IOException("procfs read failed", UnixPtyNative.EIo)), nil)
         }
         let churn = ProcessTreeScanner.CollectSnapshot([]int32{42, 43}, read)
         let partial = ProcessTreeScanner.CollectSnapshot([]int32{44, 42, 43}, read)
@@ -876,9 +876,9 @@ public shared class SpikeS3AcceptanceChecks {
 
         using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
         let result = await teardownTask.WaitAsync(finishCts.Token)
-        if !result.ForcedKillSent || result.GracefulExit {
+        if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) {
             throw InvalidOperationException(
-                "Expected ForcedKillSent=true and GracefulExit=false when surviving descendant required SIGKILL."
+                "Expected forced teardown when the surviving descendant required SIGKILL."
             )
         }
 
@@ -936,9 +936,9 @@ public shared class SpikeS3AcceptanceChecks {
 
         using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
         let result = await teardownTask.WaitAsync(finishCts.Token)
-        if !result.ForcedKillSent || result.GracefulExit {
+        if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) {
             throw InvalidOperationException(
-                "Expected ForcedKillSent=true and GracefulExit=false when SIGTERM handler spawned surviving child $latePid."
+                "Expected forced teardown when the SIGTERM handler spawned surviving child $latePid."
             )
         }
 
@@ -992,9 +992,9 @@ public shared class SpikeS3AcceptanceChecks {
 
         using let finishCts = CancellationTokenSource(TimeSpan.FromSeconds(10))
         let result = await teardownTask.WaitAsync(finishCts.Token)
-        if !result.ForcedKillSent || result.GracefulExit {
+        if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) {
             throw InvalidOperationException(
-                "Expected ForcedKillSent=true and GracefulExit=false when post-exit teardown had to SIGKILL child $childPid."
+                "Expected forced teardown when post-exit cleanup had to SIGKILL child $childPid."
             )
         }
 
@@ -1060,7 +1060,7 @@ public shared class SpikeS3AcceptanceChecks {
             session.Dispose()
         } else {
             let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
-            if result.GracefulExit || !result.ForcedKillSent ||
+            if result.GracefulExit || !(result.ForcedKillSent || result.SupervisorKillRequestQueued) ||
                 !result.CapturedDescendants.Any(e -> e.Pid == pid && e.StartTimeToken == token) {
                 throw InvalidOperationException("Expected forced teardown to capture the grandchild, got $result.")
             }

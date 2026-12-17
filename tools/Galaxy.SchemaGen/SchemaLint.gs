@@ -47,9 +47,8 @@ internal class SchemaInputs {
                 Errors.Add("SG003 $path: expected a schema object.")
                 continue
             }
-            if !schema.TryGetProperty("$$schema", out let draft) || draft.ValueKind != JsonValueKind.String ||
-               draft.GetString() != "https://json-schema.org/draft/2019-09/schema" {
-                Errors.Add("SG002 $path/$$schema: expected https://json-schema.org/draft/2019-09/schema.")
+            if !schema.TryGetProperty("$$schema", out _) {
+                Errors.Add("SG002 $path/$$schema: expected ${SchemaRules.Draft201909}.")
             }
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules, path).Check()

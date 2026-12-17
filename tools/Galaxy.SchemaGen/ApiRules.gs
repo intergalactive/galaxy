@@ -42,8 +42,7 @@ internal class ApiRules {
             let name = entry.Name
             let here = "$path/${SchemaRules.Escape(name)}"
             let child = entry.Value
-            if string.IsNullOrWhiteSpace(name) || name.StartsWith('.') || name.EndsWith('.') ||
-               name.Contains("..") || child.ValueKind != JsonValueKind.Object {
+            if !HasValidSegments(name) || child.ValueKind != JsonValueKind.Object {
                 errors.Add("SG005 $here: expected a named API namespace or leaf object.")
                 continue
             }
@@ -59,6 +58,18 @@ internal class ApiRules {
             }
             CheckLeaf(child, here, group, dotted, key)
         }
+    }
+
+    private func HasValidSegments(name string) bool {
+        if string.IsNullOrWhiteSpace(name) {
+            return false
+        }
+        for segment in name.Split('.') {
+            if string.IsNullOrWhiteSpace(segment) {
+                return false
+            }
+        }
+        return true
     }
 
     private func IsLeaf(node JsonElement) bool {
@@ -164,7 +175,7 @@ internal class ApiRules {
     private func CheckSchema(node JsonElement, path string, experimental bool) {
         schemas.Check(node, path, document)
         if experimental {
-            pending.Add(() -> schemas.Api.CheckExperimental(node, path, errors, HashSet[JsonElement]()))
+            pending.Add(() -> schemas.Api.CheckExperimental(node, path, errors))
         }
     }
 

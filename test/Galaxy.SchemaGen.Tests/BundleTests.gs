@@ -73,9 +73,26 @@ public class BundleTests {
         using let document = JsonDocument.Parse(Encoding.UTF8.GetString(ContractSchemaBundle.GetBundleBytes()))
         let root = document.RootElement
         let envelope = root.GetProperty("sessionEvents").GetProperty("definitions").GetProperty("SessionEventEnvelope")
-        let error = root.GetProperty("api").GetProperty("definitions").GetProperty("JsonRpcError")
-        Assert.Equal([]string{"type", "data"}, envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+        let apiDefinitions = root.GetProperty("api").GetProperty("definitions")
+        let error = apiDefinitions.GetProperty("JsonRpcError")
+        let requestId = apiDefinitions.GetProperty("RequestId")
+        Assert.Equal(
+            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId"},
+            envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray()
+        )
+        Assert.Equal(
+            []string{"id", "timestamp", "parentId", "type", "data"},
+            envelope.GetProperty("required").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
+        Assert.Equal(
+            []string{"string", "null"},
+            envelope.GetProperty("properties").GetProperty("parentId").GetProperty("type").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
         Assert.Equal([]string{"code", "message", "data"}, error.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+        Assert.Equal(
+            []string{"string", "number", "null"},
+            requestId.GetProperty("type").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
     }
 
     @Fact

@@ -20,12 +20,19 @@ internal shared class UriReference {
         RegexOptions.NonBacktracking
     )
 
-    internal func IsValid(text string) bool {
+    internal func IsValid(text string) bool -> Check(text, false)
+
+    internal func IsUri(text string) bool -> Check(text, true)
+
+    private func Check(text string, requireScheme bool) bool {
         let parts = Reference.Match(text)
         if !parts.Success {
             return false
         }
         let scheme = parts.Groups["scheme"].Value
+        if requireScheme && scheme.Length == 0 {
+            return false
+        }
         let authority = parts.Groups["authority"]
         if !authority.Success {
             // A relative path's first segment cannot contain a colon.

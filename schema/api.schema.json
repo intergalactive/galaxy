@@ -17,7 +17,7 @@
       }
     },
     "SessionId": { "type": "string", "minLength": 1 },
-    "RequestId": { "type": ["string", "integer"] },
+    "RequestId": { "type": ["string", "number", "null"] },
     "Uuid": { "type": "string", "format": "uuid" }
   }
 }

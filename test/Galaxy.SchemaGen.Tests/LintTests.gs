@@ -96,6 +96,16 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("foo. .bar")
+    @InlineData(" .foo")
+    @InlineData("foo. ")
+    public func DottedMethodSegmentsCannotBeWhitespace(name string) {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("server", name, name, "experimental", "server")
+        fixture.Reject("SG005", "server/$name")
+    }
+
+    @Theory
     @InlineData("rpcMethod", "", "SG006")
     @InlineData("rpcMethod", "\"ping2\"", "SG007")
     @InlineData("description", "", "SG008")
@@ -395,18 +405,136 @@ public class LintTests {
         fixture.Reject("SG011", "session/send/params")
     }
 
+    @Fact
+    public func EmptyRefResolvesToEnclosingResource() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["SessionBox"] = JsonNode.Parse(
+            "{\"$$id\":\"box\",\"properties\":{\"sessionId\":{}},\"$$defs\":{\"Self\":{\"$$ref\":\"\"}}}"
+        )
+        definitions["PreviewBox"] = JsonNode.Parse(
+            "{\"$$id\":\"preview-box\",\"properties\":{\"preview\":{}},\"$$defs\":{\"Self\":{\"$$ref\":\"\"}}}"
+        )
+        let connect = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        connect["params"] = JsonNode.Parse("{\"$$ref\":\"\"}")
+        let abort = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        abort["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionBox/$$defs/Self\"}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        connect["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/PreviewBox/$$defs/Self\"}")
+        fixture.Reject("SG023", "properties/preview")
+    }
+
+    @Theory
+    @InlineData("{\"$$ref\":\"#/definitions/Exp\"}")
+    @InlineData("{\"allOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}")
+    @InlineData("{\"anyOf\":[{\"type\":\"string\"},{\"x-stability\":\"experimental\"}]}")
+    @InlineData("{\"oneOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}")
+    @InlineData("{\"then\":{\"$$ref\":\"#/definitions/Exp\"}}")
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/Exp\"}")
+    public func StableMemberCannotBeExperimentalViaRefOrComposition(memberSchema string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        fixture.Api["definitions"]!!.AsObject()["Exp"] = JsonNode.Parse("{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        leaf["params"] = JsonNode.Parse("{\"properties\":{\"token\":$memberSchema}}")
+        fixture.Reject("SG023", "connect/params/properties/token")
+    }
+
+    @Fact
+    public func MemberStabilityIgnoresChildPropertiesAndChecksComposedExperimentalMembers() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["ClientInfo"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"editorName\":{\"type\":\"string\"},\"beta\":{\"x-stability\":\"experimental\"}}}"
+        )
+        definitions["Exp"] = JsonNode.Parse("{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        definitions["StableVal"] = JsonNode.Parse("{\"type\":\"string\",\"x-stability\":\"stable\"}")
+        leaf["params"] = JsonNode.Parse(
+            "{\"properties\":{\"clientInfo\":{\"$$ref\":\"#/definitions/ClientInfo\"}," +
+            "\"purpose\":{\"allOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}}}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        leaf["params"] = JsonNode.Parse(
+            "{\"properties\":{\"purpose\":{\"anyOf\":[{\"type\":\"string\"},{\"x-stability\":\"experimental\"}]}}}"
+        )
+        fixture.Reject("SG023", "connect/params/properties/purpose")
+
+        leaf["params"] = JsonNode.Parse("{\"properties\":{\"purpose\":{\"$$ref\":\"#/definitions/StableVal\"}}}")
+        fixture.Reject("SG023", "connect/params/properties/purpose")
+    }
+
+    @Theory
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/Options\"}", "properties/preview")
+    @InlineData("{\"$$recursiveRef\":\"other.json#\"}", "connect/params/$$recursiveRef")
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/NonRootAnchor\"}", "connect/params/$$recursiveRef")
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/RootAnchor\"}", "connect/params/$$recursiveRef")
+    @InlineData("{\"properties\":{\"token\":{\"$$recursiveRef\":\"other.json#\"}}}", "connect/params/properties/token/$$recursiveRef")
+    @InlineData("{\"$$id\":\"urn:outer\",\"$$recursiveAnchor\":true,\"properties\":{\"token\":{}},\"$$defs\":{\"Inner\":{\"$$id\":\"urn:inner\",\"$$recursiveAnchor\":true,\"$$recursiveRef\":\"#\"}},\"allOf\":[{\"$$ref\":\"#/$$defs/Inner\"}]}", "$$recursiveRef")
+    public func PartialSurfaceChecksRecursiveRefs(paramsSchema string, expectedLocation string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["Options"] = JsonNode.Parse("{\"properties\":{\"preview\":{}}}")
+        definitions["NonRootAnchor"] = JsonNode.Parse("{\"$$recursiveAnchor\":true}")
+        definitions["RootAnchor"] = JsonNode.Parse("{\"$$id\":\"urn:root\",\"$$recursiveAnchor\":true,\"properties\":{\"preview\":{}}}")
+        leaf["params"] = JsonNode.Parse(paramsSchema)
+        fixture.Reject("SG023", expectedLocation)
+    }
+
     @Theory
     @InlineData("{\"x-stability\":\"stable\"}")
     @InlineData("{\"properties\":{\"nested\":{\"items\":{\"x-stability\":\"stable\"}}}}")
     @InlineData("{\"$$ref\":\"#/definitions/Shared\"}")
     @InlineData("{\"$$ref\":\"#shared\"}")
     @InlineData("{\"$$id\":\"inner\",\"$$defs\":{\"Local\":{\"$$anchor\":\"local\",\"x-stability\":\"stable\"}},\"$$ref\":\"#local\"}")
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/Shared\"}")
+    @InlineData("{\"$$recursiveRef\":\"other.json#\"}")
+    @InlineData("{\"$$recursiveRef\":\"#/definitions/NonRootAnchor\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/Box/$$defs/Self\"}")
     public func ExperimentalLeavesCannotDeclareStableMembers(result string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
         leaf["result"] = JsonNode.Parse(result)
-        fixture.Api["definitions"]!!.AsObject()["Shared"] = JsonNode.Parse("{\"$$anchor\":\"shared\",\"x-stability\":\"stable\"}")
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["Shared"] = JsonNode.Parse("{\"$$anchor\":\"shared\",\"x-stability\":\"stable\"}")
+        definitions["NonRootAnchor"] = JsonNode.Parse("{\"$$recursiveAnchor\":true}")
+        definitions["Box"] = JsonNode.Parse(
+            "{\"$$id\":\"urn:box\",\"$$recursiveAnchor\":true,\"properties\":{\"ok\":{\"x-stability\":\"stable\"}}," +
+            "\"$$defs\":{\"Self\":{\"$$recursiveRef\":\"#\"}}}"
+        )
         fixture.Reject("SG023", "server/preview/result")
+    }
+
+    @Fact
+    public func ExperimentalLeafAcceptsCleanRecursiveAnchorSchema() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf["result"] = JsonNode.Parse(
+            "{\"$$id\":\"urn:tree\",\"$$recursiveAnchor\":true,\"type\":\"object\"," +
+            "\"properties\":{\"child\":{\"$$recursiveRef\":\"#\"}}}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Fact
+    public func NestedResourceMustDeclareDraft201909() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!.AsObject()
+        definitions["Nested"] = JsonNode.Parse(
+            "{\"$$id\":\"inner\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"prefixItems\":42}"
+        )
+        fixture.Reject("SG002", "definitions/Nested/$$schema")
+
+        definitions["Nested"] = JsonNode.Parse(
+            "{\"$$id\":\"inner\",\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Theory
@@ -414,6 +542,7 @@ public class LintTests {
     @InlineData("type", "[\"integer\",\"integer\"]", "SG003")
     @InlineData("required", "[\"x\",\"x\"]", "SG003")
     @InlineData("items", "123", "SG003")
+    @InlineData("$$schema", "\"https://json-schema.org/draft/2020-12/schema\"", "SG002")
     @InlineData("$$id", "\"http://[\"", "SG003")
     @InlineData("$$id", "\"relative#fragment\"", "SG003")
     @InlineData("$$id", "\"relative%0G\"", "SG003")
@@ -426,6 +555,11 @@ public class LintTests {
     @InlineData("$$ref", "\"bad%a\"", "SG003")
     @InlineData("$$ref", "\"foo[bar]\"", "SG003")
     @InlineData("$$ref", "\"other#bad#fragment\"", "SG003")
+    @InlineData("$$recursiveRef", "\"bad reference\"", "SG003")
+    @InlineData("$$recursiveRef", "\"http://[\"", "SG003")
+    @InlineData("$$anchor", "\"item\\n\"", "SG003")
+    @InlineData("$$vocabulary", "{\"relative\":true}", "SG003")
+    @InlineData("$$vocabulary", "{\"//example.com/vocab\":true}", "SG003")
     @InlineData("minLength", "-1", "SG003")
     @InlineData("minLength", "1.0000000000000001", "SG003")
     @InlineData("minLength", "1e-500", "SG003")
@@ -444,6 +578,16 @@ public class LintTests {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"anyOf\":[{\"$key\":$value}]}")
         fixture.Reject(rule, "definitions/Foo/anyOf/0/$key")
+    }
+
+    @Fact
+    public func AcceptsVocabularyKeysWithUriSchemes() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!.AsObject()["Meta"] = JsonNode.Parse(
+            "{\"$$vocabulary\":{\"https://json-schema.org/draft/2019-09/vocab/core\":true,\"urn:example:vocab\":false}}"
+        )
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Theory

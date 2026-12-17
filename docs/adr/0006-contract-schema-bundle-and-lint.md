@@ -34,7 +34,8 @@ runtime instances. Diagnostics include the source file and location:
 | SG019–SG022 | `x-secret`, `x-extensible-enum`, `deprecated` and `x-stability` |
 | SG023 | Local API reference targets; member stability on the four v1 partial surfaces and experimental leaves |
 
-Nested names and dotted keys map to the same wire path. A leaf cannot also
+Nested names and dotted keys map to the same wire path; every `.`-separated
+segment must be non-empty and non-whitespace. A leaf cannot also
 be a namespace; use a separate dotted key for a nested method. Wire names
 must be unique across `server` and `session`, and independently across
 `clientSession` and `clientGlobal`. Only `session` adds a `session.` prefix.
@@ -50,12 +51,15 @@ option-only `session.github` and not-yet-authored namespaces) or an authored
 namespace. Engine handling is a separate explicit allowlist: `status.get`
 is engine-dispatched, while `sessions.open` is router-dispatched.
 
-`$id` and `$ref` must be RFC 3986 URI references; `$id` cannot contain a
-nonempty fragment. Resolve local API references after indexing all groups,
-using fragment pointers and named `$anchor` references in the enclosing
-`$id` resource. Only object or boolean schemas at known schema positions are
-targets, never annotations, examples or keyword containers. Report missing
-targets at the authored `$ref`, including in result schemas.
+`$id`, `$ref` and `$recursiveRef` must be RFC 3986 URI references; `$id` cannot
+contain a nonempty fragment, `$vocabulary` keys must be URIs with a scheme,
+`$anchor` values must match the full-string anchor grammar, and any nested
+`$schema` declaration must stay on draft 2019-09. Resolve local API references
+(including empty `""` self-references) after indexing all groups, using fragment
+pointers and named `$anchor` references in the enclosing `$id` resource. Only
+object or boolean schemas at known schema positions are targets, never
+annotations, examples or keyword containers. Report missing targets at the
+authored `$ref` or `$recursiveRef`, including in result schemas.
 
 Every `session` and `clientSession` leaf needs a `params` schema declaring
 `sessionId`. Reject cyclic targets when checking this declaration.
@@ -67,12 +71,14 @@ supply an unconditional `sessionId`.
 For incoming `connect`, `session.create`, `session.resume` and `session.send`, the v1
 member table distinguishes stable top-level params and result properties from
 experimental additions, including members declared in `then`, `else` or
-`dependentSchemas`. References composing these objects must resolve locally
-without cycles so SG023 can check the members. Only additions must carry
-`x-stability: "experimental"`.
+`dependentSchemas` and stability markers applied to a member itself through
+local references or composed schemas. References (including `$recursiveRef`)
+composing these objects or their members must resolve locally without cycles so
+SG023 can check them. Only additions must carry `x-stability: "experimental"`.
 The stable `connect` parameters are `token`, `clientInfo`, `supportedTaskKinds`,
 `encodings` and `experimental`. `purpose` and new parameters need the marker.
-Experimental leaves cannot declare stable members, even in nested schemas.
+Experimental leaves cannot declare stable members, even in nested schemas or
+through `$recursiveRef` targets.
 
 Numeric keyword checks use the original decimal digits and exponent, without
 binary rounding. Each feature annotation is checked separately. Locations

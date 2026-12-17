@@ -17,6 +17,9 @@ internal class SchemaRules {
     }
 
     shared {
+        internal const Draft201909 string = "https://json-schema.org/draft/2019-09/schema"
+        private let Anchor Regex = Regex("\\A[A-Za-z][-A-Za-z0-9.:_]*\\z", RegexOptions.NonBacktracking)
+
         internal func IsBoolean(value JsonElement) bool {
             return value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
         }
@@ -73,10 +76,15 @@ internal class SchemaRules {
                     valid = kind == JsonValueKind.Array
                 }
                 case "title" or "description" or "format" or "pattern" or "contentEncoding" or "contentMediaType" or
-                     "$$comment" or "$$recursiveRef" or "$$schema" {
+                     "$$comment" {
                     valid = kind == JsonValueKind.String
                 }
-                case "$$id" or "$$ref" {
+                case "$$schema" {
+                    if kind != JsonValueKind.String || value.GetString() != Draft201909 {
+                        errors.Add("SG002 $here: expected $Draft201909.")
+                    }
+                }
+                case "$$id" or "$$ref" or "$$recursiveRef" {
                     valid = kind == JsonValueKind.String && UriReference.IsValid(value.GetString()!!)
                     if valid && key == "$$id" {
                         let text = value.GetString()!!
@@ -84,7 +92,7 @@ internal class SchemaRules {
                     }
                 }
                 case "$$anchor" {
-                    valid = kind == JsonValueKind.String && Regex.IsMatch(value.GetString()!!, "^[A-Za-z][-A-Za-z0-9.:_]*$")
+                    valid = kind == JsonValueKind.String && Anchor.IsMatch(value.GetString()!!)
                 }
                 case "readOnly" or "writeOnly" or "uniqueItems" or "$$recursiveAnchor" {
                     valid = IsBoolean(value)
@@ -142,6 +150,9 @@ internal class SchemaRules {
         for item in value.EnumerateObject() {
             let here = "$path/${Escape(item.Name)}"
             if key == "$$vocabulary" {
+                if !UriReference.IsUri(item.Name) {
+                    errors.Add("SG003 $here: expected a URI vocabulary key with a scheme.")
+                }
                 if !IsBoolean(item.Value) {
                     errors.Add("SG003 $here: expected a boolean vocabulary flag.")
                 }

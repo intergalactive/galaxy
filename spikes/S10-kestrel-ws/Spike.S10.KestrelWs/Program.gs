@@ -38,8 +38,8 @@ func Main(args[]string) {
     let app = builder.Build()
     let ws = WebSocketOptions()
     if options.Probe {
-        ws.KeepAliveInterval = TimeSpan.FromSeconds(1)
-        ws.KeepAliveTimeout = TimeSpan.FromSeconds(1)
+        ws.KeepAliveInterval = TimeSpan.FromSeconds(2)
+        ws.KeepAliveTimeout = TimeSpan.FromSeconds(2)
     } else {
         ws.KeepAliveInterval = Timeout.InfiniteTimeSpan
         let _ = app.Use((context HttpContext, next RequestDelegate) -> {

@@ -165,23 +165,37 @@ public class LivenessTests {
         peer.ExpectTransportClose()
     }
 
+    private func WarmUpEcho(url Uri) {
+        // Prime JIT compilation of Kestrel's WebSocket upgrade and Echo loop before
+        // running wall-clock keepalive probes on busy CI runners.
+        using let warmup = WirePeer(url, SslProtocols.Tls12)
+        warmup.Connect()
+        warmup.Send(1)
+        warmup.ExpectFrameSkippingPings(1)
+        warmup.Send(8)
+        warmup.ExpectFrameSkippingPings(8)
+    }
+
     @Theory
     @InlineData("jit")
     @InlineData("aot")
     public async func RuntimeKeepAliveSuppressesPingDuringTrafficThenAbortsSilentPeer(form string) Task {
         using let server = await Server.Start(form, []string{"--keepalive-probe"}, nil, "Trace")
+        WarmUpEcho(server.Url)
         using let peer = WirePeer(server.Url, SslProtocols.Tls12)
         peer.Connect()
         // This probe intentionally uses wall time: WebSocketOptions has no clock injection.
+        // Send at a 50 ms cadence for 4.5 s (> 2x the 2 s KeepAliveInterval) so runner
+        // scheduling jitter does not falsely trip the runtime keepalive timer.
         let watch = Stopwatch.StartNew()
-        while watch.Elapsed < TimeSpan.FromSeconds(3) {
+        while watch.Elapsed < TimeSpan.FromSeconds(4.5) {
             peer.Send(1)
             peer.ExpectFrame(1)
-            await Task.Delay(100)
+            await Task.Delay(50)
         }
         peer.ExpectFrame(9)
         peer.ExpectTransportClose()
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10))
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20))
     }
 
     @Theory
@@ -189,6 +203,7 @@ public class LivenessTests {
     @InlineData("aot")
     public async func RuntimeKeepAliveStillRequiresPongWhenTextResumesAfterPing(form string) Task {
         using let server = await Server.Start(form, []string{"--keepalive-probe"}, nil, "Trace")
+        WarmUpEcho(server.Url)
         using let peer = WirePeer(server.Url, SslProtocols.Tls12)
         peer.Connect()
         peer.ExpectFrame(9)

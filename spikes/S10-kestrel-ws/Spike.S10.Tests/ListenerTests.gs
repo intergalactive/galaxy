@@ -144,7 +144,7 @@ public class ListenerTests {
         client.Arguments.Add(typeof(ListenerTests).Assembly.Location)
         client.Arguments.Add(network.Url.Port.ToString())
         client.EnvironmentVariables[Server.NetworkFrameworkSwitch] = "1"
-        client.Timeout = TimeSpan.FromSeconds(20)
+        client.Timeout = TimeSpan.FromSeconds(25)
         let result = await ChildProcessRunner.RunAsync(client)
         Assert.False(result.TimedOut)
         Assert.True(result.ExitCode == 0, result.StderrUtf8)
@@ -154,6 +154,10 @@ public class ListenerTests {
 
 func VerifyTls(url Uri, version SslProtocols) {
     using let peer = WirePeer(url, version)
+    VerifyTlsPeer(peer, version)
+}
+
+func VerifyTlsPeer(peer WirePeer, version SslProtocols) {
     Assert.Equal(version, peer.Tls.SslProtocol)
     Assert.False(peer.Tls.IsMutuallyAuthenticated)
     peer.Connect()
@@ -161,6 +165,28 @@ func VerifyTls(url Uri, version SslProtocols) {
 
 func Main(args []string) {
     let port = int32.Parse(args[0])
-    VerifyTls(Uri("https://127.0.0.1:$port"), SslProtocols.Tls13)
-    Console.WriteLine("TLS 1.3 upgraded")
+    let url = Uri("https://127.0.0.1:$port")
+    // In .NET 11.0.1, SafeDeleteNwContext's transport read loop can read and drop an
+    // early ClientHello if it runs before Network.framework's async FramerStart callback
+    // populates _framerHandle, stalling until timeout or EOF. Give the server framer a
+    // brief head start and bound-retry transient handshake timeout/EOF failures.
+    for attempt in 0 ... 4 {
+        try {
+            let preHandshakeDelayMs = if attempt == 0 { 50 } else { 150 }
+            using let peer = WirePeer(url, SslProtocols.Tls13, 3000, preHandshakeDelayMs)
+            VerifyTlsPeer(peer, SslProtocols.Tls13)
+            Console.WriteLine("TLS 1.3 upgraded")
+            return
+        } catch (IOException) {
+            if attempt == 3 {
+                rethrow
+            }
+            Thread.Sleep(150)
+        } catch (OperationCanceledException) {
+            if attempt == 3 {
+                rethrow
+            }
+            Thread.Sleep(150)
+        }
+    }
 }

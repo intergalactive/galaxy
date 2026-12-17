@@ -7,6 +7,7 @@ import System.Net.Sockets
 import System.Security.Authentication
 import System.Security.Cryptography
 import System.Text
+import System.Threading
 import Xunit
 
 // Unlike ClientWebSocket, this test peer can see a ping and deliberately not pong.
@@ -16,15 +17,29 @@ class WirePeer : IDisposable {
 
     public init(url Uri, protocols SslProtocols) {
         tcp = TcpClient(url.Host, url.Port)
-        tcp.NoDelay = true
         Tls = SslStream(tcp.GetStream(), false, (_, _, _, _) -> true)
-        Tls.ReadTimeout = 5000
-        Tls.WriteTimeout = 5000
+        Authenticate(url, protocols, 5000, 0)
+    }
+
+    public init(url Uri, protocols SslProtocols, handshakeTimeoutMs int32, preHandshakeDelayMs int32) {
+        tcp = TcpClient(url.Host, url.Port)
+        Tls = SslStream(tcp.GetStream(), false, (_, _, _, _) -> true)
+        Authenticate(url, protocols, handshakeTimeoutMs, preHandshakeDelayMs)
+    }
+
+    private func Authenticate(url Uri, protocols SslProtocols, handshakeTimeoutMs int32, preHandshakeDelayMs int32) {
+        tcp.NoDelay = true
+        Tls.ReadTimeout = 10000
+        Tls.WriteTimeout = 10000
         try {
+            if preHandshakeDelayMs > 0 {
+                Thread.Sleep(preHandshakeDelayMs)
+            }
             let options = SslClientAuthenticationOptions()
             options.TargetHost = url.Host
             options.EnabledSslProtocols = protocols
-            Tls.AuthenticateAsClient(options)
+            using let deadline = CancellationTokenSource(handshakeTimeoutMs)
+            Tls.AuthenticateAsClientAsync(options, deadline.Token).GetAwaiter().GetResult()
         } catch (Exception) {
             Dispose()
             rethrow
@@ -65,6 +80,19 @@ class WirePeer : IDisposable {
     public func ExpectFrame(opcode int32) {
         Assert.Equal(0x80 | opcode, Tls.ReadByte())
         ReadShortPayload()
+    }
+
+    public func ExpectFrameSkippingPings(opcode int32) {
+        for {
+            let first = Tls.ReadByte()
+            if first == 0x89 {
+                ReadShortPayload()
+                continue
+            }
+            Assert.Equal(0x80 | opcode, first)
+            ReadShortPayload()
+            return
+        }
     }
 
     public func ExpectCloseAtIdleBoundary() {

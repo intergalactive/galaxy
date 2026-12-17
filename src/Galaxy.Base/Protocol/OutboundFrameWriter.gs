@@ -2,11 +2,13 @@ package Galaxy.Base.Protocol
 
 import Galaxy.Base.Concurrency
 import System
+import System.Collections.Generic
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
 public interface IOutboundFrameSink {
+    // Transport I/O must finish or fail without waiting for inbound dispatch.
     func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask;
     func FlushAsync(cancellationToken CancellationToken) ValueTask;
 }
@@ -29,7 +31,7 @@ public class InProcessFrameSink : IOutboundFrameSink {
 }
 
 public class OutboundFrameWriter {
-    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool)
+    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, Flushed TaskCompletionSource[bool]?)
 
     private let sendGate object = Object()
     private let queue Channel[QueuedFrame] =
@@ -63,7 +65,16 @@ public class OutboundFrameWriter {
     // The caller transfers an immutable body. Only the writer encodes or calls the sink.
     public func TryEnqueue(body ReadOnlyMemory[uint8]) bool {
         lock sendGate {
-            return queue.Writer.TryWrite(QueuedFrame(body, false))
+            return queue.Writer.TryWrite(QueuedFrame(body, false, nil))
+        }
+    }
+
+    // The receipt is false if cancellation or failure prevents the flush.
+    internal func TryEnqueueTracked(body ReadOnlyMemory[uint8]) Task[bool]? {
+        let flushed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        lock sendGate {
+            if queue.Writer.TryWrite(QueuedFrame(body, false, flushed)) { return flushed.Task }
+            return nil
         }
     }
 
@@ -72,7 +83,7 @@ public class OutboundFrameWriter {
 
     public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool {
         lock sendGate {
-            let accepted = queue.Writer.TryWrite(QueuedFrame(body, true))
+            let accepted = queue.Writer.TryWrite(QueuedFrame(body, true, nil))
             let _ = queue.Writer.TryComplete()
             return accepted
         }
@@ -85,31 +96,47 @@ public class OutboundFrameWriter {
     }
 
     private async func RunAsync(cancellationToken CancellationToken) Task {
+        let receipts = List[TaskCompletionSource[bool]]()
         try {
-            while await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
+            var finalFrame = false
+            while !finalFrame && await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
                 for i in 0 ... Limits.MaxFramesPerWriteWake {
                     if !queue.Reader.TryRead(out let frame) { break }
+                    if let receipt = frame.Flushed { receipts.Add(receipt) }
                     cancellationToken.ThrowIfCancellationRequested()
                     await sink.WriteFrameAsync(encoder.Encode(frame.Body), cancellationToken).ConfigureAwait(false)
                     if frame.IsFinal {
-                        await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
-                        return
+                        finalFrame = true
+                        break
                     }
                 }
                 await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
+                CompleteReceipts(receipts, true)
             }
         } catch (ex Exception) {
-            if ex is OperationCanceledException && cancellationToken.IsCancellationRequested { rethrow }
-            let _ = CompleteQueue(ex)
+            let cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
+            StopAndDiscard(receipts, cancelled ? nil : ex)
+            if cancelled { rethrow }
             try {
                 onFatal(ex)
             } catch (callbackFault Exception) {
                 throw AggregateException(ex, callbackFault)
             }
             rethrow
-        } finally {
-            let _ = Complete()
-            while queue.Reader.TryRead(out _) { }
         }
+        StopAndDiscard(receipts, nil)
+    }
+
+    private func StopAndDiscard(receipts List[TaskCompletionSource[bool]], error Exception?) {
+        let _ = CompleteQueue(error)
+        CompleteReceipts(receipts, false)
+        while queue.Reader.TryRead(out let frame) {
+            if let receipt = frame.Flushed { let _ = receipt.TrySetResult(false) }
+        }
+    }
+
+    private func CompleteReceipts(receipts List[TaskCompletionSource[bool]], flushed bool) {
+        for receipt in receipts { let _ = receipt.TrySetResult(flushed) }
+        receipts.Clear()
     }
 }

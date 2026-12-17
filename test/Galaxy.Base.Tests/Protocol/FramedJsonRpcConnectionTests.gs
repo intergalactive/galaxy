@@ -420,6 +420,109 @@ public class FramedJsonRpcConnectionTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DelayedRefusalFlushPreservesMatchingAndWireOrder(fatal bool) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(true)
+        let framing = FramingKind.ContentLength
+        let heldCharge = int64(Limits.RetainedRequestOverheadBytes + 160)
+        let budget = RetainedBytesBudget(2L * heldCharge)
+        using let held = budget.TryReserve(160L, heldCharge)!!
+        let pending = RuntimeRequestIds()
+        let first = pending.Allocate()
+        let second = pending.Allocate()
+        let firstMatched = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let secondMatched = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> closed.SetResult(), budget,
+            pending.TryAcceptResponse, failUnbufferedResponse: _ -> throw InvalidOperationException("The reply should be admitted."))
+
+        let requestAfterFirst = Request(framing, 72)
+        let fault = fatal ? "Content-Length: no-length\r\n\r\n" : ""
+        await WriteText(pipe, Request(framing, 71) +
+            FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$first,\"result\":true}") + requestAfterFirst +
+            FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$second,\"result\":true}") + fault)
+        pipe.Writer.Complete()
+        let running = connection.RunAsync(message -> {
+            using let owned = message
+            let reply = Assert.IsType[Response](owned.Classification)
+            if reply.Message.Id.GetInt64() == first {
+                Assert.True(connection.TrySend(Bytes("{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}")))
+                firstMatched.SetResult()
+            } else {
+                Assert.Equal(second, reply.Message.Id.GetInt64())
+                secondMatched.SetResult()
+            }
+        }, CancellationToken.None)
+
+        await sink.FlushStarted.Task
+        Assert.True(firstMatched.Task.IsCompletedSuccessfully)
+        Assert.False(secondMatched.Task.IsCompleted)
+        Assert.False(closed.Task.IsCompleted)
+        // Only the second request's already-staged bytes remain leased while the first reply flushes.
+        Assert.Equal(heldCharge + WireCharge(framing, requestAfterFirst), budget.RetainedBytes)
+
+        sink.ReleaseFlush()
+        await running
+        Assert.True(secondMatched.Task.IsCompletedSuccessfully)
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+        Assert.Equal(heldCharge, budget.RetainedBytes)
+        Assert.Equal(fatal ? 4 : 3, sink.Frames.Reader.Count)
+        using let firstRefusal = await ReadReply(sink, framing)
+        using let regularSend = await ReadReply(sink, framing)
+        using let secondRefusal = await ReadReply(sink, framing)
+        Assert.Equal(71, firstRefusal.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(-32603, firstRefusal.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal("ready", regularSend.RootElement.GetProperty("method").GetString())
+        Assert.Equal(72, secondRefusal.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(-32603, secondRefusal.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        if fatal {
+            using let last = await ReadReply(sink, framing)
+            AssertError(last, -32700)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RefusalWaitingForOutputReleasesItsLeaseOnCancellationOrWriteTimeout(timeout bool) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let blocked = DelayedByteSink()
+        let framing = FramingKind.ContentLength
+        let heldCharge = int64(Limits.RetainedRequestOverheadBytes + 160)
+        let budget = RetainedBytesBudget(2L * heldCharge)
+        using let held = budget.TryReserve(160L, heldCharge)!!
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, StreamFrameSink(blocked, clock), tasks, clock,
+            () -> closed.SetResult(), budget, _ -> false, failUnbufferedResponse: _ -> {})
+
+        let next = Request(framing, 2)
+        await WriteText(pipe, Request(framing, 1) + next)
+        pipe.Writer.Complete()
+        using let cancel = CancellationTokenSource()
+        let running = connection.RunAsync(_ -> throw InvalidOperationException("No request should be admitted."),
+            cancel.Token)
+        await blocked.Started.Task
+        Assert.Equal(heldCharge + WireCharge(framing, next), budget.RetainedBytes)
+
+        if timeout {
+            clock.Advance(Limits.StreamWriteStallDeadline)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> running)
+        } else {
+            cancel.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> running)
+        }
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+        Assert.Equal(heldCharge, budget.RetainedBytes)
+        Assert.False(connection.TrySend(Bytes("{}")))
+    }
+
+    @Theory
     @InlineData(FramingKind.ContentLength)
     @InlineData(FramingKind.Ndjson)
     public async func SaturatedHandlersDoNotOrphanMatchedResultsOrErrors(framing FramingKind) Task {
@@ -567,6 +670,8 @@ public class FramedJsonRpcConnectionTests {
 
         internal init(stall bool) { this.stall = stall }
 
+        internal func ReleaseFlush() { gate.SetResult() }
+
         public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
             cancellationToken.ThrowIfCancellationRequested()
             Assert.True(Frames.Writer.TryWrite(frame))
@@ -577,6 +682,20 @@ public class FramedJsonRpcConnectionTests {
             let _ = FlushStarted.TrySetResult()
             return stall ? ValueTask(gate.Task.WaitAsync(cancellationToken)) : ValueTask.CompletedTask
         }
+    }
+
+    private class DelayedByteSink : IByteWriteSink {
+        internal let Started TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let gate TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal init() {}
+
+        public func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
+            let _ = Started.TrySetResult()
+            return ValueTask[int32](gate.Task.WaitAsync(cancellationToken))
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
     }
 
     private class EofClock : TimeProvider {

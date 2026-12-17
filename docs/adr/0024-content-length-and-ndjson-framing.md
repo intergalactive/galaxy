@@ -60,6 +60,18 @@ must preserve the JSON-RPC classification and ordered writer in
   If the aggregate has no room, the owner can explicitly fail a pending
   call identified by the drained reply without claiming it through
   successful-reply matching.
+- The reader may hand one serialized refusal to the ordered writer before
+  continuing to read. A second refusal waits for the previous write and
+  flush before allocating its reply. Writer failure or cancellation releases
+  both the receipt and any provisional lease. Ordinary producers still only
+  enqueue, and matched replies can be handled until the next blocked
+  refusal. The reader can therefore apply backpressure on this stream when
+  the peer stops draining output, using the existing transport stall
+  deadline. The handler/reply budget and the fatal/EOF flush paths are
+  unchanged. There is no separate byte threshold at which a validated
+  refusal is dropped: outbound ownership in this slot is limited to one
+  refusal body and its encoded frame, bounded by the existing
+  decoder/admission limits and codec expansion.
 
 The refusal envelope and NDJSON escaping can make a reply longer than
 the triggering line. Echoing an ID near the line limit therefore does

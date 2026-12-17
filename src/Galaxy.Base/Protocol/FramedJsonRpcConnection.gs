@@ -82,6 +82,7 @@ public class FramedJsonRpcConnection {
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
     private var writer OutboundFrameWriter?
+    private var refusalFlushed Task[bool]?
     private var started int32
 
     // Both response hooks are nonblocking. If a valid reply could not be retained,
@@ -156,15 +157,15 @@ public class FramedJsonRpcConnection {
                 let result = await codec.ReadNextAsync(lifetime.Token).ConfigureAwait(false)
                 switch result {
                     case frame is Frame {
-                        DispatchFrame(frame, dispatch, lifetime.Token)
+                        await DispatchFrameAsync(output, frame, dispatch, lifetime.Token).ConfigureAwait(false)
                     }
                     case _ is DrainedFrame {
                         let source = admission!!
                         if source.Unsupported {
-                            SendFailure(JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement)),
-                                "MessagePack bodies are not supported.")
+                            await SendFailureAsync(output, JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement)),
+                                lifetime.Token, "MessagePack bodies are not supported.").ConfigureAwait(false)
                         } else {
-                            FinishRejected(source.TakeRejected()!!)
+                            await FinishRejectedAsync(output, source.TakeRejected()!!, lifetime.Token).ConfigureAwait(false)
                         }
                     }
                     case error is FatalError {
@@ -221,15 +222,16 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func DispatchFrame(frame Frame, dispatch Action[InboundJsonRpcMessage, CancellationToken],
-                               cancellationToken CancellationToken) {
+    private async func DispatchFrameAsync(output OutboundFrameWriter, frame Frame,
+                                          dispatch Action[InboundJsonRpcMessage, CancellationToken],
+                                          cancellationToken CancellationToken) ValueTask {
         let reservation = admission != nil ? admission.TakeReservation() :
             BufferReservation.TryReserve(frame.WireLength, budget, replyHeadroomBytes)
         var lease = reservation?.Lease
         try {
             let kind = JsonRpcClassifier.Inspect(frame.Body, out let id)
             if reservation == nil || (reservation.ReplyOnly && kind == EnvelopeKind.Request) {
-                RejectBuffered(kind, id)
+                await RejectBufferedAsync(output, kind, id, cancellationToken).ConfigureAwait(false)
                 return
             }
             if reservation.ReplyOnly && kind == EnvelopeKind.Notification { return }
@@ -252,8 +254,12 @@ public class FramedJsonRpcConnection {
                 }
             } else {
                 switch classification {
-                    case error is ParseError { SendFailure(error.Failure) }
-                    case error is InvalidRequest { SendFailure(error.Failure) }
+                    case error is ParseError {
+                        await SendFailureAsync(output, error.Failure, cancellationToken).ConfigureAwait(false)
+                    }
+                    case error is InvalidRequest {
+                        await SendFailureAsync(output, error.Failure, cancellationToken).ConfigureAwait(false)
+                    }
                     default { }
                 }
             }
@@ -262,10 +268,11 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func RejectBuffered(kind EnvelopeKind, id ReadOnlyMemory[uint8]) {
+    private async func RejectBufferedAsync(output OutboundFrameWriter, kind EnvelopeKind, id ReadOnlyMemory[uint8],
+                                           cancellationToken CancellationToken) ValueTask {
         switch kind {
             case EnvelopeKind.Request {
-                let _ = TrySend(BufferedRefusal(id))
+                await SendRefusalAsync(output, () -> BufferedRefusal(id), cancellationToken).ConfigureAwait(false)
             }
             case EnvelopeKind.Response or EnvelopeKind.ErrorResponse {
                 if !id.IsEmpty {
@@ -275,8 +282,14 @@ public class FramedJsonRpcConnection {
                     }
                 }
             }
-            case EnvelopeKind.Malformed { SendFailure(JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement))) }
-            case EnvelopeKind.Invalid { SendFailure(JsonRpcFailure(JsonRpcClassifier.InvalidRequestCode, default(JsonElement))) }
+            case EnvelopeKind.Malformed {
+                await SendFailureAsync(output, JsonRpcFailure(JsonRpcClassifier.ParseErrorCode, default(JsonElement)),
+                    cancellationToken).ConfigureAwait(false)
+            }
+            case EnvelopeKind.Invalid {
+                await SendFailureAsync(output, JsonRpcFailure(JsonRpcClassifier.InvalidRequestCode, default(JsonElement)),
+                    cancellationToken).ConfigureAwait(false)
+            }
             default { }
         }
     }
@@ -294,9 +307,10 @@ public class FramedJsonRpcConnection {
         return ReadOnlyMemory[uint8](bytes)
     }
 
-    private func FinishRejected(scanner RejectedRpcEnvelope) {
+    private async func FinishRejectedAsync(output OutboundFrameWriter, scanner RejectedRpcEnvelope,
+                                           cancellationToken CancellationToken) ValueTask {
         if let failure = scanner.Failure() {
-            SendFailure(failure)
+            await SendFailureAsync(output, failure, cancellationToken).ConfigureAwait(false)
         } else if failUnbufferedResponse != nil && scanner.TryGetResponseId(out let id) {
             failUnbufferedResponse.Invoke(id)
         }
@@ -358,13 +372,33 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func SendFailure(failure JsonRpcFailure, message string? = nil) {
+    private func SendFailureAsync(output OutboundFrameWriter, failure JsonRpcFailure,
+                                  cancellationToken CancellationToken, message string? = nil) ValueTask {
         let text = message ?? (switch failure.Code {
             case RetainedBytesBudget.RejectionCode: RetainedBytesBudget.RejectionMessage
             case JsonRpcClassifier.InvalidRequestCode: "Invalid Request"
             default: "Parse error"
         })
-        let _ = TrySend(ErrorResponse(failure.Code, text, failure.Id))
+        return SendRefusalAsync(output, () -> ErrorResponse(failure.Code, text, failure.Id), cancellationToken)
+    }
+
+    // Only the reader produces admission/framing refusals. It can still read
+    // and settle replies until it reaches another refusal that needs this slot.
+    private async func SendRefusalAsync(output OutboundFrameWriter, build Func[ReadOnlyMemory[uint8]],
+                                        cancellationToken CancellationToken) ValueTask {
+        if let pending = refusalFlushed {
+            if !await pending.WaitAsync(cancellationToken).ConfigureAwait(false) {
+                await output.Completion.WaitAsync(cancellationToken).ConfigureAwait(false)
+                throw InvalidOperationException("The writer closed before flushing the refusal.")
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested()
+        if let receipt = output.TryEnqueueTracked(build.Invoke()) {
+            refusalFlushed = receipt
+        } else {
+            await output.Completion.WaitAsync(cancellationToken).ConfigureAwait(false)
+            throw InvalidOperationException("The writer closed before accepting the refusal.")
+        }
     }
 
     private func ErrorResponse(code int32, message string, id JsonElement) ReadOnlyMemory[uint8] {

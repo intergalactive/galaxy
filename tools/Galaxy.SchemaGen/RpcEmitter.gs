@@ -2,16 +2,25 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Text.Json
 
 internal class RpcEmitter {
     private let api JsonElement
     private let methods []RpcLeaf
+    private let symbols HashSet[string]
 
-    internal init(api JsonElement, methods []RpcLeaf) {
+    internal init(api JsonElement, methods []RpcLeaf, symbols HashSet[string]) {
         this.api = api
         this.methods = methods
+        this.symbols = symbols
+    }
+
+    private func Declare(symbol string) {
+        if !symbols.Add(symbol) {
+            throw InvalidDataException("Duplicate generated SDK identifier '$symbol'.")
+        }
     }
 
     internal func Tables() string {
@@ -89,7 +98,9 @@ internal class RpcEmitter {
                 let prefix = if access == "internal" { "Internal" } else { "" }
                 let session = group == "session"
                 let extra = if session { ", sessionId string" } else { "" }
-                output.Line("$access class $prefix${Identifier(group)}RpcProxy {")
+                let proxy = "$prefix${Identifier(group)}RpcProxy"
+                Declare(proxy)
+                output.Line("$access class $proxy {")
                 output.Line("    private let transport IContractRpcTransport")
                 if session {
                     output.Line("    private let sessionId string")
@@ -102,6 +113,7 @@ internal class RpcEmitter {
                 output.Line("    }")
                 for leaf in methods {
                     if group == leaf.Scope && access == leaf.Visibility {
+                        Declare("$proxy.${Identifier(leaf.Path)}Async")
                         ProxyMethod(output, leaf, session)
                     }
                 }
@@ -128,12 +140,17 @@ internal class RpcEmitter {
         if leaf.HasParams {
             var value = "parameters"
             if session {
-                let fields = ObjectShape(api, Field(leaf.Schema, "params")).Fields
+                let shape = ObjectShape(api, Field(leaf.Schema, "params"))
                 let copy = List[string]()
-                for wire in fields.Keys {
+                for wire in shape.Fields.Keys {
                     let member = Identifier(wire)
                     let expression = if wire == "sessionId" { "sessionId" } else { "parameters.$member" }
                     copy.Add("$member: $expression")
+                }
+                if shape.HasExtensionData {
+                    output.Line("        let extensions = Dictionary[string, JsonElement](parameters.AdditionalProperties)")
+                    output.Line("        let _ = extensions.Remove(\"sessionId\")")
+                    copy.Add("AdditionalProperties: extensions")
                 }
                 output.Line("        let bound = ${leaf.ParamsName}{${string.Join(", ", copy)}}")
                 value = "bound"
@@ -155,45 +172,32 @@ internal class RpcEmitter {
     internal func Handlers() string {
         let output = SdkFile()
         let helpers = List[string]()
+        let sessionGroups = SortedSet[string](StringComparer.Ordinal)
+        let globalGroups = SortedSet[string](StringComparer.Ordinal)
+        sessionGroups.UnionWith([]string{"providerToken", "workflow", "tasks", "sessionFs", "canvas", "documentation", "model"})
+        globalGroups.UnionWith([]string{"host", "extensionLaunchProvider", "network", "llmInference", "installations"})
+        for leaf in methods {
+            if leaf.Scope == "clientSession" {
+                let _ = sessionGroups.Add(leaf.Path.Split('.')[0])
+            } else if leaf.Scope == "clientGlobal" {
+                let _ = globalGroups.Add(leaf.Path.Split('.')[0])
+            }
+        }
+        Declare("ClientRpcHandlers")
         for group in []string{"clientSession", "clientGlobal"} {
             let session = group == "clientSession"
-            let groups = SortedSet[string](StringComparer.Ordinal)
-            if session {
-                groups.UnionWith([]string{"providerToken", "workflow", "tasks", "sessionFs", "canvas", "documentation", "model"})
-            } else {
-                groups.UnionWith([]string{"host", "extensionLaunchProvider", "network", "llmInference", "installations"})
-            }
-            for leaf in methods {
-                if leaf.Scope == group {
-                    let _ = groups.Add(leaf.Path.Split('.')[0])
-                }
-            }
+            let groups = if session { sessionGroups } else { globalGroups }
             for name in groups {
                 let members = methods.Where(m -> m.Scope == group && m.Path.Split('.')[0] == name).ToArray()
-                let stem = Identifier(name)
-                let idArg = if session { ", sessionId string" } else { "" }
-                let id = if session { "sessionId" } else { "nil" }
-                output.Line("public interface I${stem}Handler {")
-                if members.Length == 0 || members.Any(m -> m.Experimental) {
-                    helpers.Add("    @Experimental(\"GALAXY0001\")")
-                }
-                helpers.Add("    public func Register$stem(transport IContractRpcTransport$idArg, handler I${stem}Handler) {")
-                for leaf in members {
-                    let path = if leaf.Path == name { name } else { leaf.Path.Substring(name.Length + 1) }
-                    let method = Identifier(path)
-                    Experimental(output, leaf.Experimental)
-                    output.Line("    ${Signature(leaf, method)};")
-                    let arg = if leaf.HasParams { "ContractWire.Read(raw, RpcJsonContext.Default.${leaf.ParamsName}), " } else { "" }
-                    let invoke = "handler.${method}Async(${arg}token)"
-                    let reply = if leaf.Notification {
-                        "ContractWire.CompleteAsync($invoke)"
-                    } else {
-                        "ContractWire.ReplyAsync($invoke, RpcJsonContext.Default.${leaf.ResultName})"
+                let qualifier = if !session && sessionGroups.Contains(name) { "Global" } else { "" }
+                for access in []string{"public", "internal"} {
+                    let visible = members.Where(m -> m.Visibility == access).ToArray()
+                    if visible.Length == 0 && (access == "internal" || members.Length > 0) {
+                        continue
                     }
-                    helpers.Add("        transport.Register(${Quote(leaf.Method)}, $id, (raw, token) -> $reply)")
+                    let prefix = if access == "internal" { "Internal" } else { "" }
+                    Handler(output, helpers, name, prefix + qualifier + Identifier(name), access, session, visible)
                 }
-                output.Line("}\n")
-                helpers.Add("    }\n")
             }
         }
         output.Line("public shared class ClientRpcHandlers {")
@@ -202,6 +206,36 @@ internal class RpcEmitter {
         }
         output.Line("}")
         return output.Finish()
+    }
+
+    private func Handler(output Source, helpers List[string], group string, stem string, access string, session bool, members []RpcLeaf) {
+        let idArg = if session { ", sessionId string" } else { "" }
+        let id = if session { "sessionId" } else { "nil" }
+        let contract = "I${stem}Handler"
+        Declare(contract)
+        Declare("ClientRpcHandlers.Register$stem")
+        output.Line("$access interface $contract {")
+        if members.Length == 0 || members.Any(m -> m.Experimental) {
+            helpers.Add("    @Experimental(\"GALAXY0001\")")
+        }
+        helpers.Add("    $access func Register$stem(transport IContractRpcTransport$idArg, handler $contract) {")
+        for leaf in members {
+            let path = if leaf.Path == group { group } else { leaf.Path.Substring(group.Length + 1) }
+            let method = Identifier(path)
+            Declare("$contract.${method}Async")
+            Experimental(output, leaf.Experimental)
+            output.Line("    ${Signature(leaf, method)};")
+            let arg = if leaf.HasParams { "ContractWire.Read(raw, RpcJsonContext.Default.${leaf.ParamsName}), " } else { "" }
+            let invoke = "handler.${method}Async(${arg}token)"
+            let reply = if leaf.Notification {
+                "ContractWire.CompleteAsync($invoke)"
+            } else {
+                "ContractWire.ReplyAsync($invoke, RpcJsonContext.Default.${leaf.ResultName})"
+            }
+            helpers.Add("        transport.Register(${Quote(leaf.Method)}, $id, (raw, token) -> $reply)")
+        }
+        output.Line("}\n")
+        helpers.Add("    }\n")
     }
 }
 
@@ -213,6 +247,7 @@ func PartialSurface(method string) bool {
 
 func SdkFile() Source {
     let output = Source()
+    output.Line("import System.Collections.Generic")
     output.Line("import System.Diagnostics.CodeAnalysis")
     output.Line("import System.Text.Json")
     output.Line("import System.Threading")

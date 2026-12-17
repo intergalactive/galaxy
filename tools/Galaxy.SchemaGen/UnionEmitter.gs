@@ -19,7 +19,7 @@ internal partial class WireEmitter {
             }
             AddCase(cases, kind, branch)
         }
-        Union(root, name, cases, false)
+        Union(root, name, cases, nil)
         return true
     }
 
@@ -65,10 +65,11 @@ internal partial class WireEmitter {
             }
         }
         Register("SessionEvent")
-        Union(root, "SessionEvent", cases, true)
+        Union(root, "SessionEvent", cases, shape)
     }
 
-    private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], events bool) {
+    private func Union(root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?) {
+        let events = envelopeShape != nil
         let key = if events { "Type" } else { "Kind" }
         let arg = if events { "envelope SessionEventEnvelope" } else { "kind string" }
         let variants = SortedDictionary[string, string](StringComparer.Ordinal)
@@ -146,17 +147,27 @@ internal partial class WireEmitter {
         }
         source.Line("    }")
         source.Line("    public override func Write(writer Utf8JsonWriter, value $name, options JsonSerializerOptions) {")
-        if events {
+        if let shape = envelopeShape {
             source.Line("        let envelope = value.Envelope")
             source.Line("        let data = switch value {")
             for tag, variant in variants {
                 source.Line("            case item is $variant: JsonSerializer.SerializeToElement(item.Data, $context.Default.${payloads[tag]})")
             }
             source.Line("            case unknown is Unknown$name: unknown.RawData\n        }")
-            source.Line("        let wire = SessionEventEnvelope{")
-            source.Line("            Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId,")
-            source.Line("            Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId")
-            source.Line("        }")
+            let copy = List[string]()
+            for wire in shape.Fields.Keys {
+                let member = Identifier(wire)
+                let expression = switch wire {
+                    case "type": "value.Type"
+                    case "data": "data"
+                    default: "envelope.$member"
+                }
+                copy.Add("$member: $expression")
+            }
+            if shape.HasExtensionData {
+                copy.Add("AdditionalProperties: envelope.AdditionalProperties")
+            }
+            source.Line("        let wire = SessionEventEnvelope{${string.Join(", ", copy)}}")
             source.Line("        JsonSerializer.Serialize(writer, wire, $context.Default.SessionEventEnvelope)")
         } else {
             source.Line("        switch value {")
@@ -171,13 +182,17 @@ internal partial class WireEmitter {
 
 func Discriminator(root JsonElement, branch JsonElement, name string) string {
     if ObjectShape(root, branch).Fields.TryGetValue(name, out let field) {
-        let values = Field(field, "enum")
-        if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
-            return values[0].GetString()!!
-        }
-        return Text(field, "const")
+        return StringLiteral(ResolveSchema(root, field))
     }
     return ""
+}
+
+func StringLiteral(schema JsonElement) string {
+    let values = Field(schema, "enum")
+    if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
+        return values[0].GetString()!!
+    }
+    return Text(schema, "const")
 }
 
 func AddCase(cases SortedDictionary[string, JsonElement], tag string, node JsonElement) {

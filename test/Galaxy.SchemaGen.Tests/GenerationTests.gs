@@ -27,6 +27,20 @@ public class GenerationTests {
         Assert.Equal(json, JsonSerializer.Serialize[SessionEvent](unknown, events.SessionEvent))
     }
 
+    @Theory
+    @InlineData("my-group.one", "my_group.two", "IMyGroupHandler")
+    @InlineData("probe", "probe.probe", "IProbeHandler.ProbeAsync")
+    public func HandlerIdentifiersMustBeUnique(first string, second string, symbol string) {
+        using let schema = SchemaFixture()
+        for method in []string{first, second} {
+            let _ = schema.Leaf("clientGlobal", method, method, "experimental", method.Split('.')[0])
+        }
+        schema.Save()
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated")))
+        Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
+        Assert.Contains(symbol, error, StringComparison.Ordinal)
+    }
+
     @Fact
     public func AccessOnlyChangesProxyDocumentation() {
         using let temp = TestTempDirectory("access")

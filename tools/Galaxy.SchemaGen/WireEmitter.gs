@@ -10,6 +10,8 @@ internal partial class WireEmitter {
     private let context string
     private let names HashSet[string]
     private let registered SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
+    private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
+    private let expandingCollections HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
 
     internal init(context string, names HashSet[string]) {
@@ -22,6 +24,21 @@ internal partial class WireEmitter {
     }
 
     internal func Finish() string {
+        // gsgen 0.6.85 cannot parse a constructed generic in JsonSerializable.
+        // Root collections used only inside converters through ordinary props.
+        if collections.Count > 0 {
+            Register("${context}Collections")
+            source.Line("public partial class ${context}Collections {")
+            let initializers = List[string]()
+            for kind in collections {
+                let field = "Item${initializers.Count.ToString(CultureInfo.InvariantCulture)}"
+                source.Line("    public prop $field $kind?")
+                initializers.Add("        $field = nil")
+            }
+            source.Line("    public init() {")
+            source.Line(string.Join("\n", initializers))
+            source.Line("    }\n}\n")
+        }
         // gsgen 0.6.85 emits invalid fast-path calls for nullable converter-backed
         // properties. Generate explicit type metadata for both read and write.
         source.Line("@JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,")
@@ -60,13 +77,21 @@ internal partial class WireEmitter {
             return
         }
         Register(name)
-        let schema = ResolveSchema(root, node)
+        let schema = ResolveSchema(root, NonNullBranch(ResolveSchema(root, node)))
+        if MixedAlternatives(root, schema) {
+            Scalar(name, schema, "JsonElement")
+            return
+        }
         if KindUnion(root, name, schema) {
             return
         }
-        let shape = ObjectShape(root, node)
-        if IsObject(schema) || shape.Fields.Count > 0 {
+        let shape = ObjectShape(root, NonNullBranch(node))
+        if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
             ObjectDto(root, name, shape)
+        } else if shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array" {
+            let collection = CollectionType(root, name, schema, shape)
+            let _ = collections.Add(collection)
+            Scalar(name, schema, collection)
         } else {
             Scalar(name, schema, ValueType(schema, name))
         }
@@ -86,27 +111,39 @@ internal partial class WireEmitter {
             let schema = ResolveSchema(root, field)
             var kind = MemberType(root, name + member, wire, field)
             // Nullable optional values need three states, not Nullable<T>'s two.
-            let optionalMoney = !required && AllowsNull(schema) && kind == "decimal"
-            if optionalMoney {
-                kind = "OptionalMoney"
-            } else if !required && AllowsNull(schema) {
-                kind = "JsonElement"
+            let optionalNull = !required && AllowsNull(schema)
+            if optionalNull {
+                if kind == "decimal" {
+                    kind = "OptionalMoney"
+                } else if Primitive(kind) {
+                    kind = "JsonElement"
+                } else if kind != "JsonElement" {
+                    kind = OptionalReference("Optional$name$member", kind)
+                }
             }
             let raw = kind == "JsonElement"
-            let nullable = !raw && !optionalMoney && (!required || AllowsNull(schema) || !Primitive(kind))
+            let nullable = !raw && !optionalNull && (!required || AllowsNull(schema) || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             members.Add("    @JsonPropertyName(${Quote(wire)})")
             members.Add("    @JsonPropertyOrder(${order.ToString(CultureInfo.InvariantCulture)})")
             if !required {
-                let condition = if raw || optionalMoney { "WhenWritingDefault" } else { "WhenWritingNull" }
+                let condition = if raw || optionalNull { "WhenWritingDefault" } else { "WhenWritingNull" }
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
             members.Add("    public prop $member $typeName\n")
-            let literal = Text(schema, "const")
-            let value = if kind == "string" && literal != "" { Quote(literal) } else { initial }
+            let literal = StringLiteral(schema)
+            let value = if required && kind == "string" && literal != "" { Quote(literal) } else { initial }
             initializers.Add("        $member = $value")
             order++
+        }
+        if shape.HasExtensionData {
+            if !unique.Add("AdditionalProperties") {
+                throw InvalidDataException("Duplicate generated property '$name.AdditionalProperties'.")
+            }
+            members.Add("    @JsonExtensionData")
+            members.Add("    public prop AdditionalProperties Dictionary[string, JsonElement]\n")
+            initializers.Add("        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)")
         }
         // Ordinary classes inherit Object.ToString and have no DebuggerDisplay:
         // neither diagnostics path can enumerate x-secret properties.
@@ -122,19 +159,32 @@ internal partial class WireEmitter {
     }
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement) string {
-        let schema = ResolveSchema(root, field)
+        let resolved = ResolveSchema(root, field)
+        let branch = NonNullBranch(resolved)
+        let schema = ResolveSchema(root, branch)
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
         }
         if Money(field, wire) || Money(schema, wire) {
             return "decimal"
         }
-        if Text(schema, "type") == "array" {
-            let item = MemberType(root, suggested + "Item", "", Field(schema, "items"))
-            return "List[$item]"
+        if MixedAlternatives(root, schema) {
+            return "JsonElement"
         }
-        if IsObject(schema) || Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
-            let reference = ReferenceName(field)
+        let shape = ObjectShape(root, schema)
+        let reference = if ReferenceName(branch) != "" { ReferenceName(branch) } else { ReferenceName(field) }
+        if shape.Fields.Count == 0 && (shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array") {
+            // A recursive map/list needs its named wrapper at the recursive
+            // edge, not an infinitely expanded generic type.
+            if reference != "" && !expandingCollections.Add(reference) {
+                return reference
+            }
+            let collection = CollectionType(root, suggested, schema, shape)
+            let _ = expandingCollections.Remove(reference)
+            return collection
+        }
+        if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False ||
+           Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
             if reference != "" {
                 return reference
             }
@@ -142,6 +192,40 @@ internal partial class WireEmitter {
             return suggested
         }
         return ValueType(schema, wire)
+    }
+
+    private func CollectionType(root JsonElement, suggested string, schema JsonElement, shape ObjectShape) string {
+        let array = SchemaType(schema) == "array"
+        let child = if array { Field(schema, "items") } else { shape.Additional }
+        var item = MemberType(root, suggested + "Item", "", child)
+        if item != "JsonElement" && AllowsNull(ResolveSchema(root, child)) {
+            item += "?"
+        }
+        return if array { "List[$item]" } else { "Dictionary[string, $item]" }
+    }
+
+    // A nullable reference alone cannot distinguish a missing property from an
+    // explicit null. A closed converter keeps gsgen metadata fully static.
+    private func OptionalReference(name string, kind string) string {
+        Register(name)
+        if kind.Contains('[') {
+            let _ = collections.Add(kind)
+        }
+        source.Line("@JsonConverter(typeof(${name}Converter))")
+        source.Line("public struct $name {")
+        source.Line("    public let Present bool")
+        source.Line("    public let Value $kind?")
+        source.Line("    public init(value $kind?) {\n        Present = true\n        Value = value\n    }\n}\n")
+        source.Line("public class ${name}Converter : JsonConverter[$name] {")
+        source.Line("    public override prop HandleNull bool -> true")
+        source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
+        source.Line("        if reader.TokenType == JsonTokenType.Null { return $name(nil) }")
+        source.Line("        return $name(JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)))\n    }")
+        source.Line("    public override func Write(writer Utf8JsonWriter, value $name, options JsonSerializerOptions) {")
+        source.Line("        if let item = value.Value {")
+        source.Line("            JsonSerializer.Serialize(writer, item, ContractWire.Info[$kind](options))")
+        source.Line("        } else {\n            writer.WriteNullValue()\n        }\n    }\n}\n")
+        return name
     }
 
     // Only a direct definition pointer already has a named emitted type. A
@@ -186,10 +270,19 @@ internal partial class WireEmitter {
             case "int64": "reader.GetInt64()"
             case "uint64": "reader.GetUInt64()"
             case "float64": "reader.GetDouble()"
-            default: "JsonElement.ParseValue(ref reader)"
+            case "JsonElement": "JsonElement.ParseValue(ref reader)"
+            default: "JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)) ?? throw JsonException()"
         }
         source.Line("        return $name($read)\n    }")
         source.Line("    public override func Write(writer Utf8JsonWriter, value $name, options JsonSerializerOptions) {")
+        if kind == "JsonElement" {
+            source.Line("        if value == nil || value.Value.ValueKind == JsonValueKind.Undefined {")
+            source.Line("            writer.WriteNullValue()\n            return\n        }")
+        }
+        if !Primitive(kind) && kind != "JsonElement" {
+            source.Line("        JsonSerializer.Serialize(writer, value.Value, ContractWire.Info[$kind](options))\n    }\n}\n")
+            return
+        }
         let write = switch kind {
             case "string": "WriteStringValue(value.Value)"
             case "bool": "WriteBooleanValue(value.Value)"
@@ -213,10 +306,19 @@ func ResolveSchema(root JsonElement, node JsonElement) JsonElement {
     return schema
 }
 
-func IsObject(schema JsonElement) bool {
-    return Text(schema, "type") == "object" || Field(schema, "properties").ValueKind == JsonValueKind.Object ||
-        Field(schema, "oneOf").ValueKind == JsonValueKind.Array || Field(schema, "allOf").ValueKind == JsonValueKind.Array ||
-        Field(schema, "anyOf").ValueKind == JsonValueKind.Array
+func MixedAlternatives(root JsonElement, schema JsonElement) bool {
+    for keyword in []string{"oneOf", "anyOf"} {
+        let alternatives = Field(schema, keyword)
+        if alternatives.ValueKind == JsonValueKind.Array {
+            for branch in alternatives.EnumerateArray() {
+                let resolved = ResolveSchema(root, branch)
+                if SchemaType(resolved) != "object" && ObjectShape(root, resolved).Fields.Count == 0 {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 func Primitive(kind string) bool {
@@ -224,6 +326,19 @@ func Primitive(kind string) bool {
 }
 
 func AllowsNull(schema JsonElement) bool {
+    if Text(schema, "type") == "null" {
+        return true
+    }
+    for keyword in []string{"oneOf", "anyOf"} {
+        let branches = Field(schema, keyword)
+        if branches.ValueKind == JsonValueKind.Array {
+            for branch in branches.EnumerateArray() {
+                if Text(branch, "type") == "null" {
+                    return true
+                }
+            }
+        }
+    }
     let types = Field(schema, "type")
     if types.ValueKind == JsonValueKind.Array {
         for value in types.EnumerateArray() {
@@ -233,6 +348,28 @@ func AllowsNull(schema JsonElement) bool {
         }
     }
     return false
+}
+
+func NonNullBranch(schema JsonElement) JsonElement {
+    for keyword in []string{"oneOf", "anyOf"} {
+        let branches = Field(schema, keyword)
+        if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 {
+            for i in 0 ... 2 {
+                if Text(branches[i], "type") == "null" {
+                    return branches[1 - i]
+                }
+            }
+        }
+    }
+    return schema
+}
+
+func SchemaType(schema JsonElement) string {
+    let types = Field(schema, "type")
+    if types.ValueKind == JsonValueKind.Array && types.GetArrayLength() == 2 && AllowsNull(schema) {
+        return if types[0].GetString() == "null" { types[1].GetString()!! } else { types[0].GetString()!! }
+    }
+    return Text(schema, "type")
 }
 
 func Money(schema JsonElement, wire string) bool {
@@ -245,7 +382,7 @@ func ValueType(schema JsonElement, wire string) string {
     if Money(schema, wire) {
         return "decimal"
     }
-    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || Text(schema, "const") != "" {
+    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || StringLiteral(schema) != "" {
         return "string"
     }
     if Text(schema, "format") == "uint64" || Text(schema, "x-type") == "uint64" {
@@ -254,12 +391,7 @@ func ValueType(schema JsonElement, wire string) string {
     if Text(schema, "format") == "int64" || Text(schema, "x-type") == "int64" {
         return "int64"
     }
-    var kind = Text(schema, "type")
-    let types = Field(schema, "type")
-    if types.ValueKind == JsonValueKind.Array && types.GetArrayLength() == 2 && AllowsNull(schema) {
-        kind = if types[0].GetString() == "null" { types[1].GetString()!! } else { types[0].GetString()!! }
-    }
-    return switch kind {
+    return switch SchemaType(schema) {
         case "integer": "int64"
         case "number": "float64"
         case "string": "string"

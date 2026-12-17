@@ -31,7 +31,7 @@ public shared class ContractGenerator {
             }
             let session = WireEmitter("SessionEventsJsonContext", types)
             session.Events(events)
-            let sdk = RpcEmitter(api, methods)
+            let sdk = RpcEmitter(api, methods, types)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let files = Dictionary[string, string]() {
@@ -112,6 +112,9 @@ func Target(root JsonElement, pointer string) JsonElement {
 internal class ObjectShape {
     internal let Fields Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal var Additional JsonElement = default(JsonElement)
+    internal prop HasExtensionData bool -> Fields.Count > 0 &&
+        (Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
     private let refs HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
     internal init(root JsonElement, schema JsonElement) {
@@ -136,6 +139,9 @@ internal class ObjectShape {
             for property in properties.EnumerateObject() {
                 Fields[property.Name] = property.Value
             }
+        }
+        if schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("additionalProperties", out let extra) {
+            Additional = extra
         }
         let names = Field(schema, "required")
         if required && names.ValueKind == JsonValueKind.Array {

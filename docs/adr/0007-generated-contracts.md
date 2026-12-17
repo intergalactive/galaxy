@@ -17,7 +17,8 @@ standalone G# files in `Galaxy.Contracts`. The generator validates the same
 inputs as `bundle`, orders methods and discriminator cases ordinally, and
 preserves authored property order with `JsonPropertyOrder`. Output is UTF-8
 without BOM, with LF and no timestamps. SG024 reports generation ambiguities
-such as duplicate method keys across scopes or duplicate generated type names.
+such as duplicate method keys across scopes, generated type names or callback
+identifiers after converting wire names to G# identifiers.
 The [library build](../../src/Galaxy.Contracts/Galaxy.Contracts.gsproj) runs
 the host tool in the per-build intermediate tree, before `gsgen`, with no
 runtime, generator or Core project reference.
@@ -26,7 +27,9 @@ Use `RpcJsonContext.Default` or `SessionEventsJsonContext.Default` and the
 corresponding `JsonTypeInfo` for every operation. `gsgen` 0.6.85's fast path
 can produce a `GS0155` nullable conversion error for converter-backed fields.
 Both contexts therefore use generated metadata for reading **and** writing.
-No reflection-based serializer fallback is needed.
+`gsgen` also fails to parse constructed generics in `JsonSerializable`.
+Converter-only collection types are rooted through ordinary properties on a
+generated metadata holder. No reflection-based serializer fallback is needed.
 
 - Ordinary partial DTOs inherit `Object.ToString` and have no debugger
   display; no fields, including `x-secret`, are formatted. This is not a
@@ -34,17 +37,24 @@ No reflection-based serializer fallback is needed.
 - Integers use `int64` or `uint64`. Exact fields `costUsd` and
   `maxSessionCostUsd`, `x-type: decimal` and fields marked as money use
   `decimal`. `OptionalMoney` separates absent, explicit null and a decimal.
-  Optional opaque or explicitly nullable values use `JsonElement` with
+  Nullable references and lists in optional fields use closed wrappers with
+  `Present` and a typed nullable `Value`. Array item nullability is independent
+  of array nullability. Optional opaque or nullable primitive values use `JsonElement` with
   `Undefined` omitted and `Null` emitted. The raw converter writes the original
   token, preserving number lexemes and unpaired surrogate escapes in opaque
   keys and values. Open enums are string wrappers with known string constants.
+- Typed `additionalProperties` maps use insertion-ordered dictionaries.
+  Free-form objects and heterogeneous choices remain raw JSON. Ordinary DTOs
+  ignore unknown keys unless they explicitly allow `additionalProperties`;
+  then `JsonExtensionData` retains extras after the declared properties.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
-  `oneOf` objects with `properties.kind.const`. See the
+  `oneOf` objects with `properties.kind.const` or a single-string `enum`.
+  Only required literals get constructor defaults. See the
   [fixture schemas](../../test/Fixtures/GeneratedContracts/schema/).
   A generated converter reads the ordinary envelope or raw decision before
-  switching on the discriminator. Known variants use typed payloads and
-  ignore undeclared members. Unknown variants retain the discriminator and
+  switching on the discriminator. Both paths copy every declared envelope
+  field. Known variants use typed payloads. Unknown variants retain the discriminator and
   clone the opaque `data` (events) or whole object (flat decisions).
 - `ContractRouterTable.Lookup` excludes engine dispatch and records the
   declared scope, dotted implementation path, zero/one params arity, visibility
@@ -55,8 +65,11 @@ No reflection-based serializer fallback is needed.
   comments; internal server/session calls have separate internal proxies.
 - `IContractRpcTransport` queues requests and notifications in call order.
   Session proxies copy parameters with the bound ID. Each pending request has
-  a unique string ID and a scoped token registration sending `$/cancelRequest`.
+  a unique string ID and a scoped token registration sending `$/cancelRequest`
+  only until response or connection close, never during result decoding.
   Handlers register by method and, for session callbacks, by session ID.
+  Shared prefixes use a `Global` qualifier for the global group. Internal
+  callbacks have separate internal interfaces and registration helpers.
 
 ## Alternatives considered
 

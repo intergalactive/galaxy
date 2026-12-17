@@ -11,7 +11,8 @@
         "type": { "type": "string" },
         "data": {},
         "ephemeral": { "type": "boolean" },
-        "agentId": { "type": "string" }
+        "agentId": { "type": "string" },
+        "checkpoint": { "type": "boolean" }
       }
     },
     "MessageData": {

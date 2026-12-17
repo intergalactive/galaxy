@@ -62,6 +62,10 @@ public class ContractRawJsonConverter : JsonConverter[JsonElement] {
 }
 
 internal shared class ContractWire {
+    internal func Info[T](options JsonSerializerOptions) JsonTypeInfo[T] {
+        return cast[JsonTypeInfo[T]](options.GetTypeInfo(typeof(T)))
+    }
+
     internal func Read[T](raw JsonElement, info JsonTypeInfo[T]) T {
         let value = JsonSerializer.Deserialize(raw.GetRawText(), info)
         if value == nil {
@@ -76,9 +80,26 @@ internal shared class ContractWire {
     ) Task[T] {
         token.ThrowIfCancellationRequested()
         let id = Guid.NewGuid().ToString("N")
-        let response = transport.RequestAsync(id, method, parameters).WaitAsync(token)
-        using let registration = token.Register(() -> transport.Notify("$/cancelRequest", JsonElement.Parse("{\"id\":\"$id\"}")))
-        return Read(await response, info)
+        let pending = transport.RequestAsync(id, method, parameters)
+        if pending.IsCompleted {
+            return Read(await pending, info)
+        }
+        let response = await WaitForResponse(transport, id, pending, token)
+        return Read(response, info)
+    }
+
+    private async func WaitForResponse(
+        transport IContractRpcTransport, id string, pending Task[JsonElement], token CancellationToken
+    ) Task[JsonElement] {
+        // Register after WaitAsync so cancellation notifies the transport before
+        // the cancelled wait can dispose the registration. Never cover decoding.
+        let response = pending.WaitAsync(token)
+        using let registration = token.Register(() -> {
+            if !pending.IsCompleted {
+                transport.Notify("$/cancelRequest", JsonElement.Parse("{\"id\":\"$id\"}"))
+            }
+        })
+        return await response
     }
 
     internal async func ReplyAsync[T](result Task[T], info JsonTypeInfo[T]) Task[JsonElement] {

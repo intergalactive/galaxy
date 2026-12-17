@@ -1,0 +1,981 @@
+package Spike.S3.UnixPty
+
+import System
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Runtime.InteropServices
+import System.Text
+import System.Threading
+import System.Threading.Tasks
+
+public class UnixPtyOptions {
+    public prop FileName string
+    public prop Arguments List[string]
+    public prop WorkingDirectory string
+    public prop Columns uint16
+    public prop Rows uint16
+    public prop Environment Dictionary[string, string]
+    public prop RaiseLinuxOomScoreAdj bool
+    public prop TimeProvider TimeProvider?
+    public prop OnOutputChunk Action[string]?
+    public prop OnExit Action[PtyExitStatus]?
+
+    public init(fileName string, workingDirectory string) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName, "fileName")
+        ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory, "workingDirectory")
+        FileName = fileName
+        WorkingDirectory = workingDirectory
+        Arguments = List[string]()
+        Columns = uint16(120)
+        Rows = uint16(40)
+        Environment = Dictionary[string, string](StringComparer.Ordinal)
+        Environment["TERM"] = "dumb"
+        Environment["COLUMNS"] = "120"
+        Environment["LINES"] = "40"
+        RaiseLinuxOomScoreAdj = true
+        TimeProvider = nil
+        OnOutputChunk = nil
+        OnExit = nil
+    }
+}
+
+public data class PtyExitStatus(
+    RawStatus int32,
+    ExitCode int32,
+    TerminatedBySignal bool,
+    Signal int32
+)
+
+public data class PtyTeardownResult(
+    ExitStatus PtyExitStatus,
+    GracefulExit bool,
+    ForcedKillSent bool,
+    CapturedDescendants []DescendantEntry
+)
+
+public data class PosixSpawnProbeResult(
+    SpawnReturnCode int32,
+    Output string,
+    AcquiredControllingTerminal bool
+)
+
+internal shared class LinuxSubreaperLease {
+    private let gate object = Object()
+    private var activeCount int32 = 0
+
+    internal func Acquire() IDisposable {
+        if !OperatingSystem.IsLinux() {
+            return NoopDisposable()
+        }
+        lock gate {
+            if activeCount == 0 {
+                let _ = UnixPtyNative.TrySetLinuxChildSubreaper(true)
+            }
+            activeCount += 1
+        }
+        return Lease()
+    }
+
+    internal func Release() {
+        lock gate {
+            if activeCount > 0 {
+                activeCount -= 1
+                if activeCount == 0 {
+                    let _ = UnixPtyNative.TrySetLinuxChildSubreaper(false)
+                }
+            }
+        }
+    }
+
+    private class NoopDisposable : IDisposable {
+        public func Dispose() { }
+    }
+
+    private class Lease : IDisposable {
+        private var disposed int32 = 0
+
+        public func Dispose() {
+            if Interlocked.Exchange(ref disposed, 1) == 0 {
+                LinuxSubreaperLease.Release()
+            }
+        }
+    }
+}
+
+public class UnixPtySession : IDisposable {
+    private let signalLock object = Object()
+    private let outputLock object = Object()
+    private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
+    private let outputBuffer MemoryStream = MemoryStream()
+    private let timeProvider TimeProvider
+    private let onOutputChunk Action[string]?
+    private let onExit Action[PtyExitStatus]?
+    private let exitTcs TaskCompletionSource[PtyExitStatus] = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let readerStopCts CancellationTokenSource = CancellationTokenSource()
+    private var masterFd int32
+    private var keepAliveSlaveFd int32
+    private var reaped bool = false
+    private var exitReported int32 = 0
+    private var exitReportCount int32 = 0
+    private var disposed int32 = 0
+    private var readerTask Task
+    private var reaperTask Task
+
+    public prop ProcessId int32
+    public prop ProcessGroupId int32
+    public prop SlavePath string
+    public prop ParentOomScoreAdj int32?
+    public prop TargetChildOomScoreAdj int32?
+    public prop ExitReportCount int32 -> Volatile.Read(in exitReportCount)
+    public prop HasExited bool -> exitTcs.Task.IsCompleted
+
+    private init(
+        pid int32,
+        slavePath string,
+        masterFd int32,
+        keepAliveSlaveFd int32,
+        parentOomScoreAdj int32?,
+        targetChildOomScoreAdj int32?,
+        timeProvider TimeProvider,
+        onOutputChunk Action[string]?,
+        onExit Action[PtyExitStatus]?
+    ) {
+        ProcessId = pid
+        ProcessGroupId = pid
+        SlavePath = slavePath
+        this.masterFd = masterFd
+        this.keepAliveSlaveFd = keepAliveSlaveFd
+        ParentOomScoreAdj = parentOomScoreAdj
+        TargetChildOomScoreAdj = targetChildOomScoreAdj
+        this.timeProvider = timeProvider
+        this.onOutputChunk = onOutputChunk
+        this.onExit = onExit
+
+        readerTask = Task.Factory.StartNew(
+            () -> PumpMasterOutputLoop(),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        )
+        reaperTask = Task.Factory.StartNew(
+            () -> ReapChildLoop(),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        )
+    }
+
+    public func WriteToMaster(data []uint8) {
+        ArgumentNullException.ThrowIfNull(data)
+        if data.Length == 0 {
+            return
+        }
+        let fd = Volatile.Read(in masterFd)
+        if fd < 0 {
+            throw ObjectDisposedException("UnixPtySession")
+        }
+        let nativeBuf = Marshal.AllocHGlobal(data.Length)
+        try {
+            Marshal.Copy(data, 0, nativeBuf, data.Length)
+            var offset = 0
+            while offset < data.Length {
+                let written = UnixPtyNative.Write(fd, nativeBuf + offset, nuint(data.Length - offset))
+                if written > nint(0) {
+                    offset += int32(written)
+                    continue
+                }
+                if written < nint(0) {
+                    let err = Marshal.GetLastPInvokeError()
+                    if err == UnixPtyNative.EIntr {
+                        continue
+                    }
+                    throw IOException("write(masterFd=$fd) failed with errno $err.")
+                }
+                throw IOException("write(masterFd=$fd) returned 0 bytes.")
+            }
+        } finally {
+            Marshal.FreeHGlobal(nativeBuf)
+        }
+    }
+
+    public func GetCapturedOutputUtf8() string {
+        lock outputLock {
+            return Encoding.UTF8.GetString(outputBuffer.ToArray())
+        }
+    }
+
+    public async func WaitForOutputAsync(substring string, timeout TimeSpan) Task[string] {
+        ArgumentException.ThrowIfNullOrEmpty(substring, "substring")
+        var waiter TaskCompletionSource[bool]? = nil
+        lock outputLock {
+            let current = Encoding.UTF8.GetString(outputBuffer.ToArray())
+            if current.Contains(substring, StringComparison.Ordinal) {
+                return current
+            }
+            let tcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+            outputWaiters.Add((substring, tcs))
+            waiter = tcs
+        }
+
+        let target = waiter!!
+        let completed = await Task.WhenAny(target.Task, Task.Delay(timeout))
+        if !Object.ReferenceEquals(completed, target.Task) {
+            lock outputLock {
+                for i in 0 ... outputWaiters.Count {
+                    if Object.ReferenceEquals(outputWaiters[i].Item2, target) {
+                        outputWaiters.RemoveAt(i)
+                        break
+                    }
+                }
+            }
+            let snapshot = GetCapturedOutputUtf8()
+            throw TimeoutException("Timed out waiting for PTY output containing '$substring'. Captured:\n$snapshot")
+        }
+        return GetCapturedOutputUtf8()
+    }
+
+    public func WaitForExitAsync() Task[PtyExitStatus] -> exitTcs.Task
+
+    public async func WaitForExitAsync(cancellationToken CancellationToken) Task[PtyExitStatus] {
+        return await exitTcs.Task.WaitAsync(cancellationToken)
+    }
+
+    public async func ReadAllOutputAsync() Task[string] {
+        let _ = await exitTcs.Task
+        await readerTask
+        return GetCapturedOutputUtf8()
+    }
+
+    public async func TeardownAsync(gracePeriod TimeSpan) Task[PtyTeardownResult] {
+        if gracePeriod < TimeSpan.Zero {
+            throw ArgumentOutOfRangeException("gracePeriod", "Grace period must be non-negative.")
+        }
+
+        using let _ = LinuxSubreaperLease.Acquire()
+
+        // Capture initial descendant tree while root is alive.
+        let initialDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+
+        // Graceful phase: SIGTERM to process group and captured descendants deepest-first, root last.
+        SignalDescendantsDeepestFirst(initialDescendants, UnixPtyNative.SigTerm)
+        SignalGroupAndRootIfAlive(UnixPtyNative.SigTerm)
+
+        let graceElapsedTcs = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let graceTimer = timeProvider.CreateTimer(
+            (_) -> { let _ = graceElapsedTcs.TrySetResult(true) },
+            nil,
+            gracePeriod,
+            Timeout.InfiniteTimeSpan
+        )
+
+        let winner = await Task.WhenAny(exitTcs.Task, graceElapsedTcs.Task)
+        var forcedKillSent = false
+        let mergedDescendants = Dictionary[int32, DescendantEntry]()
+        for d in initialDescendants {
+            mergedDescendants[d.Pid] = d
+        }
+
+        if !Object.ReferenceEquals(winner, exitTcs.Task) && !exitTcs.Task.IsCompleted {
+            // Re-capture descendants while root is still alive so late children are included too.
+            let latestDescendants = ProcessTreeScanner.CaptureDescendantsDeepestFirst(ProcessId)
+            for d in latestDescendants {
+                if !mergedDescendants.TryGetValue(d.Pid, out let existing) || d.Depth > existing.Depth {
+                    mergedDescendants[d.Pid] = d
+                }
+            }
+
+            let orderedAll = BuildDeepestFirstList(mergedDescendants)
+            forcedKillSent = true
+
+            // Forced phase: signal descendants deepest-first, then process group and root last.
+            SignalDescendantsDeepestFirst(orderedAll, UnixPtyNative.SigKill)
+            SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
+        }
+
+        let exitStatus = await exitTcs.Task
+        let finalDescendants = BuildDeepestFirstList(mergedDescendants)
+
+        // On Linux under PR_SET_CHILD_SUBREAPER, reap any killed descendants reparented to us so
+        // zero zombies remain even inside containers where PID 1 does not reap orphans.
+        if OperatingSystem.IsLinux() {
+            ReapReparentedDescendantsLinux(finalDescendants)
+        }
+
+        WaitForProcessesGoneBestEffort(finalDescendants)
+
+        return PtyTeardownResult(
+            exitStatus,
+            !forcedKillSent,
+            forcedKillSent,
+            finalDescendants
+        )
+    }
+
+    private func BuildDeepestFirstList(entries Dictionary[int32, DescendantEntry]) []DescendantEntry {
+        let list = List[DescendantEntry](entries.Count)
+        for kv in entries {
+            list.Add(kv.Value)
+        }
+        list.Sort((a DescendantEntry, b DescendantEntry) -> {
+            let cmp = b.Depth.CompareTo(a.Depth)
+            if cmp != 0 {
+                return cmp
+            }
+            return b.Pid.CompareTo(a.Pid)
+        })
+        return list.ToArray()
+    }
+
+    private func SignalDescendantsDeepestFirst(descendants []DescendantEntry, sig int32) {
+        for entry in descendants {
+            if entry.Pid > 1 && entry.Pid != ProcessId {
+                let _ = UnixPtyNative.Kill(entry.Pid, sig)
+            }
+        }
+    }
+
+    private func SignalGroupAndRootIfAlive(sig int32) {
+        lock signalLock {
+            if reaped {
+                return
+            }
+            let _ = UnixPtyNative.Kill(-ProcessGroupId, sig)
+            let _ = UnixPtyNative.Kill(ProcessId, sig)
+        }
+    }
+
+    private func ReapReparentedDescendantsLinux(descendants []DescendantEntry) {
+        let deadline = Stopwatch.StartNew()
+        let remaining = HashSet[int32]()
+        for entry in descendants {
+            if entry.Pid > 1 && entry.Pid != ProcessId {
+                let _ = remaining.Add(entry.Pid)
+            }
+        }
+
+        while remaining.Count > 0 && deadline.ElapsedMilliseconds < 2000L {
+            let done = List[int32]()
+            for pid in remaining {
+                var st = 0
+                let rc = UnixPtyNative.WaitPid(pid, out st, UnixPtyNative.WNoHang)
+                if rc == pid {
+                    done.Add(pid)
+                } else if rc < 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    if err == UnixPtyNative.EChild {
+                        if !ProcessTreeScanner.IsProcessPresent(pid) {
+                            done.Add(pid)
+                        }
+                    }
+                }
+            }
+            for pid in done {
+                let _ = remaining.Remove(pid)
+            }
+            if remaining.Count > 0 {
+                Thread.Sleep(10)
+            }
+        }
+    }
+
+    private func WaitForProcessesGoneBestEffort(descendants []DescendantEntry) {
+        let deadline = Stopwatch.StartNew()
+        while deadline.ElapsedMilliseconds < 2000L {
+            var anyPresent = ProcessTreeScanner.IsProcessPresent(ProcessId)
+            if !anyPresent {
+                for entry in descendants {
+                    if ProcessTreeScanner.IsProcessPresent(entry.Pid) {
+                        anyPresent = true
+                        break
+                    }
+                }
+            }
+            if !anyPresent {
+                return
+            }
+            Thread.Sleep(10)
+        }
+    }
+
+    private func ReapChildLoop() {
+        let sigInfoBuf = AllocZeroed(256)
+        try {
+            let waitIdFlags = UnixPtyNative.WExited | UnixPtyNative.GetWNoWait()
+            for {
+                let res = UnixPtyNative.WaitId(UnixPtyNative.PPid, uint32(ProcessId), sigInfoBuf, waitIdFlags)
+                if res == 0 {
+                    break
+                }
+                let err = Marshal.GetLastPInvokeError()
+                if err == UnixPtyNative.EIntr {
+                    continue
+                }
+                break
+            }
+
+            var rawStatus = 0
+            var reapedPid = -1
+            lock signalLock {
+                if !reaped {
+                    reaped = true
+                    for {
+                        reapedPid = UnixPtyNative.WaitPid(ProcessId, out rawStatus, 0)
+                        if reapedPid == ProcessId {
+                            break
+                        }
+                        if reapedPid < 0 {
+                            let err = Marshal.GetLastPInvokeError()
+                            if err == UnixPtyNative.EIntr {
+                                continue
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+
+            // Close parent's keep-alive slave fd now that child has exited so master reader drains and hits EOF.
+            CloseFdAtomic(ref keepAliveSlaveFd)
+
+            let status = if reapedPid == ProcessId {
+                DecodeWaitStatus(rawStatus)
+            } else {
+                PtyExitStatus(rawStatus, -1, false, 0)
+            }
+
+            ReportExitOnce(status)
+        } finally {
+            Marshal.FreeHGlobal(sigInfoBuf)
+        }
+    }
+
+    private func ReportExitOnce(status PtyExitStatus) {
+        if Interlocked.CompareExchange(ref exitReported, 1, 0) != 0 {
+            return
+        }
+        let _ = Interlocked.Increment(ref exitReportCount)
+        try {
+            onExit?.Invoke(status)
+        } catch (Exception) { }
+        let _ = exitTcs.TrySetResult(status)
+    }
+
+    private func PumpMasterOutputLoop() {
+        let chunkSize = 4096
+        let nativeBuf = Marshal.AllocHGlobal(chunkSize)
+        let managedBuf = [chunkSize]uint8
+        let eAgain = UnixPtyNative.GetEAgain()
+
+        try {
+            for {
+                if readerStopCts.IsCancellationRequested {
+                    break
+                }
+                let fd = Volatile.Read(in masterFd)
+                if fd < 0 {
+                    break
+                }
+
+                var pfd = default(UnixPollFd)
+                pfd.Fd = fd
+                pfd.Events = UnixPtyNative.PollIn
+                pfd.Revents = int16(0)
+
+                let pollRc = UnixPtyNative.Poll(ref pfd, nuint(1), 200)
+                if pollRc == 0 {
+                    continue
+                }
+                if pollRc < 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    if err == UnixPtyNative.EIntr {
+                        continue
+                    }
+                    break
+                }
+
+                let hasReadable = (int32(pfd.Revents) & int32(UnixPtyNative.PollIn)) != 0
+                let hasHangup = (int32(pfd.Revents) & (int32(UnixPtyNative.PollHup) | int32(UnixPtyNative.PollErr) | int32(UnixPtyNative.PollNval))) != 0
+
+                if hasReadable || hasHangup {
+                    let n = UnixPtyNative.Read(fd, nativeBuf, nuint(chunkSize))
+                    if n > nint(0) {
+                        let count = int32(n)
+                        Marshal.Copy(nativeBuf, managedBuf, 0, count)
+                        AppendOutputBytes(managedBuf, count)
+                        continue
+                    }
+                    if n == nint(0) {
+                        break
+                    }
+                    let err = Marshal.GetLastPInvokeError()
+                    if err == UnixPtyNative.EIntr || err == eAgain {
+                        if hasHangup && !hasReadable {
+                            break
+                        }
+                        continue
+                    }
+                    // On Linux, read(masterFd) returns EIO once all slave fds close.
+                    if err == UnixPtyNative.EIo {
+                        break
+                    }
+                    break
+                }
+            }
+        } finally {
+            Marshal.FreeHGlobal(nativeBuf)
+            CompletePendingOutputWaiters()
+        }
+    }
+
+    private func AppendOutputBytes(bytes []uint8, count int32) {
+        let chunkText = Encoding.UTF8.GetString(bytes, 0, count)
+        var satisfied List[TaskCompletionSource[bool]]? = nil
+
+        lock outputLock {
+            outputBuffer.Write(bytes, 0, count)
+            if outputWaiters.Count > 0 {
+                let fullText = Encoding.UTF8.GetString(outputBuffer.ToArray())
+                var i = outputWaiters.Count - 1
+                while i >= 0 {
+                    if fullText.Contains(outputWaiters[i].Item1, StringComparison.Ordinal) {
+                        if satisfied == nil {
+                            satisfied = List[TaskCompletionSource[bool]]()
+                        }
+                        satisfied.Add(outputWaiters[i].Item2)
+                        outputWaiters.RemoveAt(i)
+                    }
+                    i -= 1
+                }
+            }
+        }
+
+        if let waiters = satisfied {
+            for w in waiters {
+                let _ = w.TrySetResult(true)
+            }
+        }
+
+        if let cb = onOutputChunk {
+            try {
+                cb(chunkText)
+            } catch (Exception) { }
+        }
+    }
+
+    private func CompletePendingOutputWaiters() {
+        var remaining List[TaskCompletionSource[bool]]? = nil
+        lock outputLock {
+            if outputWaiters.Count > 0 {
+                let fullText = Encoding.UTF8.GetString(outputBuffer.ToArray())
+                remaining = List[TaskCompletionSource[bool]]()
+                for item in outputWaiters {
+                    if fullText.Contains(item.Item1, StringComparison.Ordinal) {
+                        remaining.Add(item.Item2)
+                    }
+                }
+                outputWaiters.Clear()
+            }
+        }
+        if let waiters = remaining {
+            for w in waiters {
+                let _ = w.TrySetResult(true)
+            }
+        }
+    }
+
+    public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) != 0 {
+            return
+        }
+
+        if !HasExited {
+            SignalGroupAndRootIfAlive(UnixPtyNative.SigKill)
+            try {
+                let _ = exitTcs.Task.Wait(2000)
+            } catch (Exception) { }
+        }
+
+        try {
+            readerStopCts.Cancel()
+        } catch (ObjectDisposedException) { }
+
+        CloseFdAtomic(ref keepAliveSlaveFd)
+        CloseFdAtomic(ref masterFd)
+
+        try {
+            let _ = readerTask.Wait(2000)
+        } catch (Exception) { }
+        try {
+            let _ = reaperTask.Wait(2000)
+        } catch (Exception) { }
+
+        try {
+            readerStopCts.Dispose()
+        } catch (Exception) { }
+        try {
+            outputBuffer.Dispose()
+        } catch (Exception) { }
+    }
+
+    shared {
+        public prop IsSupported bool -> OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+
+        public func ReadLinuxOomScoreAdj(pid int32?) int32 {
+            if !OperatingSystem.IsLinux() {
+                throw PlatformNotSupportedException("oom_score_adj is only available on Linux.")
+            }
+            let path = if pid != nil { "/proc/${pid.Value}/oom_score_adj" } else { "/proc/self/oom_score_adj" }
+            let text = File.ReadAllText(path).Trim()
+            return int32.Parse(text)
+        }
+
+        public func Start(options UnixPtyOptions) UnixPtySession {
+            ArgumentNullException.ThrowIfNull(options)
+            if !IsSupported {
+                throw PlatformNotSupportedException("UnixPtySession is supported only on Linux and macOS.")
+            }
+            if !Directory.Exists(options.WorkingDirectory) {
+                throw DirectoryNotFoundException("Working directory does not exist: '${options.WorkingDirectory}'.")
+            }
+
+            let openFlags = UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty()
+            var masterFd = UnixPtyNative.PosixOpenPt(openFlags)
+            if masterFd < 0 {
+                let err = Marshal.GetLastPInvokeError()
+                throw InvalidOperationException("posix_openpt failed with errno $err.")
+            }
+
+            var keepAliveSlaveFd = -1
+            let allocatedUtf8 = List[nint]()
+            var execBuf = IntPtr.Zero
+            var cwdBuf = IntPtr.Zero
+            var slaveBuf = IntPtr.Zero
+            var argvPtrs = IntPtr.Zero
+            var envpPtrs = IntPtr.Zero
+
+            try {
+                if UnixPtyNative.SetFdCloExec(masterFd) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("fcntl(masterFd, F_SETFD, FD_CLOEXEC) failed with errno $err.")
+                }
+                if UnixPtyNative.GrantPt(masterFd) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("grantpt($masterFd) failed with errno $err.")
+                }
+                if UnixPtyNative.UnlockPt(masterFd) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("unlockpt($masterFd) failed with errno $err.")
+                }
+
+                let slavePath = UnixPtyNative.GetSlavePath(masterFd)
+
+                var ws = default(UnixWinSize)
+                ws.Rows = options.Rows
+                ws.Cols = options.Columns
+                ws.XPixel = uint16(0)
+                ws.YPixel = uint16(0)
+                if UnixPtyNative.IoctlWinSize(masterFd, UnixPtyNative.GetTiocSWinsz(), ref ws) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("ioctl(TIOCSWINSZ ${options.Columns}x${options.Rows}) failed with errno $err.")
+                }
+
+                keepAliveSlaveFd = UnixPtyNative.OpenPath(slavePath, openFlags)
+                if keepAliveSlaveFd < 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("open('$slavePath', O_RDWR|O_NOCTTY) failed with errno $err.")
+                }
+                if UnixPtyNative.SetFdCloExec(keepAliveSlaveFd) != 0 {
+                    let err = Marshal.GetLastPInvokeError()
+                    throw InvalidOperationException("fcntl(keepAliveSlaveFd, F_SETFD, FD_CLOEXEC) failed with errno $err.")
+                }
+
+                var parentOom int32? = nil
+                var targetChildOom int32? = nil
+                var applyOom = false
+                if OperatingSystem.IsLinux() && options.RaiseLinuxOomScoreAdj {
+                    let currentOom = ReadLinuxOomScoreAdj(nil)
+                    let raised = Math.Min(1000, currentOom + 100)
+                    parentOom = currentOom
+                    targetChildOom = raised
+                    applyOom = true
+                }
+
+                let argvList = List[string]()
+                argvList.Add(options.FileName)
+                for arg in options.Arguments {
+                    argvList.Add(arg)
+                }
+
+                let envList = List[string]()
+                for kv in options.Environment {
+                    envList.Add("${kv.Key}=${kv.Value}")
+                }
+
+                execBuf = Marshal.StringToCoTaskMemUTF8(options.FileName)
+                cwdBuf = Marshal.StringToCoTaskMemUTF8(options.WorkingDirectory)
+                slaveBuf = Marshal.StringToCoTaskMemUTF8(slavePath)
+                argvPtrs = AllocNativeStringArray(argvList, allocatedUtf8)
+                envpPtrs = AllocNativeStringArray(envList, allocatedUtf8)
+
+                let spawnRc = UnixPtyNative.SpawnInPty(
+                    execBuf,
+                    argvPtrs,
+                    envpPtrs,
+                    cwdBuf,
+                    slaveBuf,
+                    masterFd,
+                    keepAliveSlaveFd,
+                    targetChildOom ?? 0,
+                    applyOom,
+                    out let childPid
+                )
+                if spawnRc != 0 {
+                    throw InvalidOperationException("s3_pty_spawn('${options.FileName}') failed with errno $spawnRc.")
+                }
+
+                let handedMaster = masterFd
+                let handedSlave = keepAliveSlaveFd
+                masterFd = -1
+                keepAliveSlaveFd = -1
+
+                return UnixPtySession(
+                    childPid,
+                    slavePath,
+                    handedMaster,
+                    handedSlave,
+                    parentOom,
+                    targetChildOom,
+                    options.TimeProvider ?? TimeProvider.System,
+                    options.OnOutputChunk,
+                    options.OnExit
+                )
+            } catch (Exception) {
+                CloseFdDirect(keepAliveSlaveFd)
+                CloseFdDirect(masterFd)
+                rethrow
+            } finally {
+                if argvPtrs != IntPtr.Zero {
+                    Marshal.FreeHGlobal(argvPtrs)
+                }
+                if envpPtrs != IntPtr.Zero {
+                    Marshal.FreeHGlobal(envpPtrs)
+                }
+                for ptr in allocatedUtf8 {
+                    if ptr != IntPtr.Zero {
+                        Marshal.FreeCoTaskMem(ptr)
+                    }
+                }
+                if execBuf != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(execBuf)
+                }
+                if cwdBuf != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(cwdBuf)
+                }
+                if slaveBuf != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(slaveBuf)
+                }
+            }
+        }
+
+        // Empirical diagnostic probe for pure posix_spawn(POSIX_SPAWN_SETSID + addopen(slave))
+        // without the C exec shim, to document per-OS/libc controlling-terminal behavior in VERDICT.md.
+        public func ProbePosixSpawnSetsidControllingTerminal() PosixSpawnProbeResult {
+            if !IsSupported {
+                throw PlatformNotSupportedException("ProbePosixSpawnSetsidControllingTerminal is Unix-only.")
+            }
+
+            let openFlags = UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty()
+            let masterFd = UnixPtyNative.PosixOpenPt(openFlags)
+            if masterFd < 0 {
+                return PosixSpawnProbeResult(Marshal.GetLastPInvokeError(), "", false)
+            }
+
+            var actionsBuf = IntPtr.Zero
+            var actionsInit = false
+            var attrBuf = IntPtr.Zero
+            var attrInit = false
+            var shBuf = IntPtr.Zero
+            var slaveBuf = IntPtr.Zero
+            var argvPtrs = IntPtr.Zero
+            var envpPtrs = IntPtr.Zero
+            let allocatedUtf8 = List[nint]()
+            var keepAliveSlaveFd = -1
+
+            try {
+                let _ = UnixPtyNative.SetFdCloExec(masterFd)
+                let _ = UnixPtyNative.GrantPt(masterFd)
+                let _ = UnixPtyNative.UnlockPt(masterFd)
+                let slavePath = UnixPtyNative.GetSlavePath(masterFd)
+                keepAliveSlaveFd = UnixPtyNative.OpenPath(slavePath, openFlags)
+                if keepAliveSlaveFd >= 0 {
+                    let _ = UnixPtyNative.SetFdCloExec(keepAliveSlaveFd)
+                }
+
+                actionsBuf = AllocZeroed(512)
+                let rc1 = UnixPtyNative.FileActionsInit(actionsBuf)
+                if rc1 != 0 {
+                    return PosixSpawnProbeResult(rc1, "", false)
+                }
+                actionsInit = true
+
+                attrBuf = AllocZeroed(512)
+                let rc2 = UnixPtyNative.SpawnAttrInit(attrBuf)
+                if rc2 != 0 {
+                    return PosixSpawnProbeResult(rc2, "", false)
+                }
+                attrInit = true
+
+                let flags = if OperatingSystem.IsMacOS() {
+                    int16(int32(UnixPtyNative.DarwinPosixSpawnSetSid) | int32(UnixPtyNative.DarwinPosixSpawnCloExecDefault))
+                } else {
+                    UnixPtyNative.LinuxPosixSpawnSetSid
+                }
+                let rc3 = UnixPtyNative.SpawnAttrSetFlags(attrBuf, flags)
+                if rc3 != 0 {
+                    return PosixSpawnProbeResult(rc3, "", false)
+                }
+
+                slaveBuf = Marshal.StringToCoTaskMemUTF8(slavePath)
+                let rc4 = UnixPtyNative.FileActionsAddOpen(actionsBuf, 0, slaveBuf, UnixPtyNative.OReadWrite, 0U)
+                if rc4 != 0 {
+                    return PosixSpawnProbeResult(rc4, "", false)
+                }
+                let _ = UnixPtyNative.FileActionsAddDup2(actionsBuf, 0, 1)
+                let _ = UnixPtyNative.FileActionsAddDup2(actionsBuf, 0, 2)
+
+                shBuf = Marshal.StringToCoTaskMemUTF8("/bin/sh")
+                let argvList = List[string]{
+                    "/bin/sh",
+                    "-c",
+                    "if (exec < /dev/tty) 2>/dev/null; then echo CTTY=YES; else echo CTTY=NO; fi"
+                }
+                let envList = List[string]{"TERM=dumb", "COLUMNS=120", "LINES=40"}
+                argvPtrs = AllocNativeStringArray(argvList, allocatedUtf8)
+                envpPtrs = AllocNativeStringArray(envList, allocatedUtf8)
+
+                let spawnRc = UnixPtyNative.PosixSpawn(out let pid, shBuf, actionsBuf, attrBuf, argvPtrs, envpPtrs)
+                if spawnRc != 0 {
+                    return PosixSpawnProbeResult(spawnRc, "", false)
+                }
+
+                var rawStatus = 0
+                for {
+                    let wp = UnixPtyNative.WaitPid(pid, out rawStatus, 0)
+                    if wp == pid {
+                        break
+                    }
+                    if wp < 0 && Marshal.GetLastPInvokeError() == UnixPtyNative.EIntr {
+                        continue
+                    }
+                    break
+                }
+
+                CloseFdDirect(keepAliveSlaveFd)
+                keepAliveSlaveFd = -1
+
+                let sb = StringBuilder()
+                let readBuf = Marshal.AllocHGlobal(1024)
+                let managed = [1024]uint8
+                try {
+                    for {
+                        var pfd = default(UnixPollFd)
+                        pfd.Fd = masterFd
+                        pfd.Events = UnixPtyNative.PollIn
+                        let pr = UnixPtyNative.Poll(ref pfd, nuint(1), 500)
+                        if pr <= 0 {
+                            break
+                        }
+                        let n = UnixPtyNative.Read(masterFd, readBuf, nuint(1024))
+                        if n <= nint(0) {
+                            break
+                        }
+                        Marshal.Copy(readBuf, managed, 0, int32(n))
+                        let _ = sb.Append(Encoding.UTF8.GetString(managed, 0, int32(n)))
+                    }
+                } finally {
+                    Marshal.FreeHGlobal(readBuf)
+                }
+
+                let output = sb.ToString().Replace("\r\n", "\n").Trim()
+                return PosixSpawnProbeResult(0, output, output.Contains("CTTY=YES", StringComparison.Ordinal))
+            } finally {
+                CloseFdDirect(keepAliveSlaveFd)
+                CloseFdDirect(masterFd)
+                if actionsInit {
+                    let _ = UnixPtyNative.FileActionsDestroy(actionsBuf)
+                }
+                if attrInit {
+                    let _ = UnixPtyNative.SpawnAttrDestroy(attrBuf)
+                }
+                if actionsBuf != IntPtr.Zero {
+                    Marshal.FreeHGlobal(actionsBuf)
+                }
+                if attrBuf != IntPtr.Zero {
+                    Marshal.FreeHGlobal(attrBuf)
+                }
+                if argvPtrs != IntPtr.Zero {
+                    Marshal.FreeHGlobal(argvPtrs)
+                }
+                if envpPtrs != IntPtr.Zero {
+                    Marshal.FreeHGlobal(envpPtrs)
+                }
+                for ptr in allocatedUtf8 {
+                    if ptr != IntPtr.Zero {
+                        Marshal.FreeCoTaskMem(ptr)
+                    }
+                }
+                if shBuf != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(shBuf)
+                }
+                if slaveBuf != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(slaveBuf)
+                }
+            }
+        }
+
+        public func DecodeWaitStatus(rawStatus int32) PtyExitStatus {
+            let termSig = rawStatus & 0x7F
+            if termSig == 0 {
+                let code = (rawStatus >> 8) & 0xFF
+                return PtyExitStatus(rawStatus, code, false, 0)
+            }
+            if termSig != 0x7F {
+                return PtyExitStatus(rawStatus, 128 + termSig, true, termSig)
+            }
+            return PtyExitStatus(rawStatus, -1, false, 0)
+        }
+
+        private func CloseFdAtomic(ref fd int32) {
+            let current = Interlocked.Exchange(ref fd, -1)
+            CloseFdDirect(current)
+        }
+
+        private func CloseFdDirect(fd int32) {
+            if fd >= 0 {
+                try {
+                    let _ = UnixPtyNative.Close(fd)
+                } catch (Exception) { }
+            }
+        }
+
+        private func AllocZeroed(byteCount int32) nint {
+            let ptr = Marshal.AllocHGlobal(byteCount)
+            for i in 0 ... byteCount {
+                Marshal.WriteByte(ptr, i, uint8(0))
+            }
+            return ptr
+        }
+
+        private func AllocNativeStringArray(values List[string], tracker List[nint]) nint {
+            let table = Marshal.AllocHGlobal((values.Count + 1) * IntPtr.Size)
+            for i in 0 ... values.Count {
+                let strPtr = Marshal.StringToCoTaskMemUTF8(values[i])
+                tracker.Add(strPtr)
+                Marshal.WriteIntPtr(table, i * IntPtr.Size, strPtr)
+            }
+            Marshal.WriteIntPtr(table, values.Count * IntPtr.Size, IntPtr.Zero)
+            return table
+        }
+    }
+}

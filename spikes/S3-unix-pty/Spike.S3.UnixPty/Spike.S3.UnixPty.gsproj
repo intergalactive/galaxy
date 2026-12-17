@@ -1,0 +1,76 @@
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Spike.S3.UnixPty</AssemblyName>
+    <RootNamespace>Spike.S3.UnixPty</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <_S3NativeSource>$(MSBuildProjectDirectory)/native/s3_pty_shim.c</_S3NativeSource>
+    <_S3NativeOutDir>$(IntermediateOutputPath)s3-native/</_S3NativeOutDir>
+    <_S3ShimObj>$(_S3NativeOutDir)s3_pty_shim.o</_S3ShimObj>
+    <_S3ShimStaticLib>$(_S3NativeOutDir)libs3_pty_shim.a</_S3ShimStaticLib>
+    <_S3ShimSharedExt Condition="$([MSBuild]::IsOSPlatform('OSX'))">.dylib</_S3ShimSharedExt>
+    <_S3ShimSharedExt Condition="'$(_S3ShimSharedExt)' == ''">.so</_S3ShimSharedExt>
+    <_S3ShimSharedName>libs3_pty_shim$(_S3ShimSharedExt)</_S3ShimSharedName>
+    <_S3ShimSharedLib>$(_S3NativeOutDir)$(_S3ShimSharedName)</_S3ShimSharedLib>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))">
+    <DirectPInvoke Include="s3_pty_shim" />
+    <NativeLibrary Include="$(_S3ShimStaticLib)" />
+  </ItemGroup>
+
+  <Target Name="_S3BuildUnixPtySharedShim"
+          BeforeTargets="AssignTargetPaths;Build"
+          Condition="'$(PublishAot)' != 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Inputs="$(_S3NativeSource)"
+          Outputs="$(_S3ShimSharedLib)">
+    <MakeDir Directories="$(_S3NativeOutDir)" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Command="cc -dynamiclib -install_name @rpath/libs3_pty_shim.dylib -fPIC -O2 -Wall -Wextra -Werror &quot;$(_S3NativeSource)&quot; -o &quot;$(_S3ShimSharedLib)&quot;" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('OSX'))"
+          Command="cc -shared -fPIC -O2 -Wall -Wextra -Werror &quot;$(_S3NativeSource)&quot; -o &quot;$(_S3ShimSharedLib)&quot;" />
+  </Target>
+
+  <Target Name="_S3IncludeUnixPtySharedShim"
+          DependsOnTargets="_S3BuildUnixPtySharedShim"
+          BeforeTargets="AssignTargetPaths"
+          Condition="'$(PublishAot)' != 'true' and !$([MSBuild]::IsOSPlatform('Windows'))">
+    <ItemGroup>
+      <Content Include="$(_S3ShimSharedLib)"
+               Link="$(_S3ShimSharedName)"
+               CopyToOutputDirectory="PreserveNewest"
+               Pack="false" />
+      <FileWrites Include="$(_S3ShimSharedLib)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_S3BuildUnixPtyStaticShim"
+          BeforeTargets="PrepareForILLink;IlcCompile;LinkNative"
+          Condition="'$(PublishAot)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Inputs="$(_S3NativeSource)"
+          Outputs="$(_S3ShimStaticLib)">
+    <MakeDir Directories="$(_S3NativeOutDir)" />
+    <Exec Command="cc -c -fPIC -O2 -Wall -Wextra -Werror &quot;$(_S3NativeSource)&quot; -o &quot;$(_S3ShimObj)&quot;" />
+    <Exec Command="ar rcs &quot;$(_S3ShimStaticLib)&quot; &quot;$(_S3ShimObj)&quot;" />
+    <ItemGroup>
+      <FileWrites Include="$(_S3ShimObj);$(_S3ShimStaticLib)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

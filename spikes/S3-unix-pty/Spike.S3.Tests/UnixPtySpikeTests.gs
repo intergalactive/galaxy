@@ -1,0 +1,150 @@
+package Spike.S3.Tests
+
+import Galaxy.Testing.Common
+import Spike.S3.UnixPty
+import System
+import System.Reflection
+import System.Threading.Tasks
+import Xunit
+
+public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
+    private let aotFixture NativeAotSpikeFixture
+
+    public init(aotFixture NativeAotSpikeFixture) {
+        this.aotFixture = aotFixture
+    }
+
+    @Fact
+    public func UnixPty_PlatformGuard_MatchesHostOs() {
+        let expected = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+        Assert.Equal(expected, UnixPtySession.IsSupported)
+
+        if OperatingSystem.IsWindows() {
+            let options = UnixPtyOptions("/bin/sh", Environment.CurrentDirectory)
+            let _ = Assert.Throws[PlatformNotSupportedException](() -> {
+                let _ = UnixPtySession.Start(options)
+            })
+        }
+    }
+
+    @Fact
+    public func SpikeS3Assembly_EnforcesProductTrimAndAotAnalyzers() {
+        let asm = typeof(UnixPtySession).Assembly
+        Assert.Equal("True", FindAssemblyMetadata(asm, "IsTrimmable"))
+        Assert.Equal("True", FindAssemblyMetadata(asm, "IsAotCompatible"))
+    }
+
+    @OsFact(TestOs.Unix, "Unix @LibraryImport PTY bindings require Linux or macOS.")
+    public func Jit_LibraryImportBindings_SetLastErrorUtf8AndWinSizeRoundTrip() {
+        using let temp = TestTempDirectory("s3-jit-libimport")
+        SpikeS3AcceptanceChecks.VerifyLibraryImportBindings(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix @LibraryImport PTY bindings require Linux or macOS.")
+    public async func Aot_LibraryImportBindings_SetLastErrorUtf8AndWinSizeRoundTrip() Task {
+        using let temp = TestTempDirectory("s3-aot-libimport")
+        let result = await aotFixture.RunAotCommandAsync("--verify-library-import", temp.Path)
+        Assert.Contains("PASS:library-import", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY tty/stty check requires Linux or macOS.")
+    public async func Jit_TtyPrintsSlavePath_SttyPrints40x120_OutputStreamsThroughMaster() Task {
+        using let temp = TestTempDirectory("s3-jit-tty")
+        await SpikeS3AcceptanceChecks.VerifyTtyAndSttySizeAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY tty/stty check requires Linux or macOS.")
+    public async func Aot_TtyPrintsSlavePath_SttyPrints40x120_OutputStreamsThroughMaster() Task {
+        using let temp = TestTempDirectory("s3-aot-tty")
+        let result = await aotFixture.RunAotCommandAsync("--verify-tty-stty", temp.Path)
+        Assert.Contains("PASS:tty-stty", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY env and cwd check requires Linux or macOS.")
+    public async func Jit_EnvIsCleanExactTermColumnsLines_PwdPrintsExplicitCwd() Task {
+        using let temp = TestTempDirectory("s3-jit-env-cwd")
+        await SpikeS3AcceptanceChecks.VerifyCleanEnvAndExplicitCwdAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY env and cwd check requires Linux or macOS.")
+    public async func Aot_EnvIsCleanExactTermColumnsLines_PwdPrintsExplicitCwd() Task {
+        using let temp = TestTempDirectory("s3-aot-env-cwd")
+        let result = await aotFixture.RunAotCommandAsync("--verify-env-cwd", temp.Path)
+        Assert.Contains("PASS:env-cwd", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Linux, "Linux /proc/<pid>/oom_score_adj check is Linux-only.")
+    public async func Jit_Linux_ChildOomScoreAdjIsStrictlyGreaterThanParent() Task {
+        using let temp = TestTempDirectory("s3-jit-oom")
+        await SpikeS3AcceptanceChecks.VerifyLinuxOomScoreAdjAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Linux, "Linux /proc/<pid>/oom_score_adj check is Linux-only.")
+    public async func Aot_Linux_ChildOomScoreAdjIsStrictlyGreaterThanParent() Task {
+        using let temp = TestTempDirectory("s3-aot-oom")
+        let result = await aotFixture.RunAotCommandAsync("--verify-oom-score", temp.Path)
+        Assert.Contains("PASS:oom-score", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY Ctrl-C (ETX) interrupt check requires Linux or macOS.")
+    public async func Jit_CtrlCOnMasterInterruptsForegroundJob() Task {
+        using let temp = TestTempDirectory("s3-jit-ctrlc")
+        await SpikeS3AcceptanceChecks.VerifyCtrlCInterruptsForegroundJobAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY Ctrl-C (ETX) interrupt check requires Linux or macOS.")
+    public async func Aot_CtrlCOnMasterInterruptsForegroundJob() Task {
+        using let temp = TestTempDirectory("s3-aot-ctrlc")
+        let result = await aotFixture.RunAotCommandAsync("--verify-ctrl-c", temp.Path)
+        Assert.Contains("PASS:ctrl-c", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY process-group teardown check requires Linux or macOS.")
+    public async func Jit_GracefulThenForcedTeardown_WithInjectedClock_KillsAllDescendantsAndLeavesZeroZombies() Task {
+        using let temp = TestTempDirectory("s3-jit-teardown")
+        await SpikeS3AcceptanceChecks.VerifyGracefulThenForcedTeardownWithClockAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY process-group teardown check requires Linux or macOS.")
+    public async func Aot_GracefulThenForcedTeardown_WithInjectedClock_KillsAllDescendantsAndLeavesZeroZombies() Task {
+        using let temp = TestTempDirectory("s3-aot-teardown")
+        let result = await aotFixture.RunAotCommandAsync("--verify-teardown-clock", temp.Path)
+        Assert.Contains("PASS:teardown-clock", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY SIGCHLD single-exit-report check requires Linux or macOS.")
+    public async func Jit_ChildExitStatusReportedOnce_WithDotNetSigchldActive() Task {
+        using let temp = TestTempDirectory("s3-jit-sigchld")
+        await SpikeS3AcceptanceChecks.VerifySingleExitReportWithDotNetSigchldActiveAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Unix PTY SIGCHLD single-exit-report check requires Linux or macOS.")
+    public async func Aot_ChildExitStatusReportedOnce_WithDotNetSigchldActive() Task {
+        using let temp = TestTempDirectory("s3-aot-sigchld")
+        let result = await aotFixture.RunAotCommandAsync("--verify-sigchld-once", temp.Path)
+        Assert.Contains("PASS:sigchld-once", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Empirical posix_spawn(POSIX_SPAWN_SETSID) probe requires Linux or macOS.")
+    public func PosixSpawnSetsidProbe_ExecutesAndReportsControllingTerminalBehavior() {
+        let probe = UnixPtySession.ProbePosixSpawnSetsidControllingTerminal()
+        let rid = RepoPaths.GetCurrentPortableRid()
+        Console.Error.WriteLine(
+            "[Spike.S3][$rid] JIT POSIX_SPAWN_PROBE: rc=${probe.SpawnReturnCode} ctty=${probe.AcquiredControllingTerminal} output=${probe.Output}"
+        )
+        Assert.True(probe.SpawnReturnCode >= 0)
+        if probe.SpawnReturnCode == 0 {
+            Assert.Contains("CTTY=", probe.Output, StringComparison.Ordinal)
+        }
+        Assert.Contains("POSIX_SPAWN_PROBE:", aotFixture.PosixSpawnProbeOutput, StringComparison.Ordinal)
+    }
+
+    private func FindAssemblyMetadata(assembly Assembly, key string) string? {
+        for attr in assembly.GetCustomAttributes[AssemblyMetadataAttribute]() {
+            if attr.Key == key {
+                return attr.Value
+            }
+        }
+        return nil
+    }
+}

@@ -1,15 +1,13 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
+import Galaxy.Base.FeatureFlags
 import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
 import System.Threading
 import System.Threading.Tasks
-
-internal interface ILaunchConfiguration {
-    prop DataDirectory string { get; }
-}
 
 internal class EnvironmentSnapshot {
     private let entries Dictionary[string, string]
@@ -26,17 +24,21 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
     internal let ServerId uint32
     internal let HostId uint32
-    internal let LaunchConfiguration ILaunchConfiguration
+    internal let LaunchConfigurationSlot SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
+    internal let ProviderGates SetOnce[RuntimeProviderGates] = SetOnce[RuntimeProviderGates]()
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
     private var closed bool = false
 
+    internal prop LaunchConfiguration LaunchConfiguration -> LaunchConfigurationSlot.Value
+
     // Called under the process gate; neither id is observable until both are ready.
-    internal init(process ProcessScope, launch ILaunchConfiguration, servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
+    internal init(process ProcessScope, launch LaunchConfiguration, servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
+        ArgumentNullException.ThrowIfNull(launch, "launch")
         Process = process
-        LaunchConfiguration = launch
+        SetLaunchConfiguration(launch)
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
@@ -44,6 +46,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let _ = hosts.Release(HostId)
             rethrow
         }
+    }
+
+    internal func SetLaunchConfiguration(config LaunchConfiguration) {
+        ArgumentNullException.ThrowIfNull(config, "config")
+        LaunchConfigurationSlot.SetOrThrow(config, "Launch configuration is immutable once set for an engine.")
+    }
+
+    internal func ResolveProviderGates(settings FeatureFlagSettingsInput?) RuntimeProviderGates {
+        let gates = FeatureFlagResolver.ResolveProviderGates(settings)
+        ProviderGates.SetOrThrow(gates, "Runtime provider gates are immutable once resolved for an engine.")
+        return gates
+    }
+
+    internal func EffectiveProviderGates() RuntimeProviderGates {
+        if ProviderGates.TryGet(out let gates) {
+            return gates
+        }
+        return RuntimeProviderGates.Default
     }
 
     internal func OpenConnection() ConnectionScope -> Process.OpenConnection(this)

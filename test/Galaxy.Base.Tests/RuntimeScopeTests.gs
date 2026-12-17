@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -11,13 +12,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class RuntimeScopeTests {
-    private class Launch : ILaunchConfiguration {
-        public prop DataDirectory string
-
-        internal init(path string) {
-            DataDirectory = path
-        }
-    }
+    private func Launch(path string) LaunchConfiguration -> LaunchConfiguration.ForDataDirectory(path)
 
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
 

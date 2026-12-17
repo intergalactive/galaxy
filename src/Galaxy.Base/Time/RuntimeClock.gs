@@ -1,5 +1,6 @@
 package Galaxy.Base.Time
 
+import Galaxy.Base.Configuration
 import System
 
 public class RuntimeClockScope : IDisposable {
@@ -28,7 +29,7 @@ public shared class RuntimeClock {
     }
 
     public func CreateForProcess() RuntimeClockScope {
-        let hookValue = Environment.GetEnvironmentVariable(HookEnvironmentVariable)
+        let hookValue = OperationalKnobEnvironment.Get(OperationalKnob.TestClock)
         return TestClockHookHost.CreateForProcess(hookValue)
     }
 

@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.FeatureFlags
 import System.Collections.Generic
 
 public class SeamRegistry {
@@ -75,6 +76,8 @@ public class SeamRegistry {
         state.RequireBuilt()
         return state.Registrations.AsReadOnly()
     }
+
+    public func FeatureFlags() FeatureFlagRegistry -> state.FeatureFlags
 
     public func LookupExecutionTarget(kind string) SeamLookupResult[IExecutionTarget] {
         for target in ExecutionTargets.Lookup() {

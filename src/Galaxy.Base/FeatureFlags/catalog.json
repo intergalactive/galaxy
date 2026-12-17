@@ -1,0 +1,443 @@
+[
+  {
+    "name": "AUTOPILOT_NO_PROGRESS_STOP",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Stop autopilot after 3 turns without progress and pause the active objective."
+  },
+  {
+    "name": "STREAM_INTERRUPTION_RECOVERY",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "REASONING_EXHAUSTION_RECOVERY",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "DECISIONS_API",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Enable the server-scope decisions.ask method."
+  },
+  {
+    "name": "THINKING_DISPLAY_UPDATES",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CLAUDE_OPUS5_REFUSAL_FALLBACK",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TOOL_SEARCH",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Enable tool search for deferred tool discovery."
+  },
+  {
+    "name": "TOOL_SEARCH_DISABLED",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TOOL_SEARCH_ANTHROPIC",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TOOL_SEARCH_OPENAI",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "GENERIC_CLIENT_TOOL_SEARCH",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "BUILTIN_TOOL_DEFERRAL",
+    "aliases": ["galaxy_builtin_tool_deferral"],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "STABLE_MODE_TOOLS",
+    "aliases": ["galaxy_stable_mode_tools"],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TOOL_CALL_REPAIR",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "EDIT_RESULT_FEEDBACK",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "EDIT_BATCHING_EXAMPLES_ABLATION",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "REDUCE_USER_INTERVENTION_PROMPTS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SHELL_SPILL_HEAD_TAIL",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SHELL_GUIDANCE_DEDUPE",
+    "aliases": ["galaxy_shell_guidance_dedupe"],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SHELL_PASSWORD_PROMPTS",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Allow shell password prompts answered by the user through the askpass broker."
+  },
+  {
+    "name": "STOP_AGENT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "EXECUTION_SUBAGENT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "REMOVE_TASK_SUBAGENT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TASK_AGENT_LIST_PIN",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "REPO_CONTEXT_SIDEKICK_AGENT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "REPO_CONTEXT_SIDEKICK_AGENT_FULL",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SESSION_SEARCH_SIDEKICK_AGENT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "galaxy-feature-agentic-memory",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "galaxy-feature-agentic-memory-disabled",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CONTEXT_MANAGEMENT_TOOLS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CONTEXT_MANAGEMENT_TOOLS_SUBAGENTS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CONTEXT_MANAGEMENT_TOOLS_ISOLATED",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "COMPACTION_PROGRESS_DEADLINE",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "DYNAMIC_INSTRUCTIONS_RETRIEVAL",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "DYNAMIC_INSTRUCTIONS_RETRIEVAL_MCP",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CHILD_CUSTOM_INSTRUCTIONS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "EDIT_INSTRUCTION_DISCOVERY",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CHILD_ON_DEMAND_INSTRUCTION_STATE_ISOLATION",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "WEBSOCKET_COMPACTION_FORK_LANE",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "MCP_APPS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "MCP_SKILLS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "MCP_TASKS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "MCP_REGISTRY_INSTALL",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "MANAGED_MCP_SERVERS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "EXTENSIONS",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Enable extensions and the canvas-renderer capability."
+  },
+  {
+    "name": "DISABLE_ADDITIONAL_DIRECTORY_HOOKS",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "BACKGROUND_SESSIONS",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "WORKTREE",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SANDBOX",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "AUTO_APPROVAL",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "FIDES_IFC",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "GITHUB_LAYER",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "LIFECYCLE_DIAGNOSTICS_PERSISTENCE",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "COLLECT_DEBUG_LOGS",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "INLINE_IMAGES",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "INLINE_IMAGES_SIXEL",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CONCISE_TRANSCRIPT",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "SESSIONS_SIDEBAR_TAB",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "VOICE",
+    "aliases": [],
+    "availability": "on",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "TASKBAR_PRESENCE",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": false,
+    "experimentalDescription": null
+  },
+  {
+    "name": "LOCAL_MODELS",
+    "aliases": [],
+    "availability": "experimental",
+    "runtimeScope": false,
+    "experimentalDescription": "Enable local model server discovery and management."
+  },
+  {
+    "name": "GITHUB_COPILOT_PROVIDER",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": true,
+    "experimentalDescription": null
+  },
+  {
+    "name": "CLAUDE_AGENT_PROVIDER",
+    "aliases": [],
+    "availability": "off",
+    "runtimeScope": true,
+    "experimentalDescription": null
+  }
+]

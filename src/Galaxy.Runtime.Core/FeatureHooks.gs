@@ -1,8 +1,16 @@
 package Galaxy.Runtime.Core
 
+import System.Collections.Generic
+
 // Each feature owns a distinct contract, even before its operations land.
 public interface IFeatureHook {
     prop FeatureId string { get; }
+}
+
+// Optional contract implemented by a feature hook to mark the feature flags
+// its built feature consumes (13 §4.5). Only marked flags appear in user-facing lists.
+public interface IFeatureFlagConsumer : IFeatureHook {
+    prop ConsumedFeatureFlags IReadOnlyList[string] { get; }
 }
 
 public interface ISessionConstruction : IFeatureHook { }

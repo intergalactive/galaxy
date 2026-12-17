@@ -91,6 +91,42 @@ public class RepositoryTests {
     }
 
     @Fact
+    public func SolutionRuntimeAssembliesRespectExplicitConfigurationGuard() {
+        let solution = XDocument.Load(Path.Combine(root, "Galaxy.slnx"))
+        let assemblies = List[ManagedAssembly]()
+        let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase)
+        try {
+            for project in solution.Descendants("Project") {
+                let path = project.Attribute("Path")!!.Value.Replace('\\', '/')
+                if !path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) {
+                    continue
+                }
+                let doc = XDocument.Load(Path.Combine(root, path))
+                var name = Path.GetFileNameWithoutExtension(path)
+                for element in doc.Descendants("AssemblyName") {
+                    name = element.Value
+                }
+                if !ExplicitConfigurationGuard.IsRuntimeAssembly(name) {
+                    continue
+                }
+                let assembly = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "$name.dll"))
+                assemblies.Add(assembly)
+                Assert.True(scanned.Add(name), "Duplicate runtime product: $name")
+            }
+            for required in []string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime"} {
+                Assert.Contains(required, scanned)
+            }
+            Assert.DoesNotContain("galaxy", scanned)
+            let violations = ExplicitConfigurationGuard.CheckAssemblies(assemblies.ToArray())
+            Assert.True(violations.Length == 0, string.Join("\n", violations))
+        } finally {
+            for assembly in assemblies {
+                assembly.Dispose()
+            }
+        }
+    }
+
+    @Fact
     public func ExposedCoreMatchesReviewedAllowlist() {
         using let assembly = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))
         let path = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "core-exposed.txt")

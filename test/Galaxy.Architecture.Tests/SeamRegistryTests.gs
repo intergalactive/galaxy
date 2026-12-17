@@ -93,6 +93,14 @@ public class SeamRegistryTests {
     }
 
     @Fact
+    public func FeatureFlagsQueryRequiresBuiltRegistry() {
+        let registry = RequiredExcept("")
+        let _ = Assert.Throws[InvalidOperationException](() -> registry.FeatureFlags())
+        registry.Build()
+        Assert.Empty(registry.FeatureFlags().MarkedFlags())
+    }
+
+    @Fact
     public func TypedLookupsReturnRegisteredHooksInOrderAndFreezeAtStartup() {
         let registry = RequiredExcept("SessionControl")
         let first = Hooks("first")

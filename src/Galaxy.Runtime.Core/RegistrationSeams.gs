@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.FeatureFlags
 import System
 import System.Collections.Generic
 
@@ -10,7 +11,16 @@ public class MissingRequiredSeamException : InvalidOperationException {
 internal class RegistrationState {
     internal let Missing List[string] = List[string]()
     internal let Registrations List[string] = List[string]()
+    private let markedFlags List[string] = List[string]()
+    private var featureFlags FeatureFlagRegistry = FeatureFlagRegistry.Empty
     private var built bool = false
+
+    internal prop FeatureFlags FeatureFlagRegistry {
+        get {
+            RequireBuilt()
+            return featureFlags
+        }
+    }
 
     internal func Record(name string, provider IFeatureHook) {
         if built {
@@ -18,7 +28,18 @@ internal class RegistrationState {
         }
         ArgumentNullException.ThrowIfNull(provider)
         ArgumentException.ThrowIfNullOrWhiteSpace(provider.FeatureId)
+        let pendingFlags = List[string]()
+        if provider is IFeatureFlagConsumer consumer {
+            let consumed = consumer.ConsumedFeatureFlags
+            if consumed != nil {
+                for flagName in consumed {
+                    let entry = FeatureFlagCatalog.GetRequired(flagName)
+                    pendingFlags.Add(entry.Name)
+                }
+            }
+        }
         Registrations.Add("$name:${provider.FeatureId}")
+        markedFlags.AddRange(pendingFlags)
         let _ = Missing.Remove(name)
     }
 
@@ -26,6 +47,7 @@ internal class RegistrationState {
         if Missing.Count != 0 {
             throw MissingRequiredSeamException(Missing)
         }
+        featureFlags = FeatureFlagRegistry.Create(markedFlags)
         built = true
     }
 

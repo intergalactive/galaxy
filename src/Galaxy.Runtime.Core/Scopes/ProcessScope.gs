@@ -1,6 +1,8 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base
+import Galaxy.Base.Configuration
+import Galaxy.Base.FeatureFlags
 import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
@@ -11,6 +13,7 @@ import System.Collections.Generic
 // instances let tests exercise the same registries without resetting globals.
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
+    public let FeatureFlags FeatureFlagRegistry
     internal let Registries ScopeSlots = ScopeSlots()
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
@@ -24,10 +27,11 @@ public class ProcessScope {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        FeatureFlags = featureHooks.FeatureFlags()
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngine(launch ILaunchConfiguration) EngineScope {
+    internal func OpenEngine(launch LaunchConfiguration) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         lock gate {
             return EngineScope(this, launch, servers, hosts)

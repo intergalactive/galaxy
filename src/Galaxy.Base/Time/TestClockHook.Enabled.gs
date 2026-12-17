@@ -58,7 +58,9 @@ internal class TestClockHookClient : IDisposable {
                 if text.StartsWith("SET ", StringComparison.Ordinal) {
                     let ticksText = text.Substring(4)
                     if int64.TryParse(ticksText, NumberStyles.Integer, CultureInfo.InvariantCulture, out let targetTicks) {
-                        clock.AdvanceToTicks(targetTicks)
+                        if targetTicks > clock.GetUtcNow().UtcTicks {
+                            clock.AdvanceToTicks(targetTicks)
+                        }
                         writer.WriteLine("ACK ${clock.GetUtcNow().UtcTicks}")
                         writer.Flush()
                     }

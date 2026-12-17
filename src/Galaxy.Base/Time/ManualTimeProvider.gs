@@ -10,7 +10,7 @@ public class ManualTimeProvider : TimeProvider {
     private let gate object = Object()
     private var utcNowTicks int64
     private var nextOrder int64 = 0L
-    private var activeDrains int32 = 0
+    private var drainOwnerActive bool = false
     private var drainDepth int32 = 0
     private var notifyPending bool = false
     private var notifyingListeners bool = false
@@ -95,13 +95,35 @@ public class ManualTimeProvider : TimeProvider {
         }
     }
 
-    private func DrainDueAtCurrentTime() {
-        lock advanceGate {
-            var currentTicks int64 = 0L
-            lock gate {
-                currentTicks = utcNowTicks
+    private func HasAnyDueTimerLocked() bool {
+        for timer in timers {
+            if !timer.Disposed && timer.Scheduled && timer.DueTicks <= utcNowTicks {
+                return true
             }
-            AdvanceUnderLock(currentTicks, false)
+        }
+        return false
+    }
+
+    private func TryDrainDueAtCurrentTime() {
+        for {
+            lock gate {
+                if !HasAnyDueTimerLocked() || drainOwnerActive {
+                    return
+                }
+            }
+            if Monitor.TryEnter(advanceGate) {
+                try {
+                    var currentTicks int64 = 0L
+                    lock gate {
+                        currentTicks = utcNowTicks
+                    }
+                    AdvanceUnderLock(currentTicks, false)
+                } finally {
+                    Monitor.Exit(advanceGate)
+                }
+                return
+            }
+            let _ = Thread.Yield()
         }
     }
 
@@ -110,12 +132,13 @@ public class ManualTimeProvider : TimeProvider {
             notifyPending = true
         }
         drainDepth += 1
-
-        lock gate {
-            activeDrains += 1
+        if drainDepth == 1 {
+            lock gate {
+                drainOwnerActive = true
+            }
         }
-        var activeDrainHeld = true
 
+        var releasedOwner = false
         try {
             DrainTimersLocked(targetTicks)
 
@@ -145,15 +168,10 @@ public class ManualTimeProvider : TimeProvider {
                         var nowTicks int64 = 0L
                         lock gate {
                             nowTicks = utcNowTicks
-                            for timer in timers {
-                                if !timer.Disposed && timer.Scheduled && timer.DueTicks <= nowTicks {
-                                    hasDueTimers = true
-                                    break
-                                }
-                            }
+                            hasDueTimers = HasAnyDueTimerLocked()
                             if !hasDueTimers && !notifyPending {
-                                activeDrains -= 1
-                                activeDrainHeld = false
+                                drainOwnerActive = false
+                                releasedOwner = true
                             }
                         }
 
@@ -170,13 +188,12 @@ public class ManualTimeProvider : TimeProvider {
                 }
             }
         } finally {
-            if activeDrainHeld {
+            drainDepth -= 1
+            if drainDepth == 0 && !releasedOwner {
                 lock gate {
-                    activeDrains -= 1
-                    activeDrainHeld = false
+                    drainOwnerActive = false
                 }
             }
-            drainDepth -= 1
         }
     }
 
@@ -248,17 +265,16 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(period, "period")
 
         let capturedContext = ExecutionContext.Capture()
-        var shouldDrain = false
+        var isZeroDue = false
         var timer ManualTimer
         lock gate {
             nextOrder += 1L
             timer = ManualTimer(this, callback, state, capturedContext, nextOrder)
             timers.Add(timer)
-            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
-            shouldDrain = isZeroDue && activeDrains == 0
+            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
         }
-        if shouldDrain {
-            DrainDueAtCurrentTime()
+        if isZeroDue {
+            TryDrainDueAtCurrentTime()
         }
         return timer
     }
@@ -267,18 +283,17 @@ public class ManualTimeProvider : TimeProvider {
         ValidateInterval(dueTime, "dueTime")
         ValidateInterval(period, "period")
 
-        var shouldDrain = false
+        var isZeroDue = false
         lock gate {
             if timer.Disposed {
                 return false
             }
             nextOrder += 1L
             timer.Order = nextOrder
-            let isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
-            shouldDrain = isZeroDue && activeDrains == 0
+            isZeroDue = ApplyScheduleLocked(timer, dueTime, period)
         }
-        if shouldDrain {
-            DrainDueAtCurrentTime()
+        if isZeroDue {
+            TryDrainDueAtCurrentTime()
         }
         return true
     }

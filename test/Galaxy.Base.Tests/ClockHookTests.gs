@@ -69,6 +69,72 @@ public class ClockHookTests {
     }
 
     @Fact
+    public async func EarlierListenerReentrantAdvanceWithClientHandshake_NeverSendsBackwardSetAndCompletesCleanly() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("clock-hook-reentrant-listener")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(
+            root,
+            temp.ChildPath("artifacts"),
+            "Debug",
+            true
+        )
+
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 16, 0, 0, 0, TimeSpan.Zero))
+        let waitingReady = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        var earlierListenerTriggered = false
+        var childHandle RunningChildProcess? = nil
+
+        // Subscribe an earlier listener BEFORE server registers its advance listener.
+        // During Advance(10s), activeEarlierSub runs first in the +10s snapshot, re-entrantly advances +5s,
+        // and connects the child to server (receiving INIT at +15s). Next in the SAME +10s snapshot,
+        // server's listener runs with notifiedTicks=+10s while the child's clock is already at +15s!
+        var preServer ClockHookServer? = nil
+        using let activeEarlierSub = clock.SubscribeAdvance((_) -> {
+            if !earlierListenerTriggered {
+                earlierListenerTriggered = true
+                clock.Advance(TimeSpan.FromSeconds(5))
+
+                let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+                options.WorkingDirectory = root
+                options.Arguments.Add(fixtureDll)
+                options.Arguments.Add("sleep-clock")
+                options.Arguments.Add("60")
+                options.EnvironmentVariables[RuntimeClock.HookEnvironmentVariable] = preServer!!.EndpointSpec
+                options.Timeout = TimeSpan.FromSeconds(120)
+                options.TimeProvider = clock
+                options.OnStdoutLine = (line string) -> {
+                    if string.Equals(line.Trim(), "WAITING", StringComparison.Ordinal) {
+                        let _ = waitingReady.TrySetResult(true)
+                    }
+                }
+                let started = ChildProcessRunner.Start(options)
+                childHandle = started
+                Assert.True(waitingReady.Task.Wait(TimeSpan.FromSeconds(30)), "Child did not report WAITING.")
+                Assert.True(preServer!!.WaitForClientConnected(TimeSpan.FromSeconds(10)))
+            }
+        })
+
+        using let server = ClockHookServer(clock)
+        preServer = server
+
+        try {
+            // Triggers activeEarlierSub (+10s -> re-entrant +5s -> child connects at +15s -> server receives +10s callback).
+            clock.Advance(TimeSpan.FromSeconds(10))
+
+            Assert.True(childHandle != nil)
+            // Advance 60s more; child must NOT have crashed from a backward SET and must complete cleanly!
+            clock.Advance(TimeSpan.FromSeconds(60))
+
+            let result = await childHandle!!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(0, result.ExitCode)
+            Assert.False(result.TimedOut)
+            Assert.Contains("DONE ${clock.GetUtcNow().UtcTicks}", result.StdoutUtf8, StringComparison.Ordinal)
+        } finally {
+            childHandle?.Dispose()
+        }
+    }
+
+    @Fact
     public async func ReleaseBuild_CompilesOutGalaxyTestHooks_AndRejectsHook() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("clock-hook-release")

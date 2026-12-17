@@ -63,7 +63,10 @@ public class RunningChildProcess : IDisposable {
     private const StateTimedOut int32 = 2
     private const OutputDrainGraceMilliseconds int32 = 500
 
-    private let process Process
+    private let process Process?
+    private let processId int32
+    private let processGroupId int32
+    private let unixExitTask Task[int32]?
     private let stdoutStream Stream
     private let stderrStream Stream
     private let stdinWriter StreamWriter?
@@ -82,12 +85,15 @@ public class RunningChildProcess : IDisposable {
     private var state int32 = StateRunning
     private var disposed int32 = 0
 
-    public prop ProcessId int32 -> process.Id
+    public prop ProcessId int32 -> processId
     public prop ClockServer ClockHookServer? -> clockServer
     public prop IsCompleted bool -> completionTask.IsCompleted
 
     internal init(
-        process Process,
+        process Process?,
+        processId int32,
+        processGroupId int32,
+        unixExitTask Task[int32]?,
         stdoutStream Stream,
         stderrStream Stream,
         stdinWriter StreamWriter?,
@@ -105,6 +111,9 @@ public class RunningChildProcess : IDisposable {
         timeProvider TimeProvider?
     ) {
         this.process = process
+        this.processId = processId
+        this.processGroupId = processGroupId
+        this.unixExitTask = unixExitTask
         this.stdoutStream = stdoutStream
         this.stderrStream = stderrStream
         this.stdinWriter = stdinWriter
@@ -168,7 +177,11 @@ public class RunningChildProcess : IDisposable {
 
     private async func WaitForProcessExitSafeAsync(exitToken CancellationToken) Task {
         try {
-            await process.WaitForExitAsync(exitToken)
+            if let proc = process {
+                await proc.WaitForExitAsync(exitToken)
+            } else if let reaper = unixExitTask {
+                let _ = await reaper.WaitAsync(exitToken)
+            }
         } catch (OperationCanceledException) {
         } catch (ObjectDisposedException) {
         } catch (InvalidOperationException) {
@@ -234,14 +247,20 @@ public class RunningChildProcess : IDisposable {
         let wasTimedOut = previous == StateTimedOut || Volatile.Read(in state) == StateTimedOut
         var exitCode = -1
         try {
-            exitCode = process.ExitCode
+            if let proc = process {
+                exitCode = proc.ExitCode
+            } else if let reaper = unixExitTask {
+                if reaper.IsCompletedSuccessfully {
+                    exitCode = reaper.Result
+                }
+            }
         } catch (Exception) { }
 
         return ChildProcessResult(exitCode, wasTimedOut, stdoutBytes, stderrBytes)
     }
 
     private async func CleanupAfterDrainFaultAsync(exitTask Task) Task {
-        let _ = Interlocked.CompareExchange(ref state, StateCompleted, StateRunning)
+        let _ = Interlocked.CompareExchange(ref state, StateTimedOut, StateRunning)
         timeoutTimer?.Dispose()
         CancelAndCloseStdin()
         KillProcessTree()
@@ -307,13 +326,22 @@ public class RunningChildProcess : IDisposable {
 
     public func KillProcessTree() {
         windowsJob?.TerminateAndClose()
-        try {
-            if !process.HasExited {
-                process.Kill(true)
-            }
-        } catch (InvalidOperationException) {
-        } catch (Exception) { }
-        ChildProcessRunner.KillTaggedDescendants(runId)
+        if processGroupId > 1 && Volatile.Read(in state) != StateCompleted {
+            try {
+                let _ = UnixPosixNative.Kill(-processGroupId, UnixPosixNative.SigKill)
+            } catch (Exception) { }
+        }
+        if let proc = process {
+            try {
+                if !proc.HasExited {
+                    proc.Kill(true)
+                }
+            } catch (InvalidOperationException) {
+            } catch (Exception) { }
+        }
+        if Volatile.Read(in state) != StateCompleted {
+            ChildProcessRunner.KillTaggedDescendants(runId)
+        }
     }
 
     public func WaitForExitAsync() Task[ChildProcessResult] -> completionTask
@@ -326,13 +354,15 @@ public class RunningChildProcess : IDisposable {
         try {
             disposeCts.Cancel()
         } catch (ObjectDisposedException) { }
-        KillProcessTree()
+        if Volatile.Read(in state) != StateCompleted {
+            KillProcessTree()
+        }
         CancelAndCloseStdin()
         CancelAndCloseOutputStreams()
         windowsJob?.Dispose()
         clockServer?.Dispose()
         try {
-            process.Dispose()
+            process?.Dispose()
         } catch (Exception) { }
         try {
             stdinCts.Dispose()
@@ -348,6 +378,7 @@ public class RunningChildProcess : IDisposable {
 
 public shared class ChildProcessRunner {
     private const RunIdEnvironmentVariable string = "GALAXY_TEST_CHILD_RUN_ID"
+    private let unixSpawnLock object = Object()
 
     public func Start(options ChildProcessOptions) RunningChildProcess {
         ArgumentNullException.ThrowIfNull(options)
@@ -376,52 +407,188 @@ public shared class ChildProcessRunner {
         if OperatingSystem.IsWindows() {
             return StartWindowsInJob(options, clockServer, runId)
         }
-        return StartUnix(options, clockServer, runId)
+        return StartUnixInProcessGroup(options, clockServer, runId)
     }
 
-    private func StartUnix(
+    private func StartUnixInProcessGroup(
         options ChildProcessOptions,
         clockServer ClockHookServer?,
         runId string
     ) RunningChildProcess {
-        let psi = ProcessStartInfo(options.FileName)
-        psi.UseShellExecute = false
-        psi.CreateNoWindow = true
-        psi.RedirectStandardOutput = true
-        psi.RedirectStandardError = true
-        psi.RedirectStandardInput = options.StdinBytes != nil
-
-        if let wd = options.WorkingDirectory {
-            psi.WorkingDirectory = wd
-        }
-        for arg in options.Arguments {
-            psi.ArgumentList.Add(arg)
+        let env = Dictionary[string, string](StringComparer.Ordinal)
+        let currentEnv = Environment.GetEnvironmentVariables()
+        for entryObj in currentEnv {
+            let entry = cast[DictionaryEntry](entryObj)
+            if entry.Key is string key && entry.Value is string val {
+                env[key] = val
+            }
         }
         for kv in options.EnvironmentVariables {
             if let value = kv.Value {
-                psi.Environment[kv.Key] = value
+                env[kv.Key] = value
             } else {
-                let _ = psi.Environment.Remove(kv.Key)
+                let _ = env.Remove(kv.Key)
             }
         }
         // Apply runner-owned environment variables after caller overrides so they cannot be clobbered.
-        psi.Environment[RunIdEnvironmentVariable] = runId
+        env[RunIdEnvironmentVariable] = runId
         if let server = clockServer {
-            psi.Environment[RuntimeClock.HookEnvironmentVariable] = server.EndpointSpec
+            env[RuntimeClock.HookEnvironmentVariable] = server.EndpointSpec
         }
 
-        let process = Process()
-        process.StartInfo = psi
+        let argvStrings = List[string]()
+        argvStrings.Add(options.FileName)
+        for arg in options.Arguments {
+            argvStrings.Add(arg)
+        }
 
-        var started = false
+        let envStrings = List[string]()
+        for kv in env {
+            envStrings.Add("${kv.Key}=${kv.Value}")
+        }
+
+        var stdoutRead = -1
+        var stdoutWrite = -1
+        var stderrRead = -1
+        var stderrWrite = -1
+        var stdinRead = -1
+        var stdinWrite = -1
+        var childPid = 0
+        var stdoutStream Stream? = nil
+        var stderrStream Stream? = nil
+        var stdinStream Stream? = nil
         var stdinCts CancellationTokenSource? = nil
         var outputDrainCts CancellationTokenSource? = nil
         var disposeCts CancellationTokenSource? = nil
+
+        var fileBuf = IntPtr.Zero
+        var devNullBuf = IntPtr.Zero
+        var cwdBuf = IntPtr.Zero
+        var actionsBuf = IntPtr.Zero
+        var actionsInitialized = false
+        var attrBuf = IntPtr.Zero
+        var attrInitialized = false
+        let allocatedUtf8 = List[nint]()
+        var argvPtrs = IntPtr.Zero
+        var envpPtrs = IntPtr.Zero
+
         try {
-            if !process.Start() {
-                throw InvalidOperationException("Failed to start child process '${options.FileName}'.")
+            fileBuf = Marshal.StringToCoTaskMemUTF8(options.FileName)
+            devNullBuf = Marshal.StringToCoTaskMemUTF8("/dev/null")
+            if let wd = options.WorkingDirectory {
+                cwdBuf = Marshal.StringToCoTaskMemUTF8(wd)
             }
-            started = true
+            argvPtrs = AllocNativeStringArray(argvStrings, allocatedUtf8)
+            envpPtrs = AllocNativeStringArray(envStrings, allocatedUtf8)
+
+            // 512 bytes safely exceeds posix_spawn_file_actions_t and posix_spawnattr_t across glibc, musl, and macOS.
+            actionsBuf = AllocZeroed(512)
+            let initActionsRc = UnixPosixNative.FileActionsInit(actionsBuf)
+            if initActionsRc != 0 {
+                throw Win32Exception(initActionsRc, "posix_spawn_file_actions_init failed with errno $initActionsRc.")
+            }
+            actionsInitialized = true
+
+            attrBuf = AllocZeroed(512)
+            let initAttrRc = UnixPosixNative.SpawnAttrInit(attrBuf)
+            if initAttrRc != 0 {
+                throw Win32Exception(initAttrRc, "posix_spawnattr_init failed with errno $initAttrRc.")
+            }
+            attrInitialized = true
+
+            let setFlagsRc = UnixPosixNative.SpawnAttrSetFlags(attrBuf, UnixPosixNative.PosixSpawnSetPgroup)
+            if setFlagsRc != 0 {
+                throw Win32Exception(setFlagsRc, "posix_spawnattr_setflags failed with errno $setFlagsRc.")
+            }
+            let setPgroupRc = UnixPosixNative.SpawnAttrSetPgroup(attrBuf, 0)
+            if setPgroupRc != 0 {
+                throw Win32Exception(setPgroupRc, "posix_spawnattr_setpgroup failed with errno $setPgroupRc.")
+            }
+
+            // Serialize pipe + FD_CLOEXEC + posix_spawnp + child-end close so concurrent spawns never leak fds.
+            lock unixSpawnLock {
+                let (outR, outW) = CreateCloExecPipe()
+                stdoutRead = outR
+                stdoutWrite = outW
+
+                let (errR, errW) = CreateCloExecPipe()
+                stderrRead = errR
+                stderrWrite = errW
+
+                if options.StdinBytes != nil {
+                    let (inR, inW) = CreateCloExecPipe()
+                    stdinRead = inR
+                    stdinWrite = inW
+                    ConfigureDup2(actionsBuf, stdinRead, 0)
+                } else {
+                    let openRc = UnixPosixNative.FileActionsAddOpen(actionsBuf, 0, devNullBuf, UnixPosixNative.OReadOnly, 0U)
+                    if openRc != 0 {
+                        throw Win32Exception(openRc, "posix_spawn_file_actions_addopen(/dev/null) failed with errno $openRc.")
+                    }
+                }
+                ConfigureDup2(actionsBuf, stdoutWrite, 1)
+                ConfigureDup2(actionsBuf, stderrWrite, 2)
+
+                var fallbackCwd string? = nil
+                if cwdBuf != IntPtr.Zero {
+                    try {
+                        let chdirRc = UnixPosixNative.FileActionsAddChdirNp(actionsBuf, cwdBuf)
+                        if chdirRc != 0 {
+                            throw Win32Exception(chdirRc, "posix_spawn_file_actions_addchdir_np failed with errno $chdirRc.")
+                        }
+                    } catch (EntryPointNotFoundException) {
+                        fallbackCwd = Directory.GetCurrentDirectory()
+                        Directory.SetCurrentDirectory(options.WorkingDirectory!!)
+                    }
+                }
+
+                try {
+                    let spawnRc = UnixPosixNative.PosixSpawnp(
+                        out childPid,
+                        fileBuf,
+                        actionsBuf,
+                        attrBuf,
+                        argvPtrs,
+                        envpPtrs
+                    )
+                    if spawnRc != 0 {
+                        childPid = 0
+                        throw Win32Exception(spawnRc, "posix_spawnp failed for '${options.FileName}' with errno $spawnRc.")
+                    }
+                } finally {
+                    if let prevCwd = fallbackCwd {
+                        try {
+                            Directory.SetCurrentDirectory(prevCwd)
+                        } catch (Exception) { }
+                    }
+                    CloseUnixFdReset(ref stdoutWrite)
+                    CloseUnixFdReset(ref stderrWrite)
+                    CloseUnixFdReset(ref stdinRead)
+                }
+            }
+
+            let spawnedPid = childPid
+            let unixExitTask = Task.Factory.StartNew(
+                () -> ReapUnixChild(spawnedPid),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default
+            )
+
+            let localStdoutStream = FileStream(SafeFileHandle(nint(stdoutRead), true), FileAccess.Read, 4096, false)
+            stdoutRead = -1
+            stdoutStream = localStdoutStream
+
+            let localStderrStream = FileStream(SafeFileHandle(nint(stderrRead), true), FileAccess.Read, 4096, false)
+            stderrRead = -1
+            stderrStream = localStderrStream
+
+            var localStdinStream Stream? = nil
+            if options.StdinBytes != nil {
+                localStdinStream = FileStream(SafeFileHandle(nint(stdinWrite), true), FileAccess.Write, 4096, false)
+                stdinWrite = -1
+                stdinStream = localStdinStream
+            }
 
             let localStdinCts = CancellationTokenSource()
             stdinCts = localStdinCts
@@ -431,23 +598,18 @@ public shared class ChildProcessRunner {
             disposeCts = localDisposeCts
 
             let outputToken = localOutputDrainCts.Token
-            let stdoutStream = process.StandardOutput.BaseStream
-            let stderrStream = process.StandardError.BaseStream
-            var stdinWriter StreamWriter? = nil
-            var stdinStream Stream? = nil
-            if options.StdinBytes != nil {
-                stdinWriter = process.StandardInput
-                stdinStream = process.StandardInput.BaseStream
-            }
-            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(stdoutStream, options.OnStdoutLine, outputToken))
-            let stderrTask = Task.Run(() -> ReadAllBytesAsync(stderrStream, options.OnStderrLine, outputToken))
+            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(localStdoutStream, options.OnStdoutLine, outputToken))
+            let stderrTask = Task.Run(() -> ReadAllBytesAsync(localStderrStream, options.OnStderrLine, outputToken))
 
             return RunningChildProcess(
-                process,
-                stdoutStream,
-                stderrStream,
-                stdinWriter,
-                stdinStream,
+                nil,
+                spawnedPid,
+                spawnedPid,
+                unixExitTask,
+                localStdoutStream,
+                localStderrStream,
+                nil,
+                localStdinStream,
                 localStdinCts,
                 localOutputDrainCts,
                 localDisposeCts,
@@ -461,25 +623,150 @@ public shared class ChildProcessRunner {
                 options.TimeProvider
             )
         } catch (Exception) {
-            if started {
+            if childPid > 1 {
                 try {
-                    if !process.HasExited {
-                        process.Kill(true)
-                    }
+                    let _ = UnixPosixNative.Kill(-childPid, UnixPosixNative.SigKill)
                 } catch (Exception) { }
+                let _ = ReapUnixChild(childPid)
                 KillTaggedDescendants(runId)
             }
+            CloseUnixFdReset(ref stdoutWrite)
+            CloseUnixFdReset(ref stderrWrite)
+            CloseUnixFdReset(ref stdinRead)
+            CloseUnixFdReset(ref stdoutRead)
+            CloseUnixFdReset(ref stderrRead)
+            CloseUnixFdReset(ref stdinWrite)
             DisposeCtsBestEffort(stdinCts)
             DisposeCtsBestEffort(outputDrainCts)
             DisposeCtsBestEffort(disposeCts)
             try {
-                clockServer?.Dispose()
+                stdoutStream?.Dispose()
             } catch (Exception) { }
             try {
-                process.Dispose()
+                stderrStream?.Dispose()
+            } catch (Exception) { }
+            try {
+                stdinStream?.Dispose()
+            } catch (Exception) { }
+            try {
+                clockServer?.Dispose()
             } catch (Exception) { }
             rethrow
+        } finally {
+            if actionsInitialized {
+                let _ = UnixPosixNative.FileActionsDestroy(actionsBuf)
+            }
+            if attrInitialized {
+                let _ = UnixPosixNative.SpawnAttrDestroy(attrBuf)
+            }
+            if actionsBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(actionsBuf)
+            }
+            if attrBuf != IntPtr.Zero {
+                Marshal.FreeHGlobal(attrBuf)
+            }
+            if argvPtrs != IntPtr.Zero {
+                Marshal.FreeHGlobal(argvPtrs)
+            }
+            if envpPtrs != IntPtr.Zero {
+                Marshal.FreeHGlobal(envpPtrs)
+            }
+            for ptr in allocatedUtf8 {
+                if ptr != IntPtr.Zero {
+                    Marshal.FreeCoTaskMem(ptr)
+                }
+            }
+            if fileBuf != IntPtr.Zero {
+                Marshal.FreeCoTaskMem(fileBuf)
+            }
+            if devNullBuf != IntPtr.Zero {
+                Marshal.FreeCoTaskMem(devNullBuf)
+            }
+            if cwdBuf != IntPtr.Zero {
+                Marshal.FreeCoTaskMem(cwdBuf)
+            }
         }
+    }
+
+    private func CreateCloExecPipe() (int32, int32) {
+        let buf = Marshal.AllocHGlobal(8)
+        try {
+            if UnixPosixNative.Pipe(buf) != 0 {
+                let err = Marshal.GetLastWin32Error()
+                throw Win32Exception(err, "pipe() failed with errno $err.")
+            }
+            let r = Marshal.ReadInt32(buf, 0)
+            let w = Marshal.ReadInt32(buf, 4)
+            if UnixPosixNative.Fcntl(r, UnixPosixNative.FSetFd, UnixPosixNative.FdCloExec) != 0 ||
+               UnixPosixNative.Fcntl(w, UnixPosixNative.FSetFd, UnixPosixNative.FdCloExec) != 0 {
+                let err = Marshal.GetLastWin32Error()
+                let _ = UnixPosixNative.Close(r)
+                let _ = UnixPosixNative.Close(w)
+                throw Win32Exception(err, "fcntl(FD_CLOEXEC) failed with errno $err.")
+            }
+            return (r, w)
+        } finally {
+            Marshal.FreeHGlobal(buf)
+        }
+    }
+
+    private func ConfigureDup2(actionsBuf nint, sourceFd int32, targetFd int32) {
+        if sourceFd == targetFd {
+            let _ = UnixPosixNative.Fcntl(sourceFd, UnixPosixNative.FSetFd, 0)
+            return
+        }
+        let rc = UnixPosixNative.FileActionsAddDup2(actionsBuf, sourceFd, targetFd)
+        if rc != 0 {
+            throw Win32Exception(rc, "posix_spawn_file_actions_adddup2($sourceFd -> $targetFd) failed with errno $rc.")
+        }
+    }
+
+    private func ReapUnixChild(pid int32) int32 {
+        var status = 0
+        for {
+            let res = UnixPosixNative.WaitPid(pid, out status, 0)
+            if res == pid {
+                if (status & 0x7F) == 0 {
+                    return (status >> 8) & 0xFF
+                }
+                return 128 + (status & 0x7F)
+            }
+            if res < 0 {
+                let err = Marshal.GetLastWin32Error()
+                if err == UnixPosixNative.EIntr {
+                    continue
+                }
+                return -1
+            }
+        }
+    }
+
+    private func CloseUnixFdReset(ref fd int32) {
+        if fd >= 0 {
+            try {
+                let _ = UnixPosixNative.Close(fd)
+            } catch (Exception) { }
+        }
+        fd = -1
+    }
+
+    private func AllocZeroed(byteCount int32) nint {
+        let ptr = Marshal.AllocHGlobal(byteCount)
+        for i in 0 ... byteCount {
+            Marshal.WriteByte(ptr, i, uint8(0))
+        }
+        return ptr
+    }
+
+    private func AllocNativeStringArray(values List[string], tracker List[nint]) nint {
+        let table = Marshal.AllocHGlobal((values.Count + 1) * IntPtr.Size)
+        for i in 0 ... values.Count {
+            let strPtr = Marshal.StringToCoTaskMemUTF8(values[i])
+            tracker.Add(strPtr)
+            Marshal.WriteIntPtr(table, i * IntPtr.Size, strPtr)
+        }
+        Marshal.WriteIntPtr(table, values.Count * IntPtr.Size, IntPtr.Zero)
+        return table
     }
 
     private func StartWindowsInJob(
@@ -700,6 +987,9 @@ public shared class ChildProcessRunner {
 
             return RunningChildProcess(
                 managedProcess,
+                managedProcess.Id,
+                0,
+                nil,
                 localStdoutStream,
                 localStderrStream,
                 nil,
@@ -1337,4 +1627,233 @@ internal shared class WindowsJobNative {
 
     @DllImport("kernel32.dll", EntryPoint: "CloseHandle", SetLastError: true)
     internal func CloseHandle(handle nint) int32;
+}
+
+internal shared class UnixPosixNative {
+    internal const FSetFd int32 = 2
+    internal const FdCloExec int32 = 1
+    internal const OReadOnly int32 = 0
+    internal const PosixSpawnSetPgroup int16 = int16(0x02)
+    internal const EIntr int32 = 4
+    internal const SigKill int32 = 9
+
+    internal func Pipe(fds nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.Pipe(fds)
+        }
+        return LinuxPosixNative.Pipe(fds)
+    }
+
+    internal func Fcntl(fd int32, cmd int32, arg int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.Fcntl(fd, cmd, arg)
+        }
+        return LinuxPosixNative.Fcntl(fd, cmd, arg)
+    }
+
+    internal func Close(fd int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.Close(fd)
+        }
+        return LinuxPosixNative.Close(fd)
+    }
+
+    internal func Kill(pid int32, sig int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.Kill(pid, sig)
+        }
+        return LinuxPosixNative.Kill(pid, sig)
+    }
+
+    internal func WaitPid(pid int32, out status int32, options int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.WaitPid(pid, out status, options)
+        }
+        return LinuxPosixNative.WaitPid(pid, out status, options)
+    }
+
+    internal func FileActionsInit(actions nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.FileActionsInit(actions)
+        }
+        return LinuxPosixNative.FileActionsInit(actions)
+    }
+
+    internal func FileActionsDestroy(actions nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.FileActionsDestroy(actions)
+        }
+        return LinuxPosixNative.FileActionsDestroy(actions)
+    }
+
+    internal func FileActionsAddDup2(actions nint, fd int32, newFd int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.FileActionsAddDup2(actions, fd, newFd)
+        }
+        return LinuxPosixNative.FileActionsAddDup2(actions, fd, newFd)
+    }
+
+    internal func FileActionsAddOpen(actions nint, fd int32, path nint, oflag int32, mode uint32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.FileActionsAddOpen(actions, fd, path, oflag, mode)
+        }
+        return LinuxPosixNative.FileActionsAddOpen(actions, fd, path, oflag, mode)
+    }
+
+    internal func FileActionsAddChdirNp(actions nint, path nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.FileActionsAddChdirNp(actions, path)
+        }
+        return LinuxPosixNative.FileActionsAddChdirNp(actions, path)
+    }
+
+    internal func SpawnAttrInit(attr nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.SpawnAttrInit(attr)
+        }
+        return LinuxPosixNative.SpawnAttrInit(attr)
+    }
+
+    internal func SpawnAttrDestroy(attr nint) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.SpawnAttrDestroy(attr)
+        }
+        return LinuxPosixNative.SpawnAttrDestroy(attr)
+    }
+
+    internal func SpawnAttrSetFlags(attr nint, flags int16) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.SpawnAttrSetFlags(attr, flags)
+        }
+        return LinuxPosixNative.SpawnAttrSetFlags(attr, flags)
+    }
+
+    internal func SpawnAttrSetPgroup(attr nint, pgroup int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.SpawnAttrSetPgroup(attr, pgroup)
+        }
+        return LinuxPosixNative.SpawnAttrSetPgroup(attr, pgroup)
+    }
+
+    internal func PosixSpawnp(
+        out pid int32,
+        file nint,
+        actions nint,
+        attr nint,
+        argv nint,
+        envp nint
+    ) int32 {
+        if OperatingSystem.IsMacOS() {
+            return DarwinPosixNative.PosixSpawnp(out pid, file, actions, attr, argv, envp)
+        }
+        return LinuxPosixNative.PosixSpawnp(out pid, file, actions, attr, argv, envp)
+    }
+}
+
+internal shared class LinuxPosixNative {
+    @DllImport("libc", EntryPoint: "pipe", SetLastError: true)
+    internal func Pipe(fds nint) int32;
+
+    @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
+    internal func Fcntl(fd int32, cmd int32, arg int32) int32;
+
+    @DllImport("libc", EntryPoint: "close", SetLastError: true)
+    internal func Close(fd int32) int32;
+
+    @DllImport("libc", EntryPoint: "kill", SetLastError: true)
+    internal func Kill(pid int32, sig int32) int32;
+
+    @DllImport("libc", EntryPoint: "waitpid", SetLastError: true)
+    internal func WaitPid(pid int32, out status int32, options int32) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_init")
+    internal func FileActionsInit(actions nint) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_destroy")
+    internal func FileActionsDestroy(actions nint) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_adddup2")
+    internal func FileActionsAddDup2(actions nint, fd int32, newFd int32) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addopen")
+    internal func FileActionsAddOpen(actions nint, fd int32, path nint, oflag int32, mode uint32) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    internal func FileActionsAddChdirNp(actions nint, path nint) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_init")
+    internal func SpawnAttrInit(attr nint) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_destroy")
+    internal func SpawnAttrDestroy(attr nint) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_setflags")
+    internal func SpawnAttrSetFlags(attr nint, flags int16) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_setpgroup")
+    internal func SpawnAttrSetPgroup(attr nint, pgroup int32) int32;
+
+    @DllImport("libc", EntryPoint: "posix_spawnp")
+    internal func PosixSpawnp(
+        out pid int32,
+        file nint,
+        actions nint,
+        attr nint,
+        argv nint,
+        envp nint
+    ) int32;
+}
+
+internal shared class DarwinPosixNative {
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "pipe", SetLastError: true)
+    internal func Pipe(fds nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
+    internal func Fcntl(fd int32, cmd int32, arg int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "close", SetLastError: true)
+    internal func Close(fd int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "kill", SetLastError: true)
+    internal func Kill(pid int32, sig int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitpid", SetLastError: true)
+    internal func WaitPid(pid int32, out status int32, options int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_init")
+    internal func FileActionsInit(actions nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_destroy")
+    internal func FileActionsDestroy(actions nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
+    internal func FileActionsAddDup2(actions nint, fd int32, newFd int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addopen")
+    internal func FileActionsAddOpen(actions nint, fd int32, path nint, oflag int32, mode uint32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    internal func FileActionsAddChdirNp(actions nint, path nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_init")
+    internal func SpawnAttrInit(attr nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_destroy")
+    internal func SpawnAttrDestroy(attr nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_setflags")
+    internal func SpawnAttrSetFlags(attr nint, flags int16) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_setpgroup")
+    internal func SpawnAttrSetPgroup(attr nint, pgroup int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnp")
+    internal func PosixSpawnp(
+        out pid int32,
+        file nint,
+        actions nint,
+        attr nint,
+        argv nint,
+        envp nint
+    ) int32;
 }

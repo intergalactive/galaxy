@@ -76,13 +76,13 @@ public class ClockHookServer : IDisposable {
                 return
             }
 
-            let session = ClientSession(tcp, reader, writer)
             lock gate {
                 if Volatile.Read(in disposed) != 0 {
-                    session.Dispose()
+                    tcp.Dispose()
                     return
                 }
                 let initTicks = clock.GetUtcNow().UtcTicks
+                let session = ClientSession(tcp, reader, writer, initTicks)
                 writer.WriteLine("INIT $initTicks")
                 writer.Flush()
 
@@ -101,12 +101,14 @@ public class ClockHookServer : IDisposable {
         }
     }
 
-    private func BroadcastAdvance(targetTicks int64) {
+    private func BroadcastAdvance(notifiedTicks int64) {
+        let nowTicks = clock.GetUtcNow().UtcTicks
+        let effectiveTicks = if nowTicks > notifiedTicks { nowTicks } else { notifiedTicks }
         lock gate {
             var i = sessions.Count - 1
             while i >= 0 {
                 let session = sessions[i]
-                if !session.TrySetTicks(targetTicks) {
+                if !session.TrySetTicks(effectiveTicks) {
                     session.Dispose()
                     sessions.RemoveAt(i)
                 }
@@ -136,19 +138,28 @@ public class ClockHookServer : IDisposable {
         private let tcp TcpClient
         private let reader StreamReader
         private let writer StreamWriter
+        private var lastSentTicks int64
 
-        public init(tcp TcpClient, reader StreamReader, writer StreamWriter) {
+        public init(tcp TcpClient, reader StreamReader, writer StreamWriter, initialTicks int64) {
             this.tcp = tcp
             this.reader = reader
             this.writer = writer
+            lastSentTicks = initialTicks
         }
 
         public func TrySetTicks(targetTicks int64) bool {
+            if targetTicks <= lastSentTicks {
+                return true
+            }
             try {
                 writer.WriteLine("SET ${targetTicks.ToString(CultureInfo.InvariantCulture)}")
                 writer.Flush()
                 let ack = reader.ReadLine()
-                return ack != nil && ack.StartsWith("ACK ", StringComparison.Ordinal)
+                if ack != nil && ack.StartsWith("ACK ", StringComparison.Ordinal) {
+                    lastSentTicks = targetTicks
+                    return true
+                }
+                return false
             } catch (Exception) {
                 return false
             }

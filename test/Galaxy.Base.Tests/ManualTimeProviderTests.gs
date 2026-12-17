@@ -322,6 +322,70 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
+    public async func ConcurrentAdvanceAndCrossThreadZeroDueCreateOrChange_NeverDeadlocksOrStrandsTimers() Task {
+        let clock = ManualTimeProvider()
+        let iterations = 40
+        var totalExpectedFires = 0
+        var totalActualFires = 0
+
+        for _ in 0 ... iterations {
+            let idleTimer = clock.CreateTimer(
+                (_) -> {
+                    let _ = Interlocked.Increment(ref totalActualFires)
+                },
+                nil,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan
+            )
+            var createdZero ITimer? = nil
+
+            using let driver = clock.CreateTimer(
+                (_) -> {
+                    let t1 = Task.Run(() -> {
+                        createdZero = clock.CreateTimer(
+                            (_) -> {
+                                let _ = Interlocked.Increment(ref totalActualFires)
+                            },
+                            nil,
+                            TimeSpan.Zero,
+                            Timeout.InfiniteTimeSpan
+                        )
+                    })
+                    let t2 = Task.Run(() -> {
+                        let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+                    })
+                    Assert.True(Task.WaitAll([]Task{t1, t2}, 3000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
+                },
+                nil,
+                TimeSpan.FromMilliseconds(5),
+                Timeout.InfiniteTimeSpan
+            )
+            totalExpectedFires += 2
+
+            var standaloneZero ITimer? = nil
+            let concurrentAdvance = Task.Run(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
+            let concurrentZero = Task.Run(() -> {
+                standaloneZero = clock.CreateTimer(
+                    (_) -> {
+                        let _ = Interlocked.Increment(ref totalActualFires)
+                    },
+                    nil,
+                    TimeSpan.Zero,
+                    Timeout.InfiniteTimeSpan
+                )
+            })
+            totalExpectedFires += 1
+
+            await Task.WhenAll(concurrentAdvance, concurrentZero).WaitAsync(TimeSpan.FromSeconds(5))
+            standaloneZero?.Dispose()
+            createdZero?.Dispose()
+            idleTimer.Dispose()
+        }
+
+        Assert.Equal(totalExpectedFires, Volatile.Read(in totalActualFires))
+    }
+
+    @Fact
     public func Advance_NegativeDelta_ThrowsArgumentOutOfRangeException() {
         let clock = ManualTimeProvider()
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> clock.Advance(TimeSpan.FromSeconds(-1)))

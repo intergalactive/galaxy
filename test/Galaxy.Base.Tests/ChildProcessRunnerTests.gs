@@ -426,6 +426,102 @@ public class ChildProcessRunnerTests {
     }
 
     @Fact
+    public async func EchoStdin_RoundTripsBinaryBytesAndCleanEof() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-echo-stdin-binary")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let payload = []uint8{0x00, 0x01, 0xFF, 0x0D, 0x0A, 0x0D, 0x0A, 0x80, 0xC0, 0xFE, 0x42, 0x00}
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("echo-stdin")
+        options.StdinBytes = payload
+
+        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TimeSpan.FromSeconds(30))
+
+        Assert.Equal(0, result.ExitCode)
+        Assert.False(result.TimedOut)
+        Assert.Equal(payload, result.StdoutBytes)
+        Assert.Empty(result.StderrBytes)
+    }
+
+    @Fact
+    public async func EchoStdin_RoundTripsLarge256KiBPayloadWithoutDeadlock() Task {
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("child-echo-stdin-large")
+        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+
+        let payload = [256 * 1024]uint8
+        for i in 0 ... payload.Length {
+            payload[i] = uint8((i * 31 + 7) & 0xFF)
+        }
+
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = root
+        options.Arguments.Add(fixtureDll)
+        options.Arguments.Add("echo-stdin")
+        options.StdinBytes = payload
+
+        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TimeSpan.FromSeconds(30))
+
+        Assert.Equal(0, result.ExitCode)
+        Assert.False(result.TimedOut)
+        Assert.Equal(payload, result.StdoutBytes)
+        Assert.Empty(result.StderrBytes)
+    }
+
+    @OsFact(TestOs.Unix, "Process-group containment of cleared-environment (env -i) descendants uses posix_spawnp/kill(-pgid) on Unix.")
+    public async func ClearedEnvironmentOrphanDescendant_KilledByProcessGroupOnTimeout() Task {
+        let clock = ManualTimeProvider()
+        let orphanReady = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        // Root shell spawns a sleep descendant with `env -i` (completely stripping GALAXY_TEST_CHILD_RUN_ID)
+        // holding inherited stdout/stderr pipes open, prints its PID, and exits immediately.
+        let options = ChildProcessOptions("/bin/sh")
+        options.Arguments.Add("-c")
+        options.Arguments.Add("env -i /bin/sleep 600 & echo ORPHAN_PID=$!")
+        options.Timeout = TimeSpan.FromSeconds(10)
+        options.TimeProvider = clock
+        options.OnStdoutLine = (line string) -> {
+            if line.StartsWith("ORPHAN_PID=", StringComparison.Ordinal) {
+                let text = line.Substring("ORPHAN_PID=".Length).Trim()
+                if int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out let pid) {
+                    let _ = orphanReady.TrySetResult(pid)
+                }
+            }
+        }
+
+        var orphanPid = 0
+        try {
+            using let running = ChildProcessRunner.Start(options)
+            let rootPid = running.ProcessId
+            orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(15))
+
+            let rootExited = await WaitForProcessExitAsync(rootPid, TimeSpan.FromSeconds(15))
+            Assert.True(rootExited, "Expected root /bin/sh process $rootPid to exit immediately.")
+            Assert.True(IsProcessRunning(orphanPid), "Expected cleared-env orphan $orphanPid to remain alive holding pipes.")
+
+            clock.Advance(TimeSpan.FromSeconds(10))
+
+            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(result.TimedOut)
+
+            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            Assert.True(orphanDead, "Expected cleared-env orphan $orphanPid to be killed by process-group SIGKILL.")
+        } finally {
+            if orphanPid > 0 {
+                try {
+                    using let proc = Process.GetProcessById(orphanPid)
+                    if !proc.HasExited {
+                        proc.Kill(true)
+                    }
+                } catch (Exception) { }
+            }
+        }
+    }
+
+    @Fact
     public async func TimeoutOnControllableClock_KillsChildAndGrandchildProcessTree() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-tree-kill")

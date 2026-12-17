@@ -18,6 +18,9 @@ func Main(args[]string) int32 {
     if mode == "raw-bytes" {
         return RunRawBytes()
     }
+    if mode == "echo-stdin" {
+        return RunEchoStdin()
+    }
     if mode == "spam-lines" {
         return RunSpamLines()
     }
@@ -82,6 +85,21 @@ func RunRawBytes() int32 {
     using let errStream = Console.OpenStandardError()
     errStream.Write(stderrBytes, 0, stderrBytes.Length)
     errStream.Flush()
+    return 0
+}
+
+func RunEchoStdin() int32 {
+    using let inStream = Console.OpenStandardInput()
+    using let outStream = Console.OpenStandardOutput()
+    let buffer = [8192]uint8
+    for {
+        let read = inStream.Read(buffer, 0, buffer.Length)
+        if read <= 0 {
+            break
+        }
+        outStream.Write(buffer, 0, read)
+    }
+    outStream.Flush()
     return 0
 }
 

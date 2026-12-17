@@ -16,6 +16,7 @@ class IdleStream : Stream {
     private let gate object = Object()
     private let writer SemaphoreSlim = SemaphoreSlim(1, 1)
     private var lastRead int64
+    private var idleEpisode int64 = 0
     private var probed bool = false
     private var stopped bool = false
 
@@ -31,6 +32,7 @@ class IdleStream : Stream {
 
     private func Tick() {
         var sendPing = false
+        var pingEpisode int64 = 0
         var expired = false
         lock gate {
             if stopped {
@@ -46,23 +48,24 @@ class IdleStream : Stream {
                 let _ = timer.Change(interval + interval - elapsed, Timeout.InfiniteTimeSpan)
                 sendPing = !probed
                 probed = true
+                pingEpisode = idleEpisode
             }
         }
         if expired {
             CancelTimerAndPing()
             abort()
         } else if sendPing {
-            let _ = PingAsync()
+            let _ = PingAsync(pingEpisode)
         }
     }
 
-    private async func PingAsync() Task {
+    private async func PingAsync(episode int64) Task {
         try {
             await writer.WaitAsync(pingToken)
             try {
                 // A Close or new inbound frame may have overtaken this queued ping.
                 lock gate {
-                    if stopped || !probed {
+                    if stopped || !probed || episode != idleEpisode {
                         return
                     }
                 }
@@ -99,6 +102,7 @@ class IdleStream : Stream {
             lock gate {
                 if !stopped {
                     lastRead = clock.GetTimestamp()
+                    idleEpisode += 1
                     probed = false
                     let _ = timer.Change(interval, Timeout.InfiniteTimeSpan)
                 }

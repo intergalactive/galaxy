@@ -72,10 +72,40 @@ public class LivenessTests {
         await stream.WriteAsync(Array.Empty[uint8](), 0, 0, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
     }
 
+    @Fact
+    public async func InboundReadDiscardsSupersededQueuedPingUnderPausedWriter() Task {
+        let clock = ManualTimeProvider()
+        using let sink = PausedCloseStream()
+        using let stream = IdleStream(sink, clock, CancellationToken.None, () -> Assert.Fail("Unexpected abort"))
+        let blocked = stream.WriteAsync([]uint8{0x81, 0}, 0, 2, CancellationToken.None)
+        // t=30: first idle tick queues a ping behind the paused writer.
+        clock.Advance(TimeSpan.FromSeconds(30))
+        // t=40: inbound read resets the idle episode while the first ping is still queued.
+        clock.Advance(TimeSpan.FromSeconds(10))
+        let read = await stream.ReadAsync([]uint8{0}, 0, 1, CancellationToken.None)
+        Assert.Equal(1, read)
+        // t=70: next idle tick queues a ping for the new episode while the writer is still paused.
+        clock.Advance(TimeSpan.FromSeconds(30))
+        // Queue a zero-byte write behind both pings to observe completion without sleeps.
+        let drained = stream.WriteAsync(Array.Empty[uint8](), 0, 0, CancellationToken.None)
+        sink.Resume()
+        await Task.WhenAll(blocked, drained).WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal(2, sink.FrameWrites)
+        Assert.Equal([]uint8{0x81, 0, 0x89, 0}, sink.ToArray())
+    }
+
     private class PausedCloseStream : MemoryStream {
         private let pending TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         public prop FrameWrites int32
         public prop WriteToken CancellationToken
+
+        public override func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
+            if count <= 0 {
+                return Task.FromResult(0)
+            }
+            buffer[offset] = 0x8A
+            return Task.FromResult(1)
+        }
 
         public override func WriteAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task {
             if count > 0 {

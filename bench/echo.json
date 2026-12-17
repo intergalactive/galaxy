@@ -1,0 +1,9 @@
+{
+  "path": "dotnet",
+  "argv": ["bench/Galaxy.Bench.Fixture/bin/Release/net11.0/Galaxy.Bench.Fixture.dll"],
+  "probeFrame": "ping",
+  "replyPredicate": "ping",
+  "shutdownTrigger": null,
+  "workingDirectory": ".",
+  "env": {}
+}

@@ -370,6 +370,9 @@ public class SpikeCheckTests {
         let spikeErrors = WorkflowMatrixValidator.ValidateFile(spikePath, runners)
         Assert.True(spikeErrors.Length == 0, string.Join("\n", spikeErrors))
 
+        let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "bench.yml"), runners)
+        Assert.True(benchErrors.Length == 0, string.Join("\n", benchErrors))
+
         let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
         let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
         Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
@@ -1060,5 +1063,71 @@ public class SpikeCheckTests {
                "| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-arm64` | `not-run` | — | Cross-build target. |\n"
+    }
+
+    private func BuildS7Verdict() string {
+        return BuildBaseVerdict("S7", "not-run") +
+            "\n## Build form\n\n" +
+            "- **AOT binary size:** 18 MiB including S8–S10 assets\n" +
+            "- **R2R binary size:** 72 MiB including S8, S9 and S10 assets\n" +
+            "- **Start:** AOT 18 ms, R2R 55 ms\n" +
+            "- **RSS:** AOT 25 MiB, R2R 49 MiB\n" +
+            "- **Warnings:** none\n" +
+            "- **ICU:** System ICU required\n" +
+            "- **Asset layout:** Adjacent assets directory\n" +
+            "- **S1 AOT verdict:** pass\n" +
+            "- **S2 AOT verdict:** pass\n" +
+            "- **S11 AOT verdict:** pass-with-workaround\n" +
+            "- **S8 AOT verdict:** pass\n" +
+            "- **S9 AOT verdict:** pass\n" +
+            "- **S10 AOT verdict:** pass\n" +
+            "- **Recommended Form:** `aot`\n"
+    }
+
+    private func ValidateS7(markdown string) []string {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        return VerdictValidator.ValidateMarkdown(markdown, "spikes/S7-build-form/VERDICT.md", "S7-build-form", runners)
+    }
+
+    @Fact
+    public func S7_AcceptsEitherRecommendedFormWithoutCAbiVerdict() {
+        let verdict = BuildS7Verdict()
+        Assert.Empty(ValidateS7(verdict))
+        Assert.Empty(ValidateS7(verdict.Replace("`aot`", "`r2r`")))
+    }
+
+    @Theory
+    @InlineData("AOT binary size")
+    @InlineData("R2R binary size")
+    @InlineData("Start")
+    @InlineData("RSS")
+    @InlineData("Warnings")
+    @InlineData("ICU")
+    @InlineData("Asset layout")
+    @InlineData("S1 AOT verdict")
+    @InlineData("S2 AOT verdict")
+    @InlineData("S11 AOT verdict")
+    @InlineData("S8 AOT verdict")
+    @InlineData("S9 AOT verdict")
+    @InlineData("S10 AOT verdict")
+    @InlineData("Recommended Form")
+    public func S7_RejectsEachMissingField(field string) {
+        let markdown = BuildS7Verdict().Replace("- **$field:**", "- **Removed:**")
+        let errors = ValidateS7(markdown + "\n```\n$field: pass\n```\n")
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("S8–S10", "S8 and S10", "S9")
+    @InlineData("S8, S9 and S10", "S9 and S10", "S8")
+    @InlineData("18 MiB", "TBD", "aot binary size")
+    @InlineData("AOT 18 ms, R2R 55 ms", "waiting on S11", "start")
+    @InlineData("AOT 25 MiB, R2R 49 MiB", "R2R TBD", "RSS")
+    @InlineData("Warnings:** none", "Warnings:** TBD", "warnings")
+    @InlineData("S1 AOT verdict:** pass", "S1 AOT verdict:** see S11", "S1 AOT verdict")
+    @InlineData("`aot`", "jit", "Recommended Form")
+    public func S7_RejectsIncompleteOrInvalidValues(original string, replacement string, field string) {
+        let errors = ValidateS7(BuildS7Verdict().Replace(original, replacement))
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
     }
 }

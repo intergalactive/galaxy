@@ -197,6 +197,34 @@ func CheckObjectComposition() {
     }
 }
 
+func CheckOverlappingDeclarations() {
+    let rpc = RpcJsonContext.Default
+    let composed = "{\"payload\":{\"left\":4,\"right\":\"sample\"},\"shared\":{\"label\":\"kept\"}}"
+    for fields in []string{"{\"a\":1,\"b\":2}", "{\"a\":\"one\",\"b\":\"two\"}"} {
+        let root = JsonSerializer.Deserialize(fields, rpc.ConflictingMap)
+        Check(JsonSerializer.Serialize(root, rpc.ConflictingMap) == fields, "scoped map conflicts preserve either alternative")
+        let wire = "{\"object\":$composed,\"map\":$fields,\"typed\":{\"one\":1}}"
+        let data = JsonSerializer.Deserialize(wire, rpc.OverlapContainer)
+        Check(data.Object!!.Payload.GetProperty("left").GetInt32() == 4 &&
+              data.Object!!.Shared!!.Label == "kept" && data.Typed!!["one"] == 1,
+              "only the conflicting field falls back, equivalent declarations stay typed")
+        Check(data.Map.GetRawText() == fields && JsonSerializer.Serialize(data, rpc.OverlapContainer) == wire,
+              "composed field and map preserve all values")
+    }
+}
+
+func CheckDecimalAliases() {
+    let rpc = RpcJsonContext.Default
+    let wire = "{\"total\":9007199254740993.01}"
+    let amount = JsonSerializer.Deserialize(wire, rpc.AliasedPrice)
+    let total decimal = amount.Total
+    Check(total == 9007199254740993.01m && JsonSerializer.Serialize(amount, rpc.AliasedPrice) == wire,
+          "intermediate annotation keeps member precision")
+    let root = JsonSerializer.Deserialize("9007199254740993.01", rpc.QuotedAmount)
+    Check(root.Value == total && JsonSerializer.Serialize(root, rpc.QuotedAmount) == "9007199254740993.01",
+          "intermediate annotation keeps root precision")
+}
+
 func CheckRecursiveShapes() {
     let rpc = RpcJsonContext.Default
     let local = "{\"root\":{\"label\":\"a\",\"next\":{\"label\":\"b\"}},\"other\":{\"label\":\"c\"}}"
@@ -215,7 +243,7 @@ func CheckUnions() {
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
     let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
-    Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2", "unknown event discriminator")
+    Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")
     Check(cast[UnknownSessionEvent](unknown).RawData.GetRawText() == raw, "opaque event data")
     let roundTrip = JsonSerializer.Serialize(unknown, context.SessionEvent)
     Check(roundTrip == prefix + "\"type\":\"FuTure.V2\",\"data\":$raw}", "opaque event wire")
@@ -227,7 +255,7 @@ func CheckUnions() {
     }
     let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"data\":{\"ignored\":2,\"text\":\"ok\"," +
         "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
-    Check(known is UserMessageEvent && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
+    Check(known is UserMessageEvent && known.Envelope.Type == "user.message" && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
     Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
           "{\"text\":\"ok\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown fields")
 
@@ -522,6 +550,20 @@ func CheckComposedSessionBinding() {
     }
 }
 
+func CheckNullableSessionIdBinding() {
+    let info = RpcJsonContext.Default.SessionNullableIdParams
+    let transport = RecordingTransport()
+    let proxy = SessionRpcProxy(transport, "bound\"id")
+    for wire in []string{"{\"sessionId\":null,\"note\":\"sample\"}", "{\"note\":\"sample\"}"} {
+        let parameters = JsonSerializer.Deserialize(wire, info)
+        let _ = proxy.NullableIdAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
+        Check(transport.Parameters.GetProperty("sessionId").GetString() == "bound\"id" &&
+              transport.Parameters.GetProperty("note").GetString() == "sample" &&
+              JsonSerializer.Serialize(parameters, info) == wire,
+              "typed proxy binds a canonical string without mutating nullable input")
+    }
+}
+
 func CheckNullableResults() {
     let transport = RecordingTransport{ReplyJson: "null"}
     let proxy = ServerRpcProxy(transport)
@@ -600,6 +642,8 @@ func Main() {
     CheckNullableMoney()
     CheckNullRequestId()
     CheckObjectComposition()
+    CheckOverlappingDeclarations()
+    CheckDecimalAliases()
     CheckRecursiveShapes()
     CheckUnions()
     CheckReferenceSiteUnions()
@@ -608,6 +652,7 @@ func Main() {
     CheckSettledCancellation()
     CheckSessionChoices()
     CheckComposedSessionBinding()
+    CheckNullableSessionIdBinding()
     CheckNullableResults()
     CheckTransport()
     Console.WriteLine("contract fixture passed")

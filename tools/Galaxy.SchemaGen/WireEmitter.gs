@@ -16,6 +16,7 @@ internal partial class WireEmitter {
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let rawSessionIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
 
     internal init(context string, names HashSet[string], references ApiReferences) {
@@ -83,6 +84,7 @@ internal partial class WireEmitter {
     }
 
     internal func BindsSerializedSession(name string) bool -> bindSerialized.Contains(name)
+    internal func HasRawSessionId(name string) bool -> rawSessionIds.Contains(name)
 
     internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false, anchor JsonElement? = nil) {
         if allowDefinitionReuse && registered.Contains(name) && ReferenceName(root, node) == name {
@@ -116,14 +118,18 @@ internal partial class WireEmitter {
                 return
             }
             let shape = ObjectShape(references, branch, branchAnchor)
-            if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
+            if shape.Fields.Count == 0 && shape.ConflictingAdditional {
+                Scalar(name, schema, "JsonElement")
+            } else if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
                 ObjectDto(root, name, shape)
             } else if shape.Additional.ValueKind == JsonValueKind.Object || SchemaType(schema) == "array" {
                 let collection = CollectionType(root, name, schema, schemaAnchor, shape)
                 let _ = collections.Add(collection)
                 Scalar(name, schema, collection)
             } else {
-                Scalar(name, schema, ComposedValueType(branch, schema, name))
+                let kind = if MoneyAlongReferences(references, branch, branchAnchor, name) { "decimal" }
+                           else { ComposedValueType(branch, schema, name) }
+                Scalar(name, schema, kind)
             }
         } finally {
             let _ = activeNames.Remove(key)
@@ -144,7 +150,7 @@ internal partial class WireEmitter {
             let anchor = shape.Anchors.GetValueOrDefault(wire)
             let schema = ResolveSchema(references, field, anchor)
             let allowsNull = AllowsNull(references, field, anchor)
-            var kind = if shape.ConflictingAlternatives.Contains(wire) {
+            var kind = if shape.ConflictingFields.Contains(wire) {
                 "JsonElement"
             } else {
                 MemberType(root, name + member, wire, field, anchor)
@@ -161,6 +167,13 @@ internal partial class WireEmitter {
                 }
             }
             let raw = kind == "JsonElement"
+            if wire == "sessionId" {
+                if raw {
+                    let _ = rawSessionIds.Add(name)
+                } else if kind != "string" {
+                    let _ = bindSerialized.Add(name)
+                }
+            }
             let nullable = !raw && !optionalNull && (!required || allowsNull || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
@@ -224,10 +237,14 @@ internal partial class WireEmitter {
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
         }
-        if Money(field, wire) || Money(schema, wire) {
+        if MoneyAlongReferences(references, field, anchor, wire) ||
+           (!branch.Equals(field) && MoneyAlongReferences(references, branch, branchAnchor, wire)) {
             return "decimal"
         }
         let shape = ObjectShape(references, branch, branchAnchor)
+        if shape.Fields.Count == 0 && shape.ConflictingAdditional {
+            return "JsonElement"
+        }
         let branchReference = ReferenceName(root, branch, branchAnchor)
         let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
         let key = TypeKey(references, branch, branchAnchor)
@@ -277,7 +294,8 @@ internal partial class WireEmitter {
             return nil
         }
         let shape = ObjectShape(references, site, anchor, nil, choice)
-        return if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False { shape } else { nil }
+        return if shape.Fields.Count > 0 ||
+                  (shape.Additional.ValueKind == JsonValueKind.False && !shape.ConflictingAdditional) { shape } else { nil }
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?, shape ObjectShape) string {
@@ -729,9 +747,10 @@ func ProjectedMoney(
     if kind != "number" && kind != "integer" && resolved != "number" && resolved != "integer" {
         return false
     }
-    if Money(branch, wire) || Money(target, wire) {
-        return true
-    }
+    return Money(branch, wire) || Money(target, wire) || MoneyAlongReferences(references, site, inheritedAnchor, wire)
+}
+
+func MoneyAlongReferences(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, wire string) bool {
     var schema = site
     var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     let seen = HashSet[(JsonElement, JsonElement?)]()

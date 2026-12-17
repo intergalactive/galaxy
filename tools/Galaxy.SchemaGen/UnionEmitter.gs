@@ -67,9 +67,24 @@ internal partial class WireEmitter {
         for field in defaults.RootElement.EnumerateObject() {
             let _ = shape.Fields.TryAdd(field.Name, field.Value)
         }
-        shape.Fields["data"] = defaults.RootElement.GetProperty("data")
-        let _ = shape.Required.Add("type")
-        let _ = shape.Required.Add("data")
+        for field in []string{"type", "data"} {
+            shape.Fields[field] = defaults.RootElement.GetProperty(field)
+            let _ = shape.ConflictingFields.Remove(field)
+            let _ = shape.Anchors.Remove(field)
+            let _ = shape.Required.Add(field)
+        }
+        let declared = Field(envelope, "properties")
+        if Field(envelope, "oneOf").ValueKind == JsonValueKind.Array && declared.ValueKind == JsonValueKind.Object {
+            // The common envelope declares the wire order, even when case fields are collected first.
+            let fields = Dictionary[string, JsonElement](shape.Fields, StringComparer.Ordinal)
+            shape.Fields.Clear()
+            for entry in declared.EnumerateObject() {
+                shape.Fields.Add(entry.Name, fields[entry.Name])
+            }
+            for (field, schema) in fields {
+                let _ = shape.Fields.TryAdd(field, schema)
+            }
+        }
         ObjectDto(root, "SessionEventEnvelope", shape)
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)

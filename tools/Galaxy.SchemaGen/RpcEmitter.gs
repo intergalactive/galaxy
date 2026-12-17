@@ -162,7 +162,7 @@ internal class RpcEmitter {
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
                     let member = Identifier(wire)
-                    let expression = if wire != "sessionId" { "parameters.$member" } else if shape.ConflictingAlternatives.Contains(wire) {
+                    let expression = if wire != "sessionId" { "parameters.$member" } else if this.wire.HasRawSessionId(leaf.ParamsName) {
                         "JsonElement.Parse(\"\\\"\" + JsonEncodedText.Encode(sessionId).ToString() + \"\\\"\")"
                     } else { "sessionId" }
                     copy.Add("$member: $expression")

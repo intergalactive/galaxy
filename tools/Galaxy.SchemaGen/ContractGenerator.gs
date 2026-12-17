@@ -127,11 +127,13 @@ internal class ObjectShape {
         Dictionary[string, List[(JsonElement, JsonElement)]](StringComparer.Ordinal)
     internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let Anchors Dictionary[string, JsonElement?] = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+    internal let ConflictingFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let ConflictingAlternatives HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal var Additional JsonElement = default(JsonElement)
     internal var AdditionalAnchor JsonElement? = nil
+    internal var ConflictingAdditional bool = false
     internal prop HasExtensionData bool -> Fields.Count > 0 &&
-        (Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
+        (ConflictingAdditional || Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
     private let references ApiReferences
     private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
@@ -209,8 +211,11 @@ internal class ObjectShape {
                     Declarations.Add(property.Name, List[(JsonElement, JsonElement)]())
                 }
                 let declarations = Declarations[property.Name]
-                if (alternative || alternativeFields.Contains(property.Name)) &&
-                   declarations.Any(entry -> !EquivalentField(entry.Item1, property.Value)) {
+                if declarations.Count > 0 &&
+                   !EquivalentField(Fields[property.Name], Anchors[property.Name], property.Value, anchor) {
+                    let _ = ConflictingFields.Add(property.Name)
+                }
+                if ConflictingFields.Contains(property.Name) && (alternative || alternativeFields.Contains(property.Name)) {
                     let _ = ConflictingAlternatives.Add(property.Name)
                 }
                 if alternative {
@@ -222,6 +227,9 @@ internal class ObjectShape {
             }
         }
         if !conditional && schema.TryGetProperty("additionalProperties", out let extra) {
+            if Additional.ValueKind != JsonValueKind.Undefined && !EquivalentField(Additional, AdditionalAnchor, extra, anchor) {
+                ConflictingAdditional = true
+            }
             Additional = extra
             AdditionalAnchor = anchor
         }
@@ -234,10 +242,28 @@ internal class ObjectShape {
         let _ = active.Remove(position)
     }
 
-    private func EquivalentField(first JsonElement, second JsonElement) bool {
+    private func EquivalentField(first JsonElement, firstAnchor JsonElement?, second JsonElement, secondAnchor JsonElement?) bool {
         // Equal schema text can refer to different definitions in another resource.
-        return first.Equals(second) || (JsonElement.DeepEquals(first, second) &&
-            (first.ValueKind != JsonValueKind.Object || references.SameResource(first, second)))
+        return (first.Equals(second) || JsonElement.DeepEquals(first, second)) &&
+            (((first.Equals(second) || references.SameResource(first, second)) &&
+              references.AnchorPath(firstAnchor) == references.AnchorPath(secondAnchor)) || !UsesReference(first))
+    }
+
+    private func UsesReference(schema JsonElement) bool {
+        if schema.ValueKind == JsonValueKind.Object {
+            for entry in schema.EnumerateObject() {
+                if entry.Name == "$$ref" || entry.Name == "$$recursiveRef" || UsesReference(entry.Value) {
+                    return true
+                }
+            }
+        } else if schema.ValueKind == JsonValueKind.Array {
+            for item in schema.EnumerateArray() {
+                if UsesReference(item) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 

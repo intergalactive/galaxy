@@ -13,7 +13,11 @@
         "ephemeral": { "type": "boolean" },
         "agentId": { "type": "string" },
         "checkpoint": { "type": "boolean" }
-      }
+      },
+      "oneOf": [
+        { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
+        { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
+      ]
     },
     "MessageData": {
       "type": "object",
@@ -26,8 +30,6 @@
     }
   },
   "oneOf": [
-    { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
-    { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } },
     { "properties": { "type": { "const": "session.note" }, "data": {
       "type": ["object", "null"], "properties": { "reason": { "type": "string" } }
     } } }

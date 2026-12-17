@@ -78,6 +78,13 @@
         "fee": { "x-type": "decimal", "anyOf": [{ "type": "number" }, { "const": null }] }
       }
     },
+    "UnmarkedNumber": { "type": "number" },
+    "DecimalAlias": { "$ref": "#/definitions/UnmarkedNumber", "x-type": "decimal" },
+    "QuotedAmount": { "$ref": "#/definitions/DecimalAlias" },
+    "AliasedPrice": {
+      "required": ["total"],
+      "properties": { "total": { "$ref": "#/definitions/QuotedAmount" } }
+    },
     "Headers": { "type": "object", "additionalProperties": { "type": "string" } },
     "Provider": {
       "type": "object",
@@ -280,6 +287,39 @@
         { "properties": { "value": { "type": "integer" } } },
         { "properties": { "value": { "type": "string" } } }
       ]
+    },
+    "OverlappingObject": {
+      "allOf": [
+        { "properties": {
+          "payload": { "properties": { "left": { "type": "integer" } } },
+          "shared": { "properties": { "label": { "type": "string" } } }
+        } },
+        { "properties": {
+          "payload": { "properties": { "right": { "type": "string" } } },
+          "shared": { "properties": { "label": { "type": "string" } } }
+        } }
+      ]
+    },
+    "ConflictingMap": {
+      "anyOf": [
+        { "$id": "integer-map", "$defs": { "Value": { "$anchor": "value", "type": "integer" } },
+          "type": "object", "additionalProperties": { "$ref": "#value" } },
+        { "$id": "string-map", "$defs": { "Value": { "$anchor": "value", "type": "string" } },
+          "type": "object", "additionalProperties": { "$ref": "#value" } }
+      ]
+    },
+    "EquivalentMap": {
+      "allOf": [
+        { "type": "object", "additionalProperties": { "type": "integer" } },
+        { "type": "object", "additionalProperties": { "type": "integer" } }
+      ]
+    },
+    "OverlapContainer": {
+      "properties": {
+        "object": { "$ref": "#/definitions/OverlappingObject" },
+        "map": { "$ref": "#/definitions/ConflictingMap" },
+        "typed": { "$ref": "#/definitions/EquivalentMap" }
+      }
     }
   },
   "server": {
@@ -388,6 +428,11 @@
     "narrowed": {
       "rpcMethod": "session.narrowed", "description": "Object params", "stability": "experimental", "feature": "session",
       "params": { "type": "object", "$ref": "#/definitions/MixedSessionParams", "additionalProperties": true },
+      "result": { "type": "object" }
+    },
+    "nullableId": {
+      "rpcMethod": "session.nullableId", "description": "Bind over an optional schema member", "stability": "experimental", "feature": "session",
+      "params": { "type": "object", "properties": { "sessionId": { "type": ["string", "null"] }, "note": { "type": "string" } } },
       "result": { "type": "object" }
     },
     "send": {

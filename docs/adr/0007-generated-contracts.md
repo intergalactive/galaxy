@@ -55,14 +55,17 @@ generated metadata holder. No reflection-based serializer fallback is needed.
 - Local references use the enclosing schema resource, including named
   and recursive anchors. Recursive edges reuse the generated type for
   the target in that anchor scope. Properties alongside a field reference extend the
-  referenced shape. Incompatible overlapping alternatives keep raw JSON
-  rather than choosing a property schema by branch order.
+  referenced shape. Differing overlapping declarations retain raw JSON for
+  the affected fields or map values rather than choosing a schema by branch
+  order. Structurally equivalent declarations keep their typed representation;
+  equal reference text is not equivalent when resolved in different scopes.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,
   keep raw JSON instead of discarding enclosing declarations.
   An explicit numeric arm keeps the enclosing choice's money annotation
-  and uses decimal; optional fields distinguish absent from null.
+  and uses decimal; ordinary numeric aliases retain explicit money annotations
+  along their reference chain. Optional fields distinguish absent from null.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.
@@ -72,6 +75,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   switching on the discriminator. Both paths copy every declared envelope
   field. Known variants use typed payloads. Unknown variants retain the discriminator and
   clone the opaque `data` (events) or whole object (flat decisions).
+  Envelope-local alternatives do not change the event envelope's string tag
+  or its raw `data` slot.
   Flat payloads include shared enclosing fields and reference siblings.
   A `oneOf` can sit alongside a `$ref` to shared fields; multiple
   kind-discriminated groups in one reference chain are rejected with SG024.
@@ -101,7 +106,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Session proxies copy parameters with the bound ID, including known
   and unknown union variants. Raw parameter wrappers bind the ID on the
   serialized object; a scalar cannot carry a bound ID and is rejected before
-  dispatch. Explicitly nullable RPC results use a nullable
+  dispatch. If the DTO's `sessionId` member is raw JSON, the bound ID is still
+  emitted as a JSON string, not null. Explicitly nullable RPC results use a nullable
   proxy return and callback result. Each pending request has
   a unique string ID and a scoped token registration sending `$/cancelRequest`
   only until response or connection close, never during result decoding.

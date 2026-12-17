@@ -21,12 +21,18 @@ public class JsonRpcServer : IDisposable {
     public const SqliteInterruptedCode int32 = -32011
     public const YamlParseErrorCode int32 = -32020
 
+    // Worst-case JSON envelope overhead for a bounded -32603 frame-size error excluding the raw "id" token:
+    // {"jsonrpc":"2.0","id":<id>,"error":{"code":-32603,"message":"Outbound frame body (2147483647 bytes) exceeds maximum body size (2147483647 bytes)."}}
+    private const BoundedErrorEnvelopeOverheadBytes int32 = 144
+    public const MinOutboundBodyBytes int32 = 160
+
     private let input Stream
     private let output Stream
     private let clock TimeProvider
     private let dbHost SqliteDatabaseHost
     private let emitClockHookMarkers bool
     private let maxOutboundBodyBytes int32
+    private let maxAdmittedIdBytes int32
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
@@ -46,6 +52,7 @@ public class JsonRpcServer : IDisposable {
         this.dbHost = dbHost
         this.emitClockHookMarkers = false
         this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
+        this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
     }
 
     public init(
@@ -65,6 +72,7 @@ public class JsonRpcServer : IDisposable {
         this.dbHost = dbHost
         this.emitClockHookMarkers = emitClockHookMarkers
         this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
+        this.maxAdmittedIdBytes = ContentLengthFramer.MaxBodyBytes - BoundedErrorEnvelopeOverheadBytes
     }
 
     public init(
@@ -79,7 +87,7 @@ public class JsonRpcServer : IDisposable {
         ArgumentNullException.ThrowIfNull(output)
         ArgumentNullException.ThrowIfNull(clock)
         ArgumentNullException.ThrowIfNull(dbHost)
-        if maxOutboundBodyBytes <= 0 || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
+        if maxOutboundBodyBytes < MinOutboundBodyBytes || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
             throw ArgumentOutOfRangeException("maxOutboundBodyBytes")
         }
         this.input = input
@@ -88,6 +96,7 @@ public class JsonRpcServer : IDisposable {
         this.dbHost = dbHost
         this.emitClockHookMarkers = emitClockHookMarkers
         this.maxOutboundBodyBytes = maxOutboundBodyBytes
+        this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
@@ -179,8 +188,8 @@ public class JsonRpcServer : IDisposable {
             }
 
             let pending = SnapshotInflightTasks()
-            if writerFailed || cancellationToken.IsCancellationRequested {
-                // Broken stdout / abort: cancel connectionCts FIRST so active SQLite queries receive
+            if writerFailed || protocolFailed || cancellationToken.IsCancellationRequested {
+                // Broken stdout / fatal framing error / abort: cancel connectionCts FIRST so active SQLite queries receive
                 // sqlite3_interrupt and queued workers abort immediately without delaying exit.
                 try {
                     connectionCts.Cancel()
@@ -253,9 +262,17 @@ public class JsonRpcServer : IDisposable {
 
             let hasId = root.TryGetProperty("id", out let idProp)
             var invalidId = false
+            var oversizedId = false
             if hasId {
-                if idProp.ValueKind == JsonValueKind.Number || idProp.ValueKind == JsonValueKind.String {
-                    idRawJson = idProp.GetRawText()
+                if idProp.ValueKind == JsonValueKind.Number ||
+                   idProp.ValueKind == JsonValueKind.String ||
+                   idProp.ValueKind == JsonValueKind.Null {
+                    let candidateId = idProp.GetRawText()
+                    if Encoding.UTF8.GetByteCount(candidateId) <= maxAdmittedIdBytes {
+                        idRawJson = candidateId
+                    } else {
+                        oversizedId = true
+                    }
                 } else {
                     invalidId = true
                 }
@@ -297,7 +314,26 @@ public class JsonRpcServer : IDisposable {
                 await EnqueueReplyAsync(
                     outboundWriter,
                     nil,
-                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a non-null number or string.", nil, nil, nil, nil, nil),
+                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a string, number, or null.", nil, nil, nil, nil, nil),
+                    ct
+                )
+                return
+            }
+
+            if oversizedId {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    nil,
+                    BuildErrorPayload(
+                        nil,
+                        InvalidRequestCode,
+                        "JSON-RPC 'id' exceeds maximum admitted size ($maxAdmittedIdBytes bytes).",
+                        nil,
+                        nil,
+                        nil,
+                        nil,
+                        nil
+                    ),
                     ct
                 )
                 return
@@ -539,19 +575,45 @@ public class JsonRpcServer : IDisposable {
     ) Task {
         var encodedFrame ([]uint8)? = nil
         if !ContentLengthFramer.TryEncodeFrame(replyPayload, maxOutboundBodyBytes, out encodedFrame, out let sizeErr) {
-            let boundedError = BuildErrorPayload(
+            encodedFrame = EncodeBoundedFallbackError(
                 idRawJson,
                 InternalErrorCode,
-                sizeErr ?? "Serialized response body exceeds maximum frame size.",
-                nil,
-                nil,
-                nil,
-                nil,
-                nil
+                sizeErr ?? "Serialized response body exceeds maximum frame size."
             )
-            encodedFrame = ContentLengthFramer.EncodeFrame(boundedError)
         }
         await outboundWriter.WriteAsync(encodedFrame!!, ct)
+    }
+
+    private func EncodeBoundedFallbackError(
+        idRawJson string?,
+        code int32,
+        message string
+    ) []uint8 {
+        if idRawJson != nil {
+            let withId = BuildErrorPayload(idRawJson, code, message, nil, nil, nil, nil, nil)
+            if ContentLengthFramer.TryEncodeFrame(withId, maxOutboundBodyBytes, out let frameWithId, out _) {
+                return frameWithId!!
+            }
+        }
+
+        let withNullId = BuildErrorPayload(nil, code, message, nil, nil, nil, nil, nil)
+        if ContentLengthFramer.TryEncodeFrame(withNullId, maxOutboundBodyBytes, out let frameWithNullId, out _) {
+            return frameWithNullId!!
+        }
+
+        let shortFallback = BuildErrorPayload(nil, code, "Response exceeds maximum frame size.", nil, nil, nil, nil, nil)
+        if ContentLengthFramer.TryEncodeFrame(shortFallback, maxOutboundBodyBytes, out let shortFrame, out _) {
+            return shortFrame!!
+        }
+
+        let minimalFallback = BuildErrorPayload(nil, code, "", nil, nil, nil, nil, nil)
+        if ContentLengthFramer.TryEncodeFrame(minimalFallback, maxOutboundBodyBytes, out let minimalFrame, out _) {
+            return minimalFrame!!
+        }
+
+        throw InvalidOperationException(
+            "Configured maxOutboundBodyBytes ($maxOutboundBodyBytes) cannot fit even a minimal JSON-RPC error frame."
+        )
     }
 
     private func TrackInflightTask(task Task) {
@@ -606,7 +668,7 @@ public class JsonRpcServer : IDisposable {
         writer.WriteStartObject()
         writer.WriteString("jsonrpc", "2.0")
         writer.WritePropertyName("id")
-        writer.WriteRawValue(idRawJson)
+        writer.WriteRawValue(idRawJson, true)
         writer.WritePropertyName("result")
         writer.WriteRawValue(ReadOnlySpan[uint8](resultRawUtf8), true)
         writer.WriteEndObject()
@@ -630,7 +692,7 @@ public class JsonRpcServer : IDisposable {
         writer.WriteString("jsonrpc", "2.0")
         writer.WritePropertyName("id")
         if let raw = idRawJson {
-            writer.WriteRawValue(raw)
+            writer.WriteRawValue(raw, true)
         } else {
             writer.WriteNullValue()
         }

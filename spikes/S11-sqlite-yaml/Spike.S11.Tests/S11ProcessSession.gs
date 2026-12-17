@@ -75,11 +75,23 @@ public class S11ProcessSession : IDisposable {
     private async func WriteRawFrameAsync(bodyText string, timeout TimeSpan) Task {
         let bodyBytes = Encoding.UTF8.GetBytes(bodyText)
         let frame = ContentLengthFramer.EncodeFrame(bodyBytes)
+        await WriteRawBytesAsync(frame, timeout)
+    }
 
+    public async func WriteRawBytesAsync(rawBytes []uint8, timeout TimeSpan) Task {
         using let sendCts = CancellationTokenSource(timeout)
         let stdinStream = process.StandardInput.BaseStream
-        await stdinStream.WriteAsync(ReadOnlyMemory[uint8](frame), sendCts.Token)
+        await stdinStream.WriteAsync(ReadOnlyMemory[uint8](rawBytes), sendCts.Token)
         await stdinStream.FlushAsync(sendCts.Token)
+    }
+
+    public async func SendRawPayloadAsync(rawBodyJson string, timeout TimeSpan) Task[[]uint8] {
+        await WriteRawFrameAsync(rawBodyJson, timeout)
+        let response = await ReadNextFrameAsync(timeout)
+        if response == nil {
+            throw InvalidOperationException("Child stdout reached EOF before replying to raw JSON-RPC payload.")
+        }
+        return response
     }
 
     public async func SendRpcRequestAsync(

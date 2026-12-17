@@ -1,0 +1,35 @@
+# S11: SQLite and YAML in the NativeAOT RPC Executable
+
+- **Spike:** S11
+- **Overall Verdict:** `go`
+- **Toolchain:** `.NET SDK 11.0.101` (Runtime `11.0.1`), `Gsharp.NET.Sdk 0.6.85`, `Microsoft.Data.Sqlite 11.0.1`, `SQLitePCLRaw.bundle_e_sqlite3 3.0.5`, `SQLite 3.53.4`
+- **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50111295868
+
+## Summary
+
+Approve **`Microsoft.Data.Sqlite 11.0.1`** (bundled `SQLite 3.53.4` `e_sqlite3` native sidecar with FTS5 and `THREADSAFE=1`) paired with the **in-house zero-dependency `YamlNodeReader.gs`** for P03.23 (front-matter reading) and P04 (replay recordings). Auditing `SQLite 3.53.4` confirmed native `e_sqlite3` assets for **all 8 Galaxy target RIDs**, including `linux-musl-x64`, `linux-musl-arm64`, and `win-arm64`. Adopting the in-house `YamlNodeReader` avoids `YamlDotNet 18.1.1`'s `+1.07 MiB` NativeAOT runtime-`Regex` footprint and missing trim/AOT assembly annotations while preserving single-pass anchor/alias/tag detection with exact 1-based line numbers and zero alias expansion.
+
+All eight native targets passed **34/34** tests each (JIT Release, NativeAOT Release `TrimMode=full`, JIT Debug+`GalaxyTestHooks=true`, and NativeAOT Debug+`GalaxyTestHooks=true`) in CI run `50111295868`, with **0 warnings, 0 errors, and 0 `IL2xxx`/`IL3xxx` diagnostics**. On `linux-x64` Release NativeAOT, `Spike.S11.SqliteYaml` measured **4,197,928 bytes (4.00 MiB)** plus **1,470,824 bytes (1.40 MiB)** for the bundled `libe_sqlite3.so` sidecar (**5.41 MiB** total deployed footprint, `+2.03 MiB` over S2). Following this CI run, review hardening added fatal framing-error query abort, `maxOutboundBodyBytes`-bounded fallback errors with admitted request-ID overhead reservation, synchronized `sqlite3_interrupt` cancellation/disposal lifetime for active `db.exec` commands, pre-materialization `sqlite3_column_type`/`sqlite3_column_bytes` cell budget checks (rejecting `SELECT zeroblob(200000000);` without allocating 200 MB), rejection of unsupported explicit mapping keys (`? ...`), and preserved plain-scalar state across internal whitespace in flow collections (`[rock 'n roll, stop]`), bringing the local `linux-x64` suite to **41/41** passing. See [FINDINGS.md](FINDINGS.md) for package hashes, binary size deltas, and full empirical details.
+
+## Target Verdicts
+
+| RID | Verdict | CI Run | Notes |
+| --- | --- | --- | --- |
+| `linux-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (84 s); SQLite `3.53.4` + FTS5 + `e_sqlite3`, JIT + NativeAOT Release & ClockHook, 0 IL warnings. |
+| `linux-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (152 s); SQLite `3.53.4` + FTS5 + `e_sqlite3`, JIT + NativeAOT Release & ClockHook, 0 IL warnings. |
+| `linux-musl-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (84 s) in `alpine:3.21`; bundled musl `libe_sqlite3.so` verified natively, 0 IL warnings. |
+| `linux-musl-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (121 s) in `alpine:3.21`; bundled musl `libe_sqlite3.so` verified natively, 0 IL warnings. |
+| `osx-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (258 s); bundled `libe_sqlite3.dylib` verified natively, 0 IL warnings. |
+| `osx-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (84 s); bundled `libe_sqlite3.dylib` verified natively, 0 IL warnings. |
+| `win-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (112 s); bundled `e_sqlite3.dll` verified natively with `Pooling=False` clean file teardown, 0 IL warnings. |
+| `win-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50111295868/attempts/1 | 34/34 passed (153 s); bundled ARM64 `e_sqlite3.dll` verified natively, 0 IL warnings. |
+
+## Verified Behavior
+
+- **SQLite 3.53.4, FTS5, and pragmas:** Verified `journal_mode = wal`, `foreign_keys = 1` (rejecting FK violations with `SQLITE_CONSTRAINT_FOREIGNKEY` 19/787), `busy_timeout = 5000`, FTS5 boolean `bm25` and phrase `MATCH` queries, multi-statement batch error propagation and transaction rollback, exact 64-bit integer and finite `float64` validation, connection generation fencing, and zero-copy pre-materialization `sqlite3_column_bytes` budget rejection (`SELECT zeroblob(200000000);`).
+- **Deterministic cancellation and shutdown:** Verified `ManualTimeProvider`-driven `SQLitePCL.raw.sqlite3_interrupt(conn.Handle)` interrupting recursive CTE queries cleanly with native `SQLite Error 9` while leaving the same `SqliteConnection` healthy, synchronized `sqlite3_interrupt` cancellation/disposal for active `db.exec` commands, cancelable semaphore waits for queued timed queries, immediate abort on broken stdout or fatal framing errors, and `maxOutboundBodyBytes`-bounded fallback error responses even with oversized string IDs.
+- **In-house `YamlNodeReader.gs`:** Verified golden-matched front-matter and replay-recording node trees, exact 1-based line reporting for anchors (`&`), aliases (`*`), and tags (`!`/`!!`/`!<...>`) without alias expansion, linear O(N) multiline scanning, depth-60 DTO serialization (`MaxDepth = 512`), rejection of explicit mapping keys (`? ...`), and preserved plain-scalar state across internal whitespace in flow collections (`[rock 'n roll, stop]`), with byte-identical JIT and NativeAOT RPC parity.
+
+## G# Gaps
+
+None. Zero blocking G# toolchain gaps were encountered across all 8 native targets (`Microsoft.Data.Sqlite 11.0.1`, `SQLitePCL.raw.sqlite3_interrupt`, `gsgen`, `PublishAot=true`, `TrimMode=full`, and `GalaxyTestHooks` all built and ran with 0 warnings and 0 errors). Minor G# syntax conventions (`map` keyword and `$$` string interpolation escaping) are noted in [FINDINGS.md](FINDINGS.md#5-g-language--toolchain-observations-no-blocking-gaps).

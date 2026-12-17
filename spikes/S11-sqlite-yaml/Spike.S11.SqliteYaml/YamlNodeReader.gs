@@ -139,6 +139,29 @@ public class YamlNodeReader {
             return ch == ' ' || ch == '\t'
         }
 
+        private func IsExplicitKeyIndicatorAt(raw string, col int32) bool {
+            if col >= raw.Length || raw[col] != '?' {
+                return false
+            }
+            if col + 1 >= raw.Length {
+                return true
+            }
+            let ch = raw[col + 1]
+            return ch == ' ' || ch == '\t'
+        }
+
+        private func IsFlowExplicitKeyIndicatorAt(text string, idx int32) bool {
+            if idx >= text.Length || text[idx] != '?' {
+                return false
+            }
+            if idx + 1 >= text.Length {
+                return true
+            }
+            let ch = text[idx + 1]
+            return ch == ' ' || ch == '\t' || ch == '\n' ||
+                   ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
+        }
+
         private func IsAnchorNameChar(ch char) bool {
             return !char.IsWhiteSpace(ch) && ch != ',' && ch != '[' && ch != ']' && ch != '{' && ch != '}'
         }
@@ -399,6 +422,10 @@ public class YamlNodeReader {
         ValidateNoTabIndentation(line)
         EnsureDepth(depth, line.Number)
 
+        if IsExplicitKeyIndicatorAt(line.Raw, line.Indent) {
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+        }
+
         if IsSequenceDashAt(line.Raw, line.Indent) {
             let seq = ParseBlockSequence(line.Indent, depth)
             return ApplyProperties(seq, pendingAnchor, pendingTag)
@@ -467,6 +494,9 @@ public class YamlNodeReader {
             }
             if IsSequenceDashAt(line.Raw, line.Indent) {
                 break
+            }
+            if IsExplicitKeyIndicatorAt(line.Raw, line.Indent) {
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
             }
 
             let split = TrySplitMappingEntry(line.Raw, line.Indent, line.Number, true)
@@ -564,6 +594,10 @@ public class YamlNodeReader {
         depth int32
     ) YamlNodeDto {
         EnsureDepth(depth, line.Number)
+
+        if IsExplicitKeyIndicatorAt(line.Raw, col) {
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+        }
 
         // Nested compact sequence: `- - item`
         if IsSequenceDashAt(line.Raw, col) {
@@ -695,6 +729,10 @@ public class YamlNodeReader {
         tag string?
     ) YamlNodeDto {
         let ch = line.Raw[pos]
+
+        if IsExplicitKeyIndicatorAt(line.Raw, pos) {
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+        }
 
         // Alias: *name
         if ch == '*' {
@@ -971,7 +1009,7 @@ public class YamlNodeReader {
             if cur.Indent <= parentIndent {
                 break
             }
-            if IsSequenceDashAt(cur.Raw, cur.Indent) {
+            if IsSequenceDashAt(cur.Raw, cur.Indent) || IsExplicitKeyIndicatorAt(cur.Raw, cur.Indent) {
                 break
             }
             if TrySplitMappingEntry(cur.Raw, cur.Indent, cur.Number, false).Found {
@@ -1271,7 +1309,7 @@ public class YamlNodeReader {
             }
         }
 
-        if pos >= raw.Length || raw[pos] == '#' || raw[pos] == '[' || raw[pos] == '{' {
+        if pos >= raw.Length || raw[pos] == '#' || raw[pos] == '[' || raw[pos] == '{' || IsExplicitKeyIndicatorAt(raw, pos) {
             return notFound
         }
 
@@ -1391,8 +1429,9 @@ public class YamlNodeReader {
                     break
                 }
                 if ch == ' ' || ch == '\t' {
+                    // Preserve atTokenStart and justClosedQuote across whitespace so internal spaces
+                    // within plain scalars (e.g. `[rock 'n roll, stop]`) never start quoted strings.
                     prevWasWs = true
-                    atTokenStart = true
                     i += 1
                     continue
                 }
@@ -1407,6 +1446,44 @@ public class YamlNodeReader {
                 if ch == '"' && atTokenStart {
                     inDouble = true
                     atTokenStart = false
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
+                    continue
+                }
+                if ch == '&' && atTokenStart {
+                    // Node anchor property at a node boundary keeps the following node at token start.
+                    i += 1
+                    while i < chunk.Length && IsAnchorNameChar(chunk[i]) {
+                        i += 1
+                    }
+                    prevWasWs = false
+                    justClosedQuote = false
+                    continue
+                }
+                if ch == '!' && atTokenStart {
+                    // Node tag property at a node boundary keeps the following node at token start.
+                    i += 1
+                    if i < chunk.Length && chunk[i] == '<' {
+                        i += 1
+                        while i < chunk.Length && chunk[i] != '>' {
+                            i += 1
+                        }
+                        if i < chunk.Length {
+                            i += 1
+                        }
+                    } else {
+                        while i < chunk.Length && IsTagChar(chunk[i]) {
+                            i += 1
+                        }
+                    }
+                    prevWasWs = false
+                    justClosedQuote = false
+                    continue
+                }
+                if ch == '?' && atTokenStart && IsFlowExplicitKeyIndicatorAt(chunk, i) {
+                    // Explicit key indicator at a node boundary keeps the following key at token start
+                    // so balanced scanning finishes before ParseFlowSequence/ParseFlowMapping rejects it.
                     prevWasWs = false
                     justClosedQuote = false
                     i += 1
@@ -1439,7 +1516,13 @@ public class YamlNodeReader {
                     continue
                 }
                 if ch == ':' {
-                    atTokenStart = justClosedQuote || prevWasWs
+                    let nextIsSeparator = i + 1 >= chunk.Length ||
+                                          chunk[i + 1] == ' ' ||
+                                          chunk[i + 1] == '\t' ||
+                                          chunk[i + 1] == ',' ||
+                                          chunk[i + 1] == ']' ||
+                                          chunk[i + 1] == '}'
+                    atTokenStart = justClosedQuote || nextIsSeparator
                     prevWasWs = false
                     justClosedQuote = false
                     i += 1
@@ -1463,7 +1546,6 @@ public class YamlNodeReader {
             let _ = flowBuf.Append('\n')
             let _ = flowBuf.Append(chunk)
             if !inSingle && !inDouble {
-                atTokenStart = true
                 prevWasWs = true
             }
         }
@@ -1496,6 +1578,9 @@ public class YamlNodeReader {
         }
 
         let ch = cursor.Peek()
+        if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+        }
         if ch == '[' {
             let seq = ParseFlowSequence(cursor, depth + 1)
             return ApplyProperties(seq, props.Anchor, props.Tag)
@@ -1628,6 +1713,9 @@ public class YamlNodeReader {
             if cursor.Peek() == ']' {
                 cursor.Advance()
                 break
+            }
+            if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
             }
             if IsSinglePairFlowMapping(cursor) {
                 items.Add(ParseSinglePairFlowMappingItem(cursor, depth + 1))
@@ -1850,9 +1938,15 @@ public class YamlNodeReader {
                 cursor.Advance()
                 break
             }
+            if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+            }
 
             let keyProps = ParseFlowProperties(cursor)
             cursor.SkipWhitespaceAndComments()
+            if !cursor.AtEnd && IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+            }
             let keyLine = cursor.Line
             var keyText = ""
             var keyStyle = "plain"

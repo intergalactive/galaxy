@@ -4,6 +4,7 @@ import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import Spike.S11.SqliteYaml
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
@@ -756,6 +757,109 @@ public class SpikeS11StdioTests {
     @Theory
     @InlineData(S11RuntimeMode.Jit)
     @InlineData(S11RuntimeMode.NativeAot)
+    public async func ProtocolErrorMidQuery_CancelsActiveAndQueuedSqliteQueriesAndExitsPromptly(mode S11RuntimeMode) Task {
+        using let dbTemp = TestTempDirectory("s11-proto-abort")
+        let dbPath = dbTemp.ChildPath("proto-abort.db")
+
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero))
+        using let session = S11ProcessSession.Start(
+            fixture.GetClockHookInvocation(mode),
+            fixture.RepoRoot,
+            []string{"--db", dbPath},
+            clock
+        )
+        Assert.True(session.ClockServer!!.WaitForClientConnected(TimeSpan.FromSeconds(15)))
+
+        // Launch an unbounded infinite recursive query with a 1-day timeout and queue a second query behind it.
+        let infiniteParams =
+            "{\"sql\":\"WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT sum(x) FROM cnt\",\"timeoutMs\":86400000}"
+        await session.WriteRpcRequestAsync(1, "db.query", infiniteParams, defaultTimeout)
+        let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_EXECUTING=1", defaultTimeout)
+        await session.WriteRpcRequestAsync(2, "db.query", "{\"sql\":\"SELECT 1;\",\"timeoutMs\":86400000}", defaultTimeout)
+
+        // Inject a fatal malformed framing header: server must treat protocol failure as abort,
+        // cancel active & queued SQLite queries immediately, and exit with code 2 without waiting 1 day.
+        let wallWatch = Stopwatch.StartNew()
+        await session.WriteRawBytesAsync(Encoding.ASCII.GetBytes("MalformedHeaderWithoutColon\r\n\r\n"), TimeSpan.FromSeconds(5))
+
+        let exitSummary = await session.WaitForExitOnlyAsync(TimeSpan.FromSeconds(10))
+        wallWatch.Stop()
+        Assert.Equal(2, exitSummary.ExitCode)
+        Assert.Contains("PROTOCOL_ERROR=", exitSummary.StderrText, StringComparison.Ordinal)
+        Assert.True(
+            wallWatch.Elapsed < TimeSpan.FromSeconds(8),
+            "Fatal protocol error mid-query took too long to cancel and exit on $mode: ${wallWatch.Elapsed}."
+        )
+    }
+
+    @Fact
+    public async func SqliteDatabaseHost_ExecAsync_CancelsActiveRecursiveStatementAndUnblocksDispose() Task {
+        using let dbTemp = TestTempDirectory("s11-exec-cancel")
+        let dbPath = dbTemp.ChildPath("exec-cancel.db")
+
+        let host = SqliteDatabaseHost()
+        try {
+            let _ = host.Open(dbPath)
+            let infiniteSql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT count(*) FROM cnt;"
+
+            // 1. Caller cancellation interrupts an active infinite recursive db.exec promptly.
+            using let started1 = ManualResetEventSlim(false)
+            using let cts1 = CancellationTokenSource()
+            let execTask1 = Task.Run(async () -> await host.ExecAsync(
+                infiniteSql,
+                Array.Empty[DbParameterBinding](),
+                cts1.Token,
+                () -> started1.Set()
+            ))
+            Assert.True(started1.Wait(TimeSpan.FromSeconds(5)), "First db.exec did not enter execution.")
+            await Task.Delay(25)
+
+            let sw1 = Stopwatch.StartNew()
+            cts1.Cancel()
+            let ex1 = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
+                let _ = await execTask1.WaitAsync(TimeSpan.FromSeconds(5))
+            })
+            sw1.Stop()
+            Assert.True(ex1.Interrupted, "Expected cancelled db.exec to report Interrupted=true.")
+            Assert.Equal(SqliteDatabaseHost.SqliteInterruptCode, ex1.SqliteErrorCode)
+            Assert.True(sw1.Elapsed < TimeSpan.FromSeconds(4), "db.exec cancellation took too long: ${sw1.Elapsed}.")
+
+            // Connection must remain healthy after interrupted db.exec.
+            let okRes = await host.ExecAsync(
+                "CREATE TABLE ok (x INTEGER); INSERT INTO ok VALUES (1);",
+                Array.Empty[DbParameterBinding](),
+                CancellationToken.None
+            )
+            Assert.Equal(1, okRes.AffectedRows)
+
+            // 2. Host Dispose() interrupts an active db.exec with CancellationToken.None without deadlocking on dbGate.
+            using let started2 = ManualResetEventSlim(false)
+            let execTask2 = Task.Run(async () -> await host.ExecAsync(
+                infiniteSql,
+                Array.Empty[DbParameterBinding](),
+                CancellationToken.None,
+                () -> started2.Set()
+            ))
+            Assert.True(started2.Wait(TimeSpan.FromSeconds(5)), "Second db.exec did not enter execution.")
+            await Task.Delay(25)
+
+            let sw2 = Stopwatch.StartNew()
+            let disposeTask = Task.Run(() -> host.Dispose())
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5))
+            let ex2 = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
+                let _ = await execTask2.WaitAsync(TimeSpan.FromSeconds(5))
+            })
+            sw2.Stop()
+            Assert.True(ex2.Interrupted, "Expected Dispose()-aborted db.exec to report Interrupted=true.")
+            Assert.True(sw2.Elapsed < TimeSpan.FromSeconds(4), "Host Dispose() during active db.exec took too long: ${sw2.Elapsed}.")
+        } finally {
+            host.Dispose()
+        }
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
     public async func MultiStatementBatches_SurfaceTrailingErrorsAndRollbackDanglingTransactions(mode S11RuntimeMode) Task {
         using let dbTemp = TestTempDirectory("s11-multistmt")
         let dbPath = dbTemp.ChildPath("multistmt.db")
@@ -901,15 +1005,170 @@ public class SpikeS11StdioTests {
             Assert.Contains("budget", err.GetProperty("message").GetString() ?? "", StringComparison.OrdinalIgnoreCase)
         }
 
-        // 3. Connection stays healthy on subsequent query.
-        let okReply = await session.SendRpcRequestAsync(3, "db.query", BuildJsonObject(("sql", "SELECT 1 AS ok;")), defaultTimeout)
+        // 3. Huge 200 MB zeroblob must be rejected immediately via sqlite3_column_bytes without materializing 200 MB.
+        let hugeBlobReply = await session.SendRpcRequestAsync(
+            3,
+            "db.query",
+            BuildJsonObject(("sql", "SELECT zeroblob(200000000);")),
+            defaultTimeout
+        )
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](hugeBlobReply))
+            Assert.False(doc.RootElement.TryGetProperty("result", out _))
+            let err = doc.RootElement.GetProperty("error")
+            Assert.Equal(JsonRpcServer.InternalErrorCode, err.GetProperty("code").GetInt32())
+            Assert.Contains("budget", err.GetProperty("message").GetString() ?? "", StringComparison.OrdinalIgnoreCase)
+        }
+
+        // 4. Connection stays healthy on subsequent query and valid small BLOBs still encode to base64 accurately.
+        let okReply = await session.SendRpcRequestAsync(4, "db.query", BuildJsonObject(("sql", "SELECT 1 AS ok, X'DEADBEEF' AS b;")), defaultTimeout)
         {
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](okReply))
-            Assert.Equal(1L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+            let row = doc.RootElement.GetProperty("result").GetProperty("rows")[0]
+            Assert.Equal(1L, row[0].GetInt64())
+            Assert.Equal("3q2+7w==", row[1].GetString())
         }
 
         let exitSummary = await session.WaitForCleanExitAsync(defaultTimeout)
         Assert.Equal(0, exitSummary.ExitCode)
+    }
+
+    @Fact
+    public async func StreamingOutputBudget_HugeZeroblob200MB_RejectedWithoutAllocatingManagedArray() Task {
+        using let dbTemp = TestTempDirectory("s11-zeroblob-alloc")
+        let dbPath = dbTemp.ChildPath("zeroblob.db")
+
+        using let host = SqliteDatabaseHost()
+        let _ = host.Open(dbPath)
+        // Warm up once before measuring thread-local allocations.
+        let warmup = host.BeginQuery("SELECT 1;", Array.Empty[DbParameterBinding](), 0L, TimeProvider.System, CancellationToken.None)
+        let _ = await host.ExecuteQueryToJsonUtf8Async(warmup, ContentLengthFramer.MaxBodyBytes, nil)
+
+        let beforeBytes = GC.GetAllocatedBytesForCurrentThread()
+        let pending = host.BeginQuery(
+            "SELECT zeroblob(200000000);",
+            Array.Empty[DbParameterBinding](),
+            0L,
+            TimeProvider.System,
+            CancellationToken.None
+        )
+        let ex = await Assert.ThrowsAsync[ResponseSizeLimitExceededException](async () -> {
+            let _ = await host.ExecuteQueryToJsonUtf8Async(pending, ContentLengthFramer.MaxBodyBytes, nil)
+        })
+        let allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - beforeBytes
+
+        Assert.Contains("budget", ex.Message, StringComparison.OrdinalIgnoreCase)
+        Assert.True(
+            allocatedBytes < 2L * 1024L * 1024L,
+            "SELECT zeroblob(200000000) allocated $allocatedBytes bytes instead of rejecting before materialization."
+        )
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
+    public async func OutboundFrameBodySizeCap_HugeStringIdNear16MiB_ReturnsBoundedErrorAndStaysAlive(mode S11RuntimeMode) Task {
+        // Construct a valid inbound ping request near 16 MiB whose long string ID cannot fit in a bounded response/fallback.
+        let prefix = "{\"jsonrpc\":\"2.0\",\"id\":\""
+        let suffix = "\",\"method\":\"ping\"}"
+        let hugeIdLen = ContentLengthFramer.MaxBodyBytes - prefix.Length - suffix.Length - 16
+        let hugeIdPing = prefix + String('x', hugeIdLen) + suffix
+        Assert.True(Encoding.UTF8.GetByteCount(hugeIdPing) <= ContentLengthFramer.MaxBodyBytes)
+
+        using let session = S11ProcessSession.Start(
+            fixture.GetReleaseInvocation(mode),
+            fixture.RepoRoot,
+            Array.Empty[string](),
+            nil
+        )
+
+        let reply = await session.SendRawPayloadAsync(hugeIdPing, TimeSpan.FromSeconds(60))
+        Assert.True(reply.Length <= ContentLengthFramer.MaxBodyBytes)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("id").ValueKind)
+            Assert.False(doc.RootElement.TryGetProperty("result", out _))
+            Assert.Equal(JsonRpcServer.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        // Server must stay alive and serve subsequent requests cleanly.
+        let okReply = await session.SendRpcRequestAsync(7, "ping", nil, defaultTimeout)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](okReply))
+            Assert.Equal(7, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        let exitSummary = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exitSummary.ExitCode)
+    }
+
+    @Fact
+    public async func SmallMaxOutboundBodyBytes_HugeStringIdAndOversizedReplies_StayBoundedWithoutTerminating() Task {
+        using let dbTemp = TestTempDirectory("s11-small-cap")
+        let dbPath = dbTemp.ChildPath("small-cap.db")
+        using let host = SqliteDatabaseHost()
+        let _ = host.Open(dbPath)
+
+        using let dummyIn = MemoryStream()
+        using let dummyOut = MemoryStream()
+        let _ = Assert.Throws[ArgumentOutOfRangeException](() -> {
+            let _ = JsonRpcServer(dummyIn, dummyOut, TimeProvider.System, host, false, JsonRpcServer.MinOutboundBodyBytes - 1)
+        })
+
+        let cap int32 = 256
+        let hugeId = String('i', 400)
+        let hugeMethod = String('m', 400)
+        let frames = [][]uint8{
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"$hugeId\",\"method\":\"ping\"}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":\"id-fit-1\",\"method\":\"db.query\",\"params\":{\"sql\":\"SELECT hex(zeroblob(300));\"}}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"$hugeMethod\"}")),
+            ContentLengthFramer.EncodeFrame(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"ping\"}"))
+        }
+
+        using let inputMs = MemoryStream()
+        for f in frames {
+            inputMs.Write(f, 0, f.Length)
+        }
+        inputMs.Position = 0L
+
+        using let outputMs = MemoryStream()
+        using let server = JsonRpcServer(inputMs, outputMs, TimeProvider.System, host, false, cap)
+        let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal(0, exitCode)
+
+        let replies = List[[]uint8]()
+        var seq = ReadOnlySequence[uint8](outputMs.ToArray())
+        while seq.Length > 0L {
+            let outcome = ContentLengthFramer.TryReadFrame(seq)
+            Assert.Equal(FrameReadStatus.FrameReady, outcome.Status)
+            let body = outcome.Payload!!
+            Assert.True(body.Length <= cap, "Every outbound reply (${body.Length} bytes) must respect configured maxOutboundBodyBytes ($cap).")
+            replies.Add(body)
+            seq = outcome.Remaining
+        }
+
+        Assert.Equal(4, replies.Count)
+
+        // 1. Huge string id rejected with bounded -32600 and id: null.
+        using let d0 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[0]))
+        Assert.Equal(JsonValueKind.Null, d0.RootElement.GetProperty("id").ValueKind)
+        Assert.Equal(JsonRpcServer.InvalidRequestCode, d0.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 2. Oversized query result with admitted id returns bounded -32603 preserving id.
+        using let d1 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[1]))
+        Assert.Equal("id-fit-1", d1.RootElement.GetProperty("id").GetString())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, d1.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 3. Oversized error reply (huge method name) falls back to bounded -32603 preserving id.
+        using let d2 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[2]))
+        Assert.Equal(5, d2.RootElement.GetProperty("id").GetInt32())
+        Assert.Equal(JsonRpcServer.InternalErrorCode, d2.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+
+        // 4. Subsequent normal ping succeeds cleanly on the same connection.
+        using let d3 = JsonDocument.Parse(ReadOnlyMemory[uint8](replies[3]))
+        Assert.Equal(42, d3.RootElement.GetProperty("id").GetInt32())
+        Assert.True(d3.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
     }
 
     @Theory
@@ -1137,24 +1396,84 @@ public class SpikeS11StdioTests {
             AssertFeature(res.GetProperty("aliases")[0], "alias", "a", 2)
         }
 
-        // Fix #19: Apostrophe inside flow plain scalar (`[don't, stop]`) AND preserved intra-line whitespace (`{my  key: a, my key: b}`).
+        // Fix #19: Apostrophe inside flow plain scalar (`[don't, stop]`, `[rock 'n roll, stop]`) AND preserved intra-line whitespace (`{my  key: a, my key: b}`).
         let flowQuoteWsReply = await session.SendRpcRequestAsync(
             reqId,
             "yaml.parse",
-            BuildJsonObject(("yaml", "words: [don't, stop]\nkeys: {my  key: a, my key: b}\n")),
+            BuildJsonObject((
+                "yaml",
+                "words: [don't, stop]\n" +
+                "items: [rock 'n roll, stop]\n" +
+                "multi: [\n  rock\n  'n roll,\n  'quoted ] ok',\n  k: 'val ] ok',\n  !tag \"tagged ] ok\"\n]\n" +
+                "keys: {my  key: a, my key: b}\n"
+            )),
             defaultTimeout
         )
         reqId += 1
         {
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](flowQuoteWsReply))
-            let rootEntries = doc.RootElement.GetProperty("result").GetProperty("root").GetProperty("entries")
+            let res = doc.RootElement.GetProperty("result")
+            Assert.True(res.GetProperty("hasDisallowedFeatures").GetBoolean())
+            AssertFeature(res.GetProperty("tags")[0], "tag", "!tag", 8)
+
+            let rootEntries = res.GetProperty("root").GetProperty("entries")
             let wordItems = rootEntries[0].GetProperty("value").GetProperty("items")
             Assert.Equal("don't", wordItems[0].GetProperty("value").GetString())
             Assert.Equal("stop", wordItems[1].GetProperty("value").GetString())
 
-            let keyEntries = rootEntries[1].GetProperty("value").GetProperty("entries")
+            let rockItems = rootEntries[1].GetProperty("value").GetProperty("items")
+            Assert.Equal(2, rockItems.GetArrayLength())
+            Assert.Equal("rock 'n roll", rockItems[0].GetProperty("value").GetString())
+            Assert.Equal("stop", rockItems[1].GetProperty("value").GetString())
+
+            let multiItems = rootEntries[2].GetProperty("value").GetProperty("items")
+            Assert.Equal(4, multiItems.GetArrayLength())
+            Assert.Equal("rock 'n roll", multiItems[0].GetProperty("value").GetString())
+            Assert.Equal("quoted ] ok", multiItems[1].GetProperty("value").GetString())
+            Assert.Equal("mapping", multiItems[2].GetProperty("kind").GetString())
+            Assert.Equal("val ] ok", multiItems[2].GetProperty("entries")[0].GetProperty("value").GetProperty("value").GetString())
+            Assert.Equal("tagged ] ok", multiItems[3].GetProperty("value").GetString())
+
+            let keyEntries = rootEntries[3].GetProperty("value").GetProperty("entries")
             Assert.Equal("my  key", keyEntries[0].GetProperty("key").GetString())
             Assert.Equal("my key", keyEntries[1].GetProperty("key").GetString())
+        }
+
+        // Fix #20: Reject unsupported explicit mapping keys (`? ...`) in block and flow forms instead of silently parsing as feature-free plain text.
+        let explicitKeyCases = [](string, int32){
+            ("? !custom key\n: value\n", 1),
+            ("a: 1\n? !custom key\n: value\n", 2),
+            ("- ? !custom key\n  : value\n", 1),
+            ("map: { ? !custom key : value }\n", 1),
+            ("seq: [ ? !custom key : value ]\n", 1)
+        }
+        for entry in explicitKeyCases {
+            let (explicitYaml, expectedLine) = entry
+            let expReply = await session.SendRpcRequestAsync(reqId, "yaml.parse", BuildJsonObject(("yaml", explicitYaml)), defaultTimeout)
+            reqId += 1
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](expReply))
+            Assert.False(doc.RootElement.TryGetProperty("result", out _), "Explicit mapping key must be rejected: '$explicitYaml'")
+            let err = doc.RootElement.GetProperty("error")
+            Assert.Equal(JsonRpcServer.YamlParseErrorCode, err.GetProperty("code").GetInt32())
+            Assert.Equal(expectedLine, err.GetProperty("data").GetProperty("line").GetInt32())
+            Assert.Contains("Explicit mapping key", err.GetProperty("message").GetString() ?? "", StringComparison.Ordinal)
+        }
+
+        // Valid plain scalars starting with '?' followed by a non-whitespace safe character still parse normally.
+        let queryScalarReply = await session.SendRpcRequestAsync(
+            reqId,
+            "yaml.parse",
+            BuildJsonObject(("yaml", "query: ?a=1\nitems: [?a=1, ?b=2]\n")),
+            defaultTimeout
+        )
+        reqId += 1
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](queryScalarReply))
+            let entries = doc.RootElement.GetProperty("result").GetProperty("root").GetProperty("entries")
+            Assert.Equal("?a=1", entries[0].GetProperty("value").GetProperty("value").GetString())
+            let items = entries[1].GetProperty("value").GetProperty("items")
+            Assert.Equal("?a=1", items[0].GetProperty("value").GetString())
+            Assert.Equal("?b=2", items[1].GetProperty("value").GetString())
         }
 
         let exitSummary = await session.WaitForCleanExitAsync(defaultTimeout)

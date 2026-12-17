@@ -62,14 +62,15 @@ jobs:
           paths = [os.fsdecode(p) for p in diff[:-1].split(b"\0")]
 
           def lightweight(path):
-              return path != "ci/runners.md" and (
+              if path == "ci/runners.md" or re.fullmatch(r"license[^/]*\.md", path, re.IGNORECASE):
+                  return False
+              return (
                   path.startswith(("spikes/", "docs/")) or path.endswith(".md")
-                  or re.fullmatch(r"\.github/workflows/spike-[^/]*\.yml", path)
+                  or re.fullmatch(r"\.github/workflows/spike-s[0-9]+[^/]*\.yml", path)
               )
 
           def publish(path):
-              return (path.startswith(("ci/", "src/galaxy-runtime/", "src/Galaxy.Cli/",
-                                       "src/Galaxy.Base/", "tools/IdentityProbe/"))
+              return (path.startswith(("ci/", "src/", "tools/IdentityProbe/"))
                       or path in {"Directory.Packages.props", "version.props", "global.json",
                                   "Galaxy.slnx", ".github/workflows/ci.yml"}
                       or re.fullmatch(r"Directory\.Build\.[^/]*", path))

@@ -31,13 +31,19 @@ head SHAs with the head. It reads NUL-delimited names with rename detection
 disabled so a move counts as a deletion and an addition. Missing history,
 checkout or classification failure, and empty diffs default to full CI.
 
-- Lightweight paths are `spikes/**`, `docs/**`, `.github/workflows/spike-*.yml`
-  and Markdown files (including `README.md`), **except** `ci/runners.md`.
-  A single other path enables the product matrix.
+- Lightweight paths are `spikes/**`, `docs/**`, Markdown files and numbered
+  spike callers matching `^\.github/workflows/spike-s[0-9]+[^/]*\.yml$`.
+  Shared workflows such as `spike-target.yml` run the product matrix,
+  including `Galaxy.Tools.Tests`. The Markdown exception does not apply to
+  `ci/runners.md` or root `license*.md` files (case-insensitive), so the
+  [root license check](../../test/Galaxy.Base.Tests/NoticeAndLayoutTests.gs)
+  still runs when a PR adds `LICENSE.md`.
 - Within that matrix, any change to `ci/**`, root `Directory.Build.*`,
   `Directory.Packages.props`, `version.props`, `global.json`, `Galaxy.slnx`,
-  `.github/workflows/ci.yml`, `src/galaxy-runtime/**`, `src/Galaxy.Cli/**`,
-  `src/Galaxy.Base/**` or `tools/IdentityProbe/**` enables publishing.
+  `.github/workflows/ci.yml`, `src/**` or `tools/IdentityProbe/**` enables
+  publishing. This includes all product libraries, not just entry points:
+  [ADR-0001](0001-dotnet-11-and-gsharp-toolchain.md) explains why `gsc`
+  does not run `ILLink.RoslynAnalyzer` during `dotnet build`.
 
 The Unix, Alpine and Windows scripts stage native TRX before the optional
 publish phase. `os-coverage` runs after a successful or failed matrix unless

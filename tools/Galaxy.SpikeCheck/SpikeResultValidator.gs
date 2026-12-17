@@ -8,8 +8,11 @@ import System.Text.Json
 import System.Text.RegularExpressions
 
 public data class ParsedSpikeResult(
+    SourceName string,
     SpikeId string?,
     Rid string?,
+    Status string?,
+    RunUrl string?,
     Errors []string
 )
 
@@ -25,7 +28,14 @@ public shared class SpikeResultValidator {
 
     public func ParseAndValidateFile(jsonPath string, runners RunnerRecord?) ParsedSpikeResult {
         if !File.Exists(jsonPath) {
-            return ParsedSpikeResult(nil, nil, []string{"Spike result JSON file does not exist: '$jsonPath'."})
+            return ParsedSpikeResult(
+                jsonPath,
+                nil,
+                nil,
+                nil,
+                nil,
+                []string{"Spike result JSON file does not exist: '$jsonPath'."}
+            )
         }
         let content = File.ReadAllText(jsonPath)
         return ParseAndValidateJson(content, jsonPath, runners)
@@ -40,16 +50,27 @@ public shared class SpikeResultValidator {
         expectedSpikeId string,
         runners RunnerRecord
     ) []string {
+        let (_, errors) = ParseAndValidateResultSet(resultFiles, expectedSpikeId, runners)
+        return errors
+    }
+
+    public func ParseAndValidateResultSet(
+        resultFiles []string,
+        expectedSpikeId string,
+        runners RunnerRecord
+    ) ([]ParsedSpikeResult, []string) {
         let errors = List[string]()
+        let parsedResults = List[ParsedSpikeResult]()
         let normalizedExpected = expectedSpikeId.Trim().ToUpperInvariant()
         if !SpikeCheckConstants.IsExactSpikeId(normalizedExpected) {
             errors.Add("Expected spike ID '$expectedSpikeId' must match 'S<digits>'.")
-            return errors.ToArray()
+            return (Array.Empty[ParsedSpikeResult](), errors.ToArray())
         }
 
         let seenRids = Dictionary[string, string](StringComparer.Ordinal)
         for file in resultFiles {
             let parsed = ParseAndValidateFile(file, runners)
+            parsedResults.Add(parsed)
             errors.AddRange(parsed.Errors)
 
             if let sid = parsed.SpikeId {
@@ -78,20 +99,22 @@ public shared class SpikeResultValidator {
             }
         }
 
-        return errors.ToArray()
+        return (parsedResults.ToArray(), errors.ToArray())
     }
 
     public func ParseAndValidateJson(json string, sourceName string, runners RunnerRecord?) ParsedSpikeResult {
         let errors = List[string]()
         var parsedSpikeId string? = nil
         var parsedRid string? = nil
+        var parsedStatus string? = nil
+        var parsedRunUrl string? = nil
 
         try {
             using let doc = JsonDocument.Parse(json)
             let root = doc.RootElement
             if root.ValueKind != JsonValueKind.Object {
                 errors.Add("$sourceName: root JSON value must be an object.")
-                return ParsedSpikeResult(nil, nil, errors.ToArray())
+                return ParsedSpikeResult(sourceName, nil, nil, nil, nil, errors.ToArray())
             }
 
             let spikeId = ReadRequiredString(root, "spikeId", sourceName, errors)
@@ -103,6 +126,7 @@ public shared class SpikeResultValidator {
 
             parsedSpikeId = spikeId
             parsedRid = rid
+            parsedStatus = status
 
             if spikeId != nil && !SpikeCheckConstants.IsExactSpikeId(spikeId) {
                 errors.Add("$sourceName: 'spikeId' ('$spikeId') must match 'S<digits>'.")
@@ -142,6 +166,7 @@ public shared class SpikeResultValidator {
                     errors.Add("$sourceName: 'runUrl' must be a string or null.")
                 }
             }
+            parsedRunUrl = runUrl
 
             if status != nil && status != "not-run" {
                 if runUrl == nil || !SpikeCheckConstants.IsExactValidCiRunUrl(runUrl) {
@@ -178,7 +203,14 @@ public shared class SpikeResultValidator {
             errors.Add("$sourceName: invalid JSON: ${ex.Message}")
         }
 
-        return ParsedSpikeResult(parsedSpikeId, parsedRid, errors.ToArray())
+        return ParsedSpikeResult(
+            sourceName,
+            parsedSpikeId,
+            parsedRid,
+            parsedStatus,
+            parsedRunUrl,
+            errors.ToArray()
+        )
     }
 
     private func ReadRequiredString(

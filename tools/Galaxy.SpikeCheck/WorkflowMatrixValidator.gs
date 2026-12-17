@@ -8,6 +8,7 @@ import System.Text
 
 public data class WorkflowMatrixTarget(
     Rid string,
+    OsFamily string,
     Runner string,
     RunnerMode string,
     Alpine bool,
@@ -15,6 +16,12 @@ public data class WorkflowMatrixTarget(
     AlpineIsValidBoolean bool,
     ContainerImage string
 )
+
+internal class ParsedWorkflowStep {
+    public var Name string = "<unnamed>"
+    public let Env Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    public let RunBlocks List[List[string]] = List[List[string]]()
+}
 
 internal data class DockerRunInvocation(
     StepName string,
@@ -150,6 +157,14 @@ public shared class WorkflowMatrixValidator {
                 )
             }
 
+            let expectedOsFamily = ExpectedOsFamilyForRid(requiredRid)
+            if actual.OsFamily != expectedOsFamily {
+                errors.Add(
+                    "$sourceName: target '$requiredRid' has os_family '${actual.OsFamily}', " +
+                    "expected '$expectedOsFamily'."
+                )
+            }
+
             let expectedRunnerField = if expected.Mode == "cross-build-only" && !SpikeCheckConstants.IsPlaceholder(expected.SubstituteHost) {
                 expected.SubstituteHost
             } else {
@@ -216,20 +231,48 @@ public shared class WorkflowMatrixValidator {
         return "build-and-test"
     }
 
+    private func ExpectedOsFamilyForRid(rid string) string {
+        if rid.StartsWith("linux-musl-", StringComparison.Ordinal) {
+            return "linux-musl"
+        }
+        if rid.StartsWith("linux-", StringComparison.Ordinal) {
+            return "linux"
+        }
+        if rid.StartsWith("osx-", StringComparison.Ordinal) {
+            return "macos"
+        }
+        if rid.StartsWith("win-", StringComparison.Ordinal) {
+            return "windows"
+        }
+        return ""
+    }
+
     private func IsVerifiedMatrixContainerImageToken(
         invocation DockerRunInvocation,
         expectedContainerExpr string
     ) bool {
         let rawToken = invocation.ImageToken.Trim()
-        let unquoted = Unquote(rawToken)
-        if unquoted == expectedContainerExpr {
+        // GitHub Actions substitutes ${{ ... }} expressions before bash runs, so
+        // bare, double-quoted, or single-quoted expression tokens all expand.
+        if rawToken == expectedContainerExpr ||
+           rawToken == "\"$expectedContainerExpr\"" ||
+           rawToken == "'$expectedContainerExpr'" {
             return true
+        }
+        // Single-quoted shell variable references do NOT expand in bash.
+        if rawToken.StartsWith("'", StringComparison.Ordinal) && rawToken.EndsWith("'", StringComparison.Ordinal) {
+            return false
         }
         for varName in invocation.BoundContainerImageEnvVars {
             if invocation.ReassignedVars.Contains(varName, StringComparer.Ordinal) {
                 continue
             }
-            if unquoted == "$" + varName || unquoted == "$" + "{" + varName + "}" {
+            let bare = "$" + varName
+            let braced = "$" + "{" + varName + "}"
+            if rawToken == bare ||
+               rawToken == "\"$bare\"" ||
+               rawToken == braced ||
+               rawToken == "\"$braced\"" {
                 return true
             }
         }
@@ -278,21 +321,22 @@ public shared class WorkflowMatrixValidator {
 
         var inJobEnv = false
         var jobEnvIndent int32 = -1
-        let jobContainerEnvVars = HashSet[string](StringComparer.Ordinal)
+        let jobEnv = Dictionary[string, string](StringComparer.Ordinal)
 
         var inSteps = false
         var stepsIndent int32 = -1
         var stepItemIndent int32 = -1
-        var currentStepName = ""
+        var currentStep ParsedWorkflowStep? = nil
         var inStepEnv = false
         var stepEnvIndent int32 = -1
-        let stepContainerEnvVars = HashSet[string](StringComparer.Ordinal)
         var inStepRun = false
         var stepRunIndent int32 = -1
-        let stepRunLines = List[string]()
+        var currentRunBlock List[string]? = nil
+        let parsedSteps = List[ParsedWorkflowStep]()
 
         var hasCurrent = false
         var currentRid = ""
+        var currentOsFamily = ""
         var currentRunner = ""
         var currentMode = ""
         var currentAlpine = false
@@ -302,7 +346,6 @@ public shared class WorkflowMatrixValidator {
 
         let targets = List[WorkflowMatrixTarget]()
         let unsupportedMatrixKeys = List[string]()
-        let dockerInvocations = List[DockerRunInvocation]()
         let expectedContainerExpr = "$" + "{{ matrix.container_image }}"
 
         for rawLine in lines {
@@ -311,17 +354,15 @@ public shared class WorkflowMatrixValidator {
 
             if inStepRun {
                 if trimmed.Length == 0 || indent > stepRunIndent {
-                    stepRunLines.Add(rawLine)
+                    if let rb = currentRunBlock {
+                        rb.Add(rawLine)
+                    }
                     continue
                 }
-                CollectDockerInvocations(
-                    currentStepName,
-                    stepRunLines,
-                    jobContainerEnvVars,
-                    stepContainerEnvVars,
-                    dockerInvocations
-                )
-                stepRunLines.Clear()
+                if let st = currentStep, let rb = currentRunBlock {
+                    st.RunBlocks.Add(rb)
+                }
+                currentRunBlock = nil
                 inStepRun = false
                 stepRunIndent = -1
             }
@@ -358,6 +399,7 @@ public shared class WorkflowMatrixValidator {
                 if hasCurrent {
                     targets.Add(WorkflowMatrixTarget(
                         currentRid,
+                        currentOsFamily,
                         currentRunner,
                         currentMode,
                         currentAlpine,
@@ -384,74 +426,71 @@ public shared class WorkflowMatrixValidator {
                 inStepEnv = false
             }
             if inSteps && indent <= stepsIndent {
+                if let st = currentStep {
+                    parsedSteps.Add(st)
+                    currentStep = nil
+                }
                 inSteps = false
                 stepItemIndent = -1
             }
 
             if inSteps {
                 if trimmed.StartsWith("- ", StringComparison.Ordinal) && (stepItemIndent < 0 || indent == stepItemIndent) {
+                    if let prev = currentStep {
+                        parsedSteps.Add(prev)
+                    }
                     stepItemIndent = indent
-                    currentStepName = "<unnamed>"
-                    stepContainerEnvVars.Clear()
+                    let st = ParsedWorkflowStep()
+                    currentStep = st
                     inStepEnv = false
                     let rest = trimmed.Substring(2).Trim()
                     if rest.StartsWith("name:", StringComparison.Ordinal) {
-                        currentStepName = Unquote(rest.Substring(5))
+                        st.Name = Unquote(rest.Substring(5))
                     } else if rest.StartsWith("run:", StringComparison.Ordinal) {
                         let inlineRun = rest.Substring(4).Trim()
                         if inlineRun == "|" || inlineRun == "|-" || inlineRun == ">" || inlineRun == ">-" {
                             inStepRun = true
                             stepRunIndent = indent
+                            currentRunBlock = List[string]()
                         } else if inlineRun.Length > 0 {
-                            stepRunLines.Add(inlineRun)
-                            CollectDockerInvocations(
-                                currentStepName,
-                                stepRunLines,
-                                jobContainerEnvVars,
-                                stepContainerEnvVars,
-                                dockerInvocations
-                            )
-                            stepRunLines.Clear()
+                            st.RunBlocks.Add(List[string]{inlineRun})
                         }
                     }
                     continue
                 }
 
                 if inStepEnv {
-                    if TryParseEnvBinding(trimmed, expectedContainerExpr, out let varName) {
-                        let _ = stepContainerEnvVars.Add(varName)
+                    if let st = currentStep {
+                        if TryParseEnvEntry(trimmed, out let varName, out let varVal) {
+                            st.Env[varName] = varVal
+                        }
                     }
                     continue
                 }
 
-                if trimmed.StartsWith("name:", StringComparison.Ordinal) {
-                    currentStepName = Unquote(trimmed.Substring(5))
-                } else if trimmed == "env:" {
-                    inStepEnv = true
-                    stepEnvIndent = indent
-                } else if trimmed.StartsWith("run:", StringComparison.Ordinal) {
-                    let runVal = trimmed.Substring(4).Trim()
-                    if runVal == "|" || runVal == "|-" || runVal == ">" || runVal == ">-" {
-                        inStepRun = true
-                        stepRunIndent = indent
-                    } else if runVal.Length > 0 {
-                        stepRunLines.Add(runVal)
-                        CollectDockerInvocations(
-                            currentStepName,
-                            stepRunLines,
-                            jobContainerEnvVars,
-                            stepContainerEnvVars,
-                            dockerInvocations
-                        )
-                        stepRunLines.Clear()
+                if let st = currentStep {
+                    if trimmed.StartsWith("name:", StringComparison.Ordinal) {
+                        st.Name = Unquote(trimmed.Substring(5))
+                    } else if trimmed == "env:" {
+                        inStepEnv = true
+                        stepEnvIndent = indent
+                    } else if trimmed.StartsWith("run:", StringComparison.Ordinal) {
+                        let runVal = trimmed.Substring(4).Trim()
+                        if runVal == "|" || runVal == "|-" || runVal == ">" || runVal == ">-" {
+                            inStepRun = true
+                            stepRunIndent = indent
+                            currentRunBlock = List[string]()
+                        } else if runVal.Length > 0 {
+                            st.RunBlocks.Add(List[string]{runVal})
+                        }
                     }
                 }
                 continue
             }
 
             if inJobEnv {
-                if TryParseEnvBinding(trimmed, expectedContainerExpr, out let varName) {
-                    let _ = jobContainerEnvVars.Add(varName)
+                if TryParseEnvEntry(trimmed, out let varName, out let varVal) {
+                    jobEnv[varName] = varVal
                 }
                 continue
             }
@@ -510,6 +549,7 @@ public shared class WorkflowMatrixValidator {
                 if hasCurrent {
                     targets.Add(WorkflowMatrixTarget(
                         currentRid,
+                        currentOsFamily,
                         currentRunner,
                         currentMode,
                         currentAlpine,
@@ -521,6 +561,7 @@ public shared class WorkflowMatrixValidator {
                 itemIndent = indent
                 hasCurrent = true
                 currentRid = ""
+                currentOsFamily = ""
                 currentRunner = ""
                 currentMode = ""
                 currentAlpine = false
@@ -532,6 +573,7 @@ public shared class WorkflowMatrixValidator {
                 ApplyMatrixField(
                     rest,
                     ref currentRid,
+                    ref currentOsFamily,
                     ref currentRunner,
                     ref currentMode,
                     ref currentAlpine,
@@ -546,6 +588,7 @@ public shared class WorkflowMatrixValidator {
                 ApplyMatrixField(
                     trimmed,
                     ref currentRid,
+                    ref currentOsFamily,
                     ref currentRunner,
                     ref currentMode,
                     ref currentAlpine,
@@ -556,19 +599,19 @@ public shared class WorkflowMatrixValidator {
             }
         }
 
-        if inStepRun && stepRunLines.Count > 0 {
-            CollectDockerInvocations(
-                currentStepName,
-                stepRunLines,
-                jobContainerEnvVars,
-                stepContainerEnvVars,
-                dockerInvocations
-            )
+        if inStepRun {
+            if let st = currentStep, let rb = currentRunBlock {
+                st.RunBlocks.Add(rb)
+            }
+        }
+        if let st = currentStep {
+            parsedSteps.Add(st)
         }
 
         if hasCurrent {
             targets.Add(WorkflowMatrixTarget(
                 currentRid,
+                currentOsFamily,
                 currentRunner,
                 currentMode,
                 currentAlpine,
@@ -576,6 +619,27 @@ public shared class WorkflowMatrixValidator {
                 currentAlpineValid,
                 currentContainerImage
             ))
+        }
+
+        // Analyze every step's run blocks after all job-level and step-level env mappings are complete.
+        let dockerInvocations = List[DockerRunInvocation]()
+        for step in parsedSteps {
+            let effectiveEnv = Dictionary[string, string](jobEnv, StringComparer.Ordinal)
+            for k, v in step.Env {
+                effectiveEnv[k] = v
+            }
+            let boundVars = List[string]()
+            for k, v in effectiveEnv {
+                if v == expectedContainerExpr {
+                    boundVars.Add(k)
+                }
+            }
+            boundVars.Sort(StringComparer.Ordinal)
+            let boundArray = boundVars.ToArray()
+
+            for runBlock in step.RunBlocks {
+                CollectDockerInvocations(step.Name, runBlock, boundArray, dockerInvocations)
+            }
         }
 
         return ParsedWorkflowJob(
@@ -587,55 +651,79 @@ public shared class WorkflowMatrixValidator {
         )
     }
 
-    private func TryParseEnvBinding(trimmedLine string, expectedContainerExpr string, out varName string) bool {
+    private func TryParseEnvEntry(trimmedLine string, out varName string, out varVal string) bool {
         varName = ""
+        varVal = ""
         let colonIdx = trimmedLine.IndexOf(':')
         if colonIdx <= 0 {
             return false
         }
         let key = trimmedLine.Substring(0, colonIdx).Trim()
-        let val = Unquote(trimmedLine.Substring(colonIdx + 1))
-        if val == expectedContainerExpr && key.Length > 0 {
-            varName = key
-            return true
+        if key.Length == 0 {
+            return false
         }
-        return false
+        varName = key
+        varVal = Unquote(trimmedLine.Substring(colonIdx + 1))
+        return true
     }
 
     private func CollectDockerInvocations(
         stepName string,
         runLines List[string],
-        jobEnvVars HashSet[string],
-        stepEnvVars HashSet[string],
+        boundArray []string,
         invocations List[DockerRunInvocation]
     ) {
-        let boundVars = HashSet[string](jobEnvVars, StringComparer.Ordinal)
-        for v in stepEnvVars {
-            let _ = boundVars.Add(v)
-        }
-        let boundArray = boundVars.OrderBy(v -> v, StringComparer.Ordinal).ToArray()
-
         let reassigned = HashSet[string](StringComparer.Ordinal)
         var i = 0
         while i < runLines.Count {
             var logicalLine = runLines[i].Trim()
+            if logicalLine.Length == 0 || logicalLine.StartsWith("#", StringComparison.Ordinal) {
+                i += 1
+                continue
+            }
             while logicalLine.EndsWith("\\", StringComparison.Ordinal) && i + 1 < runLines.Count {
                 logicalLine = logicalLine.Substring(0, logicalLine.Length - 1).TrimEnd() + " " + runLines[i + 1].Trim()
                 i += 1
             }
 
-            for bound in boundArray {
-                if logicalLine.StartsWith("${bound}=", StringComparison.Ordinal) ||
-                   logicalLine.StartsWith("export ${bound}=", StringComparison.Ordinal) {
-                    let _ = reassigned.Add(bound)
-                }
+            let tokens = TokenizeShellCommand(logicalLine)
+            if tokens.Length == 0 {
+                i += 1
+                continue
             }
 
-            if logicalLine.StartsWith("docker ", StringComparison.Ordinal) ||
-               logicalLine.Contains(" docker ", StringComparison.Ordinal) {
-                let tokens = TokenizeShellCommand(logicalLine)
-                for idx in 0 ... tokens.Length {
-                    if tokens[idx] == "docker" && idx + 1 < tokens.Length && tokens[idx + 1] == "run" {
+            var atCommandPos = true
+            var idx = 0
+            while idx < tokens.Length {
+                let tok = tokens[idx]
+                if tok == "&&" || tok == "||" || tok == ";" || tok == "|" {
+                    atCommandPos = true
+                    idx += 1
+                    continue
+                }
+                if atCommandPos {
+                    if tok == "then" || tok == "do" || tok == "else" || tok == "elif" || tok == "if" || tok == "!" || tok == "{" || tok == "(" {
+                        idx += 1
+                        continue
+                    }
+                    if tok == "export" {
+                        if idx + 1 < tokens.Length {
+                            RecordReassignedVar(tokens[idx + 1], boundArray, reassigned)
+                        }
+                        atCommandPos = false
+                        idx += 1
+                        continue
+                    }
+                    if IsShellEnvAssignment(tok) {
+                        RecordReassignedVar(tok, boundArray, reassigned)
+                        idx += 1
+                        continue
+                    }
+                    if tok == "sudo" || tok == "exec" || tok == "env" {
+                        idx += 1
+                        continue
+                    }
+                    if tok == "docker" && idx + 1 < tokens.Length && tokens[idx + 1] == "run" {
                         let imageToken = ExtractDockerRunImageToken(tokens, idx + 2)
                         invocations.Add(DockerRunInvocation(
                             stepName,
@@ -643,11 +731,45 @@ public shared class WorkflowMatrixValidator {
                             boundArray,
                             reassigned.OrderBy(v -> v, StringComparer.Ordinal).ToArray()
                         ))
+                        atCommandPos = false
+                        idx += 2
+                        continue
                     }
+                    atCommandPos = false
                 }
+                idx += 1
             }
 
             i += 1
+        }
+    }
+
+    private func IsShellEnvAssignment(token string) bool {
+        let eqIdx = token.IndexOf('=')
+        if eqIdx <= 0 {
+            return false
+        }
+        let first = token[0]
+        if !char.IsLetter(first) && first != '_' {
+            return false
+        }
+        for i in 1 ... eqIdx {
+            let ch = token[i]
+            if !char.IsLetterOrDigit(ch) && ch != '_' {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func RecordReassignedVar(token string, boundArray []string, reassigned HashSet[string]) {
+        let eqIdx = token.IndexOf('=')
+        if eqIdx <= 0 {
+            return
+        }
+        let name = token.Substring(0, eqIdx)
+        if boundArray.Contains(name, StringComparer.Ordinal) {
+            let _ = reassigned.Add(name)
         }
     }
 
@@ -655,6 +777,9 @@ public shared class WorkflowMatrixValidator {
         var i = startIndex
         while i < tokens.Length {
             let tok = tokens[i]
+            if tok == "&&" || tok == "||" || tok == ";" || tok == "|" {
+                return ""
+            }
             if tok == "--" {
                 if i + 1 < tokens.Length {
                     return tokens[i + 1]
@@ -707,12 +832,47 @@ public shared class WorkflowMatrixValidator {
                 i += 1
                 continue
             }
+            if ch == '#' && current.Length == 0 {
+                break
+            }
             if ch == ' ' || ch == '\t' {
                 if current.Length > 0 {
                     tokens.Add(current.ToString())
                     let _ = current.Clear()
                 }
                 i += 1
+                continue
+            }
+            if ch == ';' {
+                if current.Length > 0 {
+                    tokens.Add(current.ToString())
+                    let _ = current.Clear()
+                }
+                tokens.Add(";")
+                i += 1
+                continue
+            }
+            if ch == '&' && i + 1 < command.Length && command[i + 1] == '&' {
+                if current.Length > 0 {
+                    tokens.Add(current.ToString())
+                    let _ = current.Clear()
+                }
+                tokens.Add("&&")
+                i += 2
+                continue
+            }
+            if ch == '|' {
+                if current.Length > 0 {
+                    tokens.Add(current.ToString())
+                    let _ = current.Clear()
+                }
+                if i + 1 < command.Length && command[i + 1] == '|' {
+                    tokens.Add("||")
+                    i += 2
+                } else {
+                    tokens.Add("|")
+                    i += 1
+                }
                 continue
             }
             if ch == '\'' {
@@ -739,6 +899,7 @@ public shared class WorkflowMatrixValidator {
     private func ApplyMatrixField(
         line string,
         ref rid string,
+        ref osFamily string,
         ref runner string,
         ref runnerMode string,
         ref alpine bool,
@@ -748,6 +909,8 @@ public shared class WorkflowMatrixValidator {
     ) {
         if line.StartsWith("rid:", StringComparison.Ordinal) {
             rid = Unquote(line.Substring(4))
+        } else if line.StartsWith("os_family:", StringComparison.Ordinal) {
+            osFamily = Unquote(line.Substring(10))
         } else if line.StartsWith("runner:", StringComparison.Ordinal) {
             runner = Unquote(line.Substring(7))
         } else if line.StartsWith("runner_mode:", StringComparison.Ordinal) {

@@ -405,6 +405,199 @@ public class SpikeCheckTests {
         let quotedAlpineCi = ciContent.Replace("alpine: false", "alpine: \"false\"")
         let quotedAlpineErrors = WorkflowMatrixValidator.ValidateYaml(quotedAlpineCi, "quoted-alpine-ci.yml", runners)
         Assert.Contains(quotedAlpineErrors, e -> e.Contains("unquoted YAML boolean", StringComparison.Ordinal))
+
+        // Mismatched os_family (e.g. win-arm64 using os_family: linux) must fail.
+        let badOsFamilyCi = ciContent.Replace(
+            "- rid: win-arm64\n            os_family: windows",
+            "- rid: win-arm64\n            os_family: linux"
+        )
+        let osFamilyErrors = WorkflowMatrixValidator.ValidateYaml(badOsFamilyCi, "bad-osfamily-ci.yml", runners)
+        Assert.Contains(osFamilyErrors, e -> e.Contains("win-arm64", StringComparison.Ordinal) && e.Contains("os_family", StringComparison.Ordinal))
+
+        // Single-quoted shell variable '$CONTAINER_IMAGE' does not expand in bash and must fail.
+        let singleQuotedVarRef = "'$" + "CONTAINER_IMAGE'"
+        let singleQuotedCi = ciContent.Replace("$containerVarRef sh -euxc", "$singleQuotedVarRef sh -euxc")
+        let singleQuotedErrors = WorkflowMatrixValidator.ValidateYaml(singleQuotedCi, "single-quoted-ci.yml", runners)
+        Assert.Contains(singleQuotedErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        // Commented-out '# docker run "$CONTAINER_IMAGE"' must not satisfy the container image check.
+        let commentedDockerCi = ciContent.Replace("docker run --rm \\", "# docker run --rm \\")
+        let commentedDockerErrors = WorkflowMatrixValidator.ValidateYaml(commentedDockerCi, "commented-docker-ci.yml", runners)
+        Assert.Contains(commentedDockerErrors, e -> e.Contains("no 'docker run' invocation", StringComparison.Ordinal))
+
+        // Step-level env overriding a job-level matrix binding with a fixed image must fail.
+        let matrixContainerExpr = "$" + "{{ matrix.container_image }}"
+        let jobEnvWithStepOverride = ciContent
+            .Replace(
+                "    runs-on: $matrixRunnerExpr",
+                "    runs-on: $matrixRunnerExpr\n    env:\n      CONTAINER_IMAGE: $matrixContainerExpr"
+            )
+            .Replace(
+                "          CONTAINER_IMAGE: $matrixContainerExpr",
+                "          CONTAINER_IMAGE: alpine:3.21"
+            )
+        let overrideErrors = WorkflowMatrixValidator.ValidateYaml(jobEnvWithStepOverride, "override-env-ci.yml", runners)
+        Assert.Contains(overrideErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
+
+        // Step-level env placed AFTER run: must still be parsed and accepted.
+        let envAfterRunYaml =
+            "name: EnvAfterRun\n" +
+            "jobs:\n" +
+            "  build-and-test:\n" +
+            "    runs-on: $matrixRunnerExpr\n" +
+            "    strategy:\n" +
+            "      matrix:\n" +
+            "        include:\n" +
+            "          - rid: linux-x64\n" +
+            "            os_family: linux\n" +
+            "            runner: ubuntu-24.04\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "          - rid: linux-arm64\n" +
+            "            os_family: linux\n" +
+            "            runner: ubuntu-24.04-arm\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "          - rid: linux-musl-x64\n" +
+            "            os_family: linux-musl\n" +
+            "            runner: ubuntu-24.04\n" +
+            "            runner_mode: native\n" +
+            "            alpine: true\n" +
+            "            container_image: alpine:3.21\n" +
+            "          - rid: linux-musl-arm64\n" +
+            "            os_family: linux-musl\n" +
+            "            runner: ubuntu-24.04-arm\n" +
+            "            runner_mode: native\n" +
+            "            alpine: true\n" +
+            "            container_image: alpine:3.21\n" +
+            "          - rid: osx-x64\n" +
+            "            os_family: macos\n" +
+            "            runner: macos-15-intel\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "          - rid: osx-arm64\n" +
+            "            os_family: macos\n" +
+            "            runner: macos-15\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "          - rid: win-x64\n" +
+            "            os_family: windows\n" +
+            "            runner: windows-2025\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "          - rid: win-arm64\n" +
+            "            os_family: windows\n" +
+            "            runner: windows-11-arm\n" +
+            "            runner_mode: native\n" +
+            "            alpine: false\n" +
+            "            container_image: \"\"\n" +
+            "    steps:\n" +
+            "      - name: Alpine step with env after run\n" +
+            "        run: |\n" +
+            "          docker run --rm $containerVarRef sh -c 'true'\n" +
+            "        env:\n" +
+            "          CONTAINER_IMAGE: $matrixContainerExpr\n"
+        let envAfterRunErrors = WorkflowMatrixValidator.ValidateYaml(envAfterRunYaml, "env-after-run-ci.yml", runners)
+        Assert.True(envAfterRunErrors.Length == 0, string.Join("\n", envAfterRunErrors))
+    }
+
+    @Fact
+    public func RejectsHeadingSectionOverallVerdictFailWithoutOwnerDecision() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict =
+            "# S2: Heading Overall Fail\n\n" +
+            "- **Spike:** S2\n\n" +
+            "## Overall Verdict\n\n" +
+            "fail\n\n" +
+            "| RID | Verdict | CI Run | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| `linux-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
+            "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
+            "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
+            "| `win-x64` | `not-run` | — | Skipped. |\n" +
+            "| `win-arm64` | `not-run` | — | Skipped. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s2/VERDICT.md", "s2", runners)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func CrossChecksVerdictRowsAgainstSuppliedSpikeResultsForMatchingRunUrl() {
+        using let temp = TestTempDirectory("spikecheck-crosscheck")
+        let runnersPath = temp.ChildPath("runners.md")
+        let spikesDir = temp.ChildPath("spikes")
+        let s1Dir = Path.Combine(spikesDir, "s1-startup")
+        let _ = Directory.CreateDirectory(s1Dir)
+        let verdictPath = Path.Combine(s1Dir, "VERDICT.md")
+        let matchingFailResult = temp.ChildPath("fail-same-run.json")
+        let unrelatedFailResult = temp.ChildPath("fail-other-run.json")
+
+        File.WriteAllText(runnersPath, FixtureRunnersMarkdown)
+        File.WriteAllText(verdictPath, BuildBaseVerdict("S1", "not-run"))
+
+        // Conflicting fail result for the EXACT same CI run URL cited by VERDICT.md -> must fail.
+        File.WriteAllText(
+            matchingFailResult,
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"fail\",\n" +
+            "  \"runUrl\": \"$SampleCiRun\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 1 }\n" +
+            "}\n"
+        )
+
+        let conflictReport = SpikeCheckRunner.Run(
+            runnersPath,
+            spikesDir,
+            true,
+            []string{matchingFailResult},
+            nil,
+            Array.Empty[string]()
+        )
+        Assert.False(conflictReport.IsSuccess)
+        Assert.Contains(
+            conflictReport.Errors,
+            e -> e.Contains("conflicts with supplied spike result", StringComparison.Ordinal) &&
+                 e.Contains("linux-x64", StringComparison.Ordinal)
+        )
+
+        // Fail result for an UNRELATED CI run URL -> verdict citing SampleCiRun remains untouched.
+        File.WriteAllText(
+            unrelatedFailResult,
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"fail\",\n" +
+            "  \"runUrl\": \"https://github.com/intergalactive/galaxy/actions/runs/999999999\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": { \"exitCode\": 1 }\n" +
+            "}\n"
+        )
+
+        let unrelatedReport = SpikeCheckRunner.Run(
+            runnersPath,
+            spikesDir,
+            true,
+            []string{unrelatedFailResult},
+            nil,
+            Array.Empty[string]()
+        )
+        Assert.True(unrelatedReport.IsSuccess, string.Join("\n", unrelatedReport.Errors))
     }
 
     @Fact

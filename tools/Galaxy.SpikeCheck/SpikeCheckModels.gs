@@ -102,6 +102,11 @@ public shared class SpikeCheckConstants {
         return NativeRequiredSpikes.Contains(spikeId, StringComparer.OrdinalIgnoreCase)
     }
 
+    private let canonicalActionsRunRegex Regex = Regex(
+        "^(https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+)(?:/(?:job|attempts)/[0-9]+)?$",
+        RegexOptions.CultureInvariant
+    )
+
     public func IsExactValidCiRunUrl(url string) bool {
         if string.IsNullOrWhiteSpace(url) {
             return false
@@ -110,19 +115,35 @@ public shared class SpikeCheckConstants {
     }
 
     public func ContainsValidCiRunUrl(text string) bool {
+        return ExtractValidCiRunUrls(text).Length > 0
+    }
+
+    public func ExtractValidCiRunUrls(text string) []string {
         if string.IsNullOrWhiteSpace(text) {
-            return false
+            return Array.Empty[string]()
         }
         let matches = urlTokenRegex.Matches(text)
         if matches.Count == 0 {
-            return false
+            return Array.Empty[string]()
         }
+        let urls = List[string]()
         for m in matches {
             if exactActionsRunUrlRegex.IsMatch(m.Value) {
-                return true
+                urls.Add(m.Value)
             }
         }
-        return false
+        return urls.ToArray()
+    }
+
+    public func TryNormalizeActionsRunKey(url string?) string? {
+        if url == nil || string.IsNullOrWhiteSpace(url) {
+            return nil
+        }
+        let m = canonicalActionsRunRegex.Match(url.Trim())
+        if !m.Success {
+            return nil
+        }
+        return m.Groups[1].Value.ToLowerInvariant()
     }
 
     public func ContainsUpstreamGsharpIssue(text string) bool {

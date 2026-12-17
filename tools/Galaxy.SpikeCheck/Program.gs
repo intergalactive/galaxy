@@ -34,6 +34,7 @@ public shared class SpikeCheckRunner {
         errors.AddRange(runners.Errors)
 
         var verdictCount int32 = 0
+        let verdictRows = List[VerdictTargetRow]()
         if let dir = spikesDir {
             if Directory.Exists(dir) {
                 let verdictFiles = Directory.EnumerateFiles(dir, "VERDICT.md", SearchOption.AllDirectories)
@@ -42,19 +43,30 @@ public shared class SpikeCheckRunner {
 
                 for verdictPath in verdictFiles {
                     verdictCount += 1
-                    errors.AddRange(VerdictValidator.ValidateFile(verdictPath, runners))
+                    let parsedVerdict = VerdictValidator.ParseAndValidateFile(verdictPath, runners)
+                    errors.AddRange(parsedVerdict.Errors)
+                    verdictRows.AddRange(parsedVerdict.Rows)
                 }
             } else if requireSpikesDirExists {
                 errors.Add("Spikes directory does not exist: '$dir'.")
             }
         }
 
+        let parsedResults = List[ParsedSpikeResult]()
         if let expectedSpike = requireCompleteSpikeId {
-            errors.AddRange(SpikeResultValidator.ValidateResultSet(resultFiles, expectedSpike, runners))
+            let (results, resultErrors) = SpikeResultValidator.ParseAndValidateResultSet(resultFiles, expectedSpike, runners)
+            errors.AddRange(resultErrors)
+            parsedResults.AddRange(results)
         } else {
             for resultFile in resultFiles {
-                errors.AddRange(SpikeResultValidator.ValidateFile(resultFile, runners))
+                let parsedResult = SpikeResultValidator.ParseAndValidateFile(resultFile, runners)
+                errors.AddRange(parsedResult.Errors)
+                parsedResults.Add(parsedResult)
             }
+        }
+
+        if verdictRows.Count > 0 && parsedResults.Count > 0 {
+            CrossCheckVerdictsAgainstResults(verdictRows, parsedResults, errors)
         }
 
         for workflowFile in workflowFiles {
@@ -62,6 +74,48 @@ public shared class SpikeCheckRunner {
         }
 
         return SpikeCheckReport(runnersFile, verdictCount, resultFiles.Length, errors.ToArray())
+    }
+
+    private func CrossCheckVerdictsAgainstResults(
+        verdictRows List[VerdictTargetRow],
+        results List[ParsedSpikeResult],
+        errors List[string]
+    ) {
+        for row in verdictRows {
+            if row.RunUrls.Length == 0 {
+                continue
+            }
+            let rowRunKeys = HashSet[string](StringComparer.Ordinal)
+            for url in row.RunUrls {
+                if let key = SpikeCheckConstants.TryNormalizeActionsRunKey(url) {
+                    let _ = rowRunKeys.Add(key)
+                }
+            }
+            if rowRunKeys.Count == 0 {
+                continue
+            }
+
+            for result in results {
+                if result.SpikeId == nil || result.Rid == nil || result.Status == nil {
+                    continue
+                }
+                if !string.Equals(row.SpikeId, result.SpikeId, StringComparison.OrdinalIgnoreCase) ||
+                   !string.Equals(row.Rid, result.Rid, StringComparison.Ordinal) {
+                    continue
+                }
+                let resultRunKey = SpikeCheckConstants.TryNormalizeActionsRunKey(result.RunUrl)
+                if resultRunKey == nil || !rowRunKeys.Contains(resultRunKey) {
+                    continue
+                }
+                if !string.Equals(row.Verdict, result.Status, StringComparison.OrdinalIgnoreCase) {
+                    errors.Add(
+                        "${row.SourceName}:${row.LineNumber}: verdict '${row.Verdict}' for ${row.SpikeId}/${row.Rid} " +
+                        "conflicts with supplied spike result '${result.SourceName}' status '${result.Status}' " +
+                        "for CI run '${result.RunUrl ?? ""}'."
+                    )
+                }
+            }
+        }
     }
 
     public func FormatReport(report SpikeCheckReport) string {

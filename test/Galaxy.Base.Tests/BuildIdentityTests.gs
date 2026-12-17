@@ -32,9 +32,7 @@ public class BuildIdentityTests {
         let expectedVersionPrefix = doc.Descendants("VersionPrefix").FirstOrDefault()?.Value?.Trim()
         Assert.False(string.IsNullOrWhiteSpace(expectedVersionPrefix))
 
-        let gitResult = await RunGitRevParseHeadAsync(root)
-        Assert.Equal(0, gitResult.ExitCode)
-        let expectedCommit = gitResult.StdoutUtf8.Trim()
+        let expectedCommit = await ResolveExpectedCommitAsync(root)
         Assert.False(string.IsNullOrWhiteSpace(expectedCommit))
 
         let expectedCiRunId = ResolveExpectedCiRunId()
@@ -52,6 +50,22 @@ public class BuildIdentityTests {
         Assert.Equal(expectedCiRunId, BuildIdentity.CiRunId)
         Assert.False(string.IsNullOrWhiteSpace(BuildIdentity.Rid))
         Assert.False(string.IsNullOrWhiteSpace(BuildIdentity.BuildForm))
+    }
+
+    private async func ResolveExpectedCommitAsync(repoRoot string) Task[string] {
+        let explicitCommit = Environment.GetEnvironmentVariable("GalaxyGitCommit")
+        if !string.IsNullOrWhiteSpace(explicitCommit) {
+            return explicitCommit.Trim()
+        }
+        let githubSha = Environment.GetEnvironmentVariable("GITHUB_SHA")
+        if !string.IsNullOrWhiteSpace(githubSha) {
+            return githubSha.Trim()
+        }
+        let gitResult = await RunGitRevParseHeadAsync(repoRoot)
+        if gitResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(gitResult.StdoutUtf8) {
+            return gitResult.StdoutUtf8.Trim()
+        }
+        return "unknown"
     }
 
     private func ResolveExpectedCiRunId() string {

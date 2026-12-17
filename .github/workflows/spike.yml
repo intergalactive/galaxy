@@ -445,6 +445,7 @@ jobs:
           name: spike-${{ inputs.spike_id }}-${{ matrix.rid }}
           path: artifacts/spike-results/spike-${{ inputs.spike_id }}-${{ matrix.rid }}.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   validate-verdicts:

@@ -5,6 +5,20 @@ import System.Collections.Generic
 import System.IO
 import System.Linq
 
+public data class VerdictTargetRow(
+    SourceName string,
+    LineNumber int32,
+    SpikeId string,
+    Rid string,
+    Verdict string,
+    RunUrls []string
+)
+
+public data class ParsedVerdict(
+    Rows []VerdictTargetRow,
+    Errors []string
+)
+
 internal data class MarkdownTable(
     Heading string,
     StartLine int32,
@@ -14,12 +28,19 @@ internal data class MarkdownTable(
 
 public shared class VerdictValidator {
     public func ValidateFile(verdictPath string, runners RunnerRecord) []string {
+        return ParseAndValidateFile(verdictPath, runners).Errors
+    }
+
+    public func ParseAndValidateFile(verdictPath string, runners RunnerRecord) ParsedVerdict {
         if !File.Exists(verdictPath) {
-            return []string{"Verdict file does not exist: '$verdictPath'."}
+            return ParsedVerdict(
+                Array.Empty[VerdictTargetRow](),
+                []string{"Verdict file does not exist: '$verdictPath'."}
+            )
         }
         let content = File.ReadAllText(verdictPath)
         let dirName = Path.GetFileName(Path.GetDirectoryName(verdictPath) ?? "")
-        return ValidateMarkdown(content, verdictPath, dirName, runners)
+        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners)
     }
 
     public func ValidateMarkdown(
@@ -28,7 +49,17 @@ public shared class VerdictValidator {
         parentDirName string,
         runners RunnerRecord
     ) []string {
+        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners).Errors
+    }
+
+    public func ParseAndValidateMarkdown(
+        markdown string,
+        sourceName string,
+        parentDirName string,
+        runners RunnerRecord
+    ) ParsedVerdict {
         let errors = List[string]()
+        let parsedRows = List[VerdictTargetRow]()
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let lines = normalized.Split('\n')
         let fencedMask = SpikeCheckConstants.BuildFencedLineMask(lines)
@@ -63,8 +94,8 @@ public shared class VerdictValidator {
         var anyFail = false
         var anyNonNotRun = false
 
-        let overallField = ExtractFieldValue(lines, fencedMask, []string{"overall verdict", "verdict"})
-        if overallField != nil && string.Equals(SpikeCheckConstants.CleanCell(overallField), "fail", StringComparison.OrdinalIgnoreCase) {
+        let overallField = ExtractFieldOrSectionValue(lines, fencedMask, []string{"overall verdict", "verdict"})
+        if overallField != nil && IsFailVerdictValue(overallField) {
             anyFail = true
         }
 
@@ -133,6 +164,16 @@ public shared class VerdictValidator {
                         "$sourceName:$lineNumber: spike $effectiveSpike must record 'not-run' on cross-build-only target '$rid' (found '$verdict')."
                     )
                 }
+                if let sid = spikeId {
+                    let rowRunUrls = if ciCol >= 0 {
+                        SpikeCheckConstants.ExtractValidCiRunUrls(ciCell)
+                    } else if let docCi = documentCiRun {
+                        SpikeCheckConstants.ExtractValidCiRunUrls(docCi)
+                    } else {
+                        Array.Empty[string]()
+                    }
+                    parsedRows.Add(VerdictTargetRow(sourceName, lineNumber, sid, rid, verdict, rowRunUrls))
+                }
             }
 
             for requiredRid in SpikeCheckConstants.RequiredRids {
@@ -164,7 +205,23 @@ public shared class VerdictValidator {
             }
         }
 
-        return errors.ToArray()
+        return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
+    }
+
+    private func IsFailVerdictValue(raw string) bool {
+        let cleaned = SpikeCheckConstants.CleanCell(raw).Replace("*", "").Trim()
+        if cleaned.Length == 0 {
+            return false
+        }
+        var endIdx int32 = 0
+        while endIdx < cleaned.Length && (char.IsLetterOrDigit(cleaned[endIdx]) || cleaned[endIdx] == '-') {
+            endIdx += 1
+        }
+        if endIdx == 0 {
+            return false
+        }
+        let firstToken = cleaned.Substring(0, endIdx)
+        return string.Equals(firstToken, "fail", StringComparison.OrdinalIgnoreCase)
     }
 
     private func ValidateGsharpGaps(

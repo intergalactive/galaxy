@@ -158,6 +158,7 @@ jobs:
           name: trx-${{ matrix.rid }}
           path: artifacts/trx/${{ matrix.rid }}/*.trx
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
@@ -167,6 +168,7 @@ jobs:
           name: bin-${{ matrix.rid }}
           path: artifacts/bin/${{ matrix.rid }}/*.tar.gz
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
       - name: Upload published executables (Windows)
@@ -176,6 +178,7 @@ jobs:
           name: bin-${{ matrix.rid }}
           path: artifacts/bin/${{ matrix.rid }}
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   os-coverage:

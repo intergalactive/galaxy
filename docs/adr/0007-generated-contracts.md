@@ -73,6 +73,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   `ContractExperimentalFieldsTable.Lookup` lists experimental options and
   callbacks for `connect`, `session.create`, `session.resume` and `session.send`.
   It recognizes stability markers inherited through references and composition.
+  Declarations in `then`, `else`, `dependentSchemas`, and schema-valued
+  `dependencies` contribute to DTOs and admission metadata without promoting
+  branch-local requirements. The generator does not evaluate these conditions.
   Only the runtime enforces these policies. SDK access annotations are
   comments; internal server/session calls have separate internal proxies.
 - `IContractRpcTransport` queues requests and notifications in call order.

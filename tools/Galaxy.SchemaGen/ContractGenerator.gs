@@ -147,7 +147,7 @@ internal class ObjectShape {
         Collect(schema, anchor, true, false)
     }
 
-    private func Collect(schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool) {
+    private func Collect(schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false) {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         let position = (schema, anchor)
         if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
@@ -155,7 +155,7 @@ internal class ObjectShape {
         }
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                Collect(Target(references, schema, keyword, anchor), anchor, required, alternative)
+                Collect(Target(references, schema, keyword, anchor), anchor, required, alternative, conditional)
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
@@ -169,7 +169,18 @@ internal class ObjectShape {
             let branches = Field(schema, key)
             if branches.ValueKind == JsonValueKind.Array {
                 for part in branches.EnumerateArray() {
-                    Collect(part, anchor, required && key == "allOf", alternative || key != "allOf")
+                    Collect(part, anchor, required && key == "allOf", alternative || key != "allOf", conditional)
+                }
+            }
+        }
+        for key in []string{"then", "else"} {
+            Collect(Field(schema, key), anchor, false, true, true)
+        }
+        for key in []string{"dependentSchemas", "dependencies"} {
+            let branches = Field(schema, key)
+            if branches.ValueKind == JsonValueKind.Object {
+                for branch in branches.EnumerateObject() {
+                    Collect(branch.Value, anchor, false, true, true)
                 }
             }
         }
@@ -192,7 +203,7 @@ internal class ObjectShape {
                 Anchors[property.Name] = anchor
             }
         }
-        if schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("additionalProperties", out let extra) {
+        if !conditional && schema.TryGetProperty("additionalProperties", out let extra) {
             Additional = extra
             AdditionalAnchor = anchor
         }

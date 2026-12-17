@@ -179,11 +179,26 @@
       "params": {
         "properties": {
           "model": { "type": "string" },
-          "preview": { "type": "boolean", "x-stability": "experimental" },
           "callbacks": {
             "x-stability": "experimental",
             "properties": { "onPlan": { "type": "boolean", "x-stability": "experimental" } }
           }
+        },
+        "if": { "required": ["model"] },
+        "then": {
+          "required": ["preview"],
+          "properties": {
+            "preview": { "type": "boolean", "x-stability": "experimental" },
+            "choice": { "type": "integer", "x-stability": "experimental" }
+          }
+        },
+        "else": { "properties": { "choice": { "type": "string", "x-stability": "experimental" } } },
+        "dependentSchemas": {
+          "model": { "properties": { "layout": { "type": "string", "x-stability": "experimental" } } }
+        },
+        "dependencies": {
+          "preview": { "properties": { "badge": { "type": "boolean", "x-stability": "experimental" } } },
+          "layout": ["model"]
         }
       },
       "result": { "properties": { "sessionId": { "type": "string" } } }

@@ -195,7 +195,18 @@ func CheckTables() {
     let metadata = ContractMetadataTable.Lookup("hidden")!!
     Check(metadata.Stability == "experimental" && metadata.Feature == "server" && metadata.Visibility == "internal", "metadata")
     Check(ContractMetadataTable.Lookup("session.send")!!.Access.OwnerOnly, "metadata access")
-    Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"callbacks", "callbacks.onPlan", "preview"}), "create fields")
+    Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"badge", "callbacks", "callbacks.onPlan", "choice", "layout", "preview"}), "create fields")
+    let create = RpcJsonContext.Default.SessionCreateParams
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", create), create) == "{}", "branch-local required is optional in DTO")
+    for (wire, choice) in [](string, JsonValueKind){
+        ("{\"model\":\"sample\",\"preview\":true,\"choice\":4,\"layout\":\"plain\",\"badge\":false}", JsonValueKind.Number),
+        ("{\"choice\":\"default\"}", JsonValueKind.String)
+    } {
+        let value = JsonSerializer.Deserialize(wire, create)
+        Check(value.Choice.ValueKind == choice, "overlapping conditional declaration")
+        Check(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(value, create), JsonDocument.Parse(wire).RootElement),
+              "conditional declarations round trip")
+    }
     Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask", "highlight"}), "resume callbacks")
     Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose", "connect field")
     Check(ContractExperimentalFieldsTable.Lookup("session.send")!!.Single() == "extra", "send field")

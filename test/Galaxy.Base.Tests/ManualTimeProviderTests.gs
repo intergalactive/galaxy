@@ -332,14 +332,14 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
-    public async func ConcurrentAdvanceAndCrossThreadZeroDueCreateOrChange_NeverDeadlocksOrStrandsTimers() Task {
+    public func ConcurrentAdvanceAndCrossThreadZeroDueCreateOrChange_NeverDeadlocksOrStrandsTimers() {
         let clock = ManualTimeProvider()
         let iterations = 40
         var totalExpectedFires = 0
         var totalActualFires = 0
 
         for _ in 0 ... iterations {
-            let idleTimer = clock.CreateTimer(
+            using let idleTimer = clock.CreateTimer(
                 (_) -> {
                     let _ = Interlocked.Increment(ref totalActualFires)
                 },
@@ -348,43 +348,11 @@ public class ManualTimeProviderTests {
                 Timeout.InfiniteTimeSpan
             )
             var createdZero ITimer? = nil
-
-            using let driver = clock.CreateTimer(
-                (_) -> {
-                    let t1 = Task.Factory.StartNew(
-                        () -> {
-                            createdZero = clock.CreateTimer(
-                                (_) -> {
-                                    let _ = Interlocked.Increment(ref totalActualFires)
-                                },
-                                nil,
-                                TimeSpan.Zero,
-                                Timeout.InfiniteTimeSpan
-                            )
-                        },
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    let t2 = Task.Factory.StartNew(
-                        () -> {
-                            let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
-                        },
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    Assert.True(Task.WaitAll([]Task{t1, t2}, 5000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
-                },
-                nil,
-                TimeSpan.FromMilliseconds(5),
-                Timeout.InfiniteTimeSpan
-            )
-            totalExpectedFires += 2
-
             var standaloneZero ITimer? = nil
-            let concurrentAdvance = Task.Run(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
-            let concurrentZero = Task.Run(() -> {
+            // Hold the active drain until the independently started registration returns.
+            let driverEntered = TaskCompletionSource[bool]()
+            let concurrentZero = RunDedicated(() -> {
+                Assert.True(driverEntered.Task.Wait(5000), "Advance never entered the driver callback.")
                 standaloneZero = clock.CreateTimer(
                     (_) -> {
                         let _ = Interlocked.Increment(ref totalActualFires)
@@ -394,15 +362,43 @@ public class ManualTimeProviderTests {
                     Timeout.InfiniteTimeSpan
                 )
             })
-            totalExpectedFires += 1
 
-            await Task.WhenAll(concurrentAdvance, concurrentZero).WaitAsync(TimeSpan.FromSeconds(5))
+            using let driver = clock.CreateTimer(
+                (_) -> {
+                    driverEntered.SetResult(true)
+                    let t1 = RunDedicated(() -> {
+                        createdZero = clock.CreateTimer(
+                            (_) -> {
+                                let _ = Interlocked.Increment(ref totalActualFires)
+                            },
+                            nil,
+                            TimeSpan.Zero,
+                            Timeout.InfiniteTimeSpan
+                        )
+                    })
+                    let t2 = RunDedicated(() -> {
+                        let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+                    })
+                    Assert.True(Task.WaitAll([]Task{t1, t2, concurrentZero}, 5000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
+                },
+                nil,
+                TimeSpan.FromMilliseconds(5),
+                Timeout.InfiniteTimeSpan
+            )
+            totalExpectedFires += 3
+
+            let concurrentAdvance = RunDedicated(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
+            Assert.True(Task.WaitAll([]Task{concurrentAdvance, concurrentZero}, 5000), "Advance and zero-due registration did not finish.")
             standaloneZero?.Dispose()
             createdZero?.Dispose()
-            idleTimer.Dispose()
         }
 
         Assert.Equal(totalExpectedFires, Volatile.Read(in totalActualFires))
+    }
+
+    private func RunDedicated(action Action) Task {
+        // The deadlock watchdog must not depend on thread-pool workers becoming available.
+        return Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
     }
 
     @Fact

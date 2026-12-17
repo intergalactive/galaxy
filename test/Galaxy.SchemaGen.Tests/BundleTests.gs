@@ -56,6 +56,16 @@ public class BundleTests {
     private func Digest(bytes []uint8) string -> "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
 
     @Fact
+    public func EmbeddedSchemasPreserveAuthoredWirePropertyOrder() {
+        using let document = JsonDocument.Parse(Encoding.UTF8.GetString(ContractSchemaBundle.GetBundleBytes()))
+        let root = document.RootElement
+        let envelope = root.GetProperty("sessionEvents").GetProperty("definitions").GetProperty("SessionEventEnvelope")
+        let error = root.GetProperty("api").GetProperty("definitions").GetProperty("JsonRpcError")
+        Assert.Equal([]string{"type", "data"}, envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+        Assert.Equal([]string{"code", "message", "data"}, error.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+    }
+
+    @Fact
     public func RemoteIsLintedButNeverBundledOrHashed() {
         using let fixture = SchemaFixture()
         let output = Path.Combine(fixture.Dir, "generated")
@@ -72,7 +82,7 @@ public class BundleTests {
     }
 
     @Fact
-    public func CanonicalBytesIgnoreInputFormattingAndPropertyOrderButIncludeRuntimeVersion() {
+    public func CanonicalBytesIgnoreFormattingButIncludePropertyOrderAndRuntimeVersion() {
         using let fixture = SchemaFixture()
         let output = Path.Combine(fixture.Dir, "out")
         let source = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -81,10 +91,13 @@ public class BundleTests {
         File.WriteAllText(source, "{$draft,\r\n\"definitions\": {\"b\":true,\"a\":false}}\r\n")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         let first = File.ReadAllBytes(bundle)
-        File.WriteAllText(source, "{\"definitions\":{\"a\":false,\"b\":true},$draft}")
+        File.WriteAllText(source, "{$draft,\"definitions\":{\"b\":true,\"a\":false}}")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         Assert.Equal(first, File.ReadAllBytes(bundle))
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.1", output))
+        Assert.NotEqual(Digest(first), Digest(File.ReadAllBytes(bundle)))
+        File.WriteAllText(source, "{$draft,\"definitions\":{\"a\":false,\"b\":true}}")
+        Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         Assert.NotEqual(Digest(first), Digest(File.ReadAllBytes(bundle)))
         Assert.DoesNotContain("\r", File.ReadAllText(Path.Combine(output, "ContractInfo.g.gs")), StringComparison.Ordinal)
     }

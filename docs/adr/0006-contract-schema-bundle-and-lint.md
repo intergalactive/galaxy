@@ -31,6 +31,7 @@ runtime instances. Diagnostics include the source file and location:
 | SG011–SG014 | Session parameters, notification shape, visibility and engine handling |
 | SG015–SG018 | Feature namespace, known `x-feature`, protocol stability and access flags |
 | SG019–SG022 | `x-secret`, `x-extensible-enum`, `deprecated` and `x-stability` |
+| SG023 | Member stability on the four v1 partial surfaces and on experimental leaves |
 
 Nested names and dotted keys map to the same wire path. Only `session`
 adds a `session.` prefix; `server`, `clientSession` and `clientGlobal` use
@@ -39,13 +40,27 @@ the path unchanged, including the literal `$/cancelRequest`. The
 feature to each stable surface. Other leaves are experimental. Their feature
 is the first namespace (`session.<first>` for session leaves), or `server` /
 `session` for unqualified server / session methods. Client callbacks use the
-first segment. Feature annotations may reference the table or an authored
-namespace. Engine handling is a separate explicit allowlist.
+first segment. Feature annotations may reference the v1 catalog (including
+option-only `session.github` and not-yet-authored namespaces) or an authored
+namespace. Engine handling is a separate explicit allowlist: `status.get`
+is engine-dispatched, while `sessions.open` is router-dispatched.
+
+Every `session` and `clientSession` leaf needs a `params` schema declaring
+`sessionId`. Resolve local JSON Pointers against the API document and reject
+missing or cyclic targets. An `allOf` component can supply the declaration;
+`anyOf` and `oneOf` need it in every alternative unless a shared constraint
+already declares it. A nested object's `sessionId` does not count.
+
+For `connect`, `session.create`, `session.resume` and `session.send`, the v1
+member table distinguishes stable top-level params and result properties from
+experimental additions. Only the latter must carry `x-stability: "experimental"`.
+Experimental leaves cannot declare stable members, even in nested schemas.
 
 `bundle` validates only its inputs, then writes compact UTF-8 without a BOM
-or trailing newline. It sorts document object keys ordinally, preserves array
-order and number tokens, and inserts each canonical document byte-for-byte
-under the following fixed wrapper:
+or trailing newline. It preserves authored object key order, array order and
+number tokens. In particular, `properties` order is wire order for generators;
+reordering it changes the digest, while whitespace changes do not. Each
+compact document is inserted byte-for-byte under the following fixed wrapper:
 
 | Key, in order | Source |
 | --- | --- |

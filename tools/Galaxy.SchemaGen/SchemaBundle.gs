@@ -61,31 +61,8 @@ public shared class SchemaBundle {
     private func Canonical(schema JsonElement) []uint8 {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream)
-        WriteValue(writer, schema)
+        schema.WriteTo(writer)
         writer.Flush()
         return stream.ToArray()
-    }
-
-    private func WriteValue(writer Utf8JsonWriter, value JsonElement) {
-        switch value.ValueKind {
-            case JsonValueKind.Object {
-                writer.WriteStartObject()
-                for field in value.EnumerateObject().OrderBy(p -> p.Name, StringComparer.Ordinal) {
-                    writer.WritePropertyName(field.Name)
-                    WriteValue(writer, field.Value)
-                }
-                writer.WriteEndObject()
-            }
-            case JsonValueKind.Array {
-                writer.WriteStartArray()
-                for item in value.EnumerateArray() {
-                    WriteValue(writer, item)
-                }
-                writer.WriteEndArray()
-            }
-            default {
-                value.WriteTo(writer)
-            }
-        }
     }
 }

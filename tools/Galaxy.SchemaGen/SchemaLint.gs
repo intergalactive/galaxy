@@ -49,9 +49,9 @@ internal class SchemaInputs {
                 Errors.Add("SG002 $path/$$schema: expected https://json-schema.org/draft/2019-09/schema.")
             }
             if name == "api.schema.json" {
-                ApiRules(Errors, rules).Check(schema, path)
+                ApiRules(schema, Errors, rules).Check(path)
             }
-            rules.Check(schema, path)
+            rules.Check(schema, path, nil)
         }
         rules.CheckFeatures()
     }

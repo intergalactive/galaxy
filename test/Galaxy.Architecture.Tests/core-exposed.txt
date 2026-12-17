@@ -1,3 +1,4 @@
+field Public, InitOnly Galaxy.Runtime.Core.ProcessScope::FeatureHooks:Galaxy.Runtime.Core.SeamRegistry
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::AhpLauncher:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IAhpLauncher>
@@ -32,6 +33,7 @@ method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
+method Public Galaxy.Runtime.Core.ProcessScope::.ctor(Galaxy.Runtime.Core.SeamRegistry):Void
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_IsCompiledOut():Boolean
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_Provider():!0
 method Public Galaxy.Runtime.Core.SeamRegistry::.ctor():Void
@@ -78,6 +80,7 @@ type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
+type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object

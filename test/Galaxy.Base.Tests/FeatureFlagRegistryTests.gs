@@ -11,6 +11,7 @@ import System.IO
 import System.Linq
 import System.Text.Json
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class FeatureFlagRegistryTests {
@@ -181,6 +182,14 @@ public class FeatureFlagRegistryTests {
         var index = 0
         for item in doc.RootElement.EnumerateArray() {
             let compiled = FeatureFlagCatalog.Entries[index]
+            let propertyNames = HashSet[string](StringComparer.Ordinal)
+            for entryProp in item.EnumerateObject() {
+                Assert.True(propertyNames.Add(entryProp.Name))
+            }
+            Assert.True(propertyNames.Contains("experimental_description"), "catalog.json entry '${compiled.Name}' must use 'experimental_description'.")
+            Assert.False(propertyNames.Contains("experimentalDescription"), "catalog.json entry '${compiled.Name}' must not use camelCase 'experimentalDescription'.")
+            Assert.Equal(5, propertyNames.Count)
+
             Assert.Equal(compiled.Name, item.GetProperty("name").GetString())
 
             let jsonAliases = List[string]()
@@ -198,7 +207,7 @@ public class FeatureFlagRegistryTests {
             Assert.Equal(expectedAvailability, item.GetProperty("availability").GetString())
             Assert.Equal(compiled.IsRuntimeScope, item.GetProperty("runtimeScope").GetBoolean())
 
-            let descProp = item.GetProperty("experimentalDescription")
+            let descProp = item.GetProperty("experimental_description")
             let jsonDesc = if descProp.ValueKind == JsonValueKind.Null { nil } else { descProp.GetString() }
             Assert.Equal(compiled.ExperimentalDescription, jsonDesc)
             index += 1
@@ -303,18 +312,47 @@ public class FeatureFlagRegistryTests {
         Assert.True(experimentalOn.IsEnabled("SANDBOX"))
         Assert.False(defaultSnapshot.IsEnabled("MCP_APPS"))
         Assert.False(experimentalOn.IsEnabled("MCP_APPS"))
+    }
 
-        // Step-1 host base map overrides built-in defaults for non-gate flags, but cannot open provider gates.
+    @Fact
+    public func HostBaseMapReplacesStep1BuiltInDefaultsInsteadOfOverlayingThem() {
+        // Omitting built-in 'on' flags (SANDBOX, VOICE, INLINE_IMAGES) and 'experimental' flags
+        // (TOOL_SEARCH) must leave them false rather than silently inheriting built-in defaults.
         let hostBase = Dictionary[string, bool](StringComparer.OrdinalIgnoreCase)
         hostBase["MCP_APPS"] = true
-        hostBase["SANDBOX"] = false
+        hostBase["galaxy_builtin_tool_deferral"] = true
         hostBase["GITHUB_COPILOT_PROVIDER"] = true
         hostBase["CLAUDE_AGENT_PROVIDER"] = true
-        let withHostBase = FeatureFlagResolver.Resolve(hostBaseMap: hostBase)
-        Assert.True(withHostBase.IsEnabled("MCP_APPS"))
-        Assert.False(withHostBase.IsEnabled("SANDBOX"))
-        Assert.False(withHostBase.IsEnabled("GITHUB_COPILOT_PROVIDER"))
-        Assert.False(withHostBase.IsEnabled("CLAUDE_AGENT_PROVIDER"))
+
+        let resolved = FeatureFlagResolver.Resolve(
+            isExperimentalMode: true,
+            hostBaseMap: hostBase
+        )
+
+        Assert.True(resolved.IsEnabled("MCP_APPS"))
+        Assert.True(resolved.IsEnabled("BUILTIN_TOOL_DEFERRAL"))
+        Assert.False(resolved.IsEnabled("SANDBOX"))
+        Assert.False(resolved.IsEnabled("VOICE"))
+        Assert.False(resolved.IsEnabled("INLINE_IMAGES"))
+        Assert.False(resolved.IsEnabled("TOOL_SEARCH"))
+        Assert.False(resolved.IsEnabled("GITHUB_COPILOT_PROVIDER"))
+        Assert.False(resolved.IsEnabled("CLAUDE_AGENT_PROVIDER"))
+
+        // Steps 2 and 3 still layer on top of the host base map.
+        let step2Map = Dictionary[string, bool](StringComparer.OrdinalIgnoreCase)
+        step2Map["VOICE"] = true
+        let step3Overrides = Dictionary[string, bool](StringComparer.OrdinalIgnoreCase)
+        step3Overrides["SANDBOX"] = true
+        let layered = FeatureFlagResolver.Resolve(
+            isExperimentalMode: true,
+            hostBaseMap: hostBase,
+            settings: FeatureFlagSettingsInput.FromMap(step2Map),
+            sessionOverrides: step3Overrides
+        )
+        Assert.True(layered.IsEnabled("MCP_APPS"))
+        Assert.True(layered.IsEnabled("VOICE"))
+        Assert.True(layered.IsEnabled("SANDBOX"))
+        Assert.False(layered.IsEnabled("INLINE_IMAGES"))
     }
 
     @Fact
@@ -417,6 +455,39 @@ public class FeatureFlagRegistryTests {
         // Engine B's gates remain off even with session overrides trying to open them.
         Assert.False(flagsB1.IsEnabled("GITHUB_COPILOT_PROVIDER"))
         Assert.False(flagsB1.IsEnabled("CLAUDE_AGENT_PROVIDER"))
+    }
+
+    @Fact
+    public func OpeningSessionOrReadingEffectiveGatesFreezesEngineProviderGatesForAllSessions() {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let step2OpenBoth = Dictionary[string, bool](StringComparer.OrdinalIgnoreCase)
+        step2OpenBoth["GITHUB_COPILOT_PROVIDER"] = true
+        step2OpenBoth["CLAUDE_AGENT_PROVIDER"] = true
+
+        // 1. Opening a session before ResolveProviderGates freezes the engine's gates to Default (closed).
+        using let engineA = process.OpenEngine(LaunchConfiguration.ForDataDirectory("/engine/freeze-open"))
+        using let session1 = engineA.OpenSession(CancellationToken.None)
+        let flags1 = session1.InitializeFeatureFlags()
+        Assert.False(flags1.IsEnabled("GITHUB_COPILOT_PROVIDER"))
+        Assert.False(flags1.IsEnabled("CLAUDE_AGENT_PROVIDER"))
+
+        let _ = Assert.Throws[InvalidOperationException](() -> {
+            let _ = engineA.ResolveProviderGates(FeatureFlagSettingsInput.FromMap(step2OpenBoth))
+        })
+
+        using let session2 = engineA.OpenSession(CancellationToken.None)
+        let flags2 = session2.InitializeFeatureFlags()
+        Assert.False(flags2.IsEnabled("GITHUB_COPILOT_PROVIDER"))
+        Assert.False(flags2.IsEnabled("CLAUDE_AGENT_PROVIDER"))
+
+        // 2. Observing EffectiveProviderGates directly also latches Default so later resolution fails cleanly.
+        using let engineB = process.OpenEngine(LaunchConfiguration.ForDataDirectory("/engine/freeze-read"))
+        let latched = engineB.EffectiveProviderGates()
+        Assert.False(latched.GitHubCopilotProvider)
+        Assert.False(latched.ClaudeAgentProvider)
+        let _ = Assert.Throws[InvalidOperationException](() -> {
+            let _ = engineB.ResolveProviderGates(FeatureFlagSettingsInput.FromMap(step2OpenBoth))
+        })
     }
 
     @Fact
@@ -537,6 +608,101 @@ public class FeatureFlagRegistryTests {
         current = false
         let _ = service.SetOverride("MCP_SKILLS", true)
         Assert.Equal(1, calls)
+    }
+
+    @Fact
+    public func ReentrantObserverOverrideDeliversRevisionsInStrictOrderToAllObservers() {
+        using let service = FeatureFlagService()
+        let log = List[string]()
+        let obs1Revisions = List[int64]()
+        let obs2Revisions = List[int64]()
+
+        using let _ = service.Subscribe((snap) -> {
+            obs1Revisions.Add(snap.Revision)
+            log.Add("obs1:${snap.Revision}")
+            if snap.Revision == 1L {
+                let _ = service.SetOverride("MCP_APPS", true)
+            }
+        })
+        using let _ = service.Subscribe((snap) -> {
+            obs2Revisions.Add(snap.Revision)
+            log.Add("obs2:${snap.Revision}")
+        })
+
+        let _ = service.SetOverride("TOOL_SEARCH", true)
+
+        Assert.Equal([]int64{1L, 2L}, obs1Revisions)
+        Assert.Equal([]int64{1L, 2L}, obs2Revisions)
+        Assert.Equal([]string{"obs1:1", "obs2:1", "obs1:2", "obs2:2"}, log)
+    }
+
+    @Fact
+    public async func ConcurrentOverridesDeliverStrictlyMonotonicRevisions() Task {
+        using let service = FeatureFlagService()
+        let received = List[int64]()
+        let sync = Object()
+        using let _ = service.Subscribe((snap) -> {
+            lock sync {
+                received.Add(snap.Revision)
+            }
+        })
+
+        let flagNames = []string{
+            "MCP_APPS",
+            "MCP_SKILLS",
+            "MCP_TASKS",
+            "FIDES_IFC",
+            "STOP_AGENT",
+            "EXECUTION_SUBAGENT",
+            "TOOL_CALL_REPAIR",
+            "CONCISE_TRANSCRIPT"
+        }
+
+        using let startGate = ManualResetEventSlim(false)
+        let workers = List[Task]()
+        for name in flagNames {
+            let captured = name
+            workers.Add(Task.Run(() -> {
+                startGate.Wait()
+                let _ = service.SetOverride(captured, true)
+                let _ = service.SetOverride(captured, false)
+            }))
+        }
+        startGate.Set()
+        await Task.WhenAll(workers)
+
+        Assert.Equal(int64(flagNames.Length * 2), service.Revision)
+        Assert.Equal(flagNames.Length * 2, received.Count)
+        for i in 0 ... received.Count {
+            Assert.Equal(int64(i + 1), received[i])
+        }
+    }
+
+    @Fact
+    public async func SessionScopeTeardownSerializesAndDisposesFeatureFlagService() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration.ForDataDirectory("/engine/session-flags"))
+
+        // 1. Sync Dispose rejects later InitializeFeatureFlags.
+        let disposedSync = engine.OpenSession(CancellationToken.None)
+        disposedSync.Dispose()
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = disposedSync.InitializeFeatureFlags() })
+        Assert.False(disposedSync.FeatureFlags.HasValue)
+
+        // 2. Async DisposeAsync rejects later InitializeFeatureFlags and disposes published service.
+        let activeAsync = engine.OpenSession(CancellationToken.None)
+        let published = activeAsync.InitializeFeatureFlags()
+        Assert.True(activeAsync.FeatureFlags.HasValue)
+        await activeAsync.DisposeAsync()
+        let _ = Assert.Throws[ObjectDisposedException](() -> published.SetOverride("MCP_APPS", true))
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = activeAsync.InitializeFeatureFlags() })
+
+        // 3. Cancelled session rejects InitializeFeatureFlags cleanly.
+        using let caller = CancellationTokenSource()
+        using let cancelled = engine.OpenSession(caller.Token)
+        caller.Cancel()
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = cancelled.InitializeFeatureFlags() })
+        Assert.False(cancelled.FeatureFlags.HasValue)
     }
 
     @Fact

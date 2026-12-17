@@ -3,6 +3,7 @@ package Fixture.ExplicitConfig
 import Galaxy.Base.Configuration
 import System
 import System.Collections
+import System.Diagnostics
 import System.Threading.Tasks
 
 public class ExplicitConfigViolationsFixture {
@@ -40,6 +41,16 @@ public class ExplicitConfigViolationsFixture {
 
     public func CaptureGetEnvironmentVariableDelegate() Func[string, string?] {
         return Environment.GetEnvironmentVariable
+    }
+
+    public func ReadProcessStartInfoEnvironment() string? {
+        let info = ProcessStartInfo()
+        return info.Environment["GALAXY_HOME"]
+    }
+
+    public func ReadProcessStartInfoEnvironmentVariables() string? {
+        let info = ProcessStartInfo()
+        return info.EnvironmentVariables["TOOL_SEARCH"]
     }
 
     public func ReadAllowedOperationalKnob() string? {

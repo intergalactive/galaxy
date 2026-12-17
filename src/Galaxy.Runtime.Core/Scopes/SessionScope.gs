@@ -13,6 +13,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope = OwnedTaskScope()
     internal let FeatureFlags SetOnce[FeatureFlagService] = SetOnce[FeatureFlagService]()
+    private let featureFlagsGate object = Object()
+    private var closingFeatureFlags bool = false
     private let registration CancellationTokenRegistration
 
     internal init(engine EngineScope, caller CancellationToken) {
@@ -38,18 +40,41 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             () -> created != nil && FeatureFlags.TryGet(out let current) && Object.ReferenceEquals(current, created) && !Tasks.IsShuttingDown
         )
         created = service
-        if !FeatureFlags.TrySet(service) {
+
+        var rejectDisposed = false
+        var rejectDuplicate = false
+        lock featureFlagsGate {
+            if closingFeatureFlags || Tasks.IsShuttingDown {
+                rejectDisposed = true
+            } else if !FeatureFlags.TrySet(service) {
+                rejectDuplicate = true
+            }
+        }
+        if rejectDisposed {
+            service.Dispose()
+            throw ObjectDisposedException("SessionScope")
+        }
+        if rejectDuplicate {
             service.Dispose()
             throw InvalidOperationException("Session feature-flag service has already been initialized.")
         }
         return service
     }
 
+    private func CloseFeatureFlags() {
+        var flags FeatureFlagService? = nil
+        lock featureFlagsGate {
+            closingFeatureFlags = true
+            if FeatureFlags.TryGet(out let existing) {
+                flags = existing
+            }
+        }
+        flags?.Dispose()
+    }
+
     public func Dispose() {
         let _ = registration.Unregister()
-        if FeatureFlags.TryGet(out let flags) {
-            flags.Dispose()
-        }
+        CloseFeatureFlags()
         Tasks.Dispose()
         Engine.RemoveSession(this)
     }
@@ -61,9 +86,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         if budget < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("budget")
         }
-        if FeatureFlags.TryGet(out let flags) {
-            flags.Dispose()
-        }
+        CloseFeatureFlags()
         let completion = Tasks.DisposeAsync().AsTask()
         if Tasks.IsShuttingDown {
             let _ = registration.Unregister()

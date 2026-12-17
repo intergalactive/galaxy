@@ -199,12 +199,13 @@ public shared class FeatureFlagResolver {
     ) FeatureFlagSnapshot {
         let values = [FeatureFlagCatalog.Count]bool
 
-        // Step 1: built-in defaults resolved against experimental mode, plus optional host base map.
-        for entry in FeatureFlagCatalog.Entries {
-            values[entry.Ordinal] = entry.ResolveDefault(isExperimentalMode)
-        }
+        // Step 1: built-in defaults resolved against experimental mode, OR a host-supplied base map (13 §4.3).
         if let baseMap = hostBaseMap {
             ApplyNonGateMap(values, baseMap)
+        } else {
+            for entry in FeatureFlagCatalog.Entries {
+                values[entry.Ordinal] = entry.ResolveDefault(isExperimentalMode)
+            }
         }
 
         // Step 2: settings input map (structured settings, enabledFeatureFlags, managed policy).
@@ -295,6 +296,8 @@ public class FeatureFlagService : IDisposable {
             Callback = callback
         }
 
+        internal prop IsActive bool -> Volatile.Read(in disposed) == 0
+
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 {
                 owner.RemoveObserver(this)
@@ -307,6 +310,8 @@ public class FeatureFlagService : IDisposable {
     private let isCurrentService Func[bool]?
     private let sessionOverrides Dictionary[string, bool] = Dictionary[string, bool](StringComparer.OrdinalIgnoreCase)
     private let observers List[ObserverSubscription] = List[ObserverSubscription]()
+    private let pendingNotifications Queue[FeatureFlagSnapshot] = Queue[FeatureFlagSnapshot]()
+    private var drainingNotifications bool = false
     private var isExperimentalMode bool
     private var hostBaseMap IReadOnlyDictionary[string, bool]?
     private var settings FeatureFlagSettingsInput
@@ -387,7 +392,7 @@ public class FeatureFlagService : IDisposable {
     public func ApplyOverrides(overrides IReadOnlyDictionary[string, bool]) FeatureFlagSnapshot {
         ArgumentNullException.ThrowIfNull(overrides, "overrides")
         var snapshot FeatureFlagSnapshot? = nil
-        var toNotify []ObserverSubscription = Array.Empty[ObserverSubscription]()
+        var shouldDrain = false
         lock gate {
             if disposed {
                 throw ObjectDisposedException("FeatureFlagService")
@@ -407,17 +412,23 @@ public class FeatureFlagService : IDisposable {
             )
             snapshot = currentSnapshot
             if observers.Count > 0 {
-                toNotify = observers.ToArray()
+                pendingNotifications.Enqueue(currentSnapshot)
+                if !drainingNotifications {
+                    drainingNotifications = true
+                    shouldDrain = true
+                }
             }
         }
-        PublishIfCurrent(snapshot!!, toNotify)
+        if shouldDrain {
+            DrainNotifications()
+        }
         return snapshot!!
     }
 
     public func UpdateSettings(updatedSettings FeatureFlagSettingsInput) FeatureFlagSnapshot {
         ArgumentNullException.ThrowIfNull(updatedSettings, "updatedSettings")
         var snapshot FeatureFlagSnapshot? = nil
-        var toNotify []ObserverSubscription = Array.Empty[ObserverSubscription]()
+        var shouldDrain = false
         lock gate {
             if disposed {
                 throw ObjectDisposedException("FeatureFlagService")
@@ -434,10 +445,16 @@ public class FeatureFlagService : IDisposable {
             )
             snapshot = currentSnapshot
             if observers.Count > 0 {
-                toNotify = observers.ToArray()
+                pendingNotifications.Enqueue(currentSnapshot)
+                if !drainingNotifications {
+                    drainingNotifications = true
+                    shouldDrain = true
+                }
             }
         }
-        PublishIfCurrent(snapshot!!, toNotify)
+        if shouldDrain {
+            DrainNotifications()
+        }
         return snapshot!!
     }
 
@@ -448,6 +465,7 @@ public class FeatureFlagService : IDisposable {
             }
             disposed = true
             observers.Clear()
+            pendingNotifications.Clear()
         }
     }
 
@@ -457,8 +475,50 @@ public class FeatureFlagService : IDisposable {
         }
     }
 
+    private func IsDisposed() bool {
+        lock gate {
+            return disposed
+        }
+    }
+
+    // Drains queued snapshots strictly in commit revision order outside the state lock,
+    // preventing both concurrent and reentrant updates from inverting observer notifications.
+    private func DrainNotifications() {
+        var released = false
+        try {
+            while true {
+                var nextSnapshot FeatureFlagSnapshot? = nil
+                var listeners []ObserverSubscription = Array.Empty[ObserverSubscription]()
+                lock gate {
+                    if disposed || pendingNotifications.Count == 0 {
+                        pendingNotifications.Clear()
+                        drainingNotifications = false
+                        released = true
+                        return
+                    }
+                    nextSnapshot = pendingNotifications.Dequeue()
+                    if observers.Count > 0 {
+                        listeners = observers.ToArray()
+                    }
+                }
+                if let snap = nextSnapshot {
+                    PublishIfCurrent(snap, listeners)
+                }
+            }
+        } finally {
+            if !released {
+                lock gate {
+                    if disposed {
+                        pendingNotifications.Clear()
+                    }
+                    drainingNotifications = false
+                }
+            }
+        }
+    }
+
     private func PublishIfCurrent(snapshot FeatureFlagSnapshot, listeners []ObserverSubscription) {
-        if listeners.Length == 0 {
+        if listeners.Length == 0 || IsDisposed() {
             return
         }
         if let check = isCurrentService {
@@ -467,6 +527,9 @@ public class FeatureFlagService : IDisposable {
             }
         }
         for listener in listeners {
+            if !listener.IsActive || IsDisposed() {
+                continue
+            }
             if let check = isCurrentService {
                 if !check() {
                     return

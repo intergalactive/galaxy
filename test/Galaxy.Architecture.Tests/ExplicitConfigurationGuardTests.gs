@@ -79,11 +79,21 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
             report,
             StringComparison.Ordinal
         )
+        Assert.Contains(
+            "ExplicitConfiguration: ExplicitConfigViolations|Fixture.ExplicitConfig.ExplicitConfigViolationsFixture|ReadProcessStartInfoEnvironment():String accesses System.Diagnostics.ProcessStartInfo::get_Environment():",
+            report,
+            StringComparison.Ordinal
+        )
+        Assert.Contains(
+            "ExplicitConfiguration: ExplicitConfigViolations|Fixture.ExplicitConfig.ExplicitConfigViolationsFixture|ReadProcessStartInfoEnvironmentVariables():String accesses System.Diagnostics.ProcessStartInfo::get_EnvironmentVariables():",
+            report,
+            StringComparison.Ordinal
+        )
 
         // Control methods calling OperationalKnobEnvironment or safe Environment members must pass.
         Assert.DoesNotContain("ReadAllowedOperationalKnob", report, StringComparison.Ordinal)
         Assert.DoesNotContain("ReadThreadId", report, StringComparison.Ordinal)
-        Assert.Equal(8, violations.Length)
+        Assert.Equal(10, violations.Length)
     }
 
     @Fact

@@ -32,24 +32,27 @@ alter, and immutable per-model-run snapshots.
 
 - **Operational-Knob Accessor and Compiled-IL Guard:**
   [OperationalKnobEnvironment](../../src/Galaxy.Base/Configuration/OperationalKnobEnvironment.gs)
-  is the single runtime type permitted to call
-  `Environment.GetEnvironmentVariable(string)`. Its strongly-typed
-  `OperationalKnob` enum and static `AllowedKnobNames` allowlist cover only
-  explicit runtime operational knobs (including the test-only clock hook used
-  by [RuntimeClock](../../src/Galaxy.Base/Time/RuntimeClock.gs)) and reject
-  `GALAXY_HOME`, home-directory variables, credentials, and all feature-flag
-  names with `ArgumentException`. A separate one-way
-  `RefreshRedactionValues` entry point feeds live values of known secret
-  environment variables directly to the secret-redaction filter callback
-  without exposing them as configuration.
+  is the dedicated runtime accessor for the 22 operational-knob environment
+  variables of `01 §11.1`, rejecting `GALAXY_HOME`, home-directory variables,
+  credentials, out-of-scope knobs, and all feature-flag names with
+  `ArgumentException`. Separately authorized test infrastructure (the
+  release-stripped `GALAXY_TEST_CLOCK` hook in
+  [RuntimeClock](../../src/Galaxy.Base/Time/RuntimeClock.gs)) stays isolated in
+  its own accessor rather than widening the operational-knob allowlist. For
+  `09 §18.1` secret redaction, `OperationalKnobEnvironment` exposes only an
+  internal one-way `IRedactionEnvironmentSink` registration (`SetOnce`) and a
+  zero-argument public `TriggerRedactionRefresh()` method over the fixed 16
+  known secret variable names — never taking arbitrary variable names or raw
+  callbacks from callers.
   [ExplicitConfigurationGuard](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
   scans all compiled runtime product assemblies (`Tier.Base`, `Tier.Core`,
   `Tier.Leaf`, `Tier.Assembly`, `Tier.Host`) via `Galaxy.Architecture.Metadata`
   and fails on any call or delegate load (`ldftn`/`ldvirtftn`) targeting
   `Environment.GetEnvironmentVariable` outside `Galaxy.Base`'s
-  `OperationalKnobEnvironment`, or targeting
-  `Environment.GetEnvironmentVariables`,
-  `Environment.ExpandEnvironmentVariables`, or `Environment.GetFolderPath`
+  `OperationalKnobEnvironment` or `RuntimeClock::CreateForProcess`, or
+  targeting `Environment.GetEnvironmentVariables`,
+  `Environment.ExpandEnvironmentVariables`, `Environment.GetFolderPath`,
+  `ProcessStartInfo.Environment`, or `ProcessStartInfo.EnvironmentVariables`
   anywhere in runtime assemblies. Client assemblies (`Galaxy.Cli`) remain
   exempt because the CLI maps user environment conventions into explicit
   runtime options.
@@ -57,7 +60,8 @@ alter, and immutable per-model-run snapshots.
 - **Static Feature-Flag Catalog and Built-Feature Marks:**
   [FeatureFlagCatalog](../../src/Galaxy.Base/FeatureFlags/FeatureFlagCatalog.gs)
   (paired with the transcribed
-  [catalog.json](../../src/Galaxy.Base/FeatureFlags/catalog.json) data file)
+  [catalog.json](../../src/Galaxy.Base/FeatureFlags/catalog.json) data file,
+  using the exact `experimental_description` field name)
   defines every canonical flag with its individual `Availability`
   (`On`, `Off`, `Experimental` — no group defaults), aliases, runtime-scope
   marker, and `ExperimentalDescription`. Any unlisted name is unknown and
@@ -78,19 +82,25 @@ alter, and immutable per-model-run snapshots.
 
 - **Three-Step Resolver, Provider Gates, and Immutable Model-Run Snapshots:**
   [FeatureFlagResolver](../../src/Galaxy.Base/FeatureFlags/FeatureFlagResolver.gs)
-  evaluates flags in three steps: (1) built-in defaults against
-  `isExperimentalMode` (or a host base map), (2) merged settings inputs
-  (`memory.enabled`, `toolSearch`, `contextManagementTools`,
+  evaluates flags in three steps: (1) either built-in defaults resolved against
+  `isExperimentalMode` or a host-supplied base map (exclusive step-1 sources;
+  omitted entries in a host base map default to `false`), (2) merged settings
+  inputs (`memory.enabled`, `toolSearch`, `contextManagementTools`,
   `subagents.contextManagementTools`, `enabledFeatureFlags`, and managed
   policy), and (3) per-session overrides. Lookups and overrides are
   case-insensitive across canonical names and aliases, and unknown names are
   ignored. The runtime-scope provider gates (`GITHUB_COPILOT_PROVIDER` and
   `CLAUDE_AGENT_PROVIDER`) resolve once per `EngineScope` (`SetOnce<RuntimeProviderGates>`)
-  from steps 1–2 only; policy fails closed when managed policy is
-  `Undetermined`, availability fails open when `Unknown`, and neither launch
-  options nor per-session overrides can alter either gate.
-  `FeatureFlagService` publishes ordered observer notifications guarded by
-  current-service checks and returns O(1) immutable `FeatureFlagSnapshot`
+  from steps 1–2 only and latch atomically before any session is admitted so
+  every session on the engine observes identical gate values; policy fails
+  closed when managed policy is `Undetermined`, availability fails open when
+  `Unknown`, and neither launch options nor per-session overrides can alter
+  either gate. `SessionScope` serializes flag-service publication with
+  synchronous and asynchronous teardown so no published service can escape
+  disposal. `FeatureFlagService` drains observer notifications through a
+  FIFO serialized publisher loop outside the state lock (preserving strict
+  monotonic revision order under concurrent and reentrant updates, guarded by
+  current-service checks) and returns O(1) immutable `FeatureFlagSnapshot`
   instances per model run so subsequent per-session overrides never mutate
   in-flight runs.
 

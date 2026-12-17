@@ -7,9 +7,18 @@ import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
 import System.IO
+import System.Reflection
 import Xunit
 
 public class LaunchConfigurationTests {
+    private class RecordingRedactionSink : IRedactionEnvironmentSink {
+        internal let Values List[string] = List[string]()
+
+        public func RegisterSecretValue(value string) {
+            Values.Add(value)
+        }
+    }
+
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
 
     @Fact
@@ -202,7 +211,7 @@ public class LaunchConfigurationTests {
     }
 
     @Fact
-    public func OperationalKnobEnvironmentRejectsConfigurationHomeAndFeatureFlagVariables() {
+    public func OperationalKnobEnvironmentRejectsConfigurationHomeFeatureFlagsAndOutOfScopeVariables() {
         let forbidden = []string{
             "GALAXY_HOME",
             "GALAXY_RUNTIME_PATH",
@@ -212,6 +221,14 @@ public class LaunchConfigurationTests {
             "GALAXY_FEATURE_FLAGS",
             "GALAXY_ENABLED_FEATURE_FLAGS",
             "GALAXY_MCP_APPS",
+            "GALAXY_TEST_CLOCK",
+            "DOTNET_GCHeapHardLimit",
+            "DEBUG",
+            "GALAXY_AGENT_DEBUG",
+            "GALAXY_OTEL_ENABLED",
+            "OTEL_SERVICE_NAME",
+            "NO_PROXY",
+            "CLAUDE_CONFIG_DIR",
             "HOME",
             "USERPROFILE",
             "XDG_CONFIG_HOME",
@@ -225,7 +242,8 @@ public class LaunchConfigurationTests {
             "TOOL_SEARCH",
             "SANDBOX",
             "GITHUB_COPILOT_PROVIDER",
-            "CLAUDE_AGENT_PROVIDER"
+            "CLAUDE_AGENT_PROVIDER",
+            "ARBITRARY_CUSTOM_ENV_VAR"
         }
 
         for name in forbidden {
@@ -249,6 +267,24 @@ public class LaunchConfigurationTests {
     }
 
     @Fact
+    public func OperationalKnobEnvironmentPublicSurfaceExposesNoArbitraryEnvOrRawSecretCallback() {
+        // Confirm no public method on OperationalKnobEnvironment accepts a callback/delegate
+        // or extra arbitrary environment-variable name list (preventing a redaction backdoor).
+        for method in typeof(OperationalKnobEnvironment).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly) {
+            for param in method.GetParameters() {
+                Assert.False(
+                    typeof(Delegate).IsAssignableFrom(param.ParameterType),
+                    "Public method ${method.Name} must not accept a raw callback parameter."
+                )
+                Assert.False(
+                    typeof(IEnumerable[string]).IsAssignableFrom(param.ParameterType) && param.ParameterType != typeof(string),
+                    "Public method ${method.Name} must not accept an arbitrary env-var name collection."
+                )
+            }
+        }
+    }
+
+    @Fact
     public func EnvironmentVariablesForGalaxyHomeAndFeatureFlagsAreNeverReadByRuntimeModels() {
         let saved = Dictionary[string, string?](StringComparer.Ordinal)
         let injected = Dictionary[string, string](StringComparer.Ordinal)
@@ -262,6 +298,7 @@ public class LaunchConfigurationTests {
         injected["CLAUDE_AGENT_PROVIDER"] = "true"
         injected["GALAXY_PROCESS_LOG_FILE"] = "/var/log/galaxy/operational-knob-probe.log"
         injected["ANTHROPIC_API_KEY"] = "sk-ant-redaction-probe-value"
+        injected["ARBITRARY_SECRET_PROBE"] = "must-never-be-read"
 
         for kv in injected {
             saved[kv.Key] = Environment.GetEnvironmentVariable(kv.Key)
@@ -287,21 +324,24 @@ public class LaunchConfigurationTests {
             Assert.False(snapshot.IsEnabled("GITHUB_COPILOT_PROVIDER"))
             Assert.False(snapshot.IsEnabled("CLAUDE_AGENT_PROVIDER"))
 
-            // Allowed operational knobs DO read through OperationalKnobEnvironment.
+            // Allowed 01 §11.1 operational knobs DO read through OperationalKnobEnvironment.
             Assert.Equal("/var/log/galaxy/operational-knob-probe.log", OperationalKnobEnvironment.Get(OperationalKnob.ProcessLogFile))
             Assert.Equal("/var/log/galaxy/operational-knob-probe.log", OperationalKnobEnvironment.Get("GALAXY_PROCESS_LOG_FILE"))
             Assert.True(OperationalKnobEnvironment.TryGet(OperationalKnob.ProcessLogFile, out let knobVal))
             Assert.Equal("/var/log/galaxy/operational-knob-probe.log", knobVal)
 
-            // 09 §18.1 redaction refresh feeds secret values one-way without allowing Get("ANTHROPIC_API_KEY").
+            // Arbitrary or secret env vars cannot be read through OperationalKnobEnvironment.Get.
             let _ = Assert.Throws[ArgumentException](() -> OperationalKnobEnvironment.Get("ANTHROPIC_API_KEY"))
-            let registered = List[string]()
-            OperationalKnobEnvironment.RefreshRedactionValues(
-                (secret string) -> registered.Add(secret),
-                []string{"GALAXY_PROCESS_LOG_FILE", "   "}
-            )
-            Assert.Contains("sk-ant-redaction-probe-value", registered)
-            Assert.Contains("/var/log/galaxy/operational-knob-probe.log", registered)
+            let _ = Assert.Throws[ArgumentException](() -> OperationalKnobEnvironment.Get("ARBITRARY_SECRET_PROBE"))
+            let _ = Assert.Throws[ArgumentException](() -> OperationalKnobEnvironment.Get("GALAXY_HOME"))
+
+            // Internal 09 §18.1 redaction refresh feeds ONLY the fixed 16 secret env vars to its one-way sink.
+            let sink = RecordingRedactionSink()
+            OperationalKnobEnvironment.RefreshRedactionValues(sink)
+            Assert.Contains("sk-ant-redaction-probe-value", sink.Values)
+            Assert.DoesNotContain("/should/never/be/read", sink.Values)
+            Assert.DoesNotContain("/var/log/galaxy/operational-knob-probe.log", sink.Values)
+            Assert.DoesNotContain("must-never-be-read", sink.Values)
         } finally {
             for kv in saved {
                 Environment.SetEnvironmentVariable(kv.Key, kv.Value)
@@ -337,14 +377,40 @@ public class LaunchConfigurationTests {
     }
 
     @Fact
-    public func AllowedKnobNamesMatchEveryOperationalKnobEnumMember() {
+    public func AllowedKnobNamesMatchExactSpec01Section11Point1List() {
+        // Explicitly pinned against 01 §11.1 (no self-comparison against implementation).
+        let expected01Section11Point1 = []string{
+            "GALAXY_CONNECTION_TOKEN",
+            "GALAXY_RUNTIME_PROCESS_FILE_LOGGING",
+            "GALAXY_ASKPASS_ENDPOINT",
+            "GALAXY_MCP_BRIDGE_ENDPOINT",
+            "GALAXY_PROCESS_LOG_FILE",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "TMPDIR",
+            "USE_TGREP_MANAGED",
+            "USE_BUILTIN_RIPGREP",
+            "GALAXY_RUN_PROGRAM_MAX_SOURCE_BYTES",
+            "GALAXY_RUN_PROGRAM_MAX_HEAP_BYTES",
+            "GALAXY_RUN_PROGRAM_MAX_EXECUTION_SECONDS",
+            "GALAXY_RUN_PROGRAM_MAX_CALLS",
+            "GALAXY_RUN_PROGRAM_MAX_IN_FLIGHT",
+            "GALAXY_BASH_PATH",
+            "GALAXY_DISABLE_LOGIN_SHELL_ENV",
+            "GALAXY_LOGIN_SHELL_ENV_TIMEOUT_MS",
+            "GALAXY_DETACHED_KEEP_ORPHANS",
+            "GALAXY_INDEX_HELPER_PATH"
+        }
+        Assert.Equal(22, expected01Section11Point1.Length)
+        Assert.Equal(expected01Section11Point1, OperationalKnobEnvironment.AllowedKnobNames)
+
         let members = Enum.GetValues[OperationalKnob]()
-        Assert.Equal(members.Length, OperationalKnobEnvironment.AllowedKnobNames.Length)
-        let seen = HashSet[string](StringComparer.Ordinal)
+        Assert.Equal(expected01Section11Point1.Length, members.Length)
         for i in 0 ... members.Length {
             let name = OperationalKnobEnvironment.GetVariableName(members[i])
-            Assert.Equal(name, OperationalKnobEnvironment.AllowedKnobNames[i])
-            Assert.True(seen.Add(name), "Duplicate operational knob name: $name")
+            Assert.Equal(expected01Section11Point1[i], name)
             Assert.True(OperationalKnobEnvironment.IsAllowedKnob(name))
         }
     }

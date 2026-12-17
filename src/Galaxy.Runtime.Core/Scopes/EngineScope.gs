@@ -59,11 +59,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         return gates
     }
 
+    // Atomically latches the default gates if unset so every session on the engine
+    // observes one runtime-wide value and later reconfiguration always fails cleanly.
     internal func EffectiveProviderGates() RuntimeProviderGates {
-        if ProviderGates.TryGet(out let gates) {
-            return gates
-        }
-        return RuntimeProviderGates.Default
+        return ProviderGates.GetOrSet(RuntimeProviderGates.Default)
     }
 
     internal func OpenConnection() ConnectionScope -> Process.OpenConnection(this)
@@ -73,6 +72,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
+            let _ = ProviderGates.GetOrSet(RuntimeProviderGates.Default)
             let session = SessionScope(this, caller)
             let _ = sessions.Add(session)
             return session

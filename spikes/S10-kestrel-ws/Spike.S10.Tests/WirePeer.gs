@@ -1,0 +1,94 @@
+package Spike.S10.Tests
+
+import System
+import System.IO
+import System.Net.Security
+import System.Net.Sockets
+import System.Security.Authentication
+import System.Security.Cryptography
+import System.Text
+import Xunit
+
+// Unlike ClientWebSocket, this test peer can see a ping and deliberately not pong.
+class WirePeer : IDisposable {
+    private let tcp TcpClient
+    public prop Tls SslStream
+
+    public init(url Uri, protocols SslProtocols) {
+        tcp = TcpClient(url.Host, url.Port)
+        tcp.NoDelay = true
+        Tls = SslStream(tcp.GetStream(), false, (_, _, _, _) -> true)
+        Tls.ReadTimeout = 5000
+        Tls.WriteTimeout = 5000
+        try {
+            let options = SslClientAuthenticationOptions()
+            options.TargetHost = url.Host
+            options.EnabledSslProtocols = protocols
+            Tls.AuthenticateAsClient(options)
+        } catch (Exception) {
+            Dispose()
+            rethrow
+        }
+    }
+
+    public func Upgrade(headers string, protocol string, path string) string {
+        let nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))
+        let request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: $nonce\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: $protocol\r\n$headers\r\n"
+        let bytes = Encoding.ASCII.GetBytes(request)
+        Tls.Write(bytes, 0, bytes.Length)
+        let response = StringBuilder()
+        while response.Length < 8192 {
+            let b = Tls.ReadByte()
+            Assert.True(b >= 0)
+            let _ = response.Append(char(b))
+            if b == 10 && response.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal) {
+                return response.ToString()
+            }
+        }
+        throw InvalidDataException("Oversized upgrade response")
+    }
+
+    public func Connect() {
+        let response = Upgrade("", "galaxy.jsonrpc.v1", "/")
+        Assert.StartsWith("HTTP/1.1 101 ", response, StringComparison.Ordinal)
+        Assert.Contains("Sec-WebSocket-Protocol: galaxy.jsonrpc.v1\r\n", response, StringComparison.OrdinalIgnoreCase)
+    }
+
+    public func Send(opcode int32) {
+        let frame = RandomNumberGenerator.GetBytes(6)
+        frame[0] = uint8(0x80 | opcode)
+        frame[1] = uint8(0x80)
+        Tls.Write(frame, 0, frame.Length)
+    }
+
+    public func ExpectFrame(opcode int32) {
+        Assert.Equal(0x80 | opcode, Tls.ReadByte())
+        let length = Tls.ReadByte()
+        Assert.InRange(length, 0, 125)
+        let buffer = [125]uint8
+        Tls.ReadExactly(buffer, 0, length)
+    }
+
+    public func ExpectQuiet() {
+        Assert.False(tcp.Client.Poll(100000, SelectMode.SelectRead), "Unexpected data or EOF before deadline")
+    }
+
+    public func ExpectTransportClose() {
+        try {
+            Assert.Equal(-1, Tls.ReadByte())
+        } catch (error IOException) {
+            if error.InnerException is SocketException socket {
+                Assert.True(socket.SocketErrorCode == SocketError.ConnectionReset ||
+                            socket.SocketErrorCode == SocketError.ConnectionAborted, error.Message)
+            } else {
+                rethrow
+            }
+        }
+    }
+
+    public func Dispose() {
+        Tls.Dispose()
+        tcp.Dispose()
+    }
+}

@@ -9,7 +9,8 @@ import System.Threading.Tasks
 // - Concurrent callers for the same key share one invocation and observe its result or fault.
 // - Faults are shared by concurrent callers of that flight and not cached, allowing later retries.
 // - Once an invocation succeeds, later callers are served from the ready-result cache.
-// - Cancelling one caller does not cancel the shared flight while other waiters remain.
+// - Caller cancellation is armed BEFORE starting synchronous factory execution so cancelling
+//   the sole caller during factory startup cancels the shared invocation token immediately.
 public class SingleFlightCache[TKey, TValue] {
     private class Flight {
         internal let Completion TaskCompletionSource[TValue] =
@@ -22,6 +23,10 @@ public class SingleFlightCache[TKey, TValue] {
         internal var CtsDisposed bool = false
         internal var Runner Task? = nil
         internal var CancelTask Task? = nil
+    }
+
+    private class WaiterState {
+        internal var Released int32 = 0
     }
 
     private let gate object = Object()
@@ -101,6 +106,20 @@ public class SingleFlightCache[TKey, TValue] {
             }
         }
 
+        // Register caller cancellation BEFORE invoking the factory so cancelling the sole
+        // caller during synchronous factory startup cancels the shared token immediately.
+        let waiterState = WaiterState()
+        var cancelReg = default(CancellationTokenRegistration)
+        if cancellationToken.CanBeCanceled {
+            let capturedEntry = entry
+            let capturedKey = key
+            cancelReg = cancellationToken.Register(() -> {
+                if Interlocked.Exchange(ref waiterState.Released, 1) == 0 {
+                    ReleaseWaiterOnCancel(capturedKey, capturedEntry)
+                }
+            })
+        }
+
         if isOwner {
             let runner = RunFlightAsync(key, entry, factory)
             lock gate {
@@ -110,7 +129,7 @@ public class SingleFlightCache[TKey, TValue] {
             }
         }
 
-        return AwaitFlightAsync(key, entry, cancellationToken)
+        return AwaitFlightAsync(key, entry, waiterState, cancelReg, cancellationToken)
     }
 
     private async func RunFlightAsync(
@@ -175,15 +194,21 @@ public class SingleFlightCache[TKey, TValue] {
     private async func AwaitFlightAsync(
         key TKey,
         entry Flight,
+        waiterState WaiterState,
+        cancelReg CancellationTokenRegistration,
         cancellationToken CancellationToken
     ) Task[TValue] {
         var completedNormally = false
         try {
+            if Volatile.Read(in waiterState.Released) != 0 {
+                throw OperationCanceledException(cancellationToken)
+            }
             let value = await entry.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
             completedNormally = true
             return value
         } finally {
-            if !completedNormally {
+            cancelReg.Dispose()
+            if !completedNormally && Interlocked.Exchange(ref waiterState.Released, 1) == 0 {
                 ReleaseWaiterOnCancel(key, entry)
             }
         }

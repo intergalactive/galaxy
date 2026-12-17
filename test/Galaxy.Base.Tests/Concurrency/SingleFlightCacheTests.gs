@@ -159,6 +159,29 @@ public class SingleFlightCacheTests {
     }
 
     @Fact
+    public async func SoleCallerCancellingDuringSynchronousFactoryStartupCancelsSharedTokenImmediately() Task {
+        let cache = SingleFlightCache[string, string](StringComparer.Ordinal)
+        using let callerCts = CancellationTokenSource()
+        var sharedWasCanceledSynchronously = false
+
+        let task = cache.GetOrRunAsync("sync-startup-cancel", (sharedCt CancellationToken) -> {
+            // Cancel the sole caller synchronously while the factory is still starting up.
+            callerCts.Cancel()
+            sharedWasCanceledSynchronously = sharedCt.IsCancellationRequested
+            sharedCt.ThrowIfCancellationRequested()
+            return Task.FromResult("should-never-return")
+        }, callerCts.Token)
+
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task)
+        Assert.True(sharedWasCanceledSynchronously, "Shared flight token must be cancelled immediately when sole caller cancels during factory startup.")
+        Assert.False(cache.TryGetCached("sync-startup-cancel", out _))
+
+        // A subsequent caller starts a fresh uncancelled flight and succeeds.
+        let recovered = await cache.GetOrRunAsync("sync-startup-cancel", (_ CancellationToken) -> Task.FromResult("recovered"))
+        Assert.Equal("recovered", recovered)
+    }
+
+    @Fact
     public async func CompletionSignalsWaitersStrictlyOutsideInternalLock() Task {
         let cache = SingleFlightCache[string, int32](StringComparer.Ordinal)
         let release = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)

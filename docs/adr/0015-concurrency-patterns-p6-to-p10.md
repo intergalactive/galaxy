@@ -26,16 +26,19 @@ Place the P6–P10 primitives in
    `OutboundCloseOutcome`, `OutboundCloseResult`).** Track active dispatching
    thread ids (`ManagedThreadId`) and in-flight callback counts using a
    zero-allocation primary-thread slot with overflow dictionary support for
-   concurrent dispatching threads. `Close()` and `CloseAsync(budget)` latch the
-   closed flag synchronously under the internal gate so no new dispatch can
-   begin, detect re-entrant close calls from inside a dispatching callback
-   thread and return `OutboundCloseOutcome.Reentrant` without deadlocking, wait
-   bounded by the injected `TimeProvider` for in-flight callbacks to drain
-   (`OutboundCloseOutcome.Quiesced` or `OutboundCloseOutcome.TimedOut`), and
-   leave a tombstone (`IsTombstone` / `OutboundGate.CreateTombstone`) so late
-   closers receive `OutboundCloseOutcome.Tombstone` cleanly. The last
-   dispatching lease detaches the drain completion source under the gate and
-   completes it outside the lock with
+   concurrent dispatching threads. `Close()` and `CloseAsync(budget)` require an
+   explicit finite, non-negative `TimeSpan` budget (rejecting negative and
+   `Timeout.InfiniteTimeSpan` budgets), latch the closed flag synchronously
+   under the internal gate so no new dispatch can begin, detect re-entrant close
+   calls from inside a dispatching callback thread and return
+   `OutboundCloseOutcome.Reentrant` without deadlocking, wait bounded by the
+   remaining end-to-end `TimeProvider` deadline (`budget - elapsed`) using
+   unlinkable per-waiter nodes (`WaiterList`) so cancelled or timed-out waits
+   retain zero waiter state (`OutboundCloseOutcome.Quiesced` or
+   `OutboundCloseOutcome.TimedOut`), and leave a tombstone (`IsTombstone` /
+   `OutboundGate.CreateTombstone`) so late closers receive
+   `OutboundCloseOutcome.Tombstone` cleanly. The last dispatching lease detaches
+   all waiter nodes under the gate and signals them outside the lock with
    `TaskCreationOptions.RunContinuationsAsynchronously`.
 2. **Set-once / first writer wins (`SetOnce[T]`).** Implement an atomic
    lock-free cell via `Interlocked.CompareExchange` and `Volatile.Read` over a
@@ -50,40 +53,62 @@ Place the P6–P10 primitives in
    are shared by the concurrent flight and are not placed in the ready-result
    cache, allowing subsequent callers to retry cleanly. Successful results are
    stored in the ready-result cache so later callers return immediately without
-   re-invoking the factory. Per-caller cancellation unblocks only the cancelled
-   caller; the shared invocation token is cancelled only when all concurrent
-   waiters cancel, and the shared `CancellationTokenSource` is disposed only
-   after both the flight runner and any asynchronous cancellation complete.
+   re-invoking the factory. Caller cancellation registrations are installed
+   before starting synchronous factory execution so cancelling the sole caller
+   during startup cancels the shared invocation token immediately; cancelling
+   one waiter while others remain preserves the shared flight, and the shared
+   `CancellationTokenSource` is disposed only after both the flight runner and
+   any asynchronous cancellation complete.
 4. **Lock discipline (`LockTimeouts`, `LockOrderChecker`,
-   `RecursiveReadWriteLock`, `OrderedMutex`, `UnlockNotification`).**
+   `RecursiveReadWriteLock`, `OrderedMutex`, `UnlockNotification`,
+   `WaiterList`).**
    - `LockTimeouts` centralizes canonical budgets including the 30 s session
      lock timeout, 5 s workspace/per-path/client-metadata/outbound-close timeouts,
      and cross-process operation-lock constants.
-   - `RecursiveReadWriteLock` tracks per-thread read depths and writer owner
-     thread (plus optional diagnostic operation name) without poisoning on
-     exceptions inside held `IDisposable` guards. A thread already holding a
-     read lock enters nested reads immediately even while a writer is queued;
-     new readers from other threads wait behind queued writers. Same-thread
-     write-to-read, write-to-write, and read-to-write recursion are rejected
-     immediately with `LockRecursionException`.
-   - Acquisition waits use `TimeProvider` timers (defaulting to 30 s for
-     `CreateSessionLock`) and missed-wakeup-free unlock notifications
-     (`SubscribeUnlock` subscribed before attempting acquisition and completed
-     outside the internal lock on release or when the last queued writer exits).
+   - `RecursiveReadWriteLock` tracks `(LockOwner.Id, ManagedThreadId)` read
+     depths and writer ownership without poisoning on exceptions inside held
+     `IDisposable` guards. Non-`async` entry points establish the caller's
+     `AsyncLocal` `LockOwner` and contended awaits preserve the caller's
+     `SynchronizationContext`/`TaskScheduler`, so independent async callers
+     sharing a single-worker scheduler never suffer false recursion collisions
+     while captured-context callers retain accurate ownership, read depth,
+     recursion rejection, and lock-order checks. A caller already holding a read
+     lock enters nested reads immediately even while a writer is queued; new
+     readers wait behind queued writers. Same-owner write-to-read,
+     write-to-write, and read-to-write recursion reject immediately with
+     `LockRecursionException`.
+   - Acquisition waits verify `CancellationToken.IsCancellationRequested` and
+     `elapsed >= timeout` under the internal monitor before mutating ownership
+     on both initial entry and every retry wakeup, use `TimeProvider` timers
+     (defaulting to 30 s for `CreateSessionLock`), and use O(1) unlinkable
+     per-waiter nodes (`WaiterList`) for both bounded waits and
+     missed-wakeup-free unlock notifications (`SubscribeUnlock`), completing
+     waiters strictly outside internal monitors.
    - `LockOrderChecker` enforces a strictly increasing `LockRank` hierarchy
      (`ManagedSettingsCommitGate < EventInterestMutex < RegistryMap <
-     SessionLock < WorkspaceLock < PerPathFileLock`), permitting recursive reads
-     only on the same lock instance. Checking is evaluated before waiting on
-     contended locks, is enabled by default in Debug builds and builds with
-     `-p:GalaxyLockOrderChecks=true` (and compiled off by default in production
-     Release builds via `LockOrderDefaults.{Debug,Release}.gs`), and supports
-     injected instances and thread-scoped overrides for isolated tests.
+     SessionLock < WorkspaceLock < PerPathFileLock`), checking wait-free
+     same-instance recursive reads first so legitimate synchronous listener
+     re-entry (`RegistryMap` read → `SessionLock` read → recursive `RegistryMap`
+     read) succeeds while taking `EventInterestMutex` under `SessionLock` or
+     taking `ManagedSettingsCommitGate` while holding any state lock is rejected
+     immediately. Pure violation detection (`DetectViolation`) is separated from
+     callback/exception reporting (`ReportViolation`) so user violation
+     callbacks never run while any primitive's internal monitor is held.
+     Checking is enabled by default in Debug builds and `-p:GalaxyLockOrderChecks=true`
+     builds via `LockOrderDefaults.{Debug,Release}.gs`, activated automatically
+     for Release test runs via test-assembly `[ModuleInitializer]` hooks calling
+     `LockOrderChecker.EnableDefaultForTests()`, and kept off by default with
+     zero test-assembly overhead in published Release runtime binaries.
 5. **Bounded teardown (`BoundedTeardown`, `TeardownStep`, `TeardownStepReport`,
    `BoundedTeardownReport`).** Require an explicit finite, non-negative
    `TimeSpan` budget and an injected `TimeProvider`. `DrainAsync` and
-   `DrainStepsAsync` execute teardown work under a shared budget timer, cancel
-   the work token and stop waiting immediately upon budget expiry, observe
-   orphaned background work so unobserved task exceptions cannot escape, defer
+   `DrainStepsAsync` arm the budget deadline timer before starting step
+   delegates on the ThreadPool so synchronously blocking delegates cannot stall
+   teardown past its budget, use an atomic single-winner latch per step
+   (`Interlocked.CompareExchange`: pending / completed / timed-out / canceled)
+   so a step that completes or faults before budget expiry is never overwritten
+   by delayed continuation scheduling while an over-budget step is never
+   reported as succeeded, observe orphaned background work cleanly, defer
    `CancellationTokenSource` disposal until orchestrator, steps, and
    cancellation finish, invoke optional over-budget callbacks, and return a
    structured report of elapsed time, timeout status, completed steps,

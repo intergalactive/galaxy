@@ -387,7 +387,7 @@ public class OutboundGateTests {
             let closer = tasks.Spawn[OutboundCloseResult](async (ct) -> {
                 await closerStart.Task.WaitAsync(ct)
                 await YieldTurnsAsync(closerYields)
-                return await gate.CloseAsync(Timeout.InfiniteTimeSpan, ct)
+                return await gate.CloseAsync(TimeSpan.FromSeconds(30), ct)
             })
             closers.Add(closer.Completion)
         }
@@ -420,6 +420,151 @@ public class OutboundGateTests {
         // Any late closer after the stress round gets Tombstone.
         let late = await gate.CloseAsync(TimeSpan.FromSeconds(1))
         Assert.Equal(OutboundCloseOutcome.Tombstone, late.Outcome)
+    }
+
+    private class DriftOnSecondReadTimeProvider : TimeProvider {
+        private let inner ManualTimeProvider
+        private let driftOnSecondTimestamp TimeSpan
+        private var timestampReads int32 = 0
+        public var RecordedTimerDueTime TimeSpan? = nil
+
+        internal init(inner ManualTimeProvider, driftOnSecondTimestamp TimeSpan) {
+            this.inner = inner
+            this.driftOnSecondTimestamp = driftOnSecondTimestamp
+        }
+
+        public override prop TimestampFrequency int64 {
+            get -> inner.TimestampFrequency
+        }
+
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Increment(ref timestampReads) == 2 {
+                inner.Advance(driftOnSecondTimestamp)
+            }
+            return inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            RecordedTimerDueTime = dueTime
+            return inner.CreateTimer(callback, state, dueTime, period)
+        }
+    }
+
+    @Fact
+    public async func CloseAsyncRejectsNegativeAndInfiniteBudgets() Task {
+        let clock = ManualTimeProvider()
+        let gate = OutboundGate(clock)
+        let _ = await Assert.ThrowsAsync[ArgumentOutOfRangeException](() ->
+            gate.CloseAsync(TimeSpan.FromMilliseconds(-1)))
+        let _ = await Assert.ThrowsAsync[ArgumentOutOfRangeException](() ->
+            gate.CloseAsync(Timeout.InfiniteTimeSpan))
+    }
+
+    @Fact
+    public async func CloseAsyncUsesRemainingEndToEndDeadlineFromStartTimestamp() Task {
+        let baseClock = ManualTimeProvider()
+        let driftingClock = DriftOnSecondReadTimeProvider(baseClock, TimeSpan.FromSeconds(2))
+        let gate = OutboundGate(driftingClock)
+        using let entered = ManualResetEventSlim(false)
+        using let release = ManualResetEventSlim(false)
+        var threadFault Exception? = nil
+
+        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
+            try {
+                using let lease = gate.TryBeginDispatch()!!
+                entered.Set()
+                release.Wait()
+            } catch (ex Exception) {
+                threadFault = ex
+                entered.Set()
+            }
+        })
+        worker.Start()
+        entered.Wait()
+
+        // 5 s budget with 2 s already elapsed before arming the timer => timer must be armed for 3 s.
+        let closeTask = gate.CloseAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal(TimeSpan.FromSeconds(3), driftingClock.RecordedTimerDueTime)
+        Assert.False(closeTask.IsCompleted)
+
+        baseClock.Advance(TimeSpan.FromMilliseconds(2999))
+        Assert.False(closeTask.IsCompleted)
+
+        baseClock.Advance(TimeSpan.FromMilliseconds(1))
+        let result = await closeTask
+        Assert.Equal(OutboundCloseOutcome.TimedOut, result.Outcome)
+        Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed)
+
+        release.Set()
+        worker.Join()
+        Assert.Null(threadFault)
+    }
+
+    @Fact
+    public async func ThousandCancelledCloseWaitsRetainZeroWaitersAndDoNotLeak() Task {
+        let clock = ManualTimeProvider()
+        let gate = OutboundGate(clock)
+        using let entered = ManualResetEventSlim(false)
+        using let release = ManualResetEventSlim(false)
+        var threadFault Exception? = nil
+
+        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
+            try {
+                using let lease = gate.TryBeginDispatch()!!
+                entered.Set()
+                release.Wait()
+            } catch (ex Exception) {
+                threadFault = ex
+                entered.Set()
+            }
+        })
+        worker.Start()
+        entered.Wait()
+
+        let weakRefs = RunCancelledCloseWaitsAndCaptureWeakRefs(gate, 1000)
+        for task in weakRefs.Item1 {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task)
+        }
+        weakRefs.Item1.Clear()
+
+        Assert.Equal(0, gate.PendingWaiterCount)
+
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        GC.Collect()
+
+        var aliveCount = 0
+        for wr in weakRefs.Item2 {
+            if wr.IsAlive {
+                aliveCount += 1
+            }
+        }
+        Assert.True(aliveCount < 10, "Expected cancelled close wait tasks to be GC-collectible, but $aliveCount / 1000 remained alive.")
+
+        release.Set()
+        worker.Join()
+        Assert.Null(threadFault)
+
+        let finalResult = await gate.CloseAsync(TimeSpan.FromSeconds(1))
+        Assert.Equal(OutboundCloseOutcome.Quiesced, finalResult.Outcome)
+    }
+
+    private func RunCancelledCloseWaitsAndCaptureWeakRefs(
+        gate OutboundGate,
+        count int32
+    ) (List[Task[OutboundCloseResult]], List[WeakReference]) {
+        let tasks = List[Task[OutboundCloseResult]](count)
+        let refs = List[WeakReference](count)
+        for i in 0 ... count {
+            using let cts = CancellationTokenSource()
+            let t = gate.CloseAsync(TimeSpan.FromSeconds(30), cts.Token)
+            cts.Cancel()
+            tasks.Add(t)
+            refs.Add(WeakReference(t))
+        }
+        return (tasks, refs)
     }
 
     private async func YieldTurnsAsync(turns int32) Task {

@@ -59,36 +59,100 @@ public data class BoundedTeardownReport(
 }
 
 // P10 bounded teardown primitive.
-// Every drain takes an explicit finite TimeSpan budget and injected TimeProvider,
-// stops waiting when the budget expires, safely observes any orphaned background work,
-// and returns a structured report of completed, incomplete, and faulted steps.
+// - Requires an explicit finite, non-negative TimeSpan budget and injected TimeProvider.
+// - Arms the budget timer BEFORE launching work asynchronously on the ThreadPool so a
+//   synchronously blocking delegate cannot stall teardown past its budget.
+// - Uses an atomic single-winner latch per step (0=pending, 1=completed, 2=timedOut, 3=canceled)
+//   so a step that completes or faults before budget expiry is never overwritten as timed-out
+//   by delayed continuation scheduling, while a step that overruns budget is never reported
+//   as succeeded.
 public shared class BoundedTeardown {
+    private const StepPending int32 = 0
+    private const StepCompleted int32 = 1
+    private const StepTimedOut int32 = 2
+    private const StepCanceled int32 = 3
+
+    private class StepExecution {
+        internal let StartTimestamp int64
+        internal let DecisionTcs TaskCompletionSource[int32] =
+            TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal var Winner int32 = StepPending
+        internal var Elapsed TimeSpan = TimeSpan.Zero
+        internal var Fault Exception? = nil
+        internal var Runner Task? = nil
+
+        internal init(startTimestamp int64) {
+            StartTimestamp = startTimestamp
+        }
+
+        internal func TryClaimCompletion(elapsed TimeSpan, fault Exception?) bool {
+            if Interlocked.CompareExchange(ref Winner, StepCompleted, StepPending) == StepPending {
+                Elapsed = elapsed
+                Fault = fault
+                let _ = DecisionTcs.TrySetResult(StepCompleted)
+                return true
+            }
+            return false
+        }
+
+        internal func TryClaimTimeout(elapsed TimeSpan) bool {
+            if Interlocked.CompareExchange(ref Winner, StepTimedOut, StepPending) == StepPending {
+                Elapsed = elapsed
+                let _ = DecisionTcs.TrySetResult(StepTimedOut)
+                return true
+            }
+            return false
+        }
+
+        internal func TryClaimCanceled() bool {
+            if Interlocked.CompareExchange(ref Winner, StepCanceled, StepPending) == StepPending {
+                let _ = DecisionTcs.TrySetResult(StepCanceled)
+                return true
+            }
+            return false
+        }
+    }
+
     private class BudgetState {
         internal let Gate object = Object()
         internal let BudgetCts CancellationTokenSource
         internal let Token CancellationToken
-        internal let ExpiredTcs TaskCompletionSource =
-            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let TimeProvider TimeProvider
         internal var TimedOutFlag int32 = 0
         internal var ActiveSteps int32 = 0
         internal var OrchestratorDone bool = false
         internal var CancelStarted bool = false
         internal var CancelDone bool = true
         internal var CtsDisposed bool = false
+        internal var CurrentStep StepExecution? = nil
         internal var CancelTask Task? = nil
 
-        internal init(callerToken CancellationToken) {
+        internal init(callerToken CancellationToken, timeProvider TimeProvider) {
             if callerToken.CanBeCanceled {
                 BudgetCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken)
             } else {
                 BudgetCts = CancellationTokenSource()
             }
             Token = BudgetCts.Token
+            TimeProvider = timeProvider
         }
 
-        internal func OnStepStarted() {
+        internal func RegisterCurrentStep(execution StepExecution) bool {
             lock Gate {
+                if Volatile.Read(in TimedOutFlag) != 0 {
+                    return false
+                }
+                CurrentStep = execution
                 ActiveSteps += 1
+                return true
+            }
+        }
+
+        internal func ClearCurrentStep(execution StepExecution) {
+            lock Gate {
+                if Object.ReferenceEquals(CurrentStep, execution) {
+                    CurrentStep = nil
+                }
             }
         }
 
@@ -107,6 +171,7 @@ public shared class BoundedTeardown {
             var disposeCts = false
             lock Gate {
                 OrchestratorDone = true
+                CurrentStep = nil
                 disposeCts = TryClaimCtsDisposalLocked()
             }
             if disposeCts {
@@ -116,14 +181,18 @@ public shared class BoundedTeardown {
 
         internal func TriggerBudgetExpiry() {
             let _ = Interlocked.Exchange(ref TimedOutFlag, 1)
-            let _ = ExpiredTcs.TrySetResult()
+            var active StepExecution? = nil
             var shouldCancel = false
             lock Gate {
+                active = CurrentStep
                 if !CancelStarted && !CtsDisposed {
                     CancelStarted = true
                     CancelDone = false
                     shouldCancel = true
                 }
+            }
+            if let stepExec = active {
+                let _ = stepExec.TryClaimTimeout(TimeProvider.GetElapsedTime(stepExec.StartTimestamp))
             }
             if shouldCancel {
                 let runner = RunCancelAsync()
@@ -159,14 +228,6 @@ public shared class BoundedTeardown {
             }
             return false
         }
-    }
-
-    private class StepExecution {
-        internal let DoneTcs TaskCompletionSource =
-            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        internal var CompletedFlag int32 = 0
-        internal var Fault Exception? = nil
-        internal var Runner Task? = nil
     }
 
     public func DrainAsync(
@@ -206,9 +267,22 @@ public shared class BoundedTeardown {
         onOverBudget Action[BoundedTeardownReport]?,
         cancellationToken CancellationToken
     ) Task[BoundedTeardownReport] {
+        ValidateCommonArgs(operationName, budget, timeProvider)
         ArgumentNullException.ThrowIfNull(drainTask, "drainTask")
+        if cancellationToken.IsCancellationRequested {
+            return Task.FromCanceled[BoundedTeardownReport](cancellationToken)
+        }
+        // Fast path for an already-completed task (including budget == TimeSpan.Zero).
+        if drainTask.IsCompleted {
+            return Task.FromResult(BuildAlreadyCompletedTaskReport(operationName, budget, drainTask))
+        }
+        if budget == TimeSpan.Zero {
+            let report = BuildZeroBudgetTimedOutReport(operationName, budget, []string{operationName})
+            onOverBudget?.Invoke(report)
+            return Task.FromResult(report)
+        }
         let steps = []TeardownStep{TeardownStep(operationName, (_ CancellationToken) -> drainTask)}
-        return DrainStepsAsync(operationName, budget, timeProvider, steps, onOverBudget, cancellationToken)
+        return ExecuteStepsAsync(operationName, budget, timeProvider, steps, onOverBudget, cancellationToken)
     }
 
     public func DrainStepsAsync(
@@ -227,13 +301,7 @@ public shared class BoundedTeardown {
         onOverBudget Action[BoundedTeardownReport]?,
         cancellationToken CancellationToken
     ) Task[BoundedTeardownReport] {
-        if string.IsNullOrWhiteSpace(operationName) {
-            throw ArgumentException("Teardown operation name must be non-empty.", "operationName")
-        }
-        if budget < TimeSpan.Zero || budget == Timeout.InfiniteTimeSpan {
-            throw ArgumentOutOfRangeException("budget", "Teardown budget must be a finite, non-negative TimeSpan.")
-        }
-        ArgumentNullException.ThrowIfNull(timeProvider, "timeProvider")
+        ValidateCommonArgs(operationName, budget, timeProvider)
         ArgumentNullException.ThrowIfNull(steps, "steps")
         for i in 0 ... steps.Count {
             let step = steps[i]
@@ -247,7 +315,100 @@ public shared class BoundedTeardown {
         if cancellationToken.IsCancellationRequested {
             return Task.FromCanceled[BoundedTeardownReport](cancellationToken)
         }
+        if steps.Count == 0 {
+            return Task.FromResult(BoundedTeardownReport(
+                operationName,
+                budget,
+                TimeSpan.Zero,
+                false,
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]())
+            ))
+        }
+        if budget == TimeSpan.Zero {
+            let names = [steps.Count]string
+            for i in 0 ... steps.Count {
+                names[i] = steps[i].Name
+            }
+            let report = BuildZeroBudgetTimedOutReport(operationName, budget, names)
+            onOverBudget?.Invoke(report)
+            return Task.FromResult(report)
+        }
         return ExecuteStepsAsync(operationName, budget, timeProvider, steps, onOverBudget, cancellationToken)
+    }
+
+    private func ValidateCommonArgs(operationName string, budget TimeSpan, timeProvider TimeProvider) {
+        if string.IsNullOrWhiteSpace(operationName) {
+            throw ArgumentException("Teardown operation name must be non-empty.", "operationName")
+        }
+        if budget < TimeSpan.Zero || budget == Timeout.InfiniteTimeSpan {
+            throw ArgumentOutOfRangeException("budget", "Teardown budget must be a finite, non-negative TimeSpan.")
+        }
+        ArgumentNullException.ThrowIfNull(timeProvider, "timeProvider")
+    }
+
+    private func BuildAlreadyCompletedTaskReport(
+        operationName string,
+        budget TimeSpan,
+        drainTask Task
+    ) BoundedTeardownReport {
+        if drainTask.IsFaulted {
+            let ex = drainTask.Exception?.InnerException ?? drainTask.Exception
+            let faulted = []TeardownStepReport{TeardownStepReport(operationName, TeardownStepStatus.Faulted, TimeSpan.Zero, ex)}
+            return BoundedTeardownReport(
+                operationName,
+                budget,
+                TimeSpan.Zero,
+                false,
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(faulted)
+            )
+        }
+        if drainTask.IsCanceled {
+            let faulted = []TeardownStepReport{TeardownStepReport(operationName, TeardownStepStatus.Faulted, TimeSpan.Zero, TaskCanceledException(drainTask))}
+            return BoundedTeardownReport(
+                operationName,
+                budget,
+                TimeSpan.Zero,
+                false,
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+                Array.AsReadOnly(faulted)
+            )
+        }
+        let completed = []TeardownStepReport{TeardownStepReport(operationName, TeardownStepStatus.Completed, TimeSpan.Zero, nil)}
+        return BoundedTeardownReport(
+            operationName,
+            budget,
+            TimeSpan.Zero,
+            false,
+            Array.AsReadOnly(completed),
+            Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+            Array.AsReadOnly(Array.Empty[TeardownStepReport]())
+        )
+    }
+
+    private func BuildZeroBudgetTimedOutReport(
+        operationName string,
+        budget TimeSpan,
+        stepNames []string
+    ) BoundedTeardownReport {
+        let incomplete = [stepNames.Length]TeardownStepReport
+        for i in 0 ... stepNames.Length {
+            let status = if i == 0 { TeardownStepStatus.TimedOut } else { TeardownStepStatus.Skipped }
+            incomplete[i] = TeardownStepReport(stepNames[i], status, TimeSpan.Zero, nil)
+        }
+        return BoundedTeardownReport(
+            operationName,
+            budget,
+            TimeSpan.Zero,
+            true,
+            Array.AsReadOnly(Array.Empty[TeardownStepReport]()),
+            Array.AsReadOnly(incomplete),
+            Array.AsReadOnly(Array.Empty[TeardownStepReport]())
+        )
     }
 
     private async func ExecuteStepsAsync(
@@ -263,86 +424,75 @@ public shared class BoundedTeardown {
         let incomplete = List[TeardownStepReport]()
         let faulted = List[TeardownStepReport]()
 
-        if steps.Count == 0 {
-            return BoundedTeardownReport(
-                operationName,
-                budget,
-                timeProvider.GetElapsedTime(startTimestamp),
-                false,
-                Array.AsReadOnly(completed.ToArray()),
-                Array.AsReadOnly(incomplete.ToArray()),
-                Array.AsReadOnly(faulted.ToArray())
-            )
-        }
-
-        let state = BudgetState(cancellationToken)
-        var timer ITimer? = nil
-        if budget > TimeSpan.Zero {
-            timer = timeProvider.CreateTimer(
-                (_) -> state.TriggerBudgetExpiry(),
-                nil,
-                budget,
-                Timeout.InfiniteTimeSpan
-            )
-        }
+        let state = BudgetState(cancellationToken, timeProvider)
+        // Arm the budget deadline timer BEFORE starting any step delegate.
+        let timer = timeProvider.CreateTimer(
+            (_) -> state.TriggerBudgetExpiry(),
+            nil,
+            budget,
+            Timeout.InfiniteTimeSpan
+        )
 
         try {
             var timedOut = false
             for i in 0 ... steps.Count {
                 let step = steps[i]
-                if timedOut || Volatile.Read(in state.TimedOutFlag) != 0 {
+                if timedOut || Volatile.Read(in state.TimedOutFlag) != 0 || timeProvider.GetElapsedTime(startTimestamp) >= budget {
                     timedOut = true
                     incomplete.Add(TeardownStepReport(step.Name, TeardownStepStatus.Skipped, TimeSpan.Zero, nil))
                     continue
                 }
 
                 let stepStart = timeProvider.GetTimestamp()
-                let execution = StepExecution()
-                state.OnStepStarted()
-                let runner = RunStepObservedAsync(step.Work, state.Token, state, execution)
-                execution.Runner = runner
-
-                if budget == TimeSpan.Zero {
-                    if Volatile.Read(in execution.CompletedFlag) == 0 {
-                        timedOut = true
-                        state.TriggerBudgetExpiry()
-                        incomplete.Add(
-                            TeardownStepReport(
-                                step.Name,
-                                TeardownStepStatus.TimedOut,
-                                timeProvider.GetElapsedTime(stepStart),
-                                nil
-                            )
-                        )
-                        continue
-                    }
-                } else if Volatile.Read(in execution.CompletedFlag) == 0 {
-                    let winner = await Task.WhenAny(execution.DoneTcs.Task, state.ExpiredTcs.Task)
-                        .WaitAsync(cancellationToken)
-                        .ConfigureAwait(false)
-                    if Volatile.Read(in state.TimedOutFlag) != 0 || Object.ReferenceEquals(winner, state.ExpiredTcs.Task) {
-                        timedOut = true
-                        incomplete.Add(
-                            TeardownStepReport(
-                                step.Name,
-                                TeardownStepStatus.TimedOut,
-                                timeProvider.GetElapsedTime(stepStart),
-                                nil
-                            )
-                        )
-                        continue
-                    }
+                let execution = StepExecution(stepStart)
+                if !state.RegisterCurrentStep(execution) {
+                    timedOut = true
+                    incomplete.Add(TeardownStepReport(step.Name, TeardownStepStatus.Skipped, TimeSpan.Zero, nil))
+                    continue
                 }
 
-                if cancellationToken.IsCancellationRequested && Volatile.Read(in state.TimedOutFlag) == 0 {
-                    cancellationToken.ThrowIfCancellationRequested()
+                var cancelReg = default(CancellationTokenRegistration)
+                if cancellationToken.CanBeCanceled {
+                    let capturedExecution = execution
+                    cancelReg = cancellationToken.Register(() -> {
+                        let _ = capturedExecution.TryClaimCanceled()
+                    })
                 }
 
-                let stepElapsed = timeProvider.GetElapsedTime(stepStart)
+                var decision = StepPending
+                try {
+                    // Launch delegate startup on the ThreadPool so synchronously blocking
+                    // delegates cannot prevent returning promptly when the budget expires.
+                    let runner = Task.Run(() -> RunStepObservedAsync(
+                        step.Work,
+                        state.Token,
+                        state,
+                        execution,
+                        timeProvider,
+                        startTimestamp,
+                        budget
+                    ))
+                    execution.Runner = runner
+                    decision = await execution.DecisionTcs.Task.ConfigureAwait(false)
+                } finally {
+                    cancelReg.Dispose()
+                    state.ClearCurrentStep(execution)
+                }
+
+                if decision == StepCanceled {
+                    throw OperationCanceledException(cancellationToken)
+                }
+                if decision == StepTimedOut {
+                    timedOut = true
+                    incomplete.Add(TeardownStepReport(step.Name, TeardownStepStatus.TimedOut, execution.Elapsed, nil))
+                    continue
+                }
+
+                // Step atomically won StepCompleted before budget expiry: preserve its exact result or fault.
                 if let ex = execution.Fault {
-                    faulted.Add(TeardownStepReport(step.Name, TeardownStepStatus.Faulted, stepElapsed, ex))
+                    faulted.Add(TeardownStepReport(step.Name, TeardownStepStatus.Faulted, execution.Elapsed, ex))
                 } else {
-                    completed.Add(TeardownStepReport(step.Name, TeardownStepStatus.Completed, stepElapsed, nil))
+                    completed.Add(TeardownStepReport(step.Name, TeardownStepStatus.Completed, execution.Elapsed, nil))
                 }
             }
 
@@ -360,7 +510,7 @@ public shared class BoundedTeardown {
             }
             return report
         } finally {
-            timer?.Dispose()
+            timer.Dispose()
             state.OnOrchestratorFinished()
         }
     }
@@ -369,8 +519,12 @@ public shared class BoundedTeardown {
         work Func[CancellationToken, Task],
         token CancellationToken,
         state BudgetState,
-        execution StepExecution
+        execution StepExecution,
+        timeProvider TimeProvider,
+        operationStartTimestamp int64,
+        budget TimeSpan
     ) Task {
+        var stepFault Exception? = nil
         try {
             let task = work(token)
             if task == nil {
@@ -378,11 +532,16 @@ public shared class BoundedTeardown {
             }
             await task.ConfigureAwait(false)
         } catch (ex Exception) {
-            execution.Fault = ex
+            stepFault = ex
         } finally {
             execution.Runner = nil
-            let _ = Interlocked.Exchange(ref execution.CompletedFlag, 1)
-            let _ = execution.DoneTcs.TrySetResult()
+            let stepElapsed = timeProvider.GetElapsedTime(execution.StartTimestamp)
+            let totalElapsed = timeProvider.GetElapsedTime(operationStartTimestamp)
+            if Volatile.Read(in state.TimedOutFlag) != 0 || totalElapsed >= budget {
+                let _ = execution.TryClaimTimeout(stepElapsed)
+            } else if !execution.TryClaimCompletion(stepElapsed, stepFault) {
+                let _ = execution.TryClaimTimeout(stepElapsed)
+            }
             state.OnStepFinished()
         }
     }

@@ -49,7 +49,8 @@ public class BoundedTeardownTests {
     public async func OverBudgetDrainStopsWaitingAtExactExpiryAndProducesStructuredReport() Task {
         let clock = ManualTimeProvider()
         let orphanRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        var tokenCanceled = false
+        let stepStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let tokenCanceledTcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var reported BoundedTeardownReport? = nil
 
         let drainTask = BoundedTeardown.DrainAsync(
@@ -57,7 +58,8 @@ public class BoundedTeardownTests {
             TimeSpan.FromSeconds(5),
             clock,
             async (ct CancellationToken) -> {
-                let _ = ct.Register(() -> { tokenCanceled = true })
+                let _ = ct.Register(() -> { let _ = tokenCanceledTcs.TrySetResult() })
+                let _ = stepStarted.TrySetResult()
                 // Intentionally ignore cancellation to verify BoundedTeardown stops waiting at budget expiry.
                 await orphanRelease.Task
                 throw InvalidOperationException("late orphaned fault must be observed cleanly")
@@ -66,9 +68,10 @@ public class BoundedTeardownTests {
             CancellationToken.None
         )
 
+        await stepStarted.Task
         clock.Advance(TimeSpan.FromMilliseconds(4999))
         Assert.False(drainTask.IsCompleted)
-        Assert.False(tokenCanceled)
+        Assert.False(tokenCanceledTcs.Task.IsCompleted)
 
         clock.Advance(TimeSpan.FromMilliseconds(1))
         let report = await drainTask
@@ -89,10 +92,9 @@ public class BoundedTeardownTests {
         Assert.Contains("session-drain", report.FormatSummary(), StringComparison.Ordinal)
         Assert.Contains("exceeded budget", report.FormatSummary(), StringComparison.Ordinal)
 
-        // Release the orphaned work so it finishes and faults after teardown returned without unobserved errors.
+        // Release the orphaned work and await explicit cancellation registration acknowledgment (no Task.Yield race).
         orphanRelease.SetResult()
-        await Task.Yield()
-        Assert.True(tokenCanceled)
+        await tokenCanceledTcs.Task.WaitAsync(TimeSpan.FromSeconds(5))
     }
 
     @Fact
@@ -208,7 +210,7 @@ public class BoundedTeardownTests {
     }
 
     @Fact
-    public async func BudgetExpiringBetweenStepsMarksRemainingStepsSkippedAndReportTimedOut() Task {
+    public async func BudgetExpiringSynchronouslyInsideStepDelegateReportsTimedOutAndSkipsRemainingSteps() Task {
         let clock = ManualTimeProvider()
         var step2Ran = false
         let steps = []TeardownStep{
@@ -222,14 +224,150 @@ public class BoundedTeardownTests {
             })
         }
 
-        let report = await BoundedTeardown.DrainStepsAsync("between-steps", TimeSpan.FromSeconds(5), clock, steps)
+        let report = await BoundedTeardown.DrainStepsAsync("overrun-delegate", TimeSpan.FromSeconds(5), clock, steps)
         Assert.False(step2Ran)
         Assert.True(report.TimedOut)
         Assert.False(report.Succeeded)
-        Assert.Equal(1, report.CompletedSteps.Count)
-        Assert.Equal("step-1", report.CompletedSteps[0].StepName)
-        Assert.Equal(1, report.IncompleteSteps.Count)
-        Assert.Equal("step-2", report.IncompleteSteps[0].StepName)
-        Assert.Equal(TeardownStepStatus.Skipped, report.IncompleteSteps[0].Status)
+        Assert.Empty(report.CompletedSteps)
+        Assert.Equal(2, report.IncompleteSteps.Count)
+        Assert.Equal("step-1", report.IncompleteSteps[0].StepName)
+        Assert.Equal(TeardownStepStatus.TimedOut, report.IncompleteSteps[0].Status)
+        Assert.Equal("step-2", report.IncompleteSteps[1].StepName)
+        Assert.Equal(TeardownStepStatus.Skipped, report.IncompleteSteps[1].Status)
+    }
+
+    @Fact
+    public async func SynchronouslyBlockingDelegateCannotStallTeardownPastBudget() Task {
+        let clock = ManualTimeProvider()
+        using let delegateEntered = ManualResetEventSlim(false)
+        using let releaseBlocker = ManualResetEventSlim(false)
+
+        let drainTask = BoundedTeardown.DrainAsync(
+            "blocking-delegate",
+            TimeSpan.FromSeconds(5),
+            clock,
+            (_ CancellationToken) -> {
+                delegateEntered.Set()
+                // Synchronously block without ever yielding before returning a Task.
+                releaseBlocker.Wait()
+                return Task.CompletedTask
+            }
+        )
+
+        try {
+            Assert.True(delegateEntered.Wait(TimeSpan.FromSeconds(5)))
+            Assert.False(drainTask.IsCompleted)
+
+            clock.Advance(TimeSpan.FromSeconds(5))
+            let report = await drainTask.WaitAsync(TimeSpan.FromSeconds(5))
+
+            Assert.True(report.TimedOut)
+            Assert.False(report.Succeeded)
+            Assert.Equal([]string{"blocking-delegate"}, report.RemainingStepNames)
+            Assert.Equal(TeardownStepStatus.TimedOut, report.IncompleteSteps[0].Status)
+        } finally {
+            releaseBlocker.Set()
+        }
+    }
+
+    private class AdvanceOnNthTimestampTimeProvider : TimeProvider {
+        private let inner ManualTimeProvider
+        private let triggerCount int32
+        private let delta TimeSpan
+        private var reads int32 = 0
+
+        internal init(inner ManualTimeProvider, triggerCount int32, delta TimeSpan) {
+            this.inner = inner
+            this.triggerCount = triggerCount
+            this.delta = delta
+        }
+
+        public override prop TimestampFrequency int64 {
+            get -> inner.TimestampFrequency
+        }
+
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Increment(ref reads) == triggerCount {
+                inner.Advance(delta)
+            }
+            return inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            inner.CreateTimer(callback, state, dueTime, period)
+    }
+
+    @Fact
+    public async func CompletedOrFaultedStepBeforeBudgetExpiryIsNeverOverwrittenByDelayedContinuation() Task {
+        // Reproduce delayed continuation scheduling: the budget timer fires AFTER the step
+        // wins StepCompleted and BEFORE ExecuteStepsAsync disposes the timer and constructs the report.
+        // Timestamp reads in ExecuteStepsAsync/RunStepObservedAsync:
+        // 1=startTimestamp, 2=loop elapsed check, 3=stepStart, 4=stepElapsed, 5=totalElapsed,
+        // 6=final report elapsed (triggers +4s advance while timer is still armed at 5s!).
+        let baseClock = ManualTimeProvider()
+        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 6, TimeSpan.FromSeconds(4))
+        let expectedFault = InvalidOperationException("disk full")
+        let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let drainFault = BoundedTeardown.DrainAsync(
+            "fault-before-expiry",
+            TimeSpan.FromSeconds(5),
+            racingClock,
+            async (_ CancellationToken) -> {
+                let _ = started.TrySetResult()
+                await finish.Task
+                throw expectedFault
+            }
+        )
+
+        await started.Task
+        baseClock.Advance(TimeSpan.FromSeconds(2))
+        finish.SetResult()
+
+        let faultReport = await drainFault
+        Assert.False(faultReport.TimedOut)
+        Assert.False(faultReport.Succeeded)
+        Assert.Empty(faultReport.IncompleteSteps)
+        Assert.Equal(1, faultReport.FaultedSteps.Count)
+        Assert.Same(expectedFault, faultReport.FaultedSteps[0].Fault)
+        Assert.Equal(TimeSpan.FromSeconds(2), faultReport.FaultedSteps[0].Elapsed)
+
+        // Race completion vs budget expiry repeatedly: single-winner latch must ALWAYS yield
+        // either clean fault preservation or clean timeout, never a lost fault or mixed state.
+        for iter in 0 ... 40 {
+            let raceClock = ManualTimeProvider()
+            let raceFinish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let raceStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let raceFault = InvalidOperationException("race-fault-$iter")
+
+            let raceTask = BoundedTeardown.DrainAsync(
+                "race-step",
+                TimeSpan.FromSeconds(5),
+                raceClock,
+                async (_ CancellationToken) -> {
+                    let _ = raceStarted.TrySetResult()
+                    await raceFinish.Task
+                    throw raceFault
+                }
+            )
+
+            await raceStarted.Task
+            raceClock.Advance(TimeSpan.FromSeconds(2))
+            raceFinish.SetResult()
+            raceClock.Advance(TimeSpan.FromSeconds(3))
+
+            let report = await raceTask
+            if report.TimedOut {
+                Assert.Single(report.IncompleteSteps)
+                Assert.Empty(report.FaultedSteps)
+            } else {
+                Assert.Empty(report.IncompleteSteps)
+                Assert.Single(report.FaultedSteps)
+                Assert.Same(raceFault, report.FaultedSteps[0].Fault)
+            }
+        }
     }
 }

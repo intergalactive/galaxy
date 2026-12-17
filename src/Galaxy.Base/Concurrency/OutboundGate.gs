@@ -52,9 +52,10 @@ public class OutboundDispatchLease : IDisposable, IAsyncDisposable {
 // P6 outbound gate for foreign callbacks:
 // - Tracks active dispatching thread(s) and in-flight callback count.
 // - Close / CloseAsync stops new dispatches synchronously under the gate, waits bounded
-//   by TimeProvider for any running callback, detects re-entrant close on the dispatching
-//   thread without deadlocking, and leaves a tombstone for late closers.
-// - Completes waiters strictly outside internal locks.
+//   by an explicit finite TimeProvider budget for running callbacks, detects re-entrant close
+//   on the dispatching thread without deadlocking, and leaves a tombstone for late closers.
+// - Uses per-waiter unlinkable nodes so cancelled/timed-out closes retain zero waiter state,
+//   and completes waiters strictly outside internal locks.
 public class OutboundGate {
     shared {
         public prop DefaultCloseTimeout TimeSpan -> LockTimeouts.OutboundClose
@@ -65,13 +66,13 @@ public class OutboundGate {
 
     private let timeProvider TimeProvider
     private let gate object = Object()
+    private let closeWaiters WaiterList = WaiterList()
     private var closed bool = false
     private var tombstoned bool = false
     private var inFlightCount int32 = 0
     private var primaryThreadId int32 = 0
     private var primaryThreadDepth int32 = 0
     private var otherThreads Dictionary[int32, int32]? = nil
-    private var drainedTcs TaskCompletionSource? = nil
 
     public init() {
         timeProvider = TimeProvider.System
@@ -109,6 +110,14 @@ public class OutboundGate {
         get {
             lock gate {
                 return inFlightCount
+            }
+        }
+    }
+
+    public prop PendingWaiterCount int32 {
+        get {
+            lock gate {
+                return closeWaiters.CountLocked
             }
         }
     }
@@ -201,13 +210,13 @@ public class OutboundGate {
         CloseAsync(budget, CancellationToken.None)
 
     public func CloseAsync(budget TimeSpan, cancellationToken CancellationToken) Task[OutboundCloseResult] {
-        if budget < TimeSpan.Zero && budget != Timeout.InfiniteTimeSpan {
-            throw ArgumentOutOfRangeException("budget", "Close budget must be non-negative or Timeout.InfiniteTimeSpan.")
+        if budget < TimeSpan.Zero || budget == Timeout.InfiniteTimeSpan {
+            throw ArgumentOutOfRangeException("budget", "Close budget must be a finite, non-negative TimeSpan.")
         }
 
         let tid = Environment.CurrentManagedThreadId
         let startTimestamp = timeProvider.GetTimestamp()
-        var waitTask Task
+        var waiter WaiterNode
 
         lock gate {
             if tombstoned {
@@ -227,55 +236,80 @@ public class OutboundGate {
             if cancellationToken.IsCancellationRequested {
                 return Task.FromCanceled[OutboundCloseResult](cancellationToken)
             }
-            if drainedTcs == nil {
-                drainedTcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            }
-            waitTask = drainedTcs!!.Task
+            waiter = WaiterNode()
+            closeWaiters.EnqueueLocked(waiter)
         }
 
-        return AwaitQuiescenceAsync(waitTask, budget, startTimestamp, cancellationToken)
+        return AwaitQuiescenceAsync(waiter, budget, startTimestamp, cancellationToken)
     }
 
     private async func AwaitQuiescenceAsync(
-        waitTask Task,
+        waiter WaiterNode,
         budget TimeSpan,
         startTimestamp int64,
         cancellationToken CancellationToken
     ) Task[OutboundCloseResult] {
-        if budget == Timeout.InfiniteTimeSpan {
-            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false)
-            return FinalizeQuiesced(startTimestamp)
-        }
+        var timer ITimer? = nil
+        var cancelReg = default(CancellationTokenRegistration)
 
-        if waitTask.IsCompleted {
-            return FinalizeQuiesced(startTimestamp)
-        }
-
-        var timedOut int32 = 0
-        let timeoutTcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let timer = timeProvider.CreateTimer(
-            (_) -> {
-                if !waitTask.IsCompleted {
-                    let _ = Interlocked.CompareExchange(ref timedOut, 1, 0)
-                    let _ = timeoutTcs.TrySetResult()
+        try {
+            let elapsedBeforeWait = timeProvider.GetElapsedTime(startTimestamp)
+            let remaining = budget - elapsedBeforeWait
+            if remaining <= TimeSpan.Zero {
+                var remainingInFlight int32 = 0
+                var alreadyDrained = false
+                lock gate {
+                    closeWaiters.RemoveLocked(waiter)
+                    remainingInFlight = inFlightCount
+                    alreadyDrained = inFlightCount == 0
                 }
-            },
-            nil,
-            budget,
-            Timeout.InfiniteTimeSpan
-        )
-
-        let completed = await Task.WhenAny(waitTask, timeoutTcs.Task).WaitAsync(cancellationToken).ConfigureAwait(false)
-        if Volatile.Read(in timedOut) != 0 || Object.ReferenceEquals(completed, timeoutTcs.Task) {
-            let elapsed = timeProvider.GetElapsedTime(startTimestamp)
-            var remaining int32 = 0
-            lock gate {
-                remaining = inFlightCount
+                if alreadyDrained {
+                    return FinalizeQuiesced(startTimestamp)
+                }
+                return OutboundCloseResult(OutboundCloseOutcome.TimedOut, remainingInFlight, elapsedBeforeWait)
             }
-            return OutboundCloseResult(OutboundCloseOutcome.TimedOut, remaining, elapsed)
-        }
 
-        return FinalizeQuiesced(startTimestamp)
+            timer = timeProvider.CreateTimer(
+                (_) -> {
+                    lock gate {
+                        closeWaiters.RemoveLocked(waiter)
+                    }
+                    let _ = waiter.TryTimeout()
+                },
+                nil,
+                remaining,
+                Timeout.InfiniteTimeSpan
+            )
+
+            if cancellationToken.CanBeCanceled {
+                cancelReg = cancellationToken.Register(() -> {
+                    lock gate {
+                        closeWaiters.RemoveLocked(waiter)
+                    }
+                    let _ = waiter.TryCancel()
+                })
+            }
+
+            let outcome = await waiter.Completion.Task.ConfigureAwait(false)
+            if outcome == WaitOutcome.Canceled {
+                throw OperationCanceledException(cancellationToken)
+            }
+            if outcome == WaitOutcome.TimedOut {
+                let elapsed = timeProvider.GetElapsedTime(startTimestamp)
+                var remainingInFlight int32 = 0
+                lock gate {
+                    remainingInFlight = inFlightCount
+                }
+                return OutboundCloseResult(OutboundCloseOutcome.TimedOut, remainingInFlight, elapsed)
+            }
+            return FinalizeQuiesced(startTimestamp)
+        } finally {
+            cancelReg.Dispose()
+            timer?.Dispose()
+            lock gate {
+                closeWaiters.RemoveLocked(waiter)
+            }
+        }
     }
 
     private func FinalizeQuiesced(startTimestamp int64) OutboundCloseResult {
@@ -290,7 +324,7 @@ public class OutboundGate {
     }
 
     internal func EndDispatch(dispatchThreadId int32) {
-        var toComplete TaskCompletionSource? = nil
+        var detached WaiterNode? = nil
         lock gate {
             inFlightCount -= 1
             if primaryThreadId == dispatchThreadId && primaryThreadDepth > 0 {
@@ -310,12 +344,11 @@ public class OutboundGate {
             }
 
             if closed && inFlightCount == 0 {
-                toComplete = drainedTcs
-                drainedTcs = nil
+                detached = closeWaiters.DetachAllLocked()
             }
         }
         // Complete waiters strictly outside the internal lock.
-        let _ = toComplete?.TrySetResult()
+        WaiterList.SignalAll(detached)
     }
 
     private func IsThreadDispatchingLocked(tid int32) bool {

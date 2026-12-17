@@ -152,6 +152,19 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:late-same-group-term", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Linux, "Identity-bound SIGTERM requires Linux pidfds.")
+    public async func Jit_ChildForkedBetweenSnapshotAndDispatch_ReceivesOneSigterm() Task {
+        using let temp = TestTempDirectory("s3-jit-snapshot-gap")
+        await SpikeS3AcceptanceChecks.VerifyForkBetweenSnapshotAndSignalAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Linux, "Identity-bound SIGTERM requires Linux pidfds.")
+    public async func Aot_ChildForkedBetweenSnapshotAndDispatch_ReceivesOneSigterm() Task {
+        using let temp = TestTempDirectory("s3-aot-snapshot-gap")
+        let result = await aotFixture.RunAotCommandAsync("--verify-snapshot-gap", temp.Path)
+        Assert.Contains("PASS:snapshot-gap", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Unix, "Escaped job cleanup-failure regression requires Linux or macOS.")
     public async func Jit_EscapedDescendantWithoutPidfd_SurfacesCleanupFailureAndPreservesReservation() Task {
         using let temp = TestTempDirectory("s3-jit-escaped-failure")
@@ -256,9 +269,34 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:dispose-zombie", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
-    @OsFact(TestOs.Linux, "Linux PR_GET_CHILD_SUBREAPER restoration check is Linux-only.")
-    public func LinuxSubreaperLease_RestoresPriorHostSubreaperSetting() {
-        SpikeS3AcceptanceChecks.VerifyLinuxSubreaperLeaseRestoresPriorSetting()
+    @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
+    public async func Jit_PtyHostDoesNotAdoptUnrelatedOrphans() Task {
+        using let temp = TestTempDirectory("s3-jit-orphan-isolation")
+        await SpikeS3AcceptanceChecks.VerifyLinuxOrphanIsolationAsync(
+            temp.Path, RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll")}
+        )
+    }
+
+    @OsFact(TestOs.Linux, "Linux orphan adoption requires PR_SET_CHILD_SUBREAPER.")
+    public async func Aot_PtyHostDoesNotAdoptUnrelatedOrphans() Task {
+        using let temp = TestTempDirectory("s3-aot-orphan-isolation")
+        let result = await aotFixture.RunAotCommandAsync("--verify-orphan-isolation", temp.Path)
+        Assert.Contains("PASS:orphan-isolation", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Changing process groups requires Linux or macOS.")
+    public async func Jit_TeardownAndDisposeKillStdioOnlyRootOutsideReservedGroup() Task {
+        using let temp = TestTempDirectory("s3-jit-escaped-stdio-root")
+        await SpikeS3AcceptanceChecks.VerifyStdioRootOutsideGroupAsync(
+            temp.Path, RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll")}
+        )
+    }
+
+    @OsFact(TestOs.Unix, "Changing process groups requires Linux or macOS.")
+    public async func Aot_TeardownAndDisposeKillStdioOnlyRootOutsideReservedGroup() Task {
+        using let temp = TestTempDirectory("s3-aot-escaped-stdio-root")
+        let result = await aotFixture.RunAotCommandAsync("--verify-escaped-stdio-root", temp.Path)
+        Assert.Contains("PASS:escaped-stdio-root", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
     @Fact
@@ -321,7 +359,7 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
             () -> {
                 snapshots += 1
                 return []ProcessSnapshotEntry{
-                    ProcessSnapshotEntry(20, 1, 20, 10, "20"),
+                    ProcessSnapshotEntry(20, 70, 20, 10, "20"),
                     ProcessSnapshotEntry(21, 20, 20, 10, "21"),
                     ProcessSnapshotEntry(30, 1, 30, 30, "30"),
                     ProcessSnapshotEntry(31, 30, 30, 30, "31"),
@@ -329,17 +367,21 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
                     ProcessSnapshotEntry(50, 2, 50, 10, "50"),
                     ProcessSnapshotEntry(51, 2, 10, -1, "51"),
                     ProcessSnapshotEntry(52, 2, 10, 10, "9"),
-                    ProcessSnapshotEntry(53, 2, 2, 2, "53")
+                    ProcessSnapshotEntry(53, 2, 2, 2, "53"),
+                    ProcessSnapshotEntry(55, 70, 55, 55, "55"),
+                    ProcessSnapshotEntry(70, 2, 2, 2, "8")
                 }
             },
-            (_ DescendantEntry) -> true
+            (_ DescendantEntry) -> true,
+            70
         )
         Assert.Equal(1, snapshots)
-        Assert.Equal(4, captured.Length)
+        Assert.Equal(5, captured.Length)
         Assert.Equal(DescendantEntry(21, 3, "21"), captured[0])
         Assert.Equal(DescendantEntry(31, 2, "31"), captured[1])
         Assert.Contains(captured, e -> e.Pid == 50)
         Assert.Contains(captured, e -> e.Pid == 51)
+        Assert.Contains(captured, e -> e.Pid == 55)
     }
 
     @Fact

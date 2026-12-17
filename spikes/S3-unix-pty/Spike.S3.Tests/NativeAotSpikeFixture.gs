@@ -58,8 +58,8 @@ public class NativeAotSpikeFixture : IAsyncLifetime {
         publishLog = combined
 
         Assert.True(
-            result.ExitCode == 0,
-            "NativeAOT publish failed for '$rid' (exit=${result.ExitCode}):\n$combined"
+            !result.TimedOut && result.ExitCode == 0,
+            "NativeAOT publish failed for '$rid' (exit=${result.ExitCode}, timeout=${result.TimedOut}):\n$combined"
         )
         Assert.DoesNotContain("warning IL2", combined, StringComparison.Ordinal)
         Assert.DoesNotContain("warning IL3", combined, StringComparison.Ordinal)
@@ -82,8 +82,8 @@ public class NativeAotSpikeFixture : IAsyncLifetime {
 
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.True(
-            result.ExitCode == 0,
-            "NativeAOT command '$command' failed (exit=${result.ExitCode}):\nSTDOUT:\n${result.StdoutUtf8}\nSTDERR:\n${result.StderrUtf8}"
+            !result.TimedOut && result.ExitCode == 0,
+            "NativeAOT command '$command' failed (exit=${result.ExitCode}, timeout=${result.TimedOut}):\nSTDOUT:\n${result.StdoutUtf8}\nSTDERR:\n${result.StderrUtf8}"
         )
         return result
     }

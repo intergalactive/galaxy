@@ -61,7 +61,6 @@ public shared class UnixPtyNative {
     public const PollHup int16 = int16(0x0010)
     public const PollNval int16 = int16(0x0020)
 
-    public const LinuxPrSetChildSubreaper int32 = 36
     public const LinuxPrGetChildSubreaper int32 = 37
 
     public const LinuxPosixSpawnSetSid int16 = int16(0x0080)
@@ -306,14 +305,6 @@ public shared class UnixPtyNative {
         }
     }
 
-    public func TrySetLinuxChildSubreaper(enable bool) bool {
-        if !OperatingSystem.IsLinux() {
-            return false
-        }
-        let arg = if enable { nuint(1) } else { nuint(0) }
-        return LinuxPtyNative.Prctl(LinuxPrSetChildSubreaper, arg, nuint(0), nuint(0), nuint(0)) == 0
-    }
-
     public func TryGetDarwinProcInfo(
         pid int32,
         out ppid int32,
@@ -397,7 +388,7 @@ public shared class UnixPtyNative {
         }
     }
 
-    public func SpawnInPty(
+    internal func SpawnInPty(
         execPath nint,
         argv nint,
         envp nint,
@@ -408,7 +399,9 @@ public shared class UnixPtyNative {
         acquireControllingTerminal bool,
         oomScoreAdj int32,
         applyOomScoreAdj bool,
-        out pid int32
+        out pid int32,
+        out supervisorPid int32,
+        out supervisorChannel int32
     ) int32 {
         return S3PtyShimNative.Spawn(
             execPath,
@@ -421,7 +414,9 @@ public shared class UnixPtyNative {
             if acquireControllingTerminal { 1 } else { 0 },
             oomScoreAdj,
             if applyOomScoreAdj { 1 } else { 0 },
-            out pid
+            out pid,
+            out supervisorPid,
+            out supervisorChannel
         )
     }
 
@@ -447,6 +442,12 @@ internal shared class S3PtyShimNative {
 
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_wait_status")
     internal func WaitStatus(info nint, pid int32, out status int32) int32;
+
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_read_supervised_status")
+    internal func ReadSupervisedStatus(fd int32, out status int32) int32;
+
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_set_process_group")
+    internal func SetProcessGroup(group int32) int32;
 
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_proc_info")
     internal func DarwinProcInfo(
@@ -479,7 +480,9 @@ internal shared class S3PtyShimNative {
         acquireControllingTerminal int32,
         oomScoreAdj int32,
         applyOomScoreAdj int32,
-        out pid int32
+        out pid int32,
+        out supervisorPid int32,
+        out supervisorChannel int32
     ) int32;
 }
 

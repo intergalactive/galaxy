@@ -146,7 +146,6 @@ public shared class SpikeS3AcceptanceChecks {
     }
 
     public async func VerifyDelayedDescendantOutputAsync(workingDir string) Task {
-        using let lease = LinuxSubreaperLease.Acquire()
         let options = UnixPtyOptions("/bin/sh", workingDir)
         // XNU revokes a session leader's controlling terminal on exit. Keep the
         // slave as stdio without making it the controlling terminal in this case.
@@ -167,9 +166,6 @@ public shared class SpikeS3AcceptanceChecks {
         }
         let output = await session.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
         let lines = NormalizePtyLines(output)
-        if OperatingSystem.IsLinux() && lines.Length > 0 && int32.TryParse(lines[0], out let pid) && pid > 1 {
-            let _ = UnixPtyNative.WaitPid(pid, out _, 0)
-        }
         if status.ExitCode != 0 || !lines.Contains("LATE_DESCENDANT_OUTPUT", StringComparer.Ordinal) {
             throw InvalidOperationException("Expected descendant output before PTY EOF; root=$status, output:\n$output")
         }
@@ -320,8 +316,7 @@ public shared class SpikeS3AcceptanceChecks {
             ) || pgid == session.ProcessGroupId {
                 throw InvalidOperationException("Expected a live background job outside the root group.")
             }
-            if session.TrySignalDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm, false) ||
-                session.TrySignalDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm, true) {
+            if session.TrySignalIdentityLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm) {
                 throw InvalidOperationException("A stale identity was allowed to signal the background job.")
             }
 
@@ -334,6 +329,45 @@ public shared class SpikeS3AcceptanceChecks {
             }
         } finally {
             File.WriteAllText(Path.Combine(workingDir, "stop"), "")
+        }
+    }
+
+    public async func VerifyForkBetweenSnapshotAndSignalAsync(workingDir string) Task {
+        if !UnixPtySession.LinuxPidFdAvailable() {
+            return
+        }
+
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; trap 'echo TERM >> root-term' TERM; echo ROOT_READY; " +
+            "while [ ! -f fork ]; do :; done; " +
+            "(trap 'echo TERM >> gap-term; echo GAP_TERM' TERM; echo GAP_READY; " +
+            "while [ ! -f finish ]; do :; done) & " +
+            "echo GAP_PID=$!; while [ ! -f finish ]; do :; done; wait"
+        )
+        options.TimeProvider = ManualTimeProvider()
+        options.BeforeInitialTeardownSignal = (session UnixPtySession) -> {
+            File.WriteAllText(Path.Combine(workingDir, "fork"), "")
+            let _ = session.WaitForOutputAsync("GAP_READY", TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+        }
+
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        let teardown = session.TeardownAsync(TimeSpan.FromSeconds(5))
+        try {
+            let _ = await session.WaitForOutputAsync("GAP_TERM", TimeSpan.FromSeconds(5))
+            // Keep both handlers installed across several descendant refreshes.
+            await Task.Delay(150)
+        } finally {
+            File.WriteAllText(Path.Combine(workingDir, "finish"), "")
+        }
+        let result = await teardown.WaitAsync(TimeSpan.FromSeconds(10))
+        let pid = ParseTaggedPid(session.GetCapturedOutputUtf8(), "GAP_PID=")
+        if !result.GracefulExit || !result.CapturedDescendants.Any(e -> e.Pid == pid) ||
+            File.ReadAllLines(Path.Combine(workingDir, "root-term")).Length != 1 ||
+            File.ReadAllLines(Path.Combine(workingDir, "gap-term")).Length != 1 {
+            throw InvalidOperationException("Expected one SIGTERM to the root and to child $pid forked after the snapshot, got $result.")
         }
     }
 
@@ -818,10 +852,12 @@ public shared class SpikeS3AcceptanceChecks {
         if ProcessTreeScanner.IsMatchingProcessLive(child) {
             throw TimeoutException("The intermediate child $pid did not exit before teardown.")
         }
-        if OperatingSystem.IsLinux() &&
-            (!ProcessTreeScanner.TryReadLinuxProcStat(pid, out let state, out let ppid, out _) ||
-                state != 'Z' || ppid != Environment.ProcessId) {
-            throw InvalidOperationException("Expected adopted zombie $pid before cleanup.")
+        if OperatingSystem.IsLinux() {
+            let supervisor = GetLinuxSupervisorPid(session)
+            if !ProcessTreeScanner.TryReadLinuxProcStat(pid, out let state, out let ppid, out _) ||
+                state != 'Z' || ppid != supervisor {
+                throw InvalidOperationException("Expected zombie $pid to be adopted by supervisor $supervisor before cleanup.")
+            }
         }
         return child
     }
@@ -837,7 +873,7 @@ public shared class SpikeS3AcceptanceChecks {
         let grandchild = DescendantEntry(pid, 1, token)
         if OperatingSystem.IsLinux() &&
             (!ProcessTreeScanner.TryReadLinuxProcStatFull(pid, out _, out let ppid, out let pgid, out let sid, out _) ||
-                ppid != Environment.ProcessId || sid != session.ProcessId || pgid != session.ProcessGroupId) {
+                ppid != GetLinuxSupervisorPid(session) || sid != session.ProcessId || pgid != session.ProcessGroupId) {
             throw InvalidOperationException("Grandchild $pid was not adopted in the original session.")
         }
 
@@ -869,44 +905,114 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    public func VerifyLinuxSubreaperLeaseRestoresPriorSetting() {
-        if !OperatingSystem.IsLinux() {
-            throw PlatformNotSupportedException("Linux-only subreaper check.")
+    private func GetLinuxSupervisorPid(session UnixPtySession) int32 {
+        if !ProcessTreeScanner.TryReadLinuxProcStat(session.ProcessId, out _, out let ppid, out _) ||
+            ppid <= 1 || ppid == Environment.ProcessId {
+            throw InvalidOperationException("Expected command ${session.ProcessId} to have a separate supervisor.")
         }
-        if !UnixPtyNative.TryGetLinuxChildSubreaper(out let original) {
-            throw InvalidOperationException("PR_GET_CHILD_SUBREAPER failed unexpectedly on Linux.")
-        }
-        try {
-            // Case 1: host already had child-subreaper enabled -> releasing lease must preserve true.
-            if !UnixPtyNative.TrySetLinuxChildSubreaper(true) {
-                throw InvalidOperationException("Failed to pre-enable child subreaper.")
-            }
-            {
-                using let _ = LinuxSubreaperLease.Acquire()
-                if !UnixPtyNative.TryGetLinuxChildSubreaper(out let during) || !during {
-                    throw InvalidOperationException("Expected child subreaper to remain enabled while lease held.")
-                }
-            }
-            if !UnixPtyNative.TryGetLinuxChildSubreaper(out let afterTrue) || !afterTrue {
-                throw InvalidOperationException("Expected child subreaper to remain true when host pre-enabled it.")
-            }
+        return ppid
+    }
 
-            // Case 2: host had child-subreaper disabled -> lease enables it, then restores false on release.
-            if !UnixPtyNative.TrySetLinuxChildSubreaper(false) {
-                throw InvalidOperationException("Failed to disable child subreaper.")
-            }
-            {
-                using let _ = LinuxSubreaperLease.Acquire()
-                if !UnixPtyNative.TryGetLinuxChildSubreaper(out let during) || !during {
-                    throw InvalidOperationException("Expected child subreaper to be enabled while lease held.")
-                }
-            }
-            if !UnixPtyNative.TryGetLinuxChildSubreaper(out let afterFalse) || afterFalse {
-                throw InvalidOperationException("Expected child subreaper to be restored to false after lease release.")
-            }
-        } finally {
-            let _ = UnixPtyNative.TrySetLinuxChildSubreaper(original)
+    public async func VerifyLinuxOrphanIsolationAsync(workingDir string, executable string, prefix []string) Task {
+        // The outer supervisor is the test's reaper so even a container with a
+        // non-reaping PID 1 does not accumulate the deliberately orphaned helper.
+        let options = HelperOptions(workingDir, executable, prefix, "--create-unrelated-orphan", workingDir)
+        using let host = UnixPtySession.Start(options)
+        let status = await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+        let output = await host.ReadAllOutputAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        if status.ExitCode != 0 {
+            throw InvalidOperationException("The PTY host adopted an unrelated orphan or disturbed its managed waiter:\n$output")
         }
+        let pid = ParseTaggedPid(output, "UNRELATED_PID=")
+        let _ = await host.TeardownAsync(TimeSpan.FromSeconds(2)).WaitAsync(TimeSpan.FromSeconds(5))
+        if ProcessTreeScanner.IsProcessPresent(pid) {
+            throw InvalidOperationException("The outer test supervisor did not reap orphan $pid.")
+        }
+    }
+
+    internal async func CreateUnrelatedOrphanAsync(workingDir string) Task {
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.Arguments.Add("-c")
+        options.Arguments.Add("exec sleep 30")
+        using let session = UnixPtySession.Start(options)
+
+        let helper = ProcessStartInfo("/bin/sh")
+        helper.WorkingDirectory = workingDir
+        helper.UseShellExecute = false
+        helper.RedirectStandardOutput = true
+        helper.ArgumentList.Add("-c")
+        helper.ArgumentList.Add(
+            "(while [ ! -f release-unrelated ]; do sleep 0.02; done) </dev/null >/dev/null 2>&1 & " +
+            "echo UNRELATED_PID=$!; exit 23"
+        )
+        try {
+            using let proc = Process.Start(helper) ?? throw InvalidOperationException("Could not start unrelated managed helper.")
+            let output = await proc.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            let pid = ParseTaggedPid(output, "UNRELATED_PID=")
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            if proc.ExitCode != 23 ||
+                !ProcessTreeScanner.TryReadLinuxProcStat(pid, out _, out let ppid, out _) ||
+                ppid == Environment.ProcessId ||
+                !UnixPtyNative.TryGetLinuxChildSubreaper(out let subreaper) || subreaper {
+                throw InvalidOperationException("The PTY host changed subreaping, adopted the orphan, or lost the managed helper's exit status.")
+            }
+            Console.Write(output)
+        } finally {
+            File.WriteAllText(Path.Combine(workingDir, "release-unrelated"), "")
+        }
+    }
+
+    public async func VerifyStdioRootOutsideGroupAsync(workingDir string, executable string, prefix []string) Task {
+        if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(Environment.ProcessId, out let hostGroup, out _, out _) {
+            throw InvalidOperationException("Could not read the host's group.")
+        }
+        for disposeOnly in []bool{false, true} {
+            let dir = Directory.CreateDirectory(Path.Combine(workingDir, if disposeOnly { "dispose" } else { "teardown" })).FullName
+            let options = HelperOptions(dir, executable, prefix, "--hold-outside-group", hostGroup.ToString())
+            options.AcquireControllingTerminal = false
+            using let session = UnixPtySession.Start(options)
+            try {
+                let _ = await session.WaitForOutputAsync("OUTSIDE_GROUP_READY", TimeSpan.FromSeconds(5))
+                if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(session.ProcessId, out let group, out _, out _) ||
+                    group != hostGroup || group == session.ProcessGroupId {
+                    throw InvalidOperationException("The stdio-only command did not leave its original group.")
+                }
+                if disposeOnly {
+                    session.Dispose()
+                } else {
+                    let result = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(5))
+                    if !result.ForcedKillSent {
+                        throw InvalidOperationException("Expected to escalate to SIGKILL for the stdio-only root.")
+                    }
+                }
+                let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+                if status.Signal != UnixPtyNative.SigKill || ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+                    throw InvalidOperationException("The escaped stdio-only root was not killed and reaped: $status.")
+                }
+            } finally {
+                File.WriteAllText(Path.Combine(dir, "stop"), "")
+            }
+        }
+    }
+
+    internal func HoldOutsideGroup(group int32) {
+        let err = S3PtyShimNative.SetProcessGroup(group)
+        if err != 0 {
+            throw InvalidOperationException("setpgid(0, $group) failed with errno $err.")
+        }
+        using let registration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true })
+        Console.WriteLine("OUTSIDE_GROUP_READY")
+        while !File.Exists("stop") {
+            Thread.Sleep(20)
+        }
+    }
+
+    private func HelperOptions(workingDir string, executable string, prefix []string, command string, arg string) UnixPtyOptions {
+        let options = UnixPtyOptions(executable, workingDir)
+        options.Arguments.AddRange(prefix)
+        options.Arguments.Add(command)
+        options.Arguments.Add(arg)
+        return options
     }
 
     private func ParseTaggedPid(output string, prefix string) int32 {
@@ -930,23 +1036,37 @@ public shared class SpikeS3AcceptanceChecks {
         RunManagedHelperProcess(sh, "echo before-pty")
 
         var callbackCount = 0
-        var callbackExitCode = -1
+        let callbackCompleted = TaskCompletionSource[PtyExitStatus](TaskCreationOptions.RunContinuationsAsynchronously)
+        let started = TaskCompletionSource[UnixPtySession](TaskCreationOptions.RunContinuationsAsynchronously)
 
         let options = UnixPtyOptions(sh, workingDir)
         options.Arguments.Add("-c")
-        options.Arguments.Add("echo IN_PTY; sleep 1; exit 42")
+        options.Arguments.Add("read trigger; exit 42")
         options.OnExit = (st PtyExitStatus) -> {
-            let _ = Interlocked.Increment(ref callbackCount)
-            Volatile.Write(ref callbackExitCode, st.ExitCode)
+            try {
+                let session = started.Task.GetAwaiter().GetResult()
+                let visibleAtEntry = session.HasExited
+                let published = session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult()
+                if !visibleAtEntry || !Object.ReferenceEquals(st, published) {
+                    throw InvalidOperationException("OnExit ran before the session published its exit status.")
+                }
+                let _ = Interlocked.Increment(ref callbackCount)
+                let _ = callbackCompleted.TrySetResult(st)
+            } catch (ex Exception) {
+                let _ = callbackCompleted.TrySetException(ex)
+            }
         }
 
         using let session = UnixPtySession.Start(options)
+        let _ = started.TrySetResult(session)
 
         // Also run a concurrent Process.Start() child WHILE the PTY child is alive and exiting.
         let managedWhileRunning = Task.Run(() -> RunManagedHelperProcess(sh, "echo during-pty"))
+        session.WriteToMaster(System.Text.Encoding.UTF8.GetBytes("exit\n"))
 
         using let cts = CancellationTokenSource(TimeSpan.FromSeconds(10))
         let exitStatus = await session.WaitForExitAsync(cts.Token)
+        let callbackStatus = await callbackCompleted.Task.WaitAsync(cts.Token)
         await managedWhileRunning
 
         // Run one more Process.Start() AFTER PTY child exit to confirm .NET SIGCHLD reaper stays healthy.
@@ -962,9 +1082,9 @@ public shared class SpikeS3AcceptanceChecks {
         if session.ExitReportCount != 1 {
             throw InvalidOperationException("Expected ExitReportCount == 1, got ${session.ExitReportCount}.")
         }
-        if Volatile.Read(in callbackCount) != 1 || Volatile.Read(in callbackExitCode) != 42 {
+        if Volatile.Read(in callbackCount) != 1 || callbackStatus.ExitCode != 42 {
             throw InvalidOperationException(
-                "Expected OnExit callback count 1 with code 42, got count=${Volatile.Read(in callbackCount)} code=${Volatile.Read(in callbackExitCode)}."
+                "Expected OnExit callback count 1 with code 42, got count=${Volatile.Read(in callbackCount)} code=${callbackStatus.ExitCode}."
             )
         }
     }
@@ -1086,6 +1206,11 @@ func Main(args []string) int32 {
                 Console.WriteLine("PASS:late-same-group-term")
                 return 0
             }
+            case "--verify-snapshot-gap" {
+                SpikeS3AcceptanceChecks.VerifyForkBetweenSnapshotAndSignalAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:snapshot-gap")
+                return 0
+            }
             case "--verify-escaped-cleanup-failure" {
                 SpikeS3AcceptanceChecks.VerifyEscapedDescendantSurfacesCleanupFailureAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:escaped-cleanup-failure")
@@ -1119,6 +1244,24 @@ func Main(args []string) int32 {
             case "--verify-dispose-zombie" {
                 SpikeS3AcceptanceChecks.VerifyDisposeReapsZombieAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:dispose-zombie")
+                return 0
+            }
+            case "--verify-orphan-isolation" {
+                SpikeS3AcceptanceChecks.VerifyLinuxOrphanIsolationAsync(workDir, Environment.ProcessPath!!, Array.Empty[string]()).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:orphan-isolation")
+                return 0
+            }
+            case "--create-unrelated-orphan" {
+                SpikeS3AcceptanceChecks.CreateUnrelatedOrphanAsync(workDir).GetAwaiter().GetResult()
+                return 0
+            }
+            case "--verify-escaped-stdio-root" {
+                SpikeS3AcceptanceChecks.VerifyStdioRootOutsideGroupAsync(workDir, Environment.ProcessPath!!, Array.Empty[string]()).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:escaped-stdio-root")
+                return 0
+            }
+            case "--hold-outside-group" {
+                SpikeS3AcceptanceChecks.HoldOutsideGroup(int32.Parse(args[1]))
                 return 0
             }
             case "--verify-sigchld-once" {

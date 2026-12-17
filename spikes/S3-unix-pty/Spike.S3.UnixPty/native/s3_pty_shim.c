@@ -12,6 +12,8 @@
 #include <unistd.h>
 
 #ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #elif defined(__APPLE__)
 #include <libproc.h>
@@ -235,6 +237,81 @@ S3_EXPORT int32_t s3_pty_wait_status(const siginfo_t *info, int32_t pid, int32_t
     }
 }
 
+static size_t read_exact(int fd, void *data, size_t size) {
+    size_t got = 0;
+    while (got < size) {
+        ssize_t n = read(fd, (uint8_t *)data + got, size - got);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        got += (size_t)n;
+    }
+    return got;
+}
+
+S3_EXPORT int32_t s3_pty_read_supervised_status(int32_t fd, int32_t *status) {
+    return read_exact(fd, status, sizeof(*status)) == sizeof(*status) ? 0 : EIO;
+}
+
+S3_EXPORT int32_t s3_pty_set_process_group(int32_t group) {
+    return setpgid(0, (pid_t)group) == 0 ? 0 : errno;
+}
+
+#ifdef __linux__
+static int send_value(int fd, int32_t value) {
+    size_t sent = 0;
+    while (sent < sizeof(value)) {
+        ssize_t n = send(fd, (const uint8_t *)&value + sent, sizeof(value) - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return 0;
+        }
+        sent += (size_t)n;
+    }
+    return 1;
+}
+
+static _Noreturn void supervise_command(pid_t pid, int channel) {
+    // The supervisor must not keep the PTY or any host pipes/sockets open.
+    int close_err = close_inherited_fds(channel);
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+        if (fd != channel) {
+            close(fd);
+        }
+    }
+
+    if (close_err != 0 || !send_value(channel, (int32_t)pid)) {
+        (void)kill(pid, SIGKILL);
+    } else {
+        siginfo_t info;
+        int rc;
+        do {
+            rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
+        } while (rc < 0 && errno == EINTR);
+
+        int32_t status;
+        if (rc == 0 && s3_pty_wait_status(&info, (int32_t)pid, &status) == 0 &&
+            send_value(channel, status)) {
+            // EOF from the host releases the command's PID and its PGID/SID.
+            char ignored;
+            (void)read_exact(channel, &ignored, sizeof(ignored));
+        }
+    }
+
+    close(channel);
+    // All children here belong to this session. Even if Dispose releases a
+    // surviving escaped descendant, stay its reaper until it exits.
+    while (waitpid(-1, NULL, 0) > 0 || errno == EINTR) {
+    }
+    _exit(0);
+}
+#endif
+
 S3_EXPORT int32_t s3_pty_darwin_proc_info(
     int32_t pid,
     int32_t *out_ppid,
@@ -323,7 +400,8 @@ S3_EXPORT int32_t s3_pty_darwin_list_pids(
 
 /*
  * Async-signal-safe PTY child spawner:
- * - Parent prepares all arguments and strings before fork().
+ * - Parent prepares all arguments and strings before fork(). On Linux a
+ *   per-session subreaper forks the actual command and reports its PID/status.
  * - Child uses async-signal-safe operations and direct platform syscalls:
  *   setsid() -> open(slave, O_RDWR) -> ioctl(TIOCSCTTY, 0) -> dup2(0/1/2) ->
  *   close extraneous fds -> reset signals & sigmask -> chdir(cwd) ->
@@ -342,12 +420,16 @@ S3_EXPORT int32_t s3_pty_spawn(
     int32_t acquire_controlling_terminal,
     int32_t oom_score_adj,
     int32_t apply_oom_score_adj,
-    int32_t *out_pid
+    int32_t *out_pid,
+    int32_t *out_supervisor_pid,
+    int32_t *out_channel
 ) {
-    if (exec_path == NULL || argv == NULL || envp == NULL || slave_path == NULL || out_pid == NULL) {
+    if (exec_path == NULL || argv == NULL || envp == NULL || slave_path == NULL) {
         return EINVAL;
     }
     *out_pid = 0;
+    *out_supervisor_pid = 0;
+    *out_channel = -1;
 
     int nonblocking_err = s3_pty_set_nonblocking(master_fd);
     if (nonblocking_err != 0) {
@@ -377,16 +459,65 @@ S3_EXPORT int32_t s3_pty_spawn(
         return pipe_err;
     }
 
-    pid_t pid = fork();
-    if (pid < 0) {
+#ifdef __linux__
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) {
         int err = errno;
         close(errpipe[0]);
         close(errpipe[1]);
         return err;
     }
+    if (channel[1] <= STDERR_FILENO) {
+        int moved = fcntl(channel[1], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (moved < 0) {
+            int err = errno;
+            close(channel[0]);
+            close(channel[1]);
+            close(errpipe[0]);
+            close(errpipe[1]);
+            return err;
+        }
+        close(channel[1]);
+        channel[1] = moved;
+    }
+#endif
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+#ifdef __linux__
+        close(channel[0]);
+        close(channel[1]);
+#endif
+        return err;
+    }
 
     if (pid == 0) {
         close(errpipe[0]);
+
+#ifdef __linux__
+        close(channel[0]);
+        sigset_t blocked;
+        sigfillset(&blocked);
+        struct sigaction child_action = { .sa_handler = SIG_DFL };
+        sigemptyset(&child_action.sa_mask);
+        if (sigprocmask(SIG_SETMASK, &blocked, NULL) != 0 ||
+            sigaction(SIGCHLD, &child_action, NULL) != 0 ||
+            prctl(PR_SET_CHILD_SUBREAPER, 1L, 0L, 0L, 0L) != 0) {
+            write_err_and_exit(errpipe[1], errno);
+        }
+        pid_t command = fork();
+        if (command < 0) {
+            write_err_and_exit(errpipe[1], errno);
+        }
+        if (command > 0) {
+            close(errpipe[1]);
+            supervise_command(command, channel[1]);
+        }
+        close(channel[1]);
+#endif
 
         if (master_fd >= 0 && master_fd != errpipe[1]) {
             close(master_fd);
@@ -465,25 +596,27 @@ S3_EXPORT int32_t s3_pty_spawn(
     }
 
     close(errpipe[1]);
+#ifdef __linux__
+    close(channel[1]);
+#endif
 
     int32_t child_err = 0;
-    uint8_t *dst = (uint8_t *)&child_err;
-    size_t got = 0;
-    while (got < sizeof(child_err)) {
-        ssize_t n = read(errpipe[0], dst + got, sizeof(child_err) - got);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            break;
-        }
-        if (n == 0) {
-            break;
-        }
-        got += (size_t)n;
-    }
+    size_t got = read_exact(errpipe[0], &child_err, sizeof(child_err));
     close(errpipe[0]);
 
+#ifdef __linux__
+    int32_t command_pid;
+    if (got == 0 && read_exact(channel[0], &command_pid, sizeof(command_pid)) == sizeof(command_pid)) {
+        *out_pid = command_pid;
+        *out_supervisor_pid = (int32_t)pid;
+        *out_channel = channel[0];
+        return 0;
+    }
+    close(channel[0]);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+    }
+    return child_err != 0 ? child_err : EIO;
+#else
     if (got > 0U) {
         int st = 0;
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
@@ -493,4 +626,5 @@ S3_EXPORT int32_t s3_pty_spawn(
 
     *out_pid = (int32_t)pid;
     return 0;
+#endif
 }

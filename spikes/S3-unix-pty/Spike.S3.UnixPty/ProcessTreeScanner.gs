@@ -36,12 +36,14 @@ public shared class ProcessTreeScanner {
         processGroupId int32,
         sessionId int32?,
         sessionStart string?,
-        tracked []DescendantEntry
+        tracked []DescendantEntry,
+        adoptionRootPid int32 = -1
     ) []DescendantEntry {
         return CaptureVerifiedDescendants(
             rootPid, processGroupId, sessionId, sessionStart, tracked,
             () -> ReadProcessSnapshot(),
-            (entry DescendantEntry) -> MatchesCapturedIdentity(entry)
+            (entry DescendantEntry) -> MatchesCapturedIdentity(entry),
+            adoptionRootPid
         )
     }
 
@@ -266,7 +268,8 @@ public shared class ProcessTreeScanner {
         sessionStart string?,
         tracked []DescendantEntry,
         readSnapshot Func[[]ProcessSnapshotEntry],
-        matchesIdentity Func[DescendantEntry, bool]
+        matchesIdentity Func[DescendantEntry, bool],
+        adoptionRootPid int32 = -1
     ) []DescendantEntry {
         if rootPid <= 1 && tracked.Length == 0 {
             return Array.Empty[DescendantEntry]()
@@ -289,7 +292,6 @@ public shared class ProcessTreeScanner {
             if rootPid > 1 && proc.Pid != rootPid && sessionStart != nil {
                 let matchesPgrp = processGroupId > 1 && proc.ProcessGroupId == processGroupId
                 let matchesSid = sessionId != nil && sessionId.Value > 1 && proc.SessionId == sessionId.Value
-                // Adoption by our Linux subreaper alone is not evidence of ownership.
                 if (matchesPgrp || matchesSid) && StartedNoEarlierThan(proc.StartTimeToken, sessionStart) {
                     sessionMembers[proc.Pid] = proc
                 }
@@ -316,6 +318,13 @@ public shared class ProcessTreeScanner {
             }
         }
         DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
+
+        // The Linux supervisor is private to this session. Its adopted children
+        // belong to the PTY even if they called setsid or changed groups.
+        if byPid.TryGetValue(adoptionRootPid, out let supervisor) && visited.Add(adoptionRootPid) {
+            queue.Enqueue(DescendantEntry(adoptionRootPid, 0, supervisor.StartTimeToken))
+            DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
+        }
 
         // Seed surviving session/group members whose parent is no longer in the session
         // (e.g. reparented to PID 1 or a subreaper after root exit).

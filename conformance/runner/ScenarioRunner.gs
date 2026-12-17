@@ -182,18 +182,20 @@ internal class Execution {
         let outcome = outcomes[id]
         let _ = outcomes.Remove(id)
         let _ = pending.Remove(id)
-        let explicitAwait = SuiteJson.Text(check, "op") == "await" &&
-                            (check.TryGetProperty("expect", out _) || check.TryGetProperty("expectFor", out _))
-        CheckOutcome(if explicitAwait { check } else { original }, outcome)
+        let preferred = if SuiteJson.Text(check, "op") == "await" { Expectation(check) } else { JsonElement() }
+        let expected = if preferred.ValueKind == JsonValueKind.Undefined { Expectation(original) } else { preferred }
+        CheckOutcome(expected, outcome)
     }
 
-    private func CheckOutcome(step JsonElement, outcome JsonElement) {
-        var expected = JsonElement()
+    private func Expectation(step JsonElement) JsonElement {
         if step.TryGetProperty("expectFor", out let overrides) && overrides.TryGetProperty(sdk, out let replacement) {
-            expected = replacement.GetProperty("expect")
-        } else {
-            let _ = step.TryGetProperty("expect", out expected)
+            return replacement.GetProperty("expect")
         }
+        let _ = step.TryGetProperty("expect", out let expected)
+        return expected
+    }
+
+    private func CheckOutcome(expected JsonElement, outcome JsonElement) {
         if expected.ValueKind == JsonValueKind.Object && expected.TryGetProperty("error", out let error) {
             let kind = SuiteJson.Text(error, "kind")
             if SuiteJson.Text(outcome, "kind") != "error" || SuiteJson.Text(outcome, "errorKind") != kind {

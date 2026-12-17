@@ -138,6 +138,18 @@ public class RunnerTests {
     }
 
     @Theory
+    @InlineData("dotnet")
+    @InlineData("typescript")
+    public async func AwaitWithAnotherSdkOverrideStillChecksOriginalExpectation(sdk string) Task {
+        let driver = ScriptDriver("{\"kind\":\"result\",\"step\":\"s\",\"value\":8}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"async\":true,\"expect\":{\"result\":7}}," +
+                                "{\"op\":\"await\",\"args\":{\"step\":\"s\"},\"expectFor\":{\"python\":{" +
+                                "\"divergence\":\"Cancelling a call (§5.1)\",\"expect\":{\"error\":{\"kind\":\"cancelled\"}}}}}")
+        let result = await ScenarioRunner(sdk).RunAsync(scenario, driver, ".")
+        Assert.Contains("numbers differ", result.Failure ?? "", StringComparison.Ordinal)
+    }
+
+    @Theory
     @InlineData("optionsError", "\"code\":null,\"problems\":[\"bad option\"]", "\"problems\":[\"bad option\"]")
     @InlineData("rpcError", "\"problems\":null,\"code\":-32601", "\"code\":-32601")
     public async func OptionalErrorFieldsMayBeNull(kind string, fields string, expected string) Task {
@@ -191,6 +203,24 @@ public class RunnerTests {
         let file = directory.ChildPath("report.xml")
         Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
         Assert.DoesNotContain("private-canary", File.ReadAllText(file), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{}", "missing property")
+    @InlineData("{\"sample-key\":[{\"nested-key\":2}]}", "numbers differ")
+    public async func CaptureReferenceMismatchKeepsDriverPropertyNamesOutOfJUnit(actual string, diagnostic string) Task {
+        using let directory = TestTempDirectory("conformance-report")
+        let driver = ScriptDriver("{\"kind\":\"result\",\"step\":\"first\",\"value\":{\"sample-key\":[{\"nested-key\":1}]}}," +
+                                  "{\"kind\":\"result\",\"step\":\"second\",\"value\":$actual}")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"first\",\"expect\":{\"result\":\"$$capture:x\"}}," +
+                                "{\"op\":\"client.ping\",\"id\":\"second\",\"expect\":{\"result\":\"$$ref:x\"}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        let file = directory.ChildPath("report.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
+        let report = File.ReadAllText(file)
+        Assert.Contains("# ($$ref:x): $diagnostic", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("sample-key", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("nested-key", report, StringComparison.Ordinal)
     }
 
     @Fact

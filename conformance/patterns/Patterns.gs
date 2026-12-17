@@ -58,7 +58,7 @@ public class PatternMatcher {
                     if exact && field.Name == "$$exact" {
                         continue
                     }
-                    let child = path + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
+                    let child = if literal { path } else { path + "/" + field.Name.Replace("~", "~0").Replace("/", "~1") }
                     if !actual.TryGetProperty(field.Name, out let value) {
                         throw InvalidDataException("$child: missing property")
                     }
@@ -74,7 +74,7 @@ public class PatternMatcher {
                     throw InvalidDataException("$path: expected ${expected.GetArrayLength()} items, got ${actual.GetArrayLength()}")
                 }
                 for i in 0 ... expected.GetArrayLength() {
-                    Compare(expected[i], actual[i], "$path/$i", values, literal)
+                    Compare(expected[i], actual[i], if literal { path } else { "$path/$i" }, values, literal)
                 }
             }
             case JsonValueKind.Number {

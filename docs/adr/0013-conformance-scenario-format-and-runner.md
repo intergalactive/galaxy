@@ -67,8 +67,9 @@ test harness's one-shot stdin cannot drive interactive steps.
 
 `async` leaves a driver operation pending. The control steps `cancel`, `await`
 and `observe` are synchronous. `cancel` names the operation to the driver.
-`await` checks its completion once, using its own `expect` or `expectFor` if
-specified, otherwise inheriting the operation's expectation. Unawaited calls
+`await` checks its completion once, using its own `expectFor` entry for the
+current SDK or its own `expect`. If neither applies, it inherits the
+operation's expectation for that SDK. Unawaited calls
 are checked before shutdown. Optional error `code` and `problems` fields may
 be null or absent unless explicitly expected.
 
@@ -87,7 +88,8 @@ as subsets unless marked `"$exact": true`. Arrays have exact length and order.
 Numbers compare by normalized coefficient and arbitrary-precision decimal
 exponent, without rounding. `$any` accepts even null. `$capture:name` binds
 in pattern order and `$ref:name` compares literal JSON, including nested
-objects. Conflicts fail; only a fully successful match commits bindings.
+objects. Conflicts fail at the capture or reference path without printing
+captured property names; only a fully successful match commits bindings.
 
 ## Alternatives Considered
 

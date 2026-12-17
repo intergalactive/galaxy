@@ -88,14 +88,17 @@ public partial class ToolRequestItem {
     @JsonPropertyName("name")
     public prop Name string
 
+    // Use JsonElement (default = JsonValueKind.Undefined) with WhenWritingDefault so
+    // an explicit "arguments":null (JsonValueKind.Null) round-trips as "arguments":null
+    // while an omitted "arguments" property stays omitted.
     @JsonPropertyName("arguments")
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Arguments JsonElement?
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Arguments JsonElement
 
     public init() {
         ToolCallId = ""
         Name = ""
-        Arguments = nil
+        Arguments = default(JsonElement)
     }
 }
 
@@ -313,59 +316,64 @@ public class UnknownSessionEvent : SessionEvent {
     }
 }
 
+public class InvalidRpcParamsException : Exception {
+    public init(message string) : base(message) { }
+    public init(message string, inner Exception) : base(message, inner) { }
+}
+
 // Generated-style envelope + switch codec (zero reflection, gsgen JsonTypeInfo only).
 public shared class SessionEventCodec {
     public func Deserialize(utf8Json ReadOnlySpan[uint8]) SessionEvent {
-        let envelope = JsonSerializer.Deserialize(utf8Json, SpikeJsonContext.Default.SessionEventEnvelope)
-        if envelope == nil {
-            throw JsonException("Session event JSON deserialized to null.")
+        try {
+            let envelope = JsonSerializer.Deserialize(utf8Json, SpikeJsonContext.EventContext.SessionEventEnvelope)
+            if envelope == nil {
+                throw InvalidRpcParamsException("Session event JSON deserialized to null.")
+            }
+            return DispatchEnvelope(envelope)
+        } catch (ex InvalidRpcParamsException) {
+            rethrow
+        } catch (ex JsonException) {
+            throw InvalidRpcParamsException("Invalid session event parameter payload: ${ex.Message}", ex)
         }
-        return DispatchEnvelope(envelope)
     }
 
     public func Deserialize(json string) SessionEvent {
-        let envelope = JsonSerializer.Deserialize(json, SpikeJsonContext.Default.SessionEventEnvelope)
-        if envelope == nil {
-            throw JsonException("Session event JSON deserialized to null.")
+        try {
+            let envelope = JsonSerializer.Deserialize(json, SpikeJsonContext.EventContext.SessionEventEnvelope)
+            if envelope == nil {
+                throw InvalidRpcParamsException("Session event JSON deserialized to null.")
+            }
+            return DispatchEnvelope(envelope)
+        } catch (ex InvalidRpcParamsException) {
+            rethrow
+        } catch (ex JsonException) {
+            throw InvalidRpcParamsException("Invalid session event parameter payload: ${ex.Message}", ex)
         }
-        return DispatchEnvelope(envelope)
     }
 
     private func DispatchEnvelope(envelope SessionEventEnvelope) SessionEvent {
         if string.IsNullOrEmpty(envelope.Type) {
-            throw JsonException("Missing or empty 'type' discriminator on session event.")
+            throw InvalidRpcParamsException("Missing or empty 'type' discriminator on session event.")
         }
         if envelope.Data.ValueKind == JsonValueKind.Undefined {
-            throw JsonException("Missing required 'data' property on session event '${envelope.Type}'.")
+            throw InvalidRpcParamsException("Missing required 'data' property on session event '${envelope.Type}'.")
         }
 
         switch envelope.Type {
             case "session.start" {
-                let data = JsonSerializer.Deserialize(envelope.Data, SpikeJsonContext.Default.SessionStartData)
-                if data == nil {
-                    throw JsonException("Missing or null 'data' for 'session.start' event.")
-                }
+                let data = DeserializeTypedData(envelope.Data, SpikeJsonContext.EventContext.SessionStartData, "session.start")
                 return SessionStartEvent(envelope, data)
             }
             case "user.message" {
-                let data = JsonSerializer.Deserialize(envelope.Data, SpikeJsonContext.Default.UserMessageData)
-                if data == nil {
-                    throw JsonException("Missing or null 'data' for 'user.message' event.")
-                }
+                let data = DeserializeTypedData(envelope.Data, SpikeJsonContext.EventContext.UserMessageData, "user.message")
                 return UserMessageEvent(envelope, data)
             }
             case "assistant.message" {
-                let data = JsonSerializer.Deserialize(envelope.Data, SpikeJsonContext.Default.AssistantMessageData)
-                if data == nil {
-                    throw JsonException("Missing or null 'data' for 'assistant.message' event.")
-                }
+                let data = DeserializeTypedData(envelope.Data, SpikeJsonContext.EventContext.AssistantMessageData, "assistant.message")
                 return AssistantMessageEvent(envelope, data)
             }
             case "tool.execution_complete" {
-                let data = JsonSerializer.Deserialize(envelope.Data, SpikeJsonContext.Default.ToolExecutionCompleteData)
-                if data == nil {
-                    throw JsonException("Missing or null 'data' for 'tool.execution_complete' event.")
-                }
+                let data = DeserializeTypedData(envelope.Data, SpikeJsonContext.EventContext.ToolExecutionCompleteData, "tool.execution_complete")
                 return ToolExecutionCompleteEvent(envelope, data)
             }
             default {
@@ -374,12 +382,28 @@ public shared class SessionEventCodec {
         }
     }
 
+    private func DeserializeTypedData[TData](
+        rawData JsonElement,
+        typeInfo System.Text.Json.Serialization.Metadata.JsonTypeInfo[TData],
+        eventType string
+    ) TData {
+        if rawData.ValueKind != JsonValueKind.Object {
+            throw InvalidRpcParamsException("Expected JSON object 'data' for '$eventType' event, got ${rawData.ValueKind}.")
+        }
+        let rawUtf8 = System.Text.Encoding.UTF8.GetBytes(rawData.GetRawText())
+        let parsed = JsonSerializer.Deserialize(ReadOnlySpan[uint8](rawUtf8), typeInfo)
+        if parsed == nil {
+            throw InvalidRpcParamsException("Missing or null 'data' for '$eventType' event.")
+        }
+        return parsed!!
+    }
+
     public func SerializeToUtf8Bytes(evt SessionEvent) []uint8 {
         let dataElement = switch evt {
-            case startEvt is SessionStartEvent: JsonSerializer.SerializeToElement(startEvt.Data, SpikeJsonContext.Default.SessionStartData)
-            case userEvt is UserMessageEvent: JsonSerializer.SerializeToElement(userEvt.Data, SpikeJsonContext.Default.UserMessageData)
-            case assistantEvt is AssistantMessageEvent: JsonSerializer.SerializeToElement(assistantEvt.Data, SpikeJsonContext.Default.AssistantMessageData)
-            case toolEvt is ToolExecutionCompleteEvent: JsonSerializer.SerializeToElement(toolEvt.Data, SpikeJsonContext.Default.ToolExecutionCompleteData)
+            case startEvt is SessionStartEvent: JsonSerializer.SerializeToElement(startEvt.Data, SpikeJsonContext.EventContext.SessionStartData)
+            case userEvt is UserMessageEvent: JsonSerializer.SerializeToElement(userEvt.Data, SpikeJsonContext.EventContext.UserMessageData)
+            case assistantEvt is AssistantMessageEvent: JsonSerializer.SerializeToElement(assistantEvt.Data, SpikeJsonContext.EventContext.AssistantMessageData)
+            case toolEvt is ToolExecutionCompleteEvent: JsonSerializer.SerializeToElement(toolEvt.Data, SpikeJsonContext.EventContext.ToolExecutionCompleteData)
             case unknownEvt is UnknownSessionEvent: unknownEvt.RawData
         }
 
@@ -392,6 +416,6 @@ public shared class SessionEventCodec {
             Ephemeral: evt.Ephemeral,
             AgentId: evt.AgentId
         }
-        return JsonSerializer.SerializeToUtf8Bytes(envelope, SpikeJsonContext.Default.SessionEventEnvelope)
+        return JsonSerializer.SerializeToUtf8Bytes(envelope, SpikeJsonContext.EventContext.SessionEventEnvelope)
     }
 }

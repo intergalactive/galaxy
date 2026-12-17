@@ -28,6 +28,38 @@ public class JsonProcessSession : IDisposable {
         this.stderrTask = stderrTask
     }
 
+    public async func SendRawPayloadAsync(
+        rawBodyJson string,
+        timeout TimeSpan
+    ) Task[[]uint8] {
+        let bodyBytes = Encoding.UTF8.GetBytes(rawBodyJson)
+        let frame = ContentLengthFramer.EncodeFrame(bodyBytes)
+
+        using let sendCts = CancellationTokenSource(timeout)
+        let stdinStream = process.StandardInput.BaseStream
+        await stdinStream.WriteAsync(ReadOnlyMemory[uint8](frame), sendCts.Token)
+        await stdinStream.FlushAsync(sendCts.Token)
+
+        let response = await ReadNextFrameAsync(timeout)
+        if response == nil {
+            throw InvalidOperationException("Child stdout reached EOF before replying to raw JSON-RPC payload.")
+        }
+        return response
+    }
+
+    public async func SendRawNotificationAsync(
+        rawBodyJson string,
+        timeout TimeSpan
+    ) Task {
+        let bodyBytes = Encoding.UTF8.GetBytes(rawBodyJson)
+        let frame = ContentLengthFramer.EncodeFrame(bodyBytes)
+
+        using let sendCts = CancellationTokenSource(timeout)
+        let stdinStream = process.StandardInput.BaseStream
+        await stdinStream.WriteAsync(ReadOnlyMemory[uint8](frame), sendCts.Token)
+        await stdinStream.FlushAsync(sendCts.Token)
+    }
+
     public async func SendRpcRequestAsync(
         id int32,
         method string,
@@ -40,19 +72,7 @@ public class JsonProcessSession : IDisposable {
         } else {
             "{\"jsonrpc\":\"2.0\",\"id\":$idStr,\"method\":\"$method\"}"
         }
-        let bodyBytes = Encoding.UTF8.GetBytes(bodyText)
-        let frame = ContentLengthFramer.EncodeFrame(bodyBytes)
-
-        using let sendCts = CancellationTokenSource(timeout)
-        let stdinStream = process.StandardInput.BaseStream
-        await stdinStream.WriteAsync(ReadOnlyMemory[uint8](frame), sendCts.Token)
-        await stdinStream.FlushAsync(sendCts.Token)
-
-        let response = await ReadNextFrameAsync(timeout)
-        if response == nil {
-            throw InvalidOperationException("Child stdout reached EOF before replying to request id=$idStr method='$method'.")
-        }
-        return response
+        return await SendRawPayloadAsync(bodyText, timeout)
     }
 
     public async func ReadNextFrameAsync(timeout TimeSpan) Task[([]uint8)?] {

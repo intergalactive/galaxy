@@ -19,12 +19,13 @@ public data class FidelityInspectionResult(
     RoundTrippedUtf8 []uint8
 )
 
-// Reflection-free JSON fidelity codec operating through JsonNode / JsonObject / JsonDocument.
+// Reflection-free JSON fidelity codec operating through JsonNode / JsonObject / JsonDocument / Utf8JsonReader.
 // Preserves:
 //   1. Exact property order at every object nesting level.
 //   2. Missing keys vs explicit null values.
 //   3. Exact int64 (-2^63) and uint64 (2^64 - 1) integers without float64 loss.
-//   4. Lone UTF-16 surrogate escapes ("\ud800") without throwing in JsonReaderHelper.TryUnescape.
+//   4. Lone UTF-16 surrogate escapes ("\ud800") in BOTH values AND property names
+//      without throwing in JsonReaderHelper.TryUnescape.
 public shared class JsonFidelityCodec {
     private let relaxedWriterOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -32,6 +33,9 @@ public shared class JsonFidelityCodec {
     }
 
     public func RoundTripUtf8(rawJsonUtf8 ReadOnlySpan[uint8]) []uint8 {
+        if HasLoneSurrogatePropertyName(rawJsonUtf8) {
+            return WriteRawTokenStreamToUtf8(rawJsonUtf8)
+        }
         let node = JsonNode.Parse(rawJsonUtf8)
         return WriteNodeToUtf8Bytes(node)
     }
@@ -50,9 +54,13 @@ public shared class JsonFidelityCodec {
         int64Key string?,
         uint64Key string?
     ) FidelityInspectionResult {
+        if HasLoneSurrogatePropertyName(rawJsonUtf8) {
+            return InspectObjectViaUtf8Reader(rawJsonUtf8, checkKeys, int64Key, uint64Key)
+        }
+
         let parsed = JsonNode.Parse(rawJsonUtf8)
         if parsed is not JsonObject obj {
-            throw JsonException("Expected a JSON object for fidelity inspection.")
+            throw InvalidRpcParamsException("Expected a JSON object for fidelity inspection.")
         }
 
         let order = List[string]()
@@ -75,7 +83,7 @@ public shared class JsonFidelityCodec {
         var exactInt64NodeRt string? = nil
         if let iKey = int64Key {
             if obj.ContainsKey(iKey) && obj[iKey] is JsonValue iVal && iVal.TryGetValue[JsonElement](out let iElem) {
-                if iElem.TryGetInt64(out let parsedInt64) {
+                if iElem.ValueKind == JsonValueKind.Number && iElem.TryGetInt64(out let parsedInt64) {
                     exactInt64Str = parsedInt64.ToString(CultureInfo.InvariantCulture)
                     // Also verify programmatic JsonValue.Create(int64) -> UTF-8 JSON round-trip.
                     let createdNode = JsonValue.Create(parsedInt64)
@@ -88,7 +96,7 @@ public shared class JsonFidelityCodec {
         var exactUInt64NodeRt string? = nil
         if let uKey = uint64Key {
             if obj.ContainsKey(uKey) && obj[uKey] is JsonValue uVal && uVal.TryGetValue[JsonElement](out let uElem) {
-                if uElem.TryGetUInt64(out let parsedUInt64) {
+                if uElem.ValueKind == JsonValueKind.Number && uElem.TryGetUInt64(out let parsedUInt64) {
                     exactUInt64Str = parsedUInt64.ToString(CultureInfo.InvariantCulture)
                     // Also verify programmatic JsonValue.Create(uint64) -> UTF-8 JSON round-trip.
                     let createdNode = JsonValue.Create(parsedUInt64)
@@ -98,6 +106,93 @@ public shared class JsonFidelityCodec {
         }
 
         let roundTripped = WriteNodeToUtf8Bytes(obj)
+        return FidelityInspectionResult(
+            order.ToArray(),
+            states,
+            exactInt64Str,
+            exactInt64NodeRt,
+            exactUInt64Str,
+            exactUInt64NodeRt,
+            roundTripped
+        )
+    }
+
+    private func InspectObjectViaUtf8Reader(
+        rawJsonUtf8 ReadOnlySpan[uint8],
+        checkKeys []string,
+        int64Key string?,
+        uint64Key string?
+    ) FidelityInspectionResult {
+        var reader = Utf8JsonReader(rawJsonUtf8)
+        if !reader.Read() || reader.TokenType != JsonTokenType.StartObject {
+            throw InvalidRpcParamsException("Expected a JSON object for fidelity inspection.")
+        }
+
+        let order = List[string]()
+        let seenStates = Dictionary[string, string](StringComparer.Ordinal)
+        var exactInt64Str string? = nil
+        var exactInt64NodeRt string? = nil
+        var exactUInt64Str string? = nil
+        var exactUInt64NodeRt string? = nil
+
+        while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
+            if reader.TokenType != JsonTokenType.PropertyName {
+                throw JsonException("Expected JSON property name.")
+            }
+            let key = DecodeReaderStringToken(reader)
+            order.Add(key)
+
+            if !reader.Read() {
+                throw JsonException("Unexpected end of JSON while reading value for property.")
+            }
+
+            if reader.TokenType == JsonTokenType.Null {
+                seenStates[key] = "null"
+            } else {
+                seenStates[key] = "present"
+            }
+
+            if let iKey = int64Key {
+                if string.Equals(key, iKey, StringComparison.Ordinal) {
+                    if reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out let parsedInt64) {
+                        exactInt64Str = parsedInt64.ToString(CultureInfo.InvariantCulture)
+                        let createdNode = JsonValue.Create(parsedInt64)
+                        exactInt64NodeRt = Encoding.UTF8.GetString(WriteNodeToUtf8Bytes(createdNode))
+                    } else {
+                        exactInt64Str = nil
+                        exactInt64NodeRt = nil
+                    }
+                }
+            }
+
+            if let uKey = uint64Key {
+                if string.Equals(key, uKey, StringComparison.Ordinal) {
+                    if reader.TokenType == JsonTokenType.Number && reader.TryGetUInt64(out let parsedUInt64) {
+                        exactUInt64Str = parsedUInt64.ToString(CultureInfo.InvariantCulture)
+                        let createdNode = JsonValue.Create(parsedUInt64)
+                        exactUInt64NodeRt = Encoding.UTF8.GetString(WriteNodeToUtf8Bytes(createdNode))
+                    } else {
+                        exactUInt64Str = nil
+                        exactUInt64NodeRt = nil
+                    }
+                }
+            }
+
+            if reader.TokenType == JsonTokenType.StartObject || reader.TokenType == JsonTokenType.StartArray {
+                reader.Skip()
+            }
+        }
+
+        let states = Dictionary[string, string](StringComparer.Ordinal)
+        for key in checkKeys {
+            if seenStates.TryGetValue(key, out let state) {
+                states[key] = state
+            } else {
+                states[key] = "missing"
+            }
+        }
+
+        let roundTripped = WriteRawTokenStreamToUtf8(rawJsonUtf8)
         return FidelityInspectionResult(
             order.ToArray(),
             states,
@@ -180,6 +275,9 @@ public shared class JsonFidelityCodec {
     }
 
     public func RoundTripDocumentUtf8(rawJsonUtf8 ReadOnlyMemory[uint8]) []uint8 {
+        if HasLoneSurrogatePropertyName(rawJsonUtf8.Span) {
+            return WriteRawTokenStreamToUtf8(rawJsonUtf8.Span)
+        }
         using let doc = JsonDocument.Parse(rawJsonUtf8)
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms, relaxedWriterOptions)
@@ -207,6 +305,12 @@ public shared class JsonFidelityCodec {
                 }
             }
             case JsonValueKind.Object {
+                let rawUtf8 = Encoding.UTF8.GetBytes(elem.GetRawText())
+                if HasLoneSurrogatePropertyName(ReadOnlySpan[uint8](rawUtf8)) {
+                    let rewritten = WriteRawTokenStreamToUtf8(ReadOnlySpan[uint8](rawUtf8))
+                    writer.WriteRawValue(ReadOnlySpan[uint8](rewritten), true)
+                    return
+                }
                 writer.WriteStartObject()
                 for prop in elem.EnumerateObject() {
                     writer.WritePropertyName(prop.Name)
@@ -215,6 +319,12 @@ public shared class JsonFidelityCodec {
                 writer.WriteEndObject()
             }
             case JsonValueKind.Array {
+                let rawUtf8 = Encoding.UTF8.GetBytes(elem.GetRawText())
+                if HasLoneSurrogatePropertyName(ReadOnlySpan[uint8](rawUtf8)) {
+                    let rewritten = WriteRawTokenStreamToUtf8(ReadOnlySpan[uint8](rawUtf8))
+                    writer.WriteRawValue(ReadOnlySpan[uint8](rewritten), true)
+                    return
+                }
                 writer.WriteStartArray()
                 for item in elem.EnumerateArray() {
                     WriteJsonElement(writer, item)
@@ -227,7 +337,272 @@ public shared class JsonFidelityCodec {
         }
     }
 
-    // Detects unpaired UTF-16 surrogate escapes (\uD800..\uDFFF) inside a raw JSON string literal.
+    // Scans a JSON payload with Utf8JsonReader to detect whether any PropertyName token
+    // contains an unpaired UTF-16 surrogate escape (\uD800..\uDFFF).
+    public func HasLoneSurrogatePropertyName(rawJsonUtf8 ReadOnlySpan[uint8]) bool {
+        var reader = Utf8JsonReader(rawJsonUtf8)
+        while reader.Read() {
+            if reader.TokenType == JsonTokenType.PropertyName &&
+               reader.ValueIsEscaped &&
+               ContainsLoneSurrogateEscapeUnquoted(reader.ValueSpan) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Emits a UTF-8 JSON payload directly from Utf8JsonReader tokens so lone-surrogate
+    // property names, lone-surrogate string values, property order, null vs missing,
+    // and exact 64-bit numeric literals all round-trip losslessly.
+    public func WriteRawTokenStreamToUtf8(rawJsonUtf8 ReadOnlySpan[uint8]) []uint8 {
+        var reader = Utf8JsonReader(rawJsonUtf8)
+        using let ms = MemoryStream(rawJsonUtf8.Length)
+        let containerIsObject = List[bool]()
+        let containerHasElements = List[bool]()
+        var expectingPropertyValue = false
+
+        while reader.Read() {
+            let token = reader.TokenType
+            if token == JsonTokenType.EndObject || token == JsonTokenType.EndArray {
+                let closeByte = if token == JsonTokenType.EndObject { uint8('}') } else { uint8(']') }
+                ms.WriteByte(closeByte)
+                let lastIdx = containerIsObject.Count - 1
+                containerIsObject.RemoveAt(lastIdx)
+                containerHasElements.RemoveAt(lastIdx)
+                if containerHasElements.Count > 0 {
+                    containerHasElements[containerHasElements.Count - 1] = true
+                }
+                expectingPropertyValue = false
+                continue
+            }
+
+            if token == JsonTokenType.PropertyName {
+                let topIdx = containerHasElements.Count - 1
+                if containerHasElements[topIdx] {
+                    ms.WriteByte(uint8(','))
+                }
+                containerHasElements[topIdx] = true
+
+                WriteRawOrEncodedStringToken(ms, reader)
+                ms.WriteByte(uint8(':'))
+                expectingPropertyValue = true
+                continue
+            }
+
+            if !expectingPropertyValue && containerHasElements.Count > 0 {
+                let topIdx = containerHasElements.Count - 1
+                if !containerIsObject[topIdx] {
+                    if containerHasElements[topIdx] {
+                        ms.WriteByte(uint8(','))
+                    }
+                    containerHasElements[topIdx] = true
+                }
+            }
+            expectingPropertyValue = false
+
+            switch token {
+                case JsonTokenType.StartObject {
+                    ms.WriteByte(uint8('{'))
+                    containerIsObject.Add(true)
+                    containerHasElements.Add(false)
+                }
+                case JsonTokenType.StartArray {
+                    ms.WriteByte(uint8('['))
+                    containerIsObject.Add(false)
+                    containerHasElements.Add(false)
+                }
+                case JsonTokenType.String {
+                    WriteRawOrEncodedStringToken(ms, reader)
+                }
+                case JsonTokenType.Number {
+                    WriteSpanToStream(ms, reader.ValueSpan)
+                }
+                case JsonTokenType.True {
+                    WriteAscii(ms, "true")
+                }
+                case JsonTokenType.False {
+                    WriteAscii(ms, "false")
+                }
+                case JsonTokenType.Null {
+                    WriteAscii(ms, "null")
+                }
+                default { }
+            }
+        }
+
+        return ms.ToArray()
+    }
+
+    private func WriteRawOrEncodedStringToken(ms MemoryStream, reader Utf8JsonReader) {
+        if reader.ValueIsEscaped && ContainsLoneSurrogateEscapeUnquoted(reader.ValueSpan) {
+            ms.WriteByte(uint8('"'))
+            WriteSpanToStream(ms, reader.ValueSpan)
+            ms.WriteByte(uint8('"'))
+            return
+        }
+
+        let str = reader.GetString() ?? ""
+        using let tmp = MemoryStream()
+        using let w = Utf8JsonWriter(tmp, relaxedWriterOptions)
+        w.WriteStringValue(str)
+        w.Flush()
+        let encoded = tmp.ToArray()
+        ms.Write(encoded, 0, encoded.Length)
+    }
+
+    private func WriteSpanToStream(ms MemoryStream, span ReadOnlySpan[uint8]) {
+        if span.Length == 0 {
+            return
+        }
+        let buf = span.ToArray()
+        ms.Write(buf, 0, buf.Length)
+    }
+
+    private func WriteAscii(ms MemoryStream, text string) {
+        for i in 0 ... text.Length {
+            ms.WriteByte(uint8(text[i]))
+        }
+    }
+
+    public func UnescapeJsonStringElement(elem JsonElement) string {
+        if elem.ValueKind != JsonValueKind.String {
+            throw InvalidRpcParamsException("Expected JSON string element.")
+        }
+        let raw = elem.GetRawText()
+        if !ContainsLoneSurrogateEscape(raw) {
+            return elem.GetString() ?? ""
+        }
+        let rawUtf8 = Encoding.UTF8.GetBytes(raw)
+        return UnescapeJsonUtf8StringToUtf16(ReadOnlySpan[uint8](rawUtf8, 1, rawUtf8.Length - 2))
+    }
+
+    private func DecodeReaderStringToken(reader Utf8JsonReader) string {
+        if !reader.ValueIsEscaped || !ContainsLoneSurrogateEscapeUnquoted(reader.ValueSpan) {
+            return reader.GetString() ?? ""
+        }
+        return UnescapeJsonUtf8StringToUtf16(reader.ValueSpan)
+    }
+
+    // Decodes raw unquoted UTF-8 JSON string bytes into a .NET UTF-16 string,
+    // mapping lone \uD800..\uDFFF escapes directly to unpaired UTF-16 chars.
+    public func UnescapeJsonUtf8StringToUtf16(rawUnquoted ReadOnlySpan[uint8]) string {
+        let len = rawUnquoted.Length
+        let sb = StringBuilder(len)
+        var i = 0
+        while i < len {
+            let b = rawUnquoted[i]
+            if b >= uint8(0x80) {
+                let runStart = i
+                i += 1
+                while i < len && rawUnquoted[i] >= uint8(0x80) {
+                    i += 1
+                }
+                let slice = rawUnquoted.Slice(runStart, i - runStart)
+                let _ = sb.Append(Encoding.UTF8.GetString(slice))
+                continue
+            }
+            if b != uint8('\\') {
+                let _ = sb.Append(char(b))
+                i += 1
+                continue
+            }
+            if i + 1 >= len {
+                throw JsonException("Truncated escape sequence in JSON string.")
+            }
+            let esc = char(rawUnquoted[i + 1])
+            switch esc {
+                case '"' {
+                    let _ = sb.Append('"')
+                    i += 2
+                }
+                case '\\' {
+                    let _ = sb.Append('\\')
+                    i += 2
+                }
+                case '/' {
+                    let _ = sb.Append('/')
+                    i += 2
+                }
+                case 'b' {
+                    let _ = sb.Append('\b')
+                    i += 2
+                }
+                case 'f' {
+                    let _ = sb.Append('\f')
+                    i += 2
+                }
+                case 'n' {
+                    let _ = sb.Append('\n')
+                    i += 2
+                }
+                case 'r' {
+                    let _ = sb.Append('\r')
+                    i += 2
+                }
+                case 't' {
+                    let _ = sb.Append('\t')
+                    i += 2
+                }
+                case 'u' {
+                    if i + 6 > len || !TryParseHex4Bytes(rawUnquoted, i + 2, out let codeUnit) {
+                        throw JsonException("Invalid \\uXXXX escape sequence in JSON string.")
+                    }
+                    let _ = sb.Append(char(codeUnit))
+                    i += 6
+                }
+                default {
+                    throw JsonException("Unsupported escape sequence '\\$esc' in JSON string.")
+                }
+            }
+        }
+        return sb.ToString()
+    }
+
+    // Detects unpaired UTF-16 surrogate escapes (\uD800..\uDFFF) inside unquoted UTF-8 JSON string bytes.
+    // Escaped backslashes (\\ud800) and valid surrogate pairs (\uD83D\uDE00) return false.
+    public func ContainsLoneSurrogateEscapeUnquoted(rawUnquoted ReadOnlySpan[uint8]) bool {
+        let len = rawUnquoted.Length
+        if len < 6 {
+            return false
+        }
+        var i = 0
+        while i < len {
+            if rawUnquoted[i] != uint8('\\') {
+                i += 1
+                continue
+            }
+            if i + 1 >= len {
+                break
+            }
+            if rawUnquoted[i + 1] != uint8('u') {
+                i += 2
+                continue
+            }
+            if i + 6 <= len && TryParseHex4Bytes(rawUnquoted, i + 2, out let codeUnit) {
+                if codeUnit >= 0xD800 && codeUnit <= 0xDBFF {
+                    if i + 12 <= len &&
+                       rawUnquoted[i + 6] == uint8('\\') &&
+                       rawUnquoted[i + 7] == uint8('u') &&
+                       TryParseHex4Bytes(rawUnquoted, i + 8, out let lowUnit) &&
+                       lowUnit >= 0xDC00 &&
+                       lowUnit <= 0xDFFF {
+                        i += 12
+                        continue
+                    }
+                    return true
+                }
+                if codeUnit >= 0xDC00 && codeUnit <= 0xDFFF {
+                    return true
+                }
+                i += 6
+                continue
+            }
+            i += 2
+        }
+        return false
+    }
+
+    // Detects unpaired UTF-16 surrogate escapes (\uD800..\uDFFF) inside a quoted raw JSON string literal.
     // Escaped backslashes (\\ud800) and valid surrogate pairs (\uD83D\uDE00) return false.
     public func ContainsLoneSurrogateEscape(rawJsonString string) bool {
         let len = rawJsonString.Length
@@ -247,13 +622,11 @@ public shared class JsonFidelityCodec {
             }
             let next = rawJsonString[i + 1]
             if next != 'u' {
-                // Skip escaped character (including '\\', '\"', '\n', etc.).
                 i += 2
                 continue
             }
             if i + 6 <= end && TryParseHex4(rawJsonString, i + 2, out let codeUnit) {
                 if codeUnit >= 0xD800 && codeUnit <= 0xDBFF {
-                    // High surrogate: valid only if immediately followed by \uDC00..\uDFFF.
                     if i + 12 <= end &&
                        rawJsonString[i + 6] == '\\' &&
                        rawJsonString[i + 7] == 'u' &&
@@ -266,7 +639,6 @@ public shared class JsonFidelityCodec {
                     return true
                 }
                 if codeUnit >= 0xDC00 && codeUnit <= 0xDFFF {
-                    // Unpaired low surrogate.
                     return true
                 }
                 i += 6
@@ -275,6 +647,27 @@ public shared class JsonFidelityCodec {
             i += 2
         }
         return false
+    }
+
+    private func TryParseHex4Bytes(bytes ReadOnlySpan[uint8], start int32, out value int32) bool {
+        value = 0
+        var acc int32 = 0
+        for offset in 0 ... 4 {
+            let b = bytes[start + offset]
+            var digit int32 = -1
+            if b >= uint8('0') && b <= uint8('9') {
+                digit = int32(b) - int32('0')
+            } else if b >= uint8('a') && b <= uint8('f') {
+                digit = int32(b) - int32('a') + 10
+            } else if b >= uint8('A') && b <= uint8('F') {
+                digit = int32(b) - int32('A') + 10
+            } else {
+                return false
+            }
+            acc = (acc << 4) | digit
+        }
+        value = acc
+        return true
     }
 
     private func TryParseHex4(s string, start int32, out value int32) bool {
@@ -298,12 +691,45 @@ public shared class JsonFidelityCodec {
         return true
     }
 
-    private func WriteStringWithLoneSurrogateSupport(writer Utf8JsonWriter, value string) {
+    public func WriteStringKeyedObjectUtf8(entries Dictionary[string, string]) []uint8 {
+        using let ms = MemoryStream()
+        ms.WriteByte(uint8('{'))
+        var first = true
+        for kv in entries {
+            if !first {
+                ms.WriteByte(uint8(','))
+            }
+            first = false
+            let keyLiteral = EncodeStringLiteralUtf8(kv.Key)
+            ms.Write(keyLiteral, 0, keyLiteral.Length)
+            ms.WriteByte(uint8(':'))
+            let valLiteral = EncodeStringLiteralUtf8(kv.Value)
+            ms.Write(valLiteral, 0, valLiteral.Length)
+        }
+        ms.WriteByte(uint8('}'))
+        return ms.ToArray()
+    }
+
+    private func EncodeStringLiteralUtf8(value string) []uint8 {
+        if ContainsUnpairedUtf16Surrogate(value) {
+            return Encoding.UTF8.GetBytes(FormatJsonStringLiteralWithLoneSurrogates(value))
+        }
+        using let ms = MemoryStream()
+        using let writer = Utf8JsonWriter(ms, relaxedWriterOptions)
+        writer.WriteStringValue(value)
+        writer.Flush()
+        return ms.ToArray()
+    }
+
+    public func WriteStringWithLoneSurrogateSupport(writer Utf8JsonWriter, value string) {
         if !ContainsUnpairedUtf16Surrogate(value) {
             writer.WriteStringValue(value)
             return
         }
+        writer.WriteRawValue(FormatJsonStringLiteralWithLoneSurrogates(value), true)
+    }
 
+    private func FormatJsonStringLiteralWithLoneSurrogates(value string) string {
         let sb = StringBuilder(value.Length + 8)
         let _ = sb.Append('"')
         var i = 0
@@ -350,10 +776,10 @@ public shared class JsonFidelityCodec {
             i += 1
         }
         let _ = sb.Append('"')
-        writer.WriteRawValue(sb.ToString(), true)
+        return sb.ToString()
     }
 
-    private func ContainsUnpairedUtf16Surrogate(value string) bool {
+    public func ContainsUnpairedUtf16Surrogate(value string) bool {
         var i = 0
         while i < value.Length {
             let ch = value[i]

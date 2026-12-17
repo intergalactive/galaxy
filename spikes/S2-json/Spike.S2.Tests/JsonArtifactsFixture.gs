@@ -25,6 +25,7 @@ public class JsonArtifactsFixture : IAsyncLifetime {
     private let ilWarningRegex Regex = Regex("\\bIL[23][0-9]{3}\\b", RegexOptions.CultureInvariant)
 
     public prop RepoRoot string
+    public prop InputsRoot string
     public prop GoldensRoot string
     public prop CurrentRid string
     public prop JitArtifactsDir string
@@ -35,6 +36,7 @@ public class JsonArtifactsFixture : IAsyncLifetime {
 
     public init() {
         RepoRoot = ""
+        InputsRoot = ""
         GoldensRoot = ""
         CurrentRid = ""
         JitArtifactsDir = ""
@@ -46,6 +48,7 @@ public class JsonArtifactsFixture : IAsyncLifetime {
 
     public async func InitializeAsync() Task {
         RepoRoot = RepoPaths.FindRepoRoot()
+        InputsRoot = Path.Combine(RepoRoot, "spikes", "S2-json", "inputs")
         GoldensRoot = Path.Combine(RepoRoot, "spikes", "S2-json", "goldens")
         CurrentRid = RepoPaths.GetCurrentPortableRid()
 
@@ -77,7 +80,14 @@ public class JsonArtifactsFixture : IAsyncLifetime {
         return JsonExeInvocation(AotReleaseExe, Array.Empty[string]())
     }
 
-    public func GoldenPath(category string, fileName string) string {
+    public func InputPath(category string, fileName string) string {
+        return Path.Combine(InputsRoot, category, fileName)
+    }
+
+    public func ExpectedGoldenPath(category string, fileName string) string {
+        if !fileName.EndsWith(".expected.json", StringComparison.Ordinal) {
+            throw ArgumentException("Golden output file name must end with '.expected.json': '$fileName'.", "fileName")
+        }
         return Path.Combine(GoldensRoot, category, fileName)
     }
 

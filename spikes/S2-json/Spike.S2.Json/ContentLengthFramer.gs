@@ -154,14 +154,42 @@ public shared class ContentLengthFramer {
         return Encoding.UTF8.GetString(bytes)
     }
 
-    public func EncodeFrame(body []uint8) []uint8 {
+    public func TryEncodeFrame(
+        body []uint8,
+        out frame ([]uint8)?,
+        out errorMessage string?
+    ) bool {
+        return TryEncodeFrame(body, MaxBodyBytes, out frame, out errorMessage)
+    }
+
+    public func TryEncodeFrame(
+        body []uint8,
+        maxBodyBytes int32,
+        out frame ([]uint8)?,
+        out errorMessage string?
+    ) bool {
+        frame = nil
+        errorMessage = nil
+        if body.Length > maxBodyBytes {
+            errorMessage = "Outbound frame body (${body.Length} bytes) exceeds maximum body size ($maxBodyBytes bytes)."
+            return false
+        }
+
         let headerText = "Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n"
         let headerBytes = Encoding.ASCII.GetBytes(headerText)
-        let frame = [headerBytes.Length + body.Length]uint8
-        Buffer.BlockCopy(headerBytes, 0, frame, 0, headerBytes.Length)
+        let encoded = [headerBytes.Length + body.Length]uint8
+        Buffer.BlockCopy(headerBytes, 0, encoded, 0, headerBytes.Length)
         if body.Length > 0 {
-            Buffer.BlockCopy(body, 0, frame, headerBytes.Length, body.Length)
+            Buffer.BlockCopy(body, 0, encoded, headerBytes.Length, body.Length)
         }
-        return frame
+        frame = encoded
+        return true
+    }
+
+    public func EncodeFrame(body []uint8) []uint8 {
+        if !TryEncodeFrame(body, MaxBodyBytes, out let frame, out let err) {
+            throw InvalidOperationException(err ?? "Outbound frame body exceeds maximum body size.")
+        }
+        return frame!!
     }
 }

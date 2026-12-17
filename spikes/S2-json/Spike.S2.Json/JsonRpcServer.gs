@@ -11,15 +11,22 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+internal data class RequestDispatchOutcome(
+    Reply ([]uint8)?,
+    IdRawJson string?
+)
+
 public class JsonRpcServer {
     public const ParseErrorCode int32 = -32700
     public const InvalidRequestCode int32 = -32600
     public const MethodNotFoundCode int32 = -32601
+    public const InvalidParamsCode int32 = -32602
     public const InternalErrorCode int32 = -32603
     public const ReflectionDisabledErrorCode int32 = -32001
 
     private let input Stream
     private let output Stream
+    private let maxOutboundBodyBytes int32
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
@@ -30,6 +37,18 @@ public class JsonRpcServer {
         ArgumentNullException.ThrowIfNull(output)
         this.input = input
         this.output = output
+        this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
+    }
+
+    public init(input Stream, output Stream, maxOutboundBodyBytes int32) {
+        ArgumentNullException.ThrowIfNull(input)
+        ArgumentNullException.ThrowIfNull(output)
+        if maxOutboundBodyBytes <= 0 || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
+            throw ArgumentOutOfRangeException("maxOutboundBodyBytes")
+        }
+        this.input = input
+        this.output = output
+        this.maxOutboundBodyBytes = maxOutboundBodyBytes
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
@@ -40,10 +59,11 @@ public class JsonRpcServer {
         let outbound = Channel.CreateBounded[[]uint8](channelOptions)
 
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+        let writerFaultTcs = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let pipeReader = PipeReader.Create(input)
 
         let writerTask = Task.Factory.StartNew(
-            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts),
+            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts, writerFaultTcs),
             CancellationToken.None,
             TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
             TaskScheduler.Default
@@ -51,19 +71,52 @@ public class JsonRpcServer {
 
         var protocolFailed = false
         var writerFailed = false
+        var readInFlight = false
         try {
             while true {
-                let readResult = await pipeReader.ReadAsync(connectionCts.Token)
+                if writerFaultTcs.Task.IsCompleted {
+                    writerFailed = true
+                    break
+                }
+
+                // Race PipeReader.ReadAsync against writerFaultTcs so a writer fault terminates
+                // promptly even when Console.OpenStandardInput() is parked in a blocking OS read.
+                let readTask = pipeReader.ReadAsync(connectionCts.Token).AsTask()
+                readInFlight = true
+                let completed = await Task.WhenAny(readTask, writerFaultTcs.Task)
+                if object.ReferenceEquals(completed, writerFaultTcs.Task) {
+                    writerFailed = true
+                    let _ = readTask.ContinueWith(
+                        (t) -> { let _ = t.Exception },
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    )
+                    break
+                }
+
+                let readResult = await readTask
+                readInFlight = false
                 var buffer = readResult.Buffer
 
                 while true {
                     let outcome = ContentLengthFramer.TryReadFrame(buffer)
                     if outcome.Status == FrameReadStatus.FrameReady {
                         buffer = outcome.Remaining
-                        let replyPayload = HandleRequest(outcome.Payload!!)
-                        if let reply = replyPayload {
-                            let frame = ContentLengthFramer.EncodeFrame(reply)
-                            await outbound.Writer.WriteAsync(frame, connectionCts.Token)
+                        let dispatch = HandleRequest(outcome.Payload!!)
+                        if let reply = dispatch.Reply {
+                            var encodedFrame ([]uint8)? = nil
+                            if !ContentLengthFramer.TryEncodeFrame(reply, maxOutboundBodyBytes, out encodedFrame, out let sizeErr) {
+                                let boundedError = BuildErrorPayload(
+                                    dispatch.IdRawJson,
+                                    InternalErrorCode,
+                                    sizeErr ?? "Serialized response body exceeds maximum frame size.",
+                                    nil,
+                                    nil
+                                )
+                                encodedFrame = ContentLengthFramer.EncodeFrame(boundedError)
+                            }
+                            await outbound.Writer.WriteAsync(encodedFrame!!, connectionCts.Token)
                         }
                     } else if outcome.Status == FrameReadStatus.ProtocolError {
                         protocolFailed = true
@@ -88,15 +141,17 @@ public class JsonRpcServer {
                 }
             }
         } catch (OperationCanceledException) {
-            if !cancellationToken.IsCancellationRequested {
+            if !cancellationToken.IsCancellationRequested || writerFaultTcs.Task.IsCompleted {
                 writerFailed = true
             }
         } catch (ChannelClosedException) {
             writerFailed = true
         } finally {
-            try {
-                await pipeReader.CompleteAsync()
-            } catch (Exception) { }
+            if !readInFlight {
+                try {
+                    await pipeReader.CompleteAsync()
+                } catch (Exception) { }
+            }
             try {
                 connectionCts.Cancel()
             } catch (ObjectDisposedException) { }
@@ -115,40 +170,89 @@ public class JsonRpcServer {
         return if protocolFailed { 2 } else { 0 }
     }
 
-    private func HandleRequest(payload []uint8) ([]uint8)? {
+    private func HandleRequest(payload []uint8) RequestDispatchOutcome {
+        var doc JsonDocument? = nil
+        try {
+            doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
+        } catch (ex JsonException) {
+            return RequestDispatchOutcome(
+                BuildErrorPayload(nil, ParseErrorCode, ex.Message, ex.GetType().FullName, nil),
+                nil
+            )
+        }
+
+        using let parsedDoc = doc
         var idRawJson string? = nil
         try {
-            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](payload))
-            let root = doc.RootElement
+            let root = parsedDoc.RootElement
             if root.ValueKind != JsonValueKind.Object {
-                return BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC message must be a JSON object.", nil, nil)
+                return RequestDispatchOutcome(
+                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC message must be a JSON object.", nil, nil),
+                    nil
+                )
+            }
+
+            let hasId = root.TryGetProperty("id", out let idProp)
+            var invalidId = false
+            if hasId {
+                if idProp.ValueKind == JsonValueKind.Number || idProp.ValueKind == JsonValueKind.String {
+                    idRawJson = idProp.GetRawText()
+                } else {
+                    invalidId = true
+                }
+            }
+
+            if !root.TryGetProperty("jsonrpc", out let versionProp) ||
+               versionProp.ValueKind != JsonValueKind.String ||
+               !string.Equals(versionProp.GetString(), "2.0", StringComparison.Ordinal) {
+                return RequestDispatchOutcome(
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC request must include \"jsonrpc\":\"2.0\".", nil, nil),
+                    idRawJson
+                )
             }
 
             if !root.TryGetProperty("method", out let methodProp) || methodProp.ValueKind != JsonValueKind.String {
-                return BuildErrorPayload(nil, InvalidRequestCode, "Missing or non-string 'method' property.", nil, nil)
+                return RequestDispatchOutcome(
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "Missing or non-string 'method' property.", nil, nil),
+                    idRawJson
+                )
             }
             let method = methodProp.GetString() ?? ""
+            if method.Length == 0 {
+                return RequestDispatchOutcome(
+                    BuildErrorPayload(idRawJson, InvalidRequestCode, "JSON-RPC 'method' property must be non-empty.", nil, nil),
+                    idRawJson
+                )
+            }
 
-            let hasId = root.TryGetProperty("id", out let idProp)
+            if invalidId {
+                return RequestDispatchOutcome(
+                    BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a non-null number or string.", nil, nil),
+                    nil
+                )
+            }
+
             if !hasId {
                 // JSON-RPC 2.0 notification: no reply.
-                return nil
+                return RequestDispatchOutcome(nil, nil)
             }
-            if idProp.ValueKind != JsonValueKind.Number && idProp.ValueKind != JsonValueKind.String {
-                return BuildErrorPayload(nil, InvalidRequestCode, "JSON-RPC 'id' must be a non-null number or string.", nil, nil)
-            }
-            let reqId = idProp.GetRawText()
-            idRawJson = reqId
 
+            let reqId = idRawJson!!
             let hasParams = root.TryGetProperty("params", out let paramsProp)
 
             if method == "ping" {
-                return BuildRawResultPayload(reqId, Encoding.UTF8.GetBytes("{\"pong\":true}"))
+                return RequestDispatchOutcome(
+                    BuildRawResultPayload(reqId, Encoding.UTF8.GetBytes("{\"pong\":true}")),
+                    reqId
+                )
             }
 
             if method == "event.roundtrip" {
                 if !hasParams || paramsProp.ValueKind != JsonValueKind.Object {
-                    return BuildErrorPayload(reqId, InvalidRequestCode, "Method 'event.roundtrip' requires a JSON object in 'params'.", nil, nil)
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(reqId, InvalidParamsCode, "Method 'event.roundtrip' requires a JSON object in 'params'.", nil, nil),
+                        reqId
+                    )
                 }
                 let rawEventBytes = Encoding.UTF8.GetBytes(paramsProp.GetRawText())
                 let evt = SessionEventCodec.Deserialize(ReadOnlySpan[uint8](rawEventBytes))
@@ -158,61 +262,82 @@ public class JsonRpcServer {
                 using let writer = Utf8JsonWriter(ms, writerOptions)
                 writer.WriteStartObject()
                 writer.WriteString("runtimeType", evt.GetType().Name)
-                writer.WriteString("eventType", evt.Type)
+                writer.WritePropertyName("eventType")
+                JsonFidelityCodec.WriteStringWithLoneSurrogateSupport(writer, evt.Type)
                 writer.WriteBoolean("isUnknown", evt is UnknownSessionEvent)
                 writer.WritePropertyName("event")
                 writer.WriteRawValue(ReadOnlySpan[uint8](roundTrippedBytes), true)
                 writer.WriteEndObject()
                 writer.Flush()
-                return BuildRawResultPayload(reqId, ms.ToArray())
+                return RequestDispatchOutcome(BuildRawResultPayload(reqId, ms.ToArray()), reqId)
             }
 
             if method == "probe.nativePolymorphism" {
                 if !hasParams || paramsProp.ValueKind != JsonValueKind.Object {
-                    return BuildErrorPayload(reqId, InvalidRequestCode, "Method 'probe.nativePolymorphism' requires 'params' object.", nil, nil)
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(reqId, InvalidParamsCode, "Method 'probe.nativePolymorphism' requires 'params' object.", nil, nil),
+                        reqId
+                    )
                 }
                 if !paramsProp.TryGetProperty("knownOutOfOrder", out let knownProp) ||
                    !paramsProp.TryGetProperty("unknownEvent", out let unknownProp) {
-                    return BuildErrorPayload(reqId, InvalidRequestCode, "Method 'probe.nativePolymorphism' requires 'knownOutOfOrder' and 'unknownEvent'.", nil, nil)
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(reqId, InvalidParamsCode, "Method 'probe.nativePolymorphism' requires 'knownOutOfOrder' and 'unknownEvent'.", nil, nil),
+                        reqId
+                    )
                 }
                 let probeResult = NativePolymorphismProbeRunner.Run(knownProp.GetRawText(), unknownProp.GetRawText())
                 let resultBytes = JsonSerializer.SerializeToUtf8Bytes(probeResult, SpikeJsonContext.Default.NativePolymorphismProbeResult)
-                return BuildRawResultPayload(reqId, resultBytes)
+                return RequestDispatchOutcome(BuildRawResultPayload(reqId, resultBytes), reqId)
             }
 
             if method == "fidelity.roundtrip" {
                 if !hasParams {
-                    return BuildErrorPayload(reqId, InvalidRequestCode, "Method 'fidelity.roundtrip' requires 'params'.", nil, nil)
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(reqId, InvalidParamsCode, "Method 'fidelity.roundtrip' requires 'params'.", nil, nil),
+                        reqId
+                    )
                 }
                 let rawParamsUtf8 = Encoding.UTF8.GetBytes(paramsProp.GetRawText())
                 let roundTrippedUtf8 = JsonFidelityCodec.RoundTripUtf8(ReadOnlySpan[uint8](rawParamsUtf8))
-                return BuildRawResultPayload(reqId, roundTrippedUtf8)
+                return RequestDispatchOutcome(BuildRawResultPayload(reqId, roundTrippedUtf8), reqId)
             }
 
             if method == "fidelity.inspect" {
                 if !hasParams || paramsProp.ValueKind != JsonValueKind.Object ||
                    !paramsProp.TryGetProperty("payload", out let payloadProp) {
-                    return BuildErrorPayload(reqId, InvalidRequestCode, "Method 'fidelity.inspect' requires 'params.payload'.", nil, nil)
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(reqId, InvalidParamsCode, "Method 'fidelity.inspect' requires 'params.payload'.", nil, nil),
+                        reqId
+                    )
                 }
 
                 let checkKeys = List[string]()
-                if paramsProp.TryGetProperty("checkKeys", out let keysProp) && keysProp.ValueKind == JsonValueKind.Array {
+                if paramsProp.TryGetProperty("checkKeys", out let keysProp) {
+                    if keysProp.ValueKind != JsonValueKind.Array {
+                        return RequestDispatchOutcome(
+                            BuildErrorPayload(reqId, InvalidParamsCode, "Parameter 'checkKeys' must be a JSON array of strings.", nil, nil),
+                            reqId
+                        )
+                    }
                     for k in keysProp.EnumerateArray() {
-                        if k.ValueKind == JsonValueKind.String {
-                            if let ks = k.GetString() {
-                                checkKeys.Add(ks)
-                            }
+                        if k.ValueKind != JsonValueKind.String {
+                            return RequestDispatchOutcome(
+                                BuildErrorPayload(reqId, InvalidParamsCode, "Every entry in 'checkKeys' must be a JSON string.", nil, nil),
+                                reqId
+                            )
                         }
+                        checkKeys.Add(JsonFidelityCodec.UnescapeJsonStringElement(k))
                     }
                 }
 
                 var int64Key string? = nil
                 if paramsProp.TryGetProperty("int64Key", out let iKeyProp) && iKeyProp.ValueKind == JsonValueKind.String {
-                    int64Key = iKeyProp.GetString()
+                    int64Key = JsonFidelityCodec.UnescapeJsonStringElement(iKeyProp)
                 }
                 var uint64Key string? = nil
                 if paramsProp.TryGetProperty("uint64Key", out let uKeyProp) && uKeyProp.ValueKind == JsonValueKind.String {
-                    uint64Key = uKeyProp.GetString()
+                    uint64Key = JsonFidelityCodec.UnescapeJsonStringElement(uKeyProp)
                 }
 
                 let rawPayloadUtf8 = Encoding.UTF8.GetBytes(payloadProp.GetRawText())
@@ -230,16 +355,13 @@ public class JsonRpcServer {
                 writer.WritePropertyName("propertyOrder")
                 writer.WriteStartArray()
                 for key in inspection.PropertyOrder {
-                    writer.WriteStringValue(key)
+                    JsonFidelityCodec.WriteStringWithLoneSurrogateSupport(writer, key)
                 }
                 writer.WriteEndArray()
 
                 writer.WritePropertyName("keyStates")
-                writer.WriteStartObject()
-                for kv in inspection.KeyStates {
-                    writer.WriteString(kv.Key, kv.Value)
-                }
-                writer.WriteEndObject()
+                let keyStatesUtf8 = JsonFidelityCodec.WriteStringKeyedObjectUtf8(inspection.KeyStates)
+                writer.WriteRawValue(ReadOnlySpan[uint8](keyStatesUtf8), true)
 
                 if let i64s = inspection.ExactInt64String {
                     writer.WriteString("exactInt64", i64s)
@@ -259,7 +381,7 @@ public class JsonRpcServer {
 
                 writer.WriteEndObject()
                 writer.Flush()
-                return BuildRawResultPayload(reqId, ms.ToArray())
+                return RequestDispatchOutcome(BuildRawResultPayload(reqId, ms.ToArray()), reqId)
             }
 
             if method == "probe.reflection" {
@@ -272,23 +394,40 @@ public class JsonRpcServer {
                     writer.WriteString("unexpectedJson", unexpectedJson)
                     writer.WriteEndObject()
                     writer.Flush()
-                    return BuildRawResultPayload(reqId, ms.ToArray())
+                    return RequestDispatchOutcome(BuildRawResultPayload(reqId, ms.ToArray()), reqId)
                 } catch (ex InvalidOperationException) {
-                    return BuildErrorPayload(
-                        reqId,
-                        ReflectionDisabledErrorCode,
-                        "${ex.GetType().Name}: ${ex.Message}",
-                        ex.GetType().FullName,
-                        JsonSerializer.IsReflectionEnabledByDefault
+                    return RequestDispatchOutcome(
+                        BuildErrorPayload(
+                            reqId,
+                            ReflectionDisabledErrorCode,
+                            "${ex.GetType().Name}: ${ex.Message}",
+                            ex.GetType().FullName,
+                            JsonSerializer.IsReflectionEnabledByDefault
+                        ),
+                        reqId
                     )
                 }
             }
 
-            return BuildErrorPayload(reqId, MethodNotFoundCode, "Method not found: '$method'.", nil, nil)
+            return RequestDispatchOutcome(
+                BuildErrorPayload(reqId, MethodNotFoundCode, "Method not found: '$method'.", nil, nil),
+                reqId
+            )
+        } catch (ex InvalidRpcParamsException) {
+            return RequestDispatchOutcome(
+                BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil),
+                idRawJson
+            )
         } catch (ex JsonException) {
-            return BuildErrorPayload(idRawJson, ParseErrorCode, ex.Message, ex.GetType().FullName, nil)
+            return RequestDispatchOutcome(
+                BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil),
+                idRawJson
+            )
         } catch (ex Exception) {
-            return BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil)
+            return RequestDispatchOutcome(
+                BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil),
+                idRawJson
+            )
         }
     }
 
@@ -348,7 +487,8 @@ public class JsonRpcServer {
         outputStream Stream,
         reader ChannelReader[[]uint8],
         writer ChannelWriter[[]uint8],
-        connectionCts CancellationTokenSource
+        connectionCts CancellationTokenSource,
+        writerFaultTcs TaskCompletionSource[Exception]
     ) {
         try {
             for {
@@ -364,6 +504,7 @@ public class JsonRpcServer {
         } catch (OperationCanceledException) {
         } catch (ex Exception) {
             let _ = writer.TryComplete(ex)
+            let _ = writerFaultTcs.TrySetResult(ex)
             try {
                 connectionCts.Cancel()
             } catch (ObjectDisposedException) { }

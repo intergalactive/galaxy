@@ -19,6 +19,14 @@ public class ExplicitConfigViolationsFixture {
         return Environment.GetEnvironmentVariables()
     }
 
+    public func CaptureReadAllVariablesLambda() Func[IDictionary] {
+        return () -> Environment.GetEnvironmentVariables(EnvironmentVariableTarget.Process)
+    }
+
+    public func MutateProcessEnvironment() {
+        Environment.SetEnvironmentVariable("GALAXY_CONNECTION_TOKEN", nil)
+    }
+
     public func ExpandPath() string {
         return Environment.ExpandEnvironmentVariables("%GALAXY_HOME%")
     }
@@ -53,8 +61,8 @@ public class ExplicitConfigViolationsFixture {
         return info.EnvironmentVariables["TOOL_SEARCH"]
     }
 
-    public func ReadAllowedOperationalKnob() string? {
-        return OperationalKnobEnvironment.Get(OperationalKnob.ProcessLogFile)
+    public func ReadAllowedKnob() string? {
+        return EnvironmentKnobRegistry.Process.ReadProcessLogFile()
     }
 
     public func ReadThreadId() int32 {

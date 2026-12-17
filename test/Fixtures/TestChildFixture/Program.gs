@@ -1,5 +1,7 @@
 package TestChildFixture
 
+import Galaxy.Base.Configuration
+import Galaxy.Base.FeatureFlags
 import Galaxy.Base.Time
 import System
 import System.Diagnostics
@@ -29,6 +31,16 @@ func Main(args[]string) int32 {
     }
     if mode == "inspect-hooks" {
         return RunInspectHooks()
+    }
+    if mode == "inspect-launch" {
+        let config = LaunchConfigurationBuilder()
+            .WithDataDirectory("/explicit-data")
+            .WithProxyMode(ProxyMode.Ambient)
+            .Build()
+        let flags = FeatureFlagResolver.Resolve()
+        Console.WriteLine("${config.DataDirectory}|${config.SecretStore}|${config.ProxyMode}|${flags.IsEnabled("TOOL_SEARCH")}|${flags.IsEnabled("MCP_APPS")}")
+        Console.WriteLine("READS=${EnvironmentKnobRegistry.Process.SnapshotReads().Length}")
+        return 0
     }
     if mode == "sleep-clock" {
         if args.Length < 2 || !int32.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out let seconds) {

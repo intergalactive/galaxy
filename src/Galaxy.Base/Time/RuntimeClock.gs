@@ -1,5 +1,6 @@
 package Galaxy.Base.Time
 
+import Galaxy.Base.Configuration
 import System
 
 public class RuntimeClockScope : IDisposable {
@@ -27,10 +28,8 @@ public shared class RuntimeClock {
         get -> TestClockHookHost.IsCompiledIn
     }
 
-    // Dedicated release-stripped test-clock hook reader (ADR-0002); kept separate from
-    // the 01 §11.1 operational-knob allowlist and explicitly authorized in the IL guard.
     public func CreateForProcess() RuntimeClockScope {
-        let hookValue = Environment.GetEnvironmentVariable(HookEnvironmentVariable)
+        let hookValue = EnvironmentKnobRegistry.Process.ReadTestClock()
         return TestClockHookHost.CreateForProcess(hookValue)
     }
 

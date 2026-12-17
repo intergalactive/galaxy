@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-12-17
 
+The environment-access decision below was superseded by
+[ADR-0025](0025-environment-knob-registry.md). Launch configuration and
+feature-flag decisions remain in effect.
+
 ## Context
 
 Galaxy follows an explicit-configuration model: the runtime reads no home
@@ -30,24 +34,24 @@ alter, and immutable per-model-run snapshots.
   the configuration in a P7 `SetOnce<LaunchConfiguration>` slot initialized at
   engine start; any subsequent write attempt throws `InvalidOperationException`.
 
-- **Operational-Knob Accessor and Compiled-IL Guard:**
-  [OperationalKnobEnvironment](../../src/Galaxy.Base/Configuration/OperationalKnobEnvironment.gs)
-  is the dedicated runtime accessor for the 22 operational-knob environment
+- **Operational-Knob Accessor and Compiled-IL Guard (superseded by ADR-0025):**
+  The original `OperationalKnobEnvironment`
+  was the dedicated runtime accessor for the 22 operational-knob environment
   variables of `01 §11.1`, rejecting `GALAXY_HOME`, home-directory variables,
   credentials, out-of-scope knobs, and all feature-flag names with
   `ArgumentException`. Separately authorized test infrastructure (the
   release-stripped `GALAXY_TEST_CLOCK` hook in
-  [RuntimeClock](../../src/Galaxy.Base/Time/RuntimeClock.gs)) stays isolated in
+  [RuntimeClock](../../src/Galaxy.Base/Time/RuntimeClock.gs)) stayed isolated in
   its own accessor rather than widening the operational-knob allowlist. For
-  `09 §18.1` secret redaction, `OperationalKnobEnvironment` exposes only an
+  `09 §18.1` secret redaction, `OperationalKnobEnvironment` exposed only an
   internal one-way `IRedactionEnvironmentSink` registration (`SetOnce`) and a
   zero-argument public `TriggerRedactionRefresh()` method over the fixed 16
   known secret variable names — never taking arbitrary variable names or raw
   callbacks from callers.
-  [ExplicitConfigurationGuard](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
-  scans all compiled runtime product assemblies (`Tier.Base`, `Tier.Core`,
+  The original `ExplicitConfigurationGuard`
+  scanned all compiled runtime product assemblies (`Tier.Base`, `Tier.Core`,
   `Tier.Leaf`, `Tier.Assembly`, `Tier.Host`) via `Galaxy.Architecture.Metadata`
-  and fails on any call or delegate load (`ldftn`/`ldvirtftn`) targeting
+  and failed on any call or delegate load (`ldftn`/`ldvirtftn`) targeting
   `Environment.GetEnvironmentVariable` outside `Galaxy.Base`'s
   `OperationalKnobEnvironment` or `RuntimeClock::CreateForProcess`, or
   targeting `Environment.GetEnvironmentVariables`,
@@ -127,7 +131,7 @@ alter, and immutable per-model-run snapshots.
   [RepositoryTests](../../test/Galaxy.Architecture.Tests/RepositoryTests.gs)
   and verified against negative fixtures in
   [ExplicitConfigurationGuardTests](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuardTests.gs).
-- Placing `LaunchConfiguration`, `OperationalKnobEnvironment`,
+- Placing `LaunchConfiguration`, the [environment knob registry](0025-environment-knob-registry.md),
   `FeatureFlagCatalog`, `FeatureFlagRegistry`, and `FeatureFlagResolver` in
   `Galaxy.Base` allows both the runtime and `Galaxy.Cli` to share one exact
   catalog and gate-resolution implementation without violating layering rules.

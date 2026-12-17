@@ -55,6 +55,16 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
             StringComparison.Ordinal
         )
         Assert.Contains(
+            "System.Environment::GetEnvironmentVariables(System.EnvironmentVariableTarget):System.Collections.IDictionary",
+            report,
+            StringComparison.Ordinal
+        )
+        Assert.Contains(
+            "MutateProcessEnvironment():Void accesses System.Environment::SetEnvironmentVariable(String, String):Void",
+            report,
+            StringComparison.Ordinal
+        )
+        Assert.Contains(
             "ExplicitConfiguration: ExplicitConfigViolations|Fixture.ExplicitConfig.ExplicitConfigViolationsFixture|ExpandPath():String accesses System.Environment::ExpandEnvironmentVariables(String):String",
             report,
             StringComparison.Ordinal
@@ -90,10 +100,9 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
             StringComparison.Ordinal
         )
 
-        // Control methods calling OperationalKnobEnvironment or safe Environment members must pass.
-        Assert.DoesNotContain("ReadAllowedOperationalKnob", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("ReadAllowedKnob", report, StringComparison.Ordinal)
         Assert.DoesNotContain("ReadThreadId", report, StringComparison.Ordinal)
-        Assert.Equal(10, violations.Length)
+        Assert.Equal(12, violations.Length)
     }
 
     @Fact
@@ -103,7 +112,7 @@ public class ExplicitConfigurationGuardTests : IClassFixture[ExplicitConfigFixtu
         let report = string.Join("\n", violations)
 
         Assert.Contains(
-            "ExplicitConfiguration: SpoofedEnvAccessor|Galaxy.Base.Configuration.OperationalKnobEnvironment|SpoofedRead():String accesses System.Environment::GetEnvironmentVariable(String):String",
+            "ExplicitConfiguration: SpoofedEnvAccessor|Galaxy.Base.Configuration.EnvironmentKnobRegistry+ProcessEnvironmentSource|Read(String):String accesses System.Environment::GetEnvironmentVariable(String):String",
             report,
             StringComparison.Ordinal
         )

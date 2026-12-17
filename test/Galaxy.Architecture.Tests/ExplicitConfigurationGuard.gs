@@ -5,18 +5,9 @@ import System
 import System.Collections.Generic
 import System.Reflection.Metadata
 
-// Compiled-IL explicit-configuration guard (01 §1, §11.1, 09 §18.1).
-// Ensures runtime assemblies never read environment variables or OS special folders directly:
-// only Galaxy.Base.Configuration.OperationalKnobEnvironment and the release-stripped
-// Galaxy.Base.Time.RuntimeClock::CreateForProcess test-clock hook in Galaxy.Base may invoke
-// Environment.GetEnvironmentVariable(string), and no runtime assembly may invoke
-// GetEnvironmentVariables, ExpandEnvironmentVariables, GetFolderPath, or
-// ProcessStartInfo.Environment / ProcessStartInfo.EnvironmentVariables.
+// The sole process-environment boundary is the registry's private source (ADR-0025).
 internal class ExplicitConfigurationGuard {
-    internal const AllowedAccessorAssembly string = "Galaxy.Base"
-    internal const AllowedAccessorType string = "Galaxy.Base.Configuration.OperationalKnobEnvironment"
-    internal const AllowedClockHookType string = "Galaxy.Base.Time.RuntimeClock"
-    internal const AllowedClockHookMethod string = "CreateForProcess():Galaxy.Base.Time.RuntimeClockScope"
+    private const AllowedSourceType string = "Galaxy.Base.Configuration.EnvironmentKnobRegistry+ProcessEnvironmentSource"
 
     shared {
         internal func IsRuntimeAssembly(name string) bool {
@@ -75,14 +66,15 @@ internal class ExplicitConfigurationGuard {
                 let siteKey = "${assembly.Name}|${site.TypeName}|${site.MethodKey()}"
 
                 for instr in body.Instructions {
-                    if !instr.IsCall && instr.OpCode != ILOpCode.Ldftn && instr.OpCode != ILOpCode.Ldvirtftn {
+                    if !instr.IsCall && instr.OpCode != ILOpCode.Ldftn && instr.OpCode != ILOpCode.Ldvirtftn &&
+                       instr.OpCode != ILOpCode.Ldtoken {
                         continue
                     }
                     let target = typeNames.ResolveCallTarget(instr.Token)
                     if target == nil {
                         continue
                     }
-                    if IsForbiddenTarget(rawTypeName, site, target) {
+                    if IsForbiddenTarget(rawTypeName, site, instr.OpCode, target) {
                         violations.Add("ExplicitConfiguration: $siteKey accesses ${target.FullKey()}")
                     }
                 }
@@ -91,23 +83,17 @@ internal class ExplicitConfigurationGuard {
         return violations.ToArray()
     }
 
-    private func IsForbiddenTarget(rawTypeName string, site MethodOrigin, target CallTarget) bool {
+    private func IsForbiddenTarget(rawTypeName string, site MethodOrigin, opCode ILOpCode, target CallTarget) bool {
         if target.DeclaringType == "System.Environment" {
+            let isDirectSourceCall = assembly.Name == "Galaxy.Base" && rawTypeName == AllowedSourceType &&
+                opCode == ILOpCode.Call
             if target.MethodName == "GetEnvironmentVariable" {
-                let isSingleArg = string.Equals(target.Signature, "(String):String", StringComparison.Ordinal)
-                let isGalaxyBase = string.Equals(assembly.Name, AllowedAccessorAssembly, StringComparison.Ordinal)
-                let isKnobAccessor =
-                    isGalaxyBase &&
-                    isSingleArg &&
-                    string.Equals(rawTypeName, AllowedAccessorType, StringComparison.Ordinal) &&
-                    string.Equals(site.TypeName, AllowedAccessorType, StringComparison.Ordinal)
-                let isClockHookAccessor =
-                    isGalaxyBase &&
-                    isSingleArg &&
-                    string.Equals(rawTypeName, AllowedClockHookType, StringComparison.Ordinal) &&
-                    string.Equals(site.TypeName, AllowedClockHookType, StringComparison.Ordinal) &&
-                    string.Equals(site.MethodKey(), AllowedClockHookMethod, StringComparison.Ordinal)
-                return !(isKnobAccessor || isClockHookAccessor)
+                return !(isDirectSourceCall && site.MethodKey() == "Read(String):String" &&
+                         target.Signature == "(String):String")
+            }
+            if target.MethodName == "SetEnvironmentVariable" {
+                return !(isDirectSourceCall && site.MethodKey() == "RemoveConnectionToken():Void" &&
+                         target.Signature == "(String, String):Void")
             }
             return target.MethodName == "GetEnvironmentVariables" ||
                    target.MethodName == "ExpandEnvironmentVariables" ||

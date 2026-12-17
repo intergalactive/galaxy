@@ -31,6 +31,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0020](0020-launch-configuration-and-feature-flags.md) | Launch Configuration Model, Explicit-Configuration Guard, and Feature-Flag Registry | Accepted | 2026-12-17 |
+| [0025](0025-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-17 |
 
 ## Template
 

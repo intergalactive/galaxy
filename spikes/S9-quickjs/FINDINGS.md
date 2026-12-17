@@ -1,10 +1,10 @@
 # S9 — Embedded QuickJS under NativeAOT
 
-**Local result for S7, 2026-12-17:** Linux x64 passed **20/20** xUnit 2 cases:
-ten against the JIT executable and ten against the statically linked
+**Local result for S7, 2026-12-17:** Linux x64 passed **22/22** xUnit 2 cases:
+eleven against the JIT executable and eleven against the statically linked
 NativeAOT executable. Both Release builds completed without warnings, including
-IL2xxx/IL3xxx. The other seven [native RIDs](../../ci/runners.md) are unverified;
-these are not CI verdicts.
+IL2xxx/IL3xxx. The [eight-target CI verdict](VERDICT.md) covers the original
+20 cases, before the embedded-NUL regression test was added.
 
 ## Distribution and size
 
@@ -45,8 +45,10 @@ those totals for executable-size budgeting.
 
 - [Interpreter.gs](Spike.S9.QuickJs/Interpreter.gs) creates one dedicated
   8 MiB thread per evaluation. It owns runtime, context, all `JSValue`s and
-  teardown. The [bindings](Spike.S9.QuickJs/Native.gs) pass only pointers and
-  fixed-width integers; no JS value layout crosses the ABI.
+  teardown. No JS value layout crosses the [ABI](Spike.S9.QuickJs/Native.gs).
+  The shim returns the UTF-8 byte count from `JS_ToCStringLen` alongside the
+  pointer for diagnostics and JSON results, so embedded NULs do not truncate
+  the decoded text.
 - `host.call` creates a real Promise. A Cdecl callback copies the request to
   .NET. Once `JS_ExecutePendingJob` finds no runnable jobs, a different .NET
   thread handles the request. Only the interpreter thread calls the stored

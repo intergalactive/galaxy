@@ -22,6 +22,7 @@ typedef struct {
     JSValue resolvers[CAPACITY][2];
     unsigned head, count;
     const char *text;
+    size_t text_len;
     void *state;
     interrupt_cb interrupt;
     request_cb request;
@@ -131,7 +132,7 @@ fail:
 
 static int32_t exception(interpreter *q) {
     JSValue error = JS_GetException(q->ctx);
-    q->text = JS_ToCString(q->ctx, error);
+    q->text = JS_ToCStringLen(q->ctx, &q->text_len, error);
     JS_FreeValue(q->ctx, error);
     return -1;
 }
@@ -173,7 +174,7 @@ S9_API int32_t s9_step(interpreter *q) {
     JS_FreeValue(ctx, result);
     if (JS_IsException(json))
         return exception(q);
-    q->text = JS_ToCString(ctx, JS_IsUndefined(json) ? JS_NULL : json);
+    q->text = JS_ToCStringLen(ctx, &q->text_len, JS_IsUndefined(json) ? JS_NULL : json);
     JS_FreeValue(ctx, json);
     return q->text ? 2 : exception(q);
 }
@@ -206,6 +207,8 @@ S9_API int32_t s9_reply(interpreter *q, int32_t reject, const char *payload) {
     return 1;
 }
 
-S9_API const char *s9_text(interpreter *q) {
-    return q->text ? q->text : "InternalError: exception conversion failed";
+S9_API const char *s9_text(const interpreter *q, size_t *out_len) {
+    static const char fallback[] = "InternalError: exception conversion failed";
+    *out_len = q->text ? q->text_len : sizeof(fallback) - 1;
+    return q->text ? q->text : fallback;
 }

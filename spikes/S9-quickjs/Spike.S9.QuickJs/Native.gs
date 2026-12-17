@@ -20,7 +20,7 @@ internal unsafe class Native {
         public func Reply(engine nint, reject int32, payload nint) int32;
 
         @DllImport("s9_quickjs", EntryPoint: "s9_text", CallingConvention: CallingConvention.Cdecl)
-        public func Text(engine nint) nint;
+        public func Text(engine nint, out byteLength nuint) *uint8;
 
         @DllImport("s9_quickjs", EntryPoint: "s9_close", CallingConvention: CallingConvention.Cdecl)
         public func Close(engine nint);

@@ -6,6 +6,7 @@ import System.Globalization
 import System.IO
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
+import System.Text
 import System.Threading
 import System.Threading.Tasks
 
@@ -116,7 +117,8 @@ internal unsafe class Interpreter {
                 status = WaitForHost(engine)
             }
         }
-        let text = Marshal.PtrToStringUTF8(Native.Text(engine))!!
+        let bytes = Native.Text(engine, out let byteLength)
+        let text = Encoding.UTF8.GetString(bytes, int32(byteLength))
         if status == 2 && Elapsed() >= limit {
             return Evaluation(false, "InternalError: interrupted", Elapsed())
         }

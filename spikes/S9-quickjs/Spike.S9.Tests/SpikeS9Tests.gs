@@ -51,6 +51,16 @@ public class SpikeS9Tests : IClassFixture[S9BuildFixture] {
     @Theory
     @InlineData("jit")
     @InlineData("aot")
+    public async func EmbeddedNulPreservesFullDiagnosticAndJsonResult(form string) Task {
+        let result = await fixture.Run(form, []string{
+            "eval", "throw new Error('left\\0right');", "return 'left\\0right雪';"
+        })
+        Assert.Equal("ERROR Error: left\0right\nOK \"left\\u0000right雪\"", result.StdoutUtf8.Replace("\r\n", "\n").Trim())
+    }
+
+    @Theory
+    @InlineData("jit")
+    @InlineData("aot")
     public async func BusyLoopIsInterruptedPastOneSecondOfActiveTime(form string) Task {
         let result = await fixture.Run(form, []string{
             "--manual", "400", "0", "eval", "while (true) {}", "await Promise.resolve(); while (true) {}"

@@ -429,28 +429,55 @@ public class TransportStdioTests {
         using let bytes = MemoryStream()
         using let output = GatedWriteStream(bytes)
         output.ArmPauseOnNextWrite()
-        let server = TransportServer(input, output, ManualTimeProvider())
+        using let clock = RecordingTimeProvider(ManualTimeProvider())
+        let server = TransportServer(input, output, clock)
         let run = server.RunAsync(CancellationToken.None)
         let timeout = TimeSpan.FromSeconds(10)
         let limit = TransportServer.OutboundChannelCapacity + TransportServer.MaxInFlightAsyncRequests
+        let mixedRequests = [][]uint8{
+            BuildSleepRequestBody(1, 0),
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9001,\"method\":\"sleep\",\"params\":{\"ms\":-1}}"),
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"1.0\",\"id\":9002,\"method\":\"ping\"}"),
+            Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9003,\"method\":\"unknownMethod\"}"),
+            Encoding.UTF8.GetBytes("{not-json"),
+            BuildPingRequestBody(9004, 9004),
+            BuildStatsRequestBody(9005)
+        }
         try {
             await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(0, 0))
             Assert.True(output.WaitUntilWritePaused(timeout))
             await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(1, 60000))
+            Assert.True(await clock.WaitForTimerAsync(timeout))
             for id in 2 ... 2 * limit + 1 {
                 await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(id, 0))
             }
+            // Mixed reply-producing requests (duplicate sleep ID, invalid params/request,
+            // unknown method, parse error, ping, stats) must shed without blocking $/cancelRequest.
+            for mixed in mixedRequests {
+                await WritePipeFrameAsync(pipe.Writer, mixed)
+            }
             await WritePipeFrameAsync(pipe.Writer, BuildCancelNotificationBody(1))
+            Assert.True(await clock.WaitForTimerDisposedAsync(timeout))
             // Rejection of this last frame proves the reader passed the cancellation
-            // while stdout was still paused, including after an entire excess burst.
+            // while stdout was still paused, including after the mixed and excess bursts.
             await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(2 * limit + 1, 0))
-            Assert.True(SpinWait.SpinUntil(() -> server.Stats.DroppedOverloadReplies == int64(limit + 1), timeout))
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () -> server.Stats.DroppedOverloadReplies == int64(limit + mixedRequests.Length + 1),
+                    timeout
+                )
+            )
             Assert.Equal(0L, server.Stats.OutboundFrames)
         } finally {
             output.Resume()
             await pipe.Writer.CompleteAsync()
             Assert.Equal(0, await run.WaitAsync(timeout))
         }
+
+        Assert.True(output.SyncWriteCount > 0)
+        Assert.True(output.SyncFlushCount > 0)
+        Assert.False(output.UsedAsyncIo)
+        Assert.False(output.UsedThreadPool)
 
         Assert.Equal(int64(limit + 1), server.Stats.OutboundFrames)
         var remaining = ReadOnlySequence[uint8](bytes.ToArray())
@@ -461,6 +488,142 @@ public class TransportStdioTests {
         using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply.Payload!!))
         Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
         Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    @Fact
+    public async func BlockedStdout_MixedRequestsOnFullChannel_DoNotDelayCancellationAndDeliverAdmittedReplies() Task {
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        using let input = pipe.Reader.AsStream()
+        using let bytes = MemoryStream()
+        using let output = GatedWriteStream(bytes)
+        output.ArmPauseOnNextWrite()
+        using let clock = RecordingTimeProvider(ManualTimeProvider())
+        let server = TransportServer(input, output, clock)
+        let run = server.RunAsync(CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(0, 0))
+            Assert.True(output.WaitUntilWritePaused(timeout))
+
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(1, 60000))
+            Assert.True(await clock.WaitForTimerAsync(timeout))
+
+            // Fill all 256 outbound channel slots with pings while inFlightTasks still has room.
+            for id in 100 ... 100 + TransportServer.OutboundChannelCapacity {
+                await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(id, id))
+            }
+
+            // Send every reply-producing dispatch kind behind the full channel, followed by $/cancelRequest.
+            await WritePipeFrameAsync(pipe.Writer, BuildSleepRequestBody(1, 0))
+            await WritePipeFrameAsync(
+                pipe.Writer,
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9001,\"method\":\"sleep\",\"params\":{\"ms\":-1}}")
+            )
+            await WritePipeFrameAsync(
+                pipe.Writer,
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"1.0\",\"id\":9002,\"method\":\"ping\"}")
+            )
+            await WritePipeFrameAsync(
+                pipe.Writer,
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":9003,\"method\":\"unknownMethod\"}")
+            )
+            await WritePipeFrameAsync(pipe.Writer, Encoding.UTF8.GetBytes("{not-json"))
+            await WritePipeFrameAsync(pipe.Writer, BuildPingRequestBody(9004, 9004))
+            await WritePipeFrameAsync(pipe.Writer, BuildStatsRequestBody(9005))
+            await WritePipeFrameAsync(pipe.Writer, BuildCancelNotificationBody(1))
+
+            // Cancellation must dispose sleep(1)'s timer immediately while stdout remains paused.
+            Assert.True(await clock.WaitForTimerDisposedAsync(timeout))
+            Assert.Equal(0L, server.Stats.OutboundFrames)
+            Assert.Equal(0L, server.Stats.DroppedOverloadReplies)
+        } finally {
+            output.Resume()
+            await pipe.Writer.CompleteAsync()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+        }
+
+        Assert.True(output.SyncWriteCount > 0)
+        Assert.True(output.SyncFlushCount > 0)
+        Assert.False(output.UsedAsyncIo)
+        Assert.False(output.UsedThreadPool)
+
+        let expectedFrames = int64(1 + TransportServer.OutboundChannelCapacity + 7 + 1)
+        Assert.Equal(expectedFrames, server.Stats.OutboundFrames)
+
+        var remaining = ReadOnlySequence[uint8](bytes.ToArray())
+        // Skip ping(0) and the 256 channel-filling pings.
+        for _ in 0 ... 1 + TransportServer.OutboundChannelCapacity {
+            remaining = ContentLengthFramer.TryReadFrame(remaining).Remaining
+        }
+
+        // 1. Duplicate sleep(1) -> -32600 InvalidRequest.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 2. Invalid sleep params -> -32600 InvalidRequest.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(9001, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 3. Invalid jsonrpc version -> -32600 InvalidRequest.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(9002, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 4. Unknown method -> -32601 MethodNotFound.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(9003, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.MethodNotFoundCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 5. Parse error -> -32700 ParseError with id=null.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("id").ValueKind)
+            Assert.Equal(JsonRpcProtocol.ParseErrorCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        // 6. Ping -> pong(9004).
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(9004, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+        // 7. Stats -> snapshot includes all 1 + 256 + 6 earlier replies.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(9005, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(
+                int64(1 + TransportServer.OutboundChannelCapacity + 6),
+                doc.RootElement.GetProperty("result").GetProperty("outboundFrames").GetInt64()
+            )
+        }
+        // 8. Cancelled sleep(1) -> -32800 RequestCancelled.
+        {
+            let f = ContentLengthFramer.TryReadFrame(remaining)
+            remaining = f.Remaining
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](f.Payload!!))
+            Assert.Equal(1, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.RequestCancelledCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        Assert.Equal(0L, remaining.Length)
     }
 
     @Fact
@@ -935,6 +1098,7 @@ internal class FaultingWriteStream : Stream {
 internal class RecordingTimeProvider : TimeProvider, IDisposable {
     private let inner ManualTimeProvider
     private let timerCreatedSignal SemaphoreSlim = SemaphoreSlim(0)
+    private let timerDisposedSignal SemaphoreSlim = SemaphoreSlim(0)
     private let utcNowCalledSignal SemaphoreSlim = SemaphoreSlim(0)
 
     public init(inner ManualTimeProvider) {
@@ -957,13 +1121,23 @@ internal class RecordingTimeProvider : TimeProvider, IDisposable {
         dueTime TimeSpan,
         period TimeSpan
     ) ITimer {
-        let timer = inner.CreateTimer(callback, state, dueTime, period)
+        let timer = RecordingTimer(inner.CreateTimer(callback, state, dueTime, period), this)
         let _ = timerCreatedSignal.Release()
         return timer
     }
 
+    internal func SignalTimerDisposed() {
+        try {
+            let _ = timerDisposedSignal.Release()
+        } catch (ObjectDisposedException) { }
+    }
+
     public func WaitForTimerAsync(timeout TimeSpan) Task[bool] {
         return timerCreatedSignal.WaitAsync(timeout)
+    }
+
+    public func WaitForTimerDisposedAsync(timeout TimeSpan) Task[bool] {
+        return timerDisposedSignal.WaitAsync(timeout)
     }
 
     public func WaitForUtcNowAsync(timeout TimeSpan) Task[bool] {
@@ -972,15 +1146,52 @@ internal class RecordingTimeProvider : TimeProvider, IDisposable {
 
     public func Dispose() {
         timerCreatedSignal.Dispose()
+        timerDisposedSignal.Dispose()
         utcNowCalledSignal.Dispose()
+    }
+
+    private class RecordingTimer : ITimer {
+        private let inner ITimer
+        private let owner RecordingTimeProvider
+        private var disposed int32 = 0
+
+        public init(inner ITimer, owner RecordingTimeProvider) {
+            this.inner = inner
+            this.owner = owner
+        }
+
+        public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            return inner.Change(dueTime, period)
+        }
+
+        public func Dispose() {
+            inner.Dispose()
+            if Interlocked.Exchange(ref disposed, 1) == 0 {
+                owner.SignalTimerDisposed()
+            }
+        }
+
+        public func DisposeAsync() ValueTask {
+            Dispose()
+            return ValueTask.CompletedTask
+        }
     }
 }
 
 internal class GatedWriteStream : Stream {
     private let inner Stream
     private var pauseNextWrite int32 = 0
+    private var usedThreadPool int32 = 0
+    private var usedAsyncIo int32 = 0
+    private var syncWriteCount int32 = 0
+    private var syncFlushCount int32 = 0
     private let writePaused ManualResetEventSlim = ManualResetEventSlim(false)
     private let resumeWrite ManualResetEventSlim = ManualResetEventSlim(true)
+
+    public prop UsedThreadPool bool -> Volatile.Read(in usedThreadPool) != 0
+    public prop UsedAsyncIo bool -> Volatile.Read(in usedAsyncIo) != 0
+    public prop SyncWriteCount int32 -> Volatile.Read(in syncWriteCount)
+    public prop SyncFlushCount int32 -> Volatile.Read(in syncFlushCount)
 
     public init(inner Stream) {
         this.inner = inner
@@ -1010,7 +1221,16 @@ internal class GatedWriteStream : Stream {
     }
 
     public override func Flush() {
+        if Thread.CurrentThread.IsThreadPoolThread {
+            let _ = Interlocked.Exchange(ref usedThreadPool, 1)
+        }
+        let _ = Interlocked.Increment(ref syncFlushCount)
         inner.Flush()
+    }
+
+    public override func FlushAsync(cancellationToken CancellationToken) Task {
+        let _ = Interlocked.Exchange(ref usedAsyncIo, 1)
+        return base.FlushAsync(cancellationToken)
     }
 
     public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
@@ -1018,11 +1238,33 @@ internal class GatedWriteStream : Stream {
     public override func SetLength(value int64) -> throw NotSupportedException()
 
     public override func Write(buffer []uint8, offset int32, count int32) {
+        if Thread.CurrentThread.IsThreadPoolThread {
+            let _ = Interlocked.Exchange(ref usedThreadPool, 1)
+        }
+        let _ = Interlocked.Increment(ref syncWriteCount)
         if Interlocked.Exchange(ref pauseNextWrite, 0) == 1 {
             writePaused.Set()
             let _ = resumeWrite.Wait(TimeSpan.FromSeconds(15))
         }
         inner.Write(buffer, offset, count)
+    }
+
+    public override func WriteAsync(
+        buffer []uint8,
+        offset int32,
+        count int32,
+        cancellationToken CancellationToken
+    ) Task {
+        let _ = Interlocked.Exchange(ref usedAsyncIo, 1)
+        return base.WriteAsync(buffer, offset, count, cancellationToken)
+    }
+
+    public override func WriteAsync(
+        buffer ReadOnlyMemory[uint8],
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) ValueTask {
+        let _ = Interlocked.Exchange(ref usedAsyncIo, 1)
+        return base.WriteAsync(buffer, cancellationToken)
     }
 
     protected override func Dispose(disposing bool) {

@@ -20,7 +20,8 @@ public class WorkflowGateTests {
         Assert.Contains(onBlock, l -> l.Trim() == "tags:")
         Assert.Contains(onBlock, l -> l.Contains("labeled", StringComparison.Ordinal) && l.Contains("unlabeled", StringComparison.Ordinal))
 
-        // Verify build-and-test skips labeled/unlabeled PR events and release tags (CI minute discipline).
+        // Verify build-and-test skips labeled/unlabeled PR events and release tags (CI minute discipline),
+        // and Alpine container configures git safe.directory for host-owned /work.
         let buildJob = ExtractJobSection(lines, "build-and-test")
         Assert.NotEmpty(buildJob)
         let buildIf = buildJob.FirstOrDefault(l -> l.TrimStart().StartsWith("if:", StringComparison.Ordinal))
@@ -28,6 +29,8 @@ public class WorkflowGateTests {
         Assert.Contains("labeled", buildIf!!, StringComparison.Ordinal)
         Assert.Contains("unlabeled", buildIf!!, StringComparison.Ordinal)
         Assert.Contains("refs/tags/", buildIf!!, StringComparison.Ordinal)
+        let buildText = string.Join("\n", buildJob)
+        Assert.Contains("git config --global --add safe.directory /work", buildText, StringComparison.Ordinal)
 
         // Verify lightweight schema-gates job on ubuntu-24.04 runs lint, compat, and golden --check.
         let gateJob = ExtractJobSection(lines, "schema-gates")
@@ -40,11 +43,17 @@ public class WorkflowGateTests {
         Assert.Contains("tools/Galaxy.SchemaGen/", gateText, StringComparison.Ordinal)
         Assert.Contains("src/Galaxy.Contracts/Generated/", gateText, StringComparison.Ordinal)
 
-        // Must run lint, compat (with merge-base and PR labels), and golden --check.
+        // Must run lint, compat (with merge-base on PRs, github.event.before on main, prior v* tag on tags),
+        // exact label membership (never CSV join spoofing), and golden --check.
         Assert.Contains("lint --schema-dir schema", gateText, StringComparison.Ordinal)
         Assert.Contains("compat --base", gateText, StringComparison.Ordinal)
         Assert.Contains("git merge-base", gateText, StringComparison.Ordinal)
-        Assert.Contains("github.event.pull_request.labels", gateText, StringComparison.Ordinal)
+        Assert.Contains("github.event.before", gateText, StringComparison.Ordinal)
+        Assert.Contains("git describe --tags --abbrev=0 --match 'v*'", gateText, StringComparison.Ordinal)
+        Assert.DoesNotContain("base_ref=HEAD", gateText, StringComparison.Ordinal)
+        Assert.Contains("contains(github.event.pull_request.labels.*.name, 'schema-break-ok')", gateText, StringComparison.Ordinal)
+        Assert.DoesNotContain("join(github.event.pull_request.labels", gateText, StringComparison.Ordinal)
+        Assert.Contains("--waive-experimental", gateText, StringComparison.Ordinal)
         Assert.Contains("golden --check", gateText, StringComparison.Ordinal)
         Assert.Contains("fetch-depth: 0", gateText, StringComparison.Ordinal)
     }

@@ -35,10 +35,12 @@ public data class CompatReport(
 internal class CompatSchemaSet {
     internal var Exists bool = true
     internal var ProtocolVersion int32 = 1
+    internal var HasProtocolVersion bool = false
     internal var Api JsonElement? = nil
     internal var SessionEvents JsonElement? = nil
     internal var LifecycleDiagnostics JsonElement? = nil
     internal var Remote JsonElement? = nil
+    internal var RemoteProtocolVersion int32? = nil
 }
 
 public shared class SchemaCompat {
@@ -66,52 +68,84 @@ public shared class SchemaCompat {
     }
 
     public func Check(baseRefOrDir string, candidateDir string, labels []string) CompatReport {
+        return Check(baseRefOrDir, candidateDir, labels, TimeProvider.System)
+    }
+
+    public func Check(baseRefOrDir string, candidateDir string, labels []string, timeProvider TimeProvider) CompatReport {
         if Directory.Exists(baseRefOrDir) {
-            return CheckDirectories(baseRefOrDir, candidateDir, labels)
+            return CheckDirectories(baseRefOrDir, candidateDir, labels, timeProvider)
         }
-        return CheckGitBase(baseRefOrDir, candidateDir, labels)
+        return CheckGitBase(baseRefOrDir, candidateDir, labels, timeProvider)
     }
 
     public func CheckDirectories(baseDir string, candidateDir string, labels []string) CompatReport {
+        return CheckDirectories(baseDir, candidateDir, labels, TimeProvider.System)
+    }
+
+    public func CheckDirectories(baseDir string, candidateDir string, labels []string, timeProvider TimeProvider) CompatReport {
         let errors = List[string]()
         let baseSet = LoadDirectory(baseDir, "base", errors)
         let candSet = LoadDirectory(candidateDir, "candidate", errors)
         if errors.Count > 0 {
             return CompatReport(Array.Empty[CompatFinding](), errors.ToArray())
         }
-        return CompareSets(baseSet, candSet, labels)
+        return CompareSets(baseSet, candSet, labels, timeProvider.GetUtcNow())
     }
 
     public func CheckGitBase(baseRef string, candidateDir string, labels []string) CompatReport {
+        return CheckGitBase(baseRef, candidateDir, labels, TimeProvider.System)
+    }
+
+    public func CheckGitBase(baseRef string, candidateDir string, labels []string, timeProvider TimeProvider) CompatReport {
         let errors = List[string]()
         let candSet = LoadDirectory(candidateDir, "candidate", errors)
         let baseSet = LoadGitRef(baseRef, candidateDir, errors)
         if errors.Count > 0 {
             return CompatReport(Array.Empty[CompatFinding](), errors.ToArray())
         }
-        return CompareSets(baseSet, candSet, labels)
+        return CompareSets(baseSet, candSet, labels, timeProvider.GetUtcNow())
     }
 
-    private func CompareSets(baseSet CompatSchemaSet, candSet CompatSchemaSet, labels []string) CompatReport {
+    private func CompareSets(baseSet CompatSchemaSet, candSet CompatSchemaSet, labels []string, asOf DateTimeOffset) CompatReport {
         if !baseSet.Exists {
             return CompatReport(Array.Empty[CompatFinding](), Array.Empty[string]())
         }
+        let errors = List[string]()
+        if baseSet.HasProtocolVersion && candSet.HasProtocolVersion && candSet.ProtocolVersion < baseSet.ProtocolVersion {
+            errors.Add("COMPAT protocol-version.json: protocol version decreased from ${baseSet.ProtocolVersion} to ${candSet.ProtocolVersion}.")
+        }
+        if let baseRemoteVer = baseSet.RemoteProtocolVersion, let candRemoteVer = candSet.RemoteProtocolVersion {
+            if candRemoteVer < baseRemoteVer {
+                errors.Add("COMPAT remote.schema.json: remote protocol version decreased from $baseRemoteVer to $candRemoteVer.")
+            }
+        }
+        if errors.Count > 0 {
+            return CompatReport(Array.Empty[CompatFinding](), errors.ToArray())
+        }
+
         let hasBreakOk = labels.Any(l -> string.Equals(l.Trim(), BreakOkLabel, StringComparison.OrdinalIgnoreCase))
-        let differ = SchemaDiffEngine(hasBreakOk)
+        let apiVersionBumped = baseSet.HasProtocolVersion && candSet.HasProtocolVersion && candSet.ProtocolVersion > baseSet.ProtocolVersion
+        let remoteVersionBumped = if let bv = baseSet.RemoteProtocolVersion, let cv = candSet.RemoteProtocolVersion {
+            cv > bv
+        } else {
+            false
+        }
+
+        let differ = SchemaDiffEngine(hasBreakOk, asOf)
         if let baseApi = baseSet.Api, let candApi = candSet.Api {
-            differ.DiffApiDocument("api.schema.json", baseApi, candApi, false)
+            differ.DiffApiDocument("api.schema.json", baseApi, candApi, false, apiVersionBumped)
         }
         if let baseEvents = baseSet.SessionEvents, let candEvents = candSet.SessionEvents {
             differ.DiffSessionEvents("session-events.schema.json", baseEvents, candEvents)
         }
         if let baseDiag = baseSet.LifecycleDiagnostics, let candDiag = candSet.LifecycleDiagnostics {
-            differ.DiffDefinitionsDocument("lifecycle-diagnostics.schema.json", baseDiag, candDiag)
+            differ.DiffDefinitionsDocument("lifecycle-diagnostics.schema.json", baseDiag, candDiag, apiVersionBumped)
         }
         if let baseRemote = baseSet.Remote {
             if let candRemote = candSet.Remote {
-                differ.DiffApiDocument("remote.schema.json", baseRemote, candRemote, true)
+                differ.DiffApiDocument("remote.schema.json", baseRemote, candRemote, true, remoteVersionBumped)
             } else {
-                differ.DiffRemovedRemoteDocument("remote.schema.json", baseRemote)
+                differ.DiffRemovedRemoteDocument("remote.schema.json", baseRemote, remoteVersionBumped)
             }
         }
         return CompatReport(differ.Finish(), Array.Empty[string]())
@@ -128,6 +162,7 @@ public shared class SchemaCompat {
             if let doc = ParseBytes(File.ReadAllBytes(versionPath), "$side/protocol-version.json", errors) {
                 if doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty("version", out let ver) && ver.TryGetInt32(out let n) {
                     set.ProtocolVersion = n
+                    set.HasProtocolVersion = true
                 }
             }
         }
@@ -137,6 +172,9 @@ public shared class SchemaCompat {
         let remotePath = Path.Combine(dir, "remote.schema.json")
         if File.Exists(remotePath) {
             set.Remote = ParseBytes(File.ReadAllBytes(remotePath), "$side/remote.schema.json", errors)
+            if let remoteDoc = set.Remote {
+                set.RemoteProtocolVersion = ExtractRemoteProtocolVersion(remoteDoc)
+            }
         }
         return set
     }
@@ -192,6 +230,7 @@ public shared class SchemaCompat {
             if let doc = ParseBytes(versionBytes, "$baseRef:protocol-version.json", errors) {
                 if doc.ValueKind == JsonValueKind.Object && doc.TryGetProperty("version", out let ver) && ver.TryGetInt32(out let n) {
                     set.ProtocolVersion = n
+                    set.HasProtocolVersion = true
                 }
             }
         }
@@ -201,8 +240,47 @@ public shared class SchemaCompat {
         set.LifecycleDiagnostics = LoadRequiredGitFile(repoRoot, commit, baseRef, "${prefix}lifecycle-diagnostics.schema.json", errors)
         if TryGitShow(repoRoot, commit, "${prefix}remote.schema.json", out let remoteBytes) {
             set.Remote = ParseBytes(remoteBytes, "$baseRef:remote.schema.json", errors)
+            if let remoteDoc = set.Remote {
+                set.RemoteProtocolVersion = ExtractRemoteProtocolVersion(remoteDoc)
+            }
         }
         return set
+    }
+
+    private func ExtractRemoteProtocolVersion(remoteDoc JsonElement) int32? {
+        if remoteDoc.ValueKind != JsonValueKind.Object {
+            return nil
+        }
+        for key in []string{"x-protocol-version", "protocolVersion"} {
+            if remoteDoc.TryGetProperty(key, out let val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out let n) {
+                return n
+            }
+        }
+        // Check remote.hello's result.properties.protocolVersion.const (or single-value enum).
+        if remoteDoc.TryGetProperty("server", out let server) && server.ValueKind == JsonValueKind.Object {
+            var hello = default(JsonElement)
+            if server.TryGetProperty("remote.hello", out hello) {
+                // direct dotted key
+            } else if server.TryGetProperty("remote", out let rem) && rem.ValueKind == JsonValueKind.Object {
+                let _ = rem.TryGetProperty("hello", out hello)
+            }
+            if hello.ValueKind == JsonValueKind.Object && hello.TryGetProperty("result", out let res) {
+                let composed = ComposedSchema(remoteDoc, res)
+                if composed.Fields.TryGetValue("protocolVersion", out let pvList) && pvList.Count > 0 {
+                    let pvComposed = ComposedSchema(remoteDoc, pvList[0])
+                    if let closed = pvComposed.ClosedEnum {
+                        if closed.Count == 1 {
+                            for token in closed {
+                                if int32.TryParse(token, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out let n) {
+                                    return n
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     private func LoadRequiredGitFile(repoRoot string, commit string, baseRef string, gitPath string, errors List[string]) JsonElement? {
@@ -234,6 +312,9 @@ public shared class SchemaCompat {
         psi.RedirectStandardOutput = true
         psi.RedirectStandardError = true
         psi.UseShellExecute = false
+        // Support root-owned containers (such as Alpine CI) reading host-owned checkouts.
+        psi.ArgumentList.Add("-c")
+        psi.ArgumentList.Add("safe.directory=*")
         for arg in args {
             psi.ArgumentList.Add(arg)
         }

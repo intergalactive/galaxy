@@ -2,6 +2,7 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 
 func Main(args []string) int32 {
@@ -48,9 +49,33 @@ func RunGenerate(args []string) int32 {
 }
 
 func RunCompat(args []string) int32 {
+    var waiveExperimental = false
     let options = Dictionary[string, string](StringComparer.Ordinal)
-    if !ParseKeyValues(args, []string{"--base", "--candidate", "--schema-dir", "--labels"}, []string{"--labels"}, options) ||
-       !options.ContainsKey("--base") ||
+    var i = 1
+    while i < args.Length {
+        let key = args[i]
+        if key == "--waive-experimental" {
+            if waiveExperimental {
+                return Usage()
+            }
+            waiveExperimental = true
+            i += 1
+            continue
+        }
+        let allowEmpty = key == "--labels"
+        if (key != "--base" && key != "--candidate" && key != "--schema-dir" && key != "--labels" && key != "--as-of") ||
+           i + 1 == args.Length {
+            return Usage()
+        }
+        let value = args[i + 1]
+        if (!allowEmpty && string.IsNullOrWhiteSpace(value)) ||
+           value.StartsWith("--", StringComparison.Ordinal) ||
+           !options.TryAdd(key, value) {
+            return Usage()
+        }
+        i += 2
+    }
+    if !options.ContainsKey("--base") ||
        (options.ContainsKey("--candidate") && options.ContainsKey("--schema-dir")) {
         return Usage()
     }
@@ -61,14 +86,27 @@ func RunCompat(args []string) int32 {
     } else {
         "schema"
     }
-    let rawLabels = if options.TryGetValue("--labels", out let cliLabels) {
-        cliLabels
+    let labelList = List[string]()
+    if waiveExperimental {
+        labelList.Add(SchemaCompat.BreakOkLabel)
     } else {
-        Environment.GetEnvironmentVariable("GITHUB_PR_LABELS")
+        let rawLabels = if options.TryGetValue("--labels", out let cliLabels) {
+            cliLabels
+        } else {
+            Environment.GetEnvironmentVariable("GITHUB_PR_LABELS")
+        }
+        labelList.AddRange(SchemaCompat.ParseLabels(rawLabels))
     }
-    let labels = SchemaCompat.ParseLabels(rawLabels)
+    var timeProvider TimeProvider = TimeProvider.System
+    if options.TryGetValue("--as-of", out let asOfRaw) {
+        if !DateTimeOffset.TryParse(asOfRaw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out let parsedAsOf) {
+            Console.Error.WriteLine("COMPAT: invalid --as-of timestamp '$asOfRaw'. Expected ISO-8601 date or timestamp.")
+            return 2
+        }
+        timeProvider = FixedTimeProvider(parsedAsOf)
+    }
     try {
-        let report = SchemaCompat.Check(options["--base"], candidate, labels)
+        let report = SchemaCompat.Check(options["--base"], candidate, labelList.ToArray(), timeProvider)
         for error in report.Errors {
             Console.Error.WriteLine(error)
         }
@@ -87,6 +125,16 @@ func RunCompat(args []string) int32 {
         Console.Error.WriteLine(e.Message)
     }
     return 1
+}
+
+internal class FixedTimeProvider : TimeProvider {
+    private let utcNow DateTimeOffset
+
+    internal init(utcNow DateTimeOffset) {
+        this.utcNow = utcNow
+    }
+
+    public override func GetUtcNow() DateTimeOffset -> utcNow
 }
 
 func RunGolden(args []string) int32 {
@@ -189,7 +237,7 @@ func Usage() int32 {
     Console.Error.WriteLine("Usage: Galaxy.SchemaGen lint [--schema-dir <dir>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen bundle --schema-dir <dir> --runtime-version <version> --out-dir <dir>")
     Console.Error.WriteLine("       Galaxy.SchemaGen generate [--schema-dir <dir>] [--out-dir <dir>]")
-    Console.Error.WriteLine("       Galaxy.SchemaGen compat --base <git-ref-or-dir> [--candidate <dir>] [--labels <csv>]")
+    Console.Error.WriteLine("       Galaxy.SchemaGen compat --base <git-ref-or-dir> [--candidate <dir>] [--labels <csv>] [--waive-experimental] [--as-of <YYYY-MM-DD>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen golden --check|--update [--schema-dir <dir>] [--golden-dir <dir>]")
     return 2
 }

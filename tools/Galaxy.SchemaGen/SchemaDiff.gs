@@ -3,12 +3,11 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Collections.Generic
 import System.Globalization
-import System.IO
 import System.Linq
-import System.Text
 import System.Text.Json
 
 internal enum DiffMode { Api, PersistedEvent }
+internal enum SchemaDirection { Request, Response, Invariant }
 
 internal class ApiLeafEntry {
     internal let TopGroup string
@@ -34,16 +33,18 @@ internal class ApiGroupEntry {
     internal let DottedPrefix string
     internal let Depth int32
     internal let ExplicitStability string
+    internal let Node JsonElement
     internal let LeafMethods List[string] = List[string]()
     internal var HasStableLeaf bool = false
     internal var HasAnyLeaf bool = false
 
-    internal init(topGroup string, jsonPath string, dottedPrefix string, depth int32, explicitStability string) {
+    internal init(topGroup string, jsonPath string, dottedPrefix string, depth int32, explicitStability string, node JsonElement) {
         TopGroup = topGroup
         JsonPath = jsonPath
         DottedPrefix = dottedPrefix
         Depth = depth
         ExplicitStability = explicitStability
+        Node = node
     }
 }
 
@@ -51,7 +52,8 @@ internal class EventEntry {
     internal let Tag string
     internal let JsonPath string
     internal let Branch JsonElement
-    internal let DataSchema JsonElement
+    internal let DataFragments List[JsonElement]
+    internal let IsEnvelopeBranch bool
     internal let AlwaysEphemeral bool
     internal let ExplicitStability string
     internal let EffectiveStability string
@@ -60,7 +62,8 @@ internal class EventEntry {
         tag string,
         jsonPath string,
         branch JsonElement,
-        dataSchema JsonElement,
+        dataFragments List[JsonElement],
+        isEnvelopeBranch bool,
         alwaysEphemeral bool,
         explicitStability string,
         effectiveStability string
@@ -68,77 +71,43 @@ internal class EventEntry {
         Tag = tag
         JsonPath = jsonPath
         Branch = branch
-        DataSchema = dataSchema
+        DataFragments = dataFragments
+        IsEnvelopeBranch = isEnvelopeBranch
         AlwaysEphemeral = alwaysEphemeral
         ExplicitStability = explicitStability
         EffectiveStability = effectiveStability
     }
 }
 
-internal class FlattenedObjectShape {
-    internal let Fields Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    internal let FieldSources Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    internal let RequiredSources Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    internal let DirectRefs HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    internal var Additional JsonElement = default(JsonElement)
-    internal var HasAdditional bool = false
-    private let seenRefs HashSet[string] = HashSet[string](StringComparer.Ordinal)
+internal class PersistedDeprecatedCandidate {
+    internal let Name string
+    internal let Path string
+    internal let Stability string
+    internal let BaseComposed ComposedSchema
+    internal let CandComposed ComposedSchema
 
-    internal init(root JsonElement, schema JsonElement) {
-        Collect(root, schema, true, "")
+    internal init(name string, path string, stability string, baseComposed ComposedSchema, candComposed ComposedSchema) {
+        Name = name
+        Path = path
+        Stability = stability
+        BaseComposed = baseComposed
+        CandComposed = candComposed
     }
+}
 
-    private func Collect(root JsonElement, schema JsonElement, collectRequired bool, currentRef string) {
-        if schema.ValueKind != JsonValueKind.Object {
-            return
-        }
-        let pointer = Text(schema, "$$ref")
-        if pointer != "" {
-            if currentRef == "" && IsLocalDefinitionPointer(pointer) {
-                let _ = DirectRefs.Add(pointer)
-            }
-            if seenRefs.Add(pointer) {
-                if let target = ApiShape.Resolve(root, pointer) {
-                    let refTag = if currentRef != "" { currentRef } else if IsLocalDefinitionPointer(pointer) { pointer } else { "" }
-                    Collect(root, target, collectRequired, refTag)
-                }
-            }
-        }
-        let allOf = Field(schema, "allOf")
-        if allOf.ValueKind == JsonValueKind.Array {
-            for part in allOf.EnumerateArray() {
-                Collect(root, part, collectRequired, currentRef)
-            }
-        }
-        let props = Field(schema, "properties")
-        if props.ValueKind == JsonValueKind.Object {
-            for entry in props.EnumerateObject() {
-                Fields[entry.Name] = entry.Value
-                FieldSources[entry.Name] = currentRef
-            }
-        }
-        if schema.TryGetProperty("additionalProperties", out let extra) {
-            Additional = extra
-            HasAdditional = true
-        }
-        let req = Field(schema, "required")
-        if collectRequired && req.ValueKind == JsonValueKind.Array {
-            for item in req.EnumerateArray() {
-                if item.ValueKind == JsonValueKind.String {
-                    let name = item.GetString()!!
-                    let _ = Required.Add(name)
-                    if !RequiredSources.ContainsKey(name) || currentRef == "" {
-                        RequiredSources[name] = currentRef
-                    }
-                }
-            }
-        }
+internal class PersistedAddedField {
+    internal let Name string
+    internal let CandComposed ComposedSchema
+
+    internal init(name string, candComposed ComposedSchema) {
+        Name = name
+        CandComposed = candComposed
     }
 }
 
 internal class SchemaDiffEngine {
     private let hasBreakOk bool
+    private let asOf DateTimeOffset
     private let findings List[CompatFinding] = List[CompatFinding]()
     private let standardApiGroups []string = []string{"server", "session", "clientSession", "clientGlobal"}
     private let schemaKeywords HashSet[string] = HashSet[string](StringComparer.Ordinal){
@@ -152,21 +121,39 @@ internal class SchemaDiffEngine {
         "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
         "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties",
         "readOnly", "writeOnly", "uniqueItems", "contentEncoding", "contentMediaType",
-        "contentSchema", "deprecated", "x-stability", "x-feature", "x-secret",
-        "x-extensible-enum", "x-type", "x-money"
+        "contentSchema", "deprecated", "deprecatedSince", "x-deprecated-since", "x-replaced-by",
+        "x-stability", "x-feature", "x-secret", "x-extensible-enum", "x-type", "x-money",
+        "x-protocol-version", "protocolVersion"
+    }
+    private let rootConstraintKeywords []string = []string{
+        "$$ref", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+        "type", "enum", "const", "properties", "patternProperties", "required",
+        "additionalProperties", "items", "prefixItems", "additionalItems",
+        "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+        "multipleOf", "minLength", "maxLength", "minItems", "maxItems",
+        "minProperties", "maxProperties", "uniqueItems", "x-extensible-enum",
+        "x-type", "x-money"
     }
 
-    internal init(hasBreakOk bool) {
+    internal init(hasBreakOk bool, asOf DateTimeOffset) {
         this.hasBreakOk = hasBreakOk
+        this.asOf = asOf
     }
 
     internal func Finish() []CompatFinding {
-        return findings
-            .OrderBy(f -> f.File, StringComparer.Ordinal)
-            .ThenBy(f -> f.Path, StringComparer.Ordinal)
-            .ThenBy(f -> f.Kind, StringComparer.Ordinal)
-            .ThenBy(f -> f.Message, StringComparer.Ordinal)
-            .ToArray()
+        let dedup = HashSet[string](StringComparer.Ordinal)
+        let unique = List[CompatFinding]()
+        for f in findings
+            .OrderBy(x -> x.File, StringComparer.Ordinal)
+            .ThenBy(x -> x.Path, StringComparer.Ordinal)
+            .ThenBy(x -> x.Kind, StringComparer.Ordinal)
+            .ThenBy(x -> x.Message, StringComparer.Ordinal) {
+            let key = "${f.File}|${f.Path}|${f.Kind}|${f.Stability}|${f.Waivable}"
+            if dedup.Add(key) {
+                unique.Add(f)
+            }
+        }
+        return unique.ToArray()
     }
 
     private func Report(
@@ -183,30 +170,34 @@ internal class SchemaDiffEngine {
         findings.Add(CompatFinding(kind, file, path, normStability, waivable, waived, message))
     }
 
-    internal func DiffRemovedRemoteDocument(file string, baseRoot JsonElement) {
+    internal func DiffRemovedRemoteDocument(file string, baseRoot JsonElement, versionBumped bool) {
         let beforeCount = findings.Count
         using let emptyDoc = JsonDocument.Parse("{}")
-        DiffApiDocument(file, baseRoot, emptyDoc.RootElement, true)
+        DiffApiDocument(file, baseRoot, emptyDoc.RootElement, true, versionBumped)
         if findings.Count == beforeCount {
-            Report("group-removed", file, "", "stable", false, "Remote schema file '$file' was removed.")
+            if !(versionBumped && IsNodeDeprecationWindowSatisfied(baseRoot, baseRoot)) {
+                Report("group-removed", file, "", "stable", false, "Remote schema file '$file' was removed.")
+            }
         }
     }
 
-    internal func DiffDefinitionsDocument(file string, baseRoot JsonElement, candRoot JsonElement) {
+    internal func DiffDefinitionsDocument(file string, baseRoot JsonElement, candRoot JsonElement, versionBumped bool) {
         let defStabilities = Dictionary[string, string](StringComparer.Ordinal)
+        let defDirections = Dictionary[string, SchemaDirection](StringComparer.Ordinal)
         for key in []string{"definitions", "$$defs"} {
             let defs = Field(baseRoot, key)
             if defs.ValueKind == JsonValueKind.Object {
                 for item in defs.EnumerateObject() {
                     let st = if Text(item.Value, "x-stability") == "experimental" { "experimental" } else { "stable" }
                     defStabilities[item.Name] = st
+                    defDirections[item.Name] = SchemaDirection.Invariant
                 }
             }
         }
-        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, nil)
+        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, defDirections, nil, versionBumped)
     }
 
-    internal func DiffApiDocument(file string, baseRoot JsonElement, candRoot JsonElement, allowCustomGroups bool) {
+    internal func DiffApiDocument(file string, baseRoot JsonElement, candRoot JsonElement, allowCustomGroups bool, versionBumped bool) {
         let baseGroups = List[ApiGroupEntry]()
         let baseLeaves = Dictionary[string, ApiLeafEntry](StringComparer.Ordinal)
         let candLeaves = Dictionary[string, ApiLeafEntry](StringComparer.Ordinal)
@@ -218,14 +209,14 @@ internal class SchemaDiffEngine {
             if baseGroupNode.ValueKind != JsonValueKind.Object {
                 continue
             }
-            let topEntry = ApiGroupEntry(group, "/$group", "", 0, Text(baseGroupNode, "x-stability"))
+            let topEntry = ApiGroupEntry(group, "/$group", "", 0, Text(baseGroupNode, "x-stability"), baseGroupNode)
             baseGroups.Add(topEntry)
             ExtractGroupTree(group, baseGroupNode, "/$group", "", 1, topEntry, baseGroups, baseLeaves)
 
             let candGroupNode = Field(candRoot, group)
             if candGroupNode.ValueKind == JsonValueKind.Object {
                 let _ = candGroupPaths.Add("/$group")
-                let dummyTop = ApiGroupEntry(group, "/$group", "", 0, "")
+                let dummyTop = ApiGroupEntry(group, "/$group", "", 0, "", candGroupNode)
                 let candGroupEntries = List[ApiGroupEntry]()
                 ExtractGroupTree(group, candGroupNode, "/$group", "", 1, dummyTop, candGroupEntries, candLeaves)
                 for cg in candGroupEntries {
@@ -263,7 +254,11 @@ internal class SchemaDiffEngine {
                 } else {
                     "experimental"
                 }
-                Report("group-removed", file, grp.JsonPath, stability, false, "API group '${grp.JsonPath.TrimStart('/')}' was removed.")
+                let eligibleRemoval = stability == "stable" && versionBumped &&
+                    IsGroupDeprecationWindowSatisfied(grp, baseLeaves)
+                if !eligibleRemoval {
+                    Report("group-removed", file, grp.JsonPath, stability, false, "API group '${grp.JsonPath.TrimStart('/')}' was removed.")
+                }
                 for leafKey in grp.LeafMethods {
                     let _ = coveredLeaves.Add(leafKey)
                 }
@@ -276,21 +271,53 @@ internal class SchemaDiffEngine {
                 continue
             }
             if !candLeaves.TryGetValue(key, out let candLeaf) {
-                Report("method-removed", file, baseLeaf.JsonPath, baseLeaf.Stability, false, "Method '${baseLeaf.RpcMethod}' was removed from '${baseLeaf.TopGroup}'.")
+                if baseLeaf.Stability == "stable" && versionBumped && IsLeafDeprecationWindowSatisfied(baseLeaf.Schema) {
+                    continue
+                }
+                let extra = if baseLeaf.Stability == "stable" && versionBumped {
+                    " (protocol version bumped, but surface lacks 'deprecated: true' with >= 2-month x-deprecated-since window)"
+                } else {
+                    ""
+                }
+                Report("method-removed", file, baseLeaf.JsonPath, baseLeaf.Stability, false, "Method '${baseLeaf.RpcMethod}' was removed from '${baseLeaf.TopGroup}'$extra.")
                 continue
             }
-            DiffApiLeaf(file, baseRoot, baseLeaf, candRoot, candLeaf)
+            DiffApiLeaf(file, baseRoot, baseLeaf, candRoot, candLeaf, versionBumped)
         }
 
-        // Compute definition stabilities from base leaves and diff definitions.
-        let defStabilities = ComputeApiDefinitionStabilities(baseRoot, baseLeaves.Values)
-        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, nil)
+        // Compute definition stabilities and directions from base leaves and diff definitions.
+        let (defStabilities, defDirections) = ComputeApiDefinitionMetadata(baseRoot, baseLeaves.Values)
+        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, defDirections, nil, versionBumped)
 
-        // If a remote schema declares root-level properties/unions outside RPC groups, diff root too.
-        if allowCustomGroups && (HasProperty(baseRoot, "properties") || HasProperty(baseRoot, "required") || HasProperty(baseRoot, "oneOf") || HasProperty(baseRoot, "anyOf")) {
+        // If a remote schema declares ANY root-level schema constraints, diff the root itself.
+        if allowCustomGroups && (HasRootSchemaConstraints(baseRoot) || HasRootSchemaConstraints(candRoot)) {
             let rootStab = if Text(baseRoot, "x-stability") == "experimental" { "experimental" } else { "stable" }
-            DiffSchemaNode(baseRoot, baseRoot, candRoot, candRoot, file, "", rootStab, DiffMode.Api, HashSet[string](StringComparer.Ordinal))
+            DiffSchemaNode(
+                baseRoot,
+                baseRoot,
+                candRoot,
+                candRoot,
+                file,
+                "",
+                rootStab,
+                DiffMode.Api,
+                SchemaDirection.Invariant,
+                versionBumped,
+                HashSet[string](StringComparer.Ordinal)
+            )
         }
+    }
+
+    private func HasRootSchemaConstraints(node JsonElement) bool {
+        if node.ValueKind != JsonValueKind.Object {
+            return false
+        }
+        for key in rootConstraintKeywords {
+            if node.TryGetProperty(key, out _) {
+                return true
+            }
+        }
+        return false
     }
 
     private func CollectTopGroupNames(root JsonElement, allowCustomGroups bool) []string {
@@ -352,7 +379,7 @@ internal class SchemaDiffEngine {
                     enclosing.HasStableLeaf = true
                 }
             } else {
-                let subGroup = ApiGroupEntry(topGroup, childPath, "$dotted.", depth, Text(child, "x-stability"))
+                let subGroup = ApiGroupEntry(topGroup, childPath, "$dotted.", depth, Text(child, "x-stability"), child)
                 groups.Add(subGroup)
                 ExtractGroupTree(topGroup, child, childPath, "$dotted.", depth + 1, subGroup, groups, leaves)
                 for leafKey in subGroup.LeafMethods {
@@ -383,7 +410,14 @@ internal class SchemaDiffEngine {
         return false
     }
 
-    private func DiffApiLeaf(file string, baseRoot JsonElement, baseLeaf ApiLeafEntry, candRoot JsonElement, candLeaf ApiLeafEntry) {
+    private func DiffApiLeaf(
+        file string,
+        baseRoot JsonElement,
+        baseLeaf ApiLeafEntry,
+        candRoot JsonElement,
+        candLeaf ApiLeafEntry,
+        versionBumped bool
+    ) {
         if baseLeaf.Stability == "stable" && candLeaf.Stability == "experimental" {
             Report(
                 "stability-lowered",
@@ -396,27 +430,32 @@ internal class SchemaDiffEngine {
         }
 
         let effStability = baseLeaf.Stability
+        let isClientCallback = baseLeaf.TopGroup == "clientSession" || baseLeaf.TopGroup == "clientGlobal"
+        let paramsDir = if isClientCallback { SchemaDirection.Response } else { SchemaDirection.Request }
+        let resultDir = if isClientCallback { SchemaDirection.Request } else { SchemaDirection.Response }
+
         let baseHasParams = HasProperty(baseLeaf.Schema, "params")
         let candHasParams = HasProperty(candLeaf.Schema, "params")
         if !baseHasParams && candHasParams {
             let candParams = Field(candLeaf.Schema, "params")
-            let candShape = FlattenedObjectShape(candRoot, candParams)
-            if candShape.Required.Count > 0 {
-                let reqList = string.Join(", ", candShape.Required.OrderBy(r -> r, StringComparer.Ordinal))
+            if SchemaRequiresAnyField(candRoot, candParams, HashSet[string](StringComparer.Ordinal)) {
                 Report(
                     "params-added-required",
                     file,
                     "${candLeaf.JsonPath}/params",
                     effStability,
                     false,
-                    "Method '${baseLeaf.RpcMethod}' previously took no params and now requires: $reqList."
+                    "Method '${baseLeaf.RpcMethod}' previously took no params and now requires fields."
                 )
             }
         } else if baseHasParams && !candHasParams {
-            let baseParams = Field(baseLeaf.Schema, "params")
-            let baseShape = FlattenedObjectShape(baseRoot, baseParams)
-            for propName, propSchema in baseShape.Fields {
-                let propStab = EffectiveNodeStability(propSchema, effStability)
+            let baseParams = ComposedSchema(baseRoot, Field(baseLeaf.Schema, "params"))
+            for propName, propFrags in baseParams.Fields {
+                let propComposed = ComposedSchema(baseRoot, propFrags)
+                let propStab = EffectiveComposedStability(propComposed, effStability)
+                if propStab == "stable" && versionBumped && IsComposedDeprecationWindowSatisfied(propComposed) {
+                    continue
+                }
                 Report(
                     "field-removed",
                     file,
@@ -436,6 +475,8 @@ internal class SchemaDiffEngine {
                 "${candLeaf.JsonPath}/params",
                 effStability,
                 DiffMode.Api,
+                paramsDir,
+                versionBumped,
                 HashSet[string](StringComparer.Ordinal)
             )
         }
@@ -443,14 +484,16 @@ internal class SchemaDiffEngine {
         let baseHasResult = HasProperty(baseLeaf.Schema, "result")
         let candHasResult = HasProperty(candLeaf.Schema, "result")
         if baseHasResult && !candHasResult {
-            Report(
-                "result-removed",
-                file,
-                "${baseLeaf.JsonPath}/result",
-                effStability,
-                false,
-                "Method '${baseLeaf.RpcMethod}' removed its result schema."
-            )
+            if !(effStability == "stable" && versionBumped && IsNodeDeprecationWindowSatisfied(baseRoot, Field(baseLeaf.Schema, "result"))) {
+                Report(
+                    "result-removed",
+                    file,
+                    "${baseLeaf.JsonPath}/result",
+                    effStability,
+                    false,
+                    "Method '${baseLeaf.RpcMethod}' removed its result schema."
+                )
+            }
         } else if baseHasResult && candHasResult {
             DiffSchemaNode(
                 baseRoot,
@@ -461,25 +504,69 @@ internal class SchemaDiffEngine {
                 "${candLeaf.JsonPath}/result",
                 effStability,
                 DiffMode.Api,
+                resultDir,
+                versionBumped,
                 HashSet[string](StringComparer.Ordinal)
             )
         }
     }
 
-    private func ComputeApiDefinitionStabilities(
-        baseRoot JsonElement,
-        leaves IEnumerable[ApiLeafEntry]
-    ) Dictionary[string, string] {
-        let stableRefs = HashSet[string](StringComparer.Ordinal)
-        let expRefs = HashSet[string](StringComparer.Ordinal)
-        for leaf in leaves {
-            for part in []string{"params", "result"} {
-                if HasProperty(leaf.Schema, part) {
-                    CollectReachableDefinitions(baseRoot, Field(leaf.Schema, part), leaf.Stability, stableRefs, expRefs, HashSet[string](StringComparer.Ordinal))
+    private func SchemaRequiresAnyField(root JsonElement, schema JsonElement, visited HashSet[string]) bool {
+        let ptr = Text(schema, "$$ref")
+        if ptr != "" && !visited.Add(ptr) {
+            return false
+        }
+        let composed = ComposedSchema(root, schema)
+        if composed.BoolValue == false {
+            return true
+        }
+        if composed.Required.Count > 0 {
+            return true
+        }
+        if let minP = composed.MinProperties {
+            if minP > 0 {
+                return true
+            }
+        }
+        for unionEntry in composed.Unions {
+            let branches = unionEntry.Item2
+            if branches.Count > 0 {
+                var allRequire = true
+                for b in branches {
+                    if !SchemaRequiresAnyField(root, b, HashSet[string](visited, StringComparer.Ordinal)) {
+                        allRequire = false
+                        break
+                    }
+                }
+                if allRequire {
+                    return true
                 }
             }
         }
-        let result = Dictionary[string, string](StringComparer.Ordinal)
+        return false
+    }
+
+    private func ComputeApiDefinitionMetadata(
+        baseRoot JsonElement,
+        leaves IEnumerable[ApiLeafEntry]
+    ) (Dictionary[string, string], Dictionary[string, SchemaDirection]) {
+        let stableRefs = HashSet[string](StringComparer.Ordinal)
+        let expRefs = HashSet[string](StringComparer.Ordinal)
+        let reqRefs = HashSet[string](StringComparer.Ordinal)
+        let respRefs = HashSet[string](StringComparer.Ordinal)
+        for leaf in leaves {
+            let isCallback = leaf.TopGroup == "clientSession" || leaf.TopGroup == "clientGlobal"
+            if HasProperty(leaf.Schema, "params") {
+                let dirSet = if isCallback { respRefs } else { reqRefs }
+                CollectReachableDefinitions(baseRoot, Field(leaf.Schema, "params"), leaf.Stability, stableRefs, expRefs, dirSet, HashSet[string](StringComparer.Ordinal))
+            }
+            if HasProperty(leaf.Schema, "result") {
+                let dirSet = if isCallback { reqRefs } else { respRefs }
+                CollectReachableDefinitions(baseRoot, Field(leaf.Schema, "result"), leaf.Stability, stableRefs, expRefs, dirSet, HashSet[string](StringComparer.Ordinal))
+            }
+        }
+        let stabilities = Dictionary[string, string](StringComparer.Ordinal)
+        let directions = Dictionary[string, SchemaDirection](StringComparer.Ordinal)
         for key in []string{"definitions", "$$defs"} {
             let defs = Field(baseRoot, key)
             if defs.ValueKind != JsonValueKind.Object {
@@ -498,10 +585,19 @@ internal class SchemaDiffEngine {
                 } else {
                     "stable"
                 }
-                result[item.Name] = stability
+                stabilities[item.Name] = stability
+                let inReq = reqRefs.Contains(item.Name)
+                let inResp = respRefs.Contains(item.Name)
+                directions[item.Name] = if inReq && !inResp {
+                    SchemaDirection.Request
+                } else if inResp && !inReq {
+                    SchemaDirection.Response
+                } else {
+                    SchemaDirection.Invariant
+                }
             }
         }
-        return result
+        return (stabilities, directions)
     }
 
     private func CollectReachableDefinitions(
@@ -510,6 +606,7 @@ internal class SchemaDiffEngine {
         inheritedStability string,
         stableRefs HashSet[string],
         expRefs HashSet[string],
+        dirRefs HashSet[string],
         visited HashSet[string]
     ) {
         if node.ValueKind != JsonValueKind.Object {
@@ -520,11 +617,12 @@ internal class SchemaDiffEngine {
         if pointer != "" {
             if let defName = LocalDefinitionName(pointer) {
                 let _ = if eff == "stable" { stableRefs.Add(defName) } else { expRefs.Add(defName) }
+                let _ = dirRefs.Add(defName)
             }
             let visitKey = "$eff::$pointer"
             if visited.Add(visitKey) {
                 if let target = ApiShape.Resolve(root, pointer) {
-                    CollectReachableDefinitions(root, target, eff, stableRefs, expRefs, visited)
+                    CollectReachableDefinitions(root, target, eff, stableRefs, expRefs, dirRefs, visited)
                 }
             }
         }
@@ -532,7 +630,7 @@ internal class SchemaDiffEngine {
             let section = Field(node, key)
             if section.ValueKind == JsonValueKind.Object {
                 for item in section.EnumerateObject() {
-                    CollectReachableDefinitions(root, item.Value, eff, stableRefs, expRefs, visited)
+                    CollectReachableDefinitions(root, item.Value, eff, stableRefs, expRefs, dirRefs, visited)
                 }
             }
         }
@@ -540,21 +638,23 @@ internal class SchemaDiffEngine {
             let arr = Field(node, key)
             if arr.ValueKind == JsonValueKind.Array {
                 for item in arr.EnumerateArray() {
-                    CollectReachableDefinitions(root, item, eff, stableRefs, expRefs, visited)
+                    CollectReachableDefinitions(root, item, eff, stableRefs, expRefs, dirRefs, visited)
                 }
             }
         }
         let items = Field(node, "items")
         if items.ValueKind == JsonValueKind.Array {
             for item in items.EnumerateArray() {
-                CollectReachableDefinitions(root, item, eff, stableRefs, expRefs, visited)
+                CollectReachableDefinitions(root, item, eff, stableRefs, expRefs, dirRefs, visited)
             }
         } else if items.ValueKind == JsonValueKind.Object {
-            CollectReachableDefinitions(root, items, eff, stableRefs, expRefs, visited)
+            CollectReachableDefinitions(root, items, eff, stableRefs, expRefs, dirRefs, visited)
         }
-        let addProps = Field(node, "additionalProperties")
-        if addProps.ValueKind == JsonValueKind.Object {
-            CollectReachableDefinitions(root, addProps, eff, stableRefs, expRefs, visited)
+        for key in []string{"additionalProperties", "additionalItems"} {
+            let extra = Field(node, key)
+            if extra.ValueKind == JsonValueKind.Object {
+                CollectReachableDefinitions(root, extra, eff, stableRefs, expRefs, dirRefs, visited)
+            }
         }
     }
 
@@ -602,9 +702,11 @@ internal class SchemaDiffEngine {
         } else if items.ValueKind == JsonValueKind.Object {
             CollectAllReferencedDefinitions(root, items, found, visited)
         }
-        let addProps = Field(node, "additionalProperties")
-        if addProps.ValueKind == JsonValueKind.Object {
-            CollectAllReferencedDefinitions(root, addProps, found, visited)
+        for key in []string{"additionalProperties", "additionalItems"} {
+            let extra = Field(node, key)
+            if extra.ValueKind == JsonValueKind.Object {
+                CollectAllReferencedDefinitions(root, extra, found, visited)
+            }
         }
     }
 
@@ -613,7 +715,9 @@ internal class SchemaDiffEngine {
         baseRoot JsonElement,
         candRoot JsonElement,
         defStabilities Dictionary[string, string],
-        persistedDefs HashSet[string]?
+        defDirections Dictionary[string, SchemaDirection],
+        persistedDefs HashSet[string]?,
+        versionBumped bool
     ) {
         for key in []string{"definitions", "$$defs"} {
             let baseDefs = Field(baseRoot, key)
@@ -626,6 +730,7 @@ internal class SchemaDiffEngine {
             for item in baseDefs.EnumerateObject() {
                 let defName = item.Name
                 let stability = defStabilities.GetValueOrDefault(defName, "stable")
+                let direction = defDirections.GetValueOrDefault(defName, SchemaDirection.Invariant)
                 let isPersisted = persistedDefs != nil && persistedDefs.Contains(defName)
                 var candDef = default(JsonElement)
                 var found = false
@@ -635,11 +740,17 @@ internal class SchemaDiffEngine {
                     found = true
                 }
                 if !found {
+                    if !isPersisted && stability == "stable" && versionBumped && IsNodeDeprecationWindowSatisfied(baseRoot, item.Value) {
+                        continue
+                    }
                     Report("definition-removed", file, "/$key/$defName", stability, isPersisted, "Definition '$defName' was removed.")
                     continue
                 }
                 let mode = if isPersisted { DiffMode.PersistedEvent } else { DiffMode.Api }
-                DiffSchemaNode(baseRoot, item.Value, candRoot, candDef, file, "/$key/$defName", stability, mode, HashSet[string](StringComparer.Ordinal))
+                let active = HashSet[string](StringComparer.Ordinal)
+                let defPtr = "#/$key/$defName"
+                let _ = active.Add("$defPtr|$defPtr|$mode|$direction")
+                DiffSchemaNode(baseRoot, item.Value, candRoot, candDef, file, "/$key/$defName", stability, mode, direction, versionBumped, active)
             }
         }
     }
@@ -648,26 +759,42 @@ internal class SchemaDiffEngine {
         let baseEvents = ExtractSessionEvents(baseRoot)
         let candEvents = ExtractSessionEvents(candRoot)
 
-        // Identify which definitions in session-events.schema.json belong to persistable events.
+        // Identify ALL definitions reachable from the complete persisted envelope AND every persistable event.
         let persistedDefs = HashSet[string](StringComparer.Ordinal)
         let _ = persistedDefs.Add("SessionEventEnvelope")
+        for key in []string{"definitions", "$$defs"} {
+            let defs = Field(baseRoot, key)
+            if defs.ValueKind == JsonValueKind.Object && defs.TryGetProperty("SessionEventEnvelope", out let envNode) {
+                CollectAllReferencedDefinitions(baseRoot, envNode, persistedDefs, HashSet[string](StringComparer.Ordinal))
+            }
+        }
+
         let stableDefs = HashSet[string](StringComparer.Ordinal)
         let expDefs = HashSet[string](StringComparer.Ordinal)
+        let dummyDirs = HashSet[string](StringComparer.Ordinal)
         for _, ev in baseEvents {
             if !ev.AlwaysEphemeral {
-                CollectAllReferencedDefinitions(baseRoot, ev.DataSchema, persistedDefs, HashSet[string](StringComparer.Ordinal))
+                CollectAllReferencedDefinitions(baseRoot, ev.Branch, persistedDefs, HashSet[string](StringComparer.Ordinal))
+                for frag in ev.DataFragments {
+                    CollectAllReferencedDefinitions(baseRoot, frag, persistedDefs, HashSet[string](StringComparer.Ordinal))
+                }
             }
-            CollectReachableDefinitions(baseRoot, ev.DataSchema, ev.EffectiveStability, stableDefs, expDefs, HashSet[string](StringComparer.Ordinal))
+            CollectReachableDefinitions(baseRoot, ev.Branch, ev.EffectiveStability, stableDefs, expDefs, dummyDirs, HashSet[string](StringComparer.Ordinal))
+            for frag in ev.DataFragments {
+                CollectReachableDefinitions(baseRoot, frag, ev.EffectiveStability, stableDefs, expDefs, dummyDirs, HashSet[string](StringComparer.Ordinal))
+            }
         }
 
         let defStabilities = Dictionary[string, string](StringComparer.Ordinal)
+        let defDirections = Dictionary[string, SchemaDirection](StringComparer.Ordinal)
         for key in []string{"definitions", "$$defs"} {
             let defs = Field(baseRoot, key)
             if defs.ValueKind != JsonValueKind.Object {
                 continue
             }
             for item in defs.EnumerateObject() {
-                let explicit = Text(item.Value, "x-stability")
+                let composed = ComposedSchema(baseRoot, item.Value)
+                let explicit = composed.ExplicitStability
                 let stab = if explicit == "experimental" {
                     "experimental"
                 } else if explicit == "stable" {
@@ -680,10 +807,11 @@ internal class SchemaDiffEngine {
                     "stable"
                 }
                 defStabilities[item.Name] = stab
+                defDirections[item.Name] = SchemaDirection.Invariant
             }
         }
 
-        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, persistedDefs)
+        DiffDefinitionsMap(file, baseRoot, candRoot, defStabilities, defDirections, persistedDefs, false)
 
         for tag, baseEv in baseEvents {
             if !candEvents.TryGetValue(tag, out let candEv) {
@@ -729,17 +857,31 @@ internal class SchemaDiffEngine {
                 )
             }
 
+            // If both branches are pure local $ref to the exact same surviving event branch definition,
+            // DiffDefinitionsMap already checked its full body (including data) in PersistedEvent/Api mode.
+            let baseBranchComposed = ComposedSchema(baseRoot, baseEv.Branch)
+            let candBranchComposed = ComposedSchema(candRoot, candEv.Branch)
+            if baseEv.IsEnvelopeBranch && candEv.IsEnvelopeBranch &&
+               baseBranchComposed.IsPureLocalDefRef && candBranchComposed.IsPureLocalDefRef &&
+               baseBranchComposed.DirectRef == candBranchComposed.DirectRef &&
+               ApiShape.Resolve(candRoot, candBranchComposed.DirectRef) != nil {
+                continue
+            }
+
             let mode = if !baseEv.AlwaysEphemeral { DiffMode.PersistedEvent } else { DiffMode.Api }
-            if baseEv.DataSchema.ValueKind != JsonValueKind.Undefined && candEv.DataSchema.ValueKind != JsonValueKind.Undefined {
-                DiffSchemaNode(
+            if baseEv.DataFragments.Count > 0 && candEv.DataFragments.Count > 0 {
+                let dataPath = if baseEv.IsEnvelopeBranch { "${candEv.JsonPath}/properties/data" } else { candEv.JsonPath }
+                DiffComposedNodes(
                     baseRoot,
-                    baseEv.DataSchema,
+                    ComposedSchema(baseRoot, baseEv.DataFragments),
                     candRoot,
-                    candEv.DataSchema,
+                    ComposedSchema(candRoot, candEv.DataFragments),
                     file,
-                    "${candEv.JsonPath}/properties/data",
+                    dataPath,
                     baseEv.EffectiveStability,
                     mode,
+                    SchemaDirection.Invariant,
+                    false,
                     HashSet[string](StringComparer.Ordinal)
                 )
             }
@@ -748,20 +890,32 @@ internal class SchemaDiffEngine {
 
     private func ExtractSessionEvents(root JsonElement) SortedDictionary[string, EventEntry] {
         let result = SortedDictionary[string, EventEntry](StringComparer.Ordinal)
+
+        // In Galaxy.SchemaGen (UnionEmitter), entries under "events" map are directly payload schemas,
+        // NOT envelope schemas; never inspect payload fields named "data" or "ephemeral" as envelope markers.
         let eventsMap = Field(root, "events")
         if eventsMap.ValueKind == JsonValueKind.Object {
             for item in eventsMap.EnumerateObject() {
                 let tag = item.Name
-                let node = item.Value
-                let explicitStab = ReadEventExplicitStability(node)
+                let payloadNode = item.Value
+                let composed = ComposedSchema(root, payloadNode)
+                let explicitStab = composed.ExplicitStability
                 let effStab = if explicitStab == "experimental" { "experimental" } else { "stable" }
-                let shape = FlattenedObjectShape(root, node)
-                let dataSchema = if shape.Fields.ContainsKey("data") { shape.Fields["data"] } else { node }
-                let alwaysEph = IsAlwaysEphemeralBranch(root, node)
-                result[tag] = EventEntry(tag, "/events/$tag", node, dataSchema, alwaysEph, explicitStab, effStab)
+                result[tag] = EventEntry(
+                    tag,
+                    "/events/$tag",
+                    payloadNode,
+                    List[JsonElement]{payloadNode},
+                    false,
+                    false,
+                    explicitStab,
+                    effStab
+                )
             }
         }
 
+        // Entries under oneOf (root, definitions.SessionEvent, definitions.SessionEventEnvelope)
+        // ARE envelope branches whose effective envelope shape governs type, data, stability, and ephemeral.
         let definitions = if Field(root, "definitions").ValueKind == JsonValueKind.Object { Field(root, "definitions") } else { Field(root, "$$defs") }
         let candidates = []Tuple[JsonElement, string]{
             Tuple.Create(root, ""),
@@ -777,14 +931,27 @@ internal class SchemaDiffEngine {
             }
             var idx = 0
             for branch in alternatives.EnumerateArray() {
-                let tag = Discriminator(root, branch, "type")
+                let composedBranch = ComposedSchema(root, branch)
+                let tag = ExtractEnvelopeStringConst(root, composedBranch, "type")
                 if tag != "" && !result.ContainsKey(tag) {
-                    let shape = FlattenedObjectShape(root, branch)
-                    let dataSchema = if shape.Fields.ContainsKey("data") { shape.Fields["data"] } else { default(JsonElement) }
-                    let explicitStab = ReadEventExplicitStability(branch)
+                    let dataFrags = if composedBranch.Fields.TryGetValue("data", out let list) {
+                        list
+                    } else {
+                        List[JsonElement]()
+                    }
+                    let explicitStab = composedBranch.ExplicitStability
                     let effStab = if explicitStab == "experimental" { "experimental" } else { "stable" }
-                    let alwaysEph = IsAlwaysEphemeralBranch(root, branch)
-                    result[tag] = EventEntry(tag, "$basePath/oneOf/$idx", branch, dataSchema, alwaysEph, explicitStab, effStab)
+                    let alwaysEph = IsAlwaysEphemeralEnvelope(root, composedBranch)
+                    result[tag] = EventEntry(
+                        tag,
+                        "$basePath/oneOf/$idx",
+                        branch,
+                        dataFrags,
+                        true,
+                        alwaysEph,
+                        explicitStab,
+                        effStab
+                    )
                 }
                 idx++
             }
@@ -792,37 +959,35 @@ internal class SchemaDiffEngine {
         return result
     }
 
-    private func ReadEventExplicitStability(node JsonElement) string {
-        let s = Text(node, "stability")
-        if s == "stable" || s == "experimental" {
-            return s
+    private func ExtractEnvelopeStringConst(root JsonElement, envelope ComposedSchema, propName string) string {
+        if !envelope.Fields.TryGetValue(propName, out let frags) || frags.Count == 0 {
+            return ""
         }
-        let xs = Text(node, "x-stability")
-        if xs == "stable" || xs == "experimental" {
-            return xs
+        let fieldComposed = ComposedSchema(root, frags)
+        if let closed = fieldComposed.ClosedEnum {
+            if closed.Count == 1 {
+                for token in closed {
+                    if token.Length >= 2 && token[0] == '"' && token[token.Length - 1] == '"' {
+                        using let doc = JsonDocument.Parse(token)
+                        return doc.RootElement.GetString() ?? ""
+                    }
+                }
+            }
         }
         return ""
     }
 
-    private func IsAlwaysEphemeralBranch(root JsonElement, branch JsonElement) bool {
-        if branch.ValueKind == JsonValueKind.Object &&
-           branch.TryGetProperty("ephemeral", out let metaFlag) &&
-           metaFlag.ValueKind == JsonValueKind.True {
-            return true
-        }
-        let shape = FlattenedObjectShape(root, branch)
-        if !shape.Required.Contains("ephemeral") || !shape.Fields.TryGetValue("ephemeral", out let ephField) {
+    // Event persistence is governed strictly by the envelope's effective required ephemeral: const true.
+    private func IsAlwaysEphemeralEnvelope(root JsonElement, envelope ComposedSchema) bool {
+        if !envelope.Required.Contains("ephemeral") {
             return false
         }
-        let resolved = ResolveSchemaSafe(root, ephField)
-        if resolved.ValueKind != JsonValueKind.Object {
+        if !envelope.Fields.TryGetValue("ephemeral", out let ephFrags) || ephFrags.Count == 0 {
             return false
         }
-        if resolved.TryGetProperty("const", out let c) && c.ValueKind == JsonValueKind.True {
-            return true
-        }
-        if resolved.TryGetProperty("enum", out let e) && e.ValueKind == JsonValueKind.Array && e.GetArrayLength() == 1 && e[0].ValueKind == JsonValueKind.True {
-            return true
+        let ephComposed = ComposedSchema(root, ephFrags)
+        if let closed = ephComposed.ClosedEnum {
+            return closed.Count == 1 && closed.Contains("true")
         }
         return false
     }
@@ -836,11 +1001,30 @@ internal class SchemaDiffEngine {
         path string,
         inheritedStability string,
         mode DiffMode,
-        visited HashSet[string]
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
     ) {
-        let baseEff = EffectiveNodeStability(baseNode, inheritedStability)
-        let candExplicitXStab = Text(candNode, "x-stability")
-        if baseEff == "stable" && candExplicitXStab == "experimental" {
+        let baseComposed = ComposedSchema(baseRoot, baseNode)
+        let candComposed = ComposedSchema(candRoot, candNode)
+        DiffComposedNodes(baseRoot, baseComposed, candRoot, candComposed, file, path, inheritedStability, mode, direction, versionBumped, activePairs)
+    }
+
+    private func DiffComposedNodes(
+        baseRoot JsonElement,
+        baseComposed ComposedSchema,
+        candRoot JsonElement,
+        candComposed ComposedSchema,
+        file string,
+        path string,
+        inheritedStability string,
+        mode DiffMode,
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
+    ) {
+        let effStability = EffectiveComposedStability(baseComposed, inheritedStability)
+        if effStability == "stable" && candComposed.ExplicitXStability == "experimental" {
             Report(
                 "stability-lowered",
                 file,
@@ -851,200 +1035,223 @@ internal class SchemaDiffEngine {
             )
         }
 
-        // If both sides are pure local definition references to the exact same surviving definition,
-        // the definition itself is already diffed under definitions/ — avoid duplicate reports.
-        if TryGetPureLocalDefinitionRef(baseNode, out let baseRef) &&
-           TryGetPureLocalDefinitionRef(candNode, out let candRef) &&
-           baseRef == candRef &&
-           ApiShape.Resolve(candRoot, candRef) != nil {
+        // Pure identical local definition ref with NO structural sibling/allOf constraints:
+        // already diffed once under definitions/.
+        if baseComposed.IsPureLocalDefRef && candComposed.IsPureLocalDefRef &&
+           baseComposed.DirectRef == candComposed.DirectRef &&
+           ApiShape.Resolve(candRoot, candComposed.DirectRef) != nil {
             return
         }
 
-        let baseResolved = ResolveSchemaSafe(baseRoot, baseNode)
-        let candResolved = ResolveSchemaSafe(candRoot, candNode)
-        let effStability = EffectiveNodeStability(baseResolved, baseEff)
-        if effStability == "stable" && Text(candResolved, "x-stability") == "experimental" && candExplicitXStab != "experimental" {
-            Report(
-                "stability-lowered",
-                file,
-                "$path/x-stability",
-                "stable",
-                true,
-                "Surface at '$path' lowered x-stability from 'stable' to 'experimental'."
-            )
+        // Path-independent backtracking cycle guard for recursive $ref comparisons (even when ref names differ!).
+        var pairKey = ""
+        if baseComposed.DirectRef != "" && candComposed.DirectRef != "" {
+            pairKey = "${baseComposed.DirectRef}|${candComposed.DirectRef}|$mode|$direction"
+            if !activePairs.Add(pairKey) {
+                return
+            }
         }
 
-        let pairKey = "${Text(baseNode, "$$ref")}|${Text(candNode, "$$ref")}|$path"
-        if (Text(baseNode, "$$ref") != "" || Text(candNode, "$$ref") != "") && !visited.Add(pairKey) {
-            return
+        try {
+            DiffComposedBody(baseRoot, baseComposed, candRoot, candComposed, file, path, effStability, mode, direction, versionBumped, activePairs)
+        } finally {
+            if pairKey != "" {
+                let _ = activePairs.Remove(pairKey)
+            }
         }
+    }
 
+    private func DiffComposedBody(
+        baseRoot JsonElement,
+        baseComposed ComposedSchema,
+        candRoot JsonElement,
+        candComposed ComposedSchema,
+        file string,
+        path string,
+        effStability string,
+        mode DiffMode,
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
+    ) {
         let forceNonWaivable = mode == DiffMode.PersistedEvent
 
-        // Handle boolean schemas.
-        if SchemaRules.IsBoolean(baseResolved) || SchemaRules.IsBoolean(candResolved) {
-            let baseBool = baseResolved.ValueKind == JsonValueKind.True
-            let candBool = candResolved.ValueKind == JsonValueKind.True
-            if SchemaRules.IsBoolean(baseResolved) && SchemaRules.IsBoolean(candResolved) {
-                if baseBool && !candBool {
+        // 1. Boolean schemas.
+        if baseComposed.BoolValue != nil || candComposed.BoolValue != nil {
+            if let bb = baseComposed.BoolValue, let cb = candComposed.BoolValue {
+                if bb && !cb {
                     Report("type-changed", file, path, effStability, forceNonWaivable, "Schema tightened from true to false.")
-                } else if !baseBool && candBool && mode == DiffMode.PersistedEvent {
+                } else if !bb && cb && mode == DiffMode.PersistedEvent {
                     Report("persisted-field-widened", file, path, effStability, true, "Persisted schema widened from false to true.")
                 }
                 return
             }
-            if baseResolved.ValueKind == JsonValueKind.False {
+            if baseComposed.BoolValue == false {
                 if mode == DiffMode.PersistedEvent {
                     Report("persisted-field-widened", file, path, effStability, true, "Persisted schema widened from false.")
                 }
                 return
             }
-            if candResolved.ValueKind == JsonValueKind.False {
+            if candComposed.BoolValue == false {
                 Report("type-changed", file, path, effStability, forceNonWaivable, "Schema tightened to false.")
                 return
             }
         }
 
-        // Check x-type / x-money changes.
-        let baseXType = Text(baseResolved, "x-type")
-        let candXType = Text(candResolved, "x-type")
-        if (baseXType != "" || candXType != "") && baseXType != candXType {
+        // 2. Wire type annotations x-type / x-money.
+        if (baseComposed.XType != "" || candComposed.XType != "") && baseComposed.XType != candComposed.XType {
             let kind = if mode == DiffMode.PersistedEvent { "persisted-field-widened" } else { "type-changed" }
-            Report(kind, file, path, effStability, forceNonWaivable, "Wire type annotation x-type changed from '$baseXType' to '$candXType'.")
+            Report(kind, file, path, effStability, forceNonWaivable, "Wire type annotation x-type changed from '${baseComposed.XType}' to '${candComposed.XType}'.")
             return
         }
-        if BoolFlag(baseResolved, "x-money") != BoolFlag(candResolved, "x-money") {
+        if baseComposed.XMoney != candComposed.XMoney {
             let kind = if mode == DiffMode.PersistedEvent { "persisted-field-widened" } else { "type-changed" }
             Report(kind, file, path, effStability, forceNonWaivable, "Money annotation x-money changed.")
             return
         }
 
-        // Normalize nullable wrappers ({ anyOf/oneOf: [T, {type: "null"}] } vs { type: [T, "null"] }).
-        let (baseInner, baseNullable) = UnwrapNullable(baseRoot, baseResolved)
-        let (candInner, candNullable) = UnwrapNullable(candRoot, candResolved)
-        if baseNullable != candNullable {
-            if !baseNullable && candNullable && mode == DiffMode.PersistedEvent {
+        // 3. Nullability.
+        if baseComposed.IsNullable != candComposed.IsNullable {
+            if !baseComposed.IsNullable && candComposed.IsNullable && mode == DiffMode.PersistedEvent {
                 Report("persisted-field-widened", file, path, effStability, true, "Persisted field was widened to accept null.")
             } else {
-                Report("type-changed", file, path, effStability, forceNonWaivable, "Nullability changed (base nullable=$baseNullable, candidate nullable=$candNullable).")
+                Report("type-changed", file, path, effStability, forceNonWaivable, "Nullability changed (base nullable=${baseComposed.IsNullable}, candidate nullable=${candComposed.IsNullable}).")
             }
             return
         }
 
-        // Check union (oneOf / anyOf) changes.
-        let (baseUnionKey, baseBranches) = GetUnionBranches(baseInner)
-        let (candUnionKey, candBranches) = GetUnionBranches(candInner)
-        if baseBranches != nil || candBranches != nil {
-            let handled = DiffUnions(
-                baseRoot, baseInner, baseUnionKey, baseBranches,
-                candRoot, candInner, candUnionKey, candBranches,
-                file, path, effStability, mode, visited
-            )
-            if handled {
+        // 4. Effective JSON Schema type set.
+        let baseHasUnion = baseComposed.Unions.Count > 0
+        let candHasUnion = candComposed.Unions.Count > 0
+        if !SetEquals(baseComposed.Types, candComposed.Types) {
+            if !(baseHasUnion && candHasUnion && !baseComposed.HasExplicitType && !candComposed.HasExplicitType) {
+                if mode == DiffMode.PersistedEvent && IsPersistedTypeWidened(baseComposed.Types, candComposed.Types) {
+                    Report(
+                        "persisted-field-widened",
+                        file,
+                        path,
+                        effStability,
+                        true,
+                        "Persisted field type widened from ${FormatTypeSet(baseComposed.Types)} to ${FormatTypeSet(candComposed.Types)}."
+                    )
+                } else {
+                    Report(
+                        "type-changed",
+                        file,
+                        path,
+                        effStability,
+                        forceNonWaivable,
+                        "Field type changed from ${FormatTypeSet(baseComposed.Types)} to ${FormatTypeSet(candComposed.Types)}."
+                    )
+                }
                 return
             }
         }
 
-        // Check effective JSON Schema type set.
-        let baseTypes = GetEffectiveTypeSet(baseInner, baseNullable)
-        let candTypes = GetEffectiveTypeSet(candInner, candNullable)
-        if !SetEquals(baseTypes, candTypes) {
-            if mode == DiffMode.PersistedEvent && IsPersistedTypeWidened(baseTypes, candTypes) {
-                Report(
-                    "persisted-field-widened",
-                    file,
-                    path,
-                    effStability,
-                    true,
-                    "Persisted field type widened from ${FormatTypeSet(baseTypes)} to ${FormatTypeSet(candTypes)}."
-                )
-            } else {
-                Report(
-                    "type-changed",
-                    file,
-                    path,
-                    effStability,
-                    forceNonWaivable,
-                    "Field type changed from ${FormatTypeSet(baseTypes)} to ${FormatTypeSet(candTypes)}."
-                )
-            }
-            return
-        }
-
-        // Check const / enum / x-extensible-enum.
-        DiffEnums(baseInner, candInner, file, path, effStability, mode)
-
-        // Check pattern.
-        let basePattern = Text(baseInner, "pattern")
-        let candPattern = Text(candInner, "pattern")
-        if candPattern != "" && candPattern != basePattern {
-            Report(
-                "pattern-tightened",
-                file,
-                "$path/pattern",
-                effStability,
-                forceNonWaivable,
-                "Pattern constraint changed from '$basePattern' to '$candPattern'."
-            )
-        } else if basePattern != "" && candPattern == "" && mode == DiffMode.PersistedEvent {
-            Report(
-                "persisted-field-widened",
-                file,
-                "$path/pattern",
-                effStability,
-                true,
-                "Persisted field removed pattern constraint '$basePattern'."
+        // 5. Unions (oneOf / anyOf) — NEVER skip sibling constraints after comparing unions!
+        if baseHasUnion || candHasUnion {
+            DiffComposedUnions(
+                baseRoot, baseComposed,
+                candRoot, candComposed,
+                file, path, effStability, mode, direction, versionBumped, activePairs
             )
         }
 
-        // Check object shape (properties, required, additionalProperties).
-        if IsObjectLike(baseInner) || IsObjectLike(candInner) {
-            DiffObject(baseRoot, baseInner, candRoot, candInner, file, path, effStability, mode, visited)
+        // 6. Closed enum / const / x-extensible-enum.
+        let isRemoteVersionBumpField = file == "remote.schema.json" && versionBumped &&
+            (path == "/server/remote.hello/result/properties/protocolVersion" ||
+             path == "/server/remote/hello/result/properties/protocolVersion")
+        if !isRemoteVersionBumpField {
+            DiffComposedEnums(baseComposed, candComposed, file, path, effStability, mode)
         }
 
-        // Check array / tuple shape (items, prefixItems, additionalItems, minItems).
-        if IsArrayLike(baseInner) || IsArrayLike(candInner) {
-            DiffArray(baseRoot, baseInner, candRoot, candInner, file, path, effStability, mode, visited)
+        // 7. Regex patterns (distinguishing tightening vs demonstrable relaxation).
+        DiffComposedPatterns(baseComposed, candComposed, file, path, effStability, mode, direction)
+
+        // 8. Scalar & collection bounds (especially persisted-event relaxation detection).
+        if mode == DiffMode.PersistedEvent {
+            DiffPersistedBounds(baseComposed, candComposed, file, path, effStability)
+        }
+
+        // 9. Object shape (properties, required, additionalProperties) — including siblings beside unions!
+        if baseComposed.IsObjectLike || candComposed.IsObjectLike {
+            DiffComposedObject(baseRoot, baseComposed, candRoot, candComposed, file, path, effStability, mode, direction, versionBumped, activePairs)
+        }
+
+        // 10. Array / tuple shape (items, prefixItems, additionalItems, minItems).
+        if baseComposed.IsArrayLike || candComposed.IsArrayLike {
+            DiffComposedArray(baseRoot, baseComposed, candRoot, candComposed, file, path, effStability, mode, direction, versionBumped, activePairs)
         }
     }
 
-    private func DiffUnions(
+    private func DiffComposedUnions(
         baseRoot JsonElement,
-        baseInner JsonElement,
-        baseKey string,
-        baseBranches List[JsonElement]?,
+        baseComposed ComposedSchema,
         candRoot JsonElement,
-        candInner JsonElement,
-        candKey string,
-        candBranches List[JsonElement]?,
+        candComposed ComposedSchema,
         file string,
         path string,
         effStability string,
         mode DiffMode,
-        visited HashSet[string]
-    ) bool {
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
+    ) {
         let forceNonWaivable = mode == DiffMode.PersistedEvent
-        if let bb = baseBranches, let cb = candBranches {
-            // Check if discriminated by 'kind' or 'type'.
+        if baseComposed.Unions.Count > 0 && candComposed.Unions.Count > 0 {
+            let baseUnion = baseComposed.Unions[0]
+            let candUnion = candComposed.Unions[0]
+            let baseKey = baseUnion.Item1
+            let bb = baseUnion.Item2
+            let candKey = candUnion.Item1
+            let cb = candUnion.Item2
+
+            // Check union operator changes: anyOf -> oneOf is breaking when branches can overlap;
+            // oneOf -> anyOf in persisted mode widens when branches can overlap.
+            if baseKey == "anyOf" && candKey == "oneOf" && HasOverlappingBranches(candRoot, cb) {
+                Report(
+                    "union-narrowed",
+                    file,
+                    "$path/$candKey",
+                    effStability,
+                    forceNonWaivable,
+                    "Union operator tightened from 'anyOf' to 'oneOf' with potentially overlapping branches."
+                )
+            } else if baseKey == "oneOf" && candKey == "anyOf" && mode == DiffMode.PersistedEvent && HasOverlappingBranches(candRoot, cb) {
+                Report(
+                    "persisted-field-widened",
+                    file,
+                    "$path/$candKey",
+                    effStability,
+                    true,
+                    "Persisted union widened from 'oneOf' to 'anyOf' with potentially overlapping branches."
+                )
+            }
+
+            // Discriminated union by 'kind' or 'type'.
             let discProp = DetectDiscriminatorProperty(baseRoot, bb)
             if discProp != "" {
                 let baseMap = Dictionary[string, JsonElement](StringComparer.Ordinal)
                 for branch in bb {
-                    let tag = Discriminator(baseRoot, branch, discProp)
+                    let tag = ExtractBranchDiscriminator(baseRoot, branch, discProp)
                     if tag != "" {
                         baseMap[tag] = branch
                     }
                 }
                 let candMap = Dictionary[string, JsonElement](StringComparer.Ordinal)
                 for branch in cb {
-                    let tag = Discriminator(candRoot, branch, discProp)
+                    let tag = ExtractBranchDiscriminator(candRoot, branch, discProp)
                     if tag != "" {
                         candMap[tag] = branch
                     }
                 }
                 for tag, bBranch in baseMap {
                     if !candMap.TryGetValue(tag, out let cBranch) {
-                        let branchStab = EffectiveNodeStability(bBranch, effStability)
+                        let bComposed = ComposedSchema(baseRoot, bBranch)
+                        let branchStab = EffectiveComposedStability(bComposed, effStability)
+                        if mode == DiffMode.Api && branchStab == "stable" && versionBumped && IsComposedDeprecationWindowSatisfied(bComposed) {
+                            continue
+                        }
                         Report(
                             "union-narrowed",
                             file,
@@ -1054,20 +1261,49 @@ internal class SchemaDiffEngine {
                             "Discriminated union member '$discProp=$tag' was removed."
                         )
                     } else {
-                        DiffSchemaNode(baseRoot, bBranch, candRoot, cBranch, file, "$path/$candKey/$tag", effStability, mode, visited)
+                        DiffSchemaNode(baseRoot, bBranch, candRoot, cBranch, file, "$path/$candKey/$tag", effStability, mode, direction, versionBumped, activePairs)
                     }
                 }
-                // Adding a new discriminated union branch is additive in both API and persisted events (03 §10.7 rule 1).
-                return true
+                return
             }
 
-            // Non-discriminated union: match branches by structural signature.
+            // Non-discriminated union: Phase 1 exact structural fingerprint matching first (prevents reordering false positives!).
+            let matchedBase = HashSet[int32]()
             let matchedCand = HashSet[int32]()
+            let baseFingerprints = List[string]()
+            for b in bb {
+                baseFingerprints.Add(CanonicalJson.SchemaFingerprint(baseRoot, b))
+            }
+            let candFingerprints = List[string]()
+            for c in cb {
+                candFingerprints.Add(CanonicalJson.SchemaFingerprint(candRoot, c))
+            }
             for i in 0 ... bb.Count {
+                for j in 0 ... cb.Count {
+                    if matchedCand.Contains(j) {
+                        continue
+                    }
+                    if baseFingerprints[i] == candFingerprints[j] {
+                        let _ = matchedBase.Add(i)
+                        let _ = matchedCand.Add(j)
+                        break
+                    }
+                }
+            }
+
+            // Phase 2 best-similarity matching for remaining modified branches.
+            for i in 0 ... bb.Count {
+                if matchedBase.Contains(i) {
+                    continue
+                }
                 let bBranch = bb[i]
-                let matchIdx = FindMatchingBranch(baseRoot, bBranch, candRoot, cb, matchedCand)
+                let matchIdx = FindBestMatchingBranch(baseRoot, bBranch, candRoot, cb, matchedCand)
                 if matchIdx < 0 {
-                    let branchStab = EffectiveNodeStability(bBranch, effStability)
+                    let bComposed = ComposedSchema(baseRoot, bBranch)
+                    let branchStab = EffectiveComposedStability(bComposed, effStability)
+                    if mode == DiffMode.Api && branchStab == "stable" && versionBumped && IsComposedDeprecationWindowSatisfied(bComposed) {
+                        continue
+                    }
                     Report(
                         "union-narrowed",
                         file,
@@ -1078,9 +1314,10 @@ internal class SchemaDiffEngine {
                     )
                 } else {
                     let _ = matchedCand.Add(matchIdx)
-                    DiffSchemaNode(baseRoot, bBranch, candRoot, cb[matchIdx], file, "$path/$candKey/$matchIdx", effStability, mode, visited)
+                    DiffSchemaNode(baseRoot, bBranch, candRoot, cb[matchIdx], file, "$path/$candKey/$matchIdx", effStability, mode, direction, versionBumped, activePairs)
                 }
             }
+
             if mode == DiffMode.PersistedEvent && matchedCand.Count < cb.Count {
                 Report(
                     "persisted-field-widened",
@@ -1091,49 +1328,107 @@ internal class SchemaDiffEngine {
                     "Persisted field union added ${cb.Count - matchedCand.Count} new non-discriminated branch(es)."
                 )
             }
-            return true
+            return
         }
 
-        if let bb = baseBranches {
-            // Base was a union; candidate collapsed it to a single schema.
-            let matchIdx = FindMatchingBranch(candRoot, candInner, baseRoot, bb, HashSet[int32]())
-            if matchIdx >= 0 && bb.Count > 1 {
-                Report("union-narrowed", file, "$path/$baseKey", effStability, forceNonWaivable, "Union was narrowed to a single branch.")
+        if baseComposed.Unions.Count > 0 {
+            let baseUnion = baseComposed.Unions[0]
+            let baseKey = baseUnion.Item1
+            let bb = baseUnion.Item2
+            if bb.Count > 1 {
+                Report("union-narrowed", file, "$path/$baseKey", effStability, forceNonWaivable, "Union was narrowed to a single schema.")
             } else {
                 Report("type-changed", file, path, effStability, forceNonWaivable, "Union was replaced by an incompatible schema.")
             }
-            return true
+            return
         }
 
-        if let cb = candBranches {
-            // Base was NOT a union; candidate turned it into a union.
-            let baseTypes = GetEffectiveTypeSet(baseInner, false)
-            if baseTypes.Count == 0 && !IsObjectLike(baseInner) && !IsArrayLike(baseInner) {
+        if candComposed.Unions.Count > 0 {
+            let candKey = candComposed.Unions[0].Item1
+            if baseComposed.Types.Count == 0 && !baseComposed.IsObjectLike && !baseComposed.IsArrayLike {
                 Report("type-changed", file, path, effStability, forceNonWaivable, "Unconstrained schema was restricted to a union.")
             } else if mode == DiffMode.PersistedEvent {
                 Report("persisted-field-widened", file, "$path/$candKey", effStability, true, "Persisted field was widened to a union.")
             } else {
                 Report("type-changed", file, path, effStability, false, "Schema type changed to a union.")
             }
-            return true
         }
+    }
 
+    private func HasOverlappingBranches(root JsonElement, branches List[JsonElement]) bool {
+        for i in 0 ... branches.Count {
+            for j in i + 1 ... branches.Count {
+                if CanBranchesOverlap(root, branches[i], branches[j]) {
+                    return true
+                }
+            }
+        }
         return false
     }
 
-    private func DiffEnums(
-        baseSchema JsonElement,
-        candSchema JsonElement,
+    private func CanBranchesOverlap(root JsonElement, a JsonElement, b JsonElement) bool {
+        let ca = ComposedSchema(root, a)
+        let cb = ComposedSchema(root, b)
+        // Disjoint discriminator literal values on kind/type?
+        for propName in []string{"kind", "type"} {
+            let da = ExtractEnvelopeStringConst(root, ca, propName)
+            let db = ExtractEnvelopeStringConst(root, cb, propName)
+            if da != "" && db != "" && da != db {
+                return false
+            }
+        }
+        // Disjoint closed enum / const sets?
+        if let ea = ca.ClosedEnum, let eb = cb.ClosedEnum {
+            var anyShared = false
+            for token in ea {
+                if eb.Contains(token) {
+                    anyShared = true
+                    break
+                }
+            }
+            if !anyShared {
+                return false
+            }
+        }
+        // Disjoint effective JSON Schema types (note: integer and number OVERLAP!)?
+        if ca.Types.Count > 0 && cb.Types.Count > 0 {
+            var anyOverlap = false
+            for ta in ca.Types {
+                for tb in cb.Types {
+                    if TypesCanOverlap(ta, tb) {
+                        anyOverlap = true
+                        break
+                    }
+                }
+                if anyOverlap { break }
+            }
+            if !anyOverlap && !(ca.IsNullable && cb.IsNullable) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func TypesCanOverlap(a string, b string) bool {
+        if a == b {
+            return true
+        }
+        return (a == "integer" && b == "number") || (a == "number" && b == "integer")
+    }
+
+    private func DiffComposedEnums(
+        baseComposed ComposedSchema,
+        candComposed ComposedSchema,
         file string,
         path string,
         effStability string,
         mode DiffMode
     ) {
         let forceNonWaivable = mode == DiffMode.PersistedEvent
-        let baseClosed = GetClosedEnumTokens(baseSchema)
-        let candClosed = GetClosedEnumTokens(candSchema)
-        let baseExt = GetExtensibleEnumValues(baseSchema)
-        let candExt = GetExtensibleEnumValues(candSchema)
+        let baseClosed = baseComposed.ClosedEnum
+        let candClosed = candComposed.ClosedEnum
+        let baseExt = baseComposed.ExtensibleEnum
+        let candExt = candComposed.ExtensibleEnum
 
         if baseClosed == nil && candClosed != nil {
             Report("enum-narrowed", file, "$path/enum", effStability, forceNonWaivable, "Open schema was narrowed to a closed enum/const.")
@@ -1199,24 +1494,267 @@ internal class SchemaDiffEngine {
         }
     }
 
-    private func DiffObject(
-        baseRoot JsonElement,
-        baseSchema JsonElement,
-        candRoot JsonElement,
-        candSchema JsonElement,
+    private func DiffComposedPatterns(
+        baseComposed ComposedSchema,
+        candComposed ComposedSchema,
         file string,
         path string,
         effStability string,
         mode DiffMode,
-        visited HashSet[string]
+        direction SchemaDirection
     ) {
-        let baseShape = FlattenedObjectShape(baseRoot, baseSchema)
-        let candShape = FlattenedObjectShape(candRoot, candSchema)
-        let forceNonWaivable = mode == DiffMode.PersistedEvent
+        let basePats = baseComposed.Patterns
+        let candPats = candComposed.Patterns
+        if basePats.Count == 0 && candPats.Count == 0 {
+            return
+        }
+        if basePats.Count <= 1 && candPats.Count <= 1 {
+            let basePat = baseComposed.PrimaryPattern
+            let candPat = candComposed.PrimaryPattern
+            let rel = PatternCompat.Compare(basePat, candPat)
+            if rel == PatternRelation.Equal {
+                return
+            }
+            if mode == DiffMode.PersistedEvent {
+                if rel == PatternRelation.Relaxed || rel == PatternRelation.Unknown {
+                    Report(
+                        "persisted-field-widened",
+                        file,
+                        "$path/pattern",
+                        effStability,
+                        true,
+                        "Persisted field pattern widened/changed from '$basePat' to '$candPat'."
+                    )
+                } else {
+                    Report(
+                        "pattern-tightened",
+                        file,
+                        "$path/pattern",
+                        effStability,
+                        true,
+                        "Persisted field pattern tightened from '$basePat' to '$candPat'."
+                    )
+                }
+                return
+            }
+            if rel == PatternRelation.Relaxed {
+                if direction == SchemaDirection.Response {
+                    return
+                }
+                return
+            }
+            Report(
+                "pattern-tightened",
+                file,
+                "$path/pattern",
+                effStability,
+                false,
+                "Pattern constraint tightened from '$basePat' to '$candPat'."
+            )
+            return
+        }
 
-        // Check additionalProperties tightening.
-        let baseAddKind = ClassifyAdditionalProperties(baseShape)
-        let candAddKind = ClassifyAdditionalProperties(candShape)
+        // Multiple composed patterns (via allOf): check for newly added/tightened candidate patterns
+        // and (in persisted mode) dropped/relaxed base patterns.
+        for cp in candPats {
+            var implied = false
+            for bp in basePats {
+                let rel = PatternCompat.Compare(bp, cp)
+                if rel == PatternRelation.Equal || rel == PatternRelation.Relaxed {
+                    implied = true
+                    break
+                }
+            }
+            if !implied {
+                Report(
+                    "pattern-tightened",
+                    file,
+                    "$path/pattern",
+                    effStability,
+                    mode == DiffMode.PersistedEvent,
+                    "Additional or tightened pattern constraint '$cp' was added."
+                )
+            }
+        }
+        if mode == DiffMode.PersistedEvent {
+            for bp in basePats {
+                var preserved = false
+                for cp in candPats {
+                    let rel = PatternCompat.Compare(bp, cp)
+                    if rel == PatternRelation.Equal || rel == PatternRelation.Tightened {
+                        preserved = true
+                        break
+                    }
+                }
+                if !preserved {
+                    Report(
+                        "persisted-field-widened",
+                        file,
+                        "$path/pattern",
+                        effStability,
+                        true,
+                        "Persisted pattern constraint '$bp' was removed or widened."
+                    )
+                }
+            }
+        }
+    }
+
+    private func DiffPersistedBounds(
+        baseComposed ComposedSchema,
+        candComposed ComposedSchema,
+        file string,
+        path string,
+        effStability string
+    ) {
+        // Upper bounds: removing or increasing widens accepted values.
+        if let bm = baseComposed.Maximum {
+            if let cm = candComposed.Maximum {
+                if cm > bm {
+                    Report("persisted-field-widened", file, "$path/maximum", effStability, true, "Persisted maximum increased from $bm to $cm.")
+                }
+            } else if let cex = candComposed.ExclusiveMaximum {
+                if cex > bm {
+                    Report("persisted-field-widened", file, "$path/maximum", effStability, true, "Persisted maximum $bm relaxed to exclusiveMaximum $cex.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/maximum", effStability, true, "Persisted maximum constraint ($bm) was removed.")
+            }
+        }
+        if let bex = baseComposed.ExclusiveMaximum {
+            if let cex = candComposed.ExclusiveMaximum {
+                if cex > bex {
+                    Report("persisted-field-widened", file, "$path/exclusiveMaximum", effStability, true, "Persisted exclusiveMaximum increased from $bex to $cex.")
+                }
+            } else if let cm = candComposed.Maximum {
+                if cm >= bex {
+                    Report("persisted-field-widened", file, "$path/exclusiveMaximum", effStability, true, "Persisted exclusiveMaximum $bex relaxed to maximum $cm.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/exclusiveMaximum", effStability, true, "Persisted exclusiveMaximum constraint ($bex) was removed.")
+            }
+        }
+        if let bmin = baseComposed.Minimum {
+            if let cmin = candComposed.Minimum {
+                if cmin < bmin {
+                    Report("persisted-field-widened", file, "$path/minimum", effStability, true, "Persisted minimum decreased from $bmin to $cmin.")
+                }
+            } else if let cex = candComposed.ExclusiveMinimum {
+                if cex < bmin {
+                    Report("persisted-field-widened", file, "$path/minimum", effStability, true, "Persisted minimum $bmin relaxed to exclusiveMinimum $cex.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/minimum", effStability, true, "Persisted minimum constraint ($bmin) was removed.")
+            }
+        }
+        if let bexMin = baseComposed.ExclusiveMinimum {
+            if let cexMin = candComposed.ExclusiveMinimum {
+                if cexMin < bexMin {
+                    Report("persisted-field-widened", file, "$path/exclusiveMinimum", effStability, true, "Persisted exclusiveMinimum decreased from $bexMin to $cexMin.")
+                }
+            } else if let cmin = candComposed.Minimum {
+                if cmin <= bexMin {
+                    Report("persisted-field-widened", file, "$path/exclusiveMinimum", effStability, true, "Persisted exclusiveMinimum $bexMin relaxed to minimum $cmin.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/exclusiveMinimum", effStability, true, "Persisted exclusiveMinimum constraint ($bexMin) was removed.")
+            }
+        }
+        if let bml = baseComposed.MaxLength {
+            if let cml = candComposed.MaxLength {
+                if cml > bml {
+                    Report("persisted-field-widened", file, "$path/maxLength", effStability, true, "Persisted maxLength increased from $bml to $cml.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/maxLength", effStability, true, "Persisted maxLength constraint ($bml) was removed.")
+            }
+        }
+        if let bminl = baseComposed.MinLength {
+            if bminl > 0 {
+                if let cminl = candComposed.MinLength {
+                    if cminl < bminl {
+                        Report("persisted-field-widened", file, "$path/minLength", effStability, true, "Persisted minLength decreased from $bminl to $cminl.")
+                    }
+                } else {
+                    Report("persisted-field-widened", file, "$path/minLength", effStability, true, "Persisted minLength constraint ($bminl) was removed.")
+                }
+            }
+        }
+        if let bmaxI = baseComposed.MaxItems {
+            if let cmaxI = candComposed.MaxItems {
+                if cmaxI > bmaxI {
+                    Report("persisted-field-widened", file, "$path/maxItems", effStability, true, "Persisted maxItems increased from $bmaxI to $cmaxI.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/maxItems", effStability, true, "Persisted maxItems constraint ($bmaxI) was removed.")
+            }
+        }
+        // Only check non-tuple minItems here (tuple minItems is reported as persisted-tuple-item-removed).
+        if baseComposed.TupleItems == nil {
+            if let bminI = baseComposed.MinItems {
+                if bminI > 0 {
+                    if let cminI = candComposed.MinItems {
+                        if cminI < bminI {
+                            Report("persisted-field-widened", file, "$path/minItems", effStability, true, "Persisted minItems decreased from $bminI to $cminI.")
+                        }
+                    } else {
+                        Report("persisted-field-widened", file, "$path/minItems", effStability, true, "Persisted minItems constraint ($bminI) was removed.")
+                    }
+                }
+            }
+        }
+        if let bmaxP = baseComposed.MaxProperties {
+            if let cmaxP = candComposed.MaxProperties {
+                if cmaxP > bmaxP {
+                    Report("persisted-field-widened", file, "$path/maxProperties", effStability, true, "Persisted maxProperties increased from $bmaxP to $cmaxP.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/maxProperties", effStability, true, "Persisted maxProperties constraint ($bmaxP) was removed.")
+            }
+        }
+        if let bminP = baseComposed.MinProperties {
+            if bminP > 0 {
+                if let cminP = candComposed.MinProperties {
+                    if cminP < bminP {
+                        Report("persisted-field-widened", file, "$path/minProperties", effStability, true, "Persisted minProperties decreased from $bminP to $cminP.")
+                    }
+                } else {
+                    Report("persisted-field-widened", file, "$path/minProperties", effStability, true, "Persisted minProperties constraint ($bminP) was removed.")
+                }
+            }
+        }
+        if baseComposed.UniqueItems && !candComposed.UniqueItems {
+            Report("persisted-field-widened", file, "$path/uniqueItems", effStability, true, "Persisted uniqueItems constraint was removed.")
+        }
+        if let bMult = baseComposed.MultipleOf {
+            if let cMult = candComposed.MultipleOf {
+                if Math.Abs(bMult % cMult) > 1e-9 && Math.Abs(bMult - cMult) > 1e-9 {
+                    Report("persisted-field-widened", file, "$path/multipleOf", effStability, true, "Persisted multipleOf changed from $bMult to $cMult.")
+                }
+            } else {
+                Report("persisted-field-widened", file, "$path/multipleOf", effStability, true, "Persisted multipleOf constraint ($bMult) was removed.")
+            }
+        }
+    }
+
+    private func DiffComposedObject(
+        baseRoot JsonElement,
+        baseComposed ComposedSchema,
+        candRoot JsonElement,
+        candComposed ComposedSchema,
+        file string,
+        path string,
+        effStability string,
+        mode DiffMode,
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
+    ) {
+        let forceNonWaivable = mode == DiffMode.PersistedEvent
+        let baseAddKind = baseComposed.AdditionalKind
+        let candAddKind = candComposed.AdditionalKind
+
+        // Tightening check (API & Persisted).
         if (baseAddKind == "open" && (candAddKind == "closed" || candAddKind == "typed")) ||
            (baseAddKind == "typed" && candAddKind == "closed") {
             Report(
@@ -1227,83 +1765,158 @@ internal class SchemaDiffEngine {
                 forceNonWaivable,
                 "additionalProperties tightened from $baseAddKind to $candAddKind."
             )
-        } else if baseAddKind == "typed" && candAddKind == "typed" {
-            DiffSchemaNode(
+        } else if mode == DiffMode.PersistedEvent &&
+                  ((baseAddKind == "closed" && (candAddKind == "typed" || candAddKind == "open")) ||
+                   (baseAddKind == "typed" && candAddKind == "open")) {
+            // Widening check (Persisted mode).
+            Report(
+                "persisted-field-widened",
+                file,
+                "$path/additionalProperties",
+                effStability,
+                true,
+                "Persisted additionalProperties widened from $baseAddKind to $candAddKind."
+            )
+        } else if baseAddKind == "typed" && candAddKind == "typed" &&
+                  baseComposed.AdditionalSchemas.Count > 0 && candComposed.AdditionalSchemas.Count > 0 {
+            DiffComposedNodes(
                 baseRoot,
-                baseShape.Additional,
+                ComposedSchema(baseRoot, baseComposed.AdditionalSchemas),
                 candRoot,
-                candShape.Additional,
+                ComposedSchema(candRoot, candComposed.AdditionalSchemas),
                 file,
                 "$path/additionalProperties",
                 effStability,
                 mode,
-                visited
+                direction,
+                versionBumped,
+                activePairs
             )
         }
 
         if mode == DiffMode.PersistedEvent {
-            DiffPersistedObjectFields(baseRoot, baseShape, candRoot, candShape, file, path, effStability, visited)
+            DiffPersistedObjectFields(baseRoot, baseComposed, candRoot, candComposed, file, path, effStability, activePairs)
             return
         }
 
-        // API mode object properties and required fields.
-        for propName, baseProp in baseShape.Fields {
-            let srcRef = baseShape.FieldSources.GetValueOrDefault(propName, "")
-            if srcRef != "" && candShape.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
-                // Contributed by an unchanged local definition $ref; already checked in definitions/.
-                if !candShape.Fields.ContainsKey(propName) || candShape.FieldSources.GetValueOrDefault(propName, "") == srcRef {
+        // API mode properties and required fields.
+        for propName, baseFrags in baseComposed.Fields {
+            let propPath = "$path/properties/$propName"
+            let propBaseComposed = ComposedSchema(baseRoot, baseFrags)
+            let propStab = EffectiveComposedStability(propBaseComposed, effStability)
+            let srcRef = baseComposed.FieldSources.GetValueOrDefault(propName, "")
+            let inheritedFromSameRef = srcRef != "" && candComposed.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil
+
+            if !candComposed.Fields.TryGetValue(propName, out let candFrags) {
+                if inheritedFromSameRef {
                     continue
                 }
-            }
-            let propPath = "$path/properties/$propName"
-            let propStab = EffectiveNodeStability(baseProp, effStability)
-            if !candShape.Fields.TryGetValue(propName, out let candProp) {
+                if propStab == "stable" && versionBumped && IsComposedDeprecationWindowSatisfied(propBaseComposed) {
+                    continue
+                }
                 Report("field-removed", file, propPath, propStab, false, "Field '$propName' was removed.")
                 continue
             }
-            if !baseShape.Required.Contains(propName) && candShape.Required.Contains(propName) {
-                Report("field-made-required", file, propPath, effStability, false, "Optional field '$propName' was made required.")
-            }
-            DiffSchemaNode(baseRoot, baseProp, candRoot, candProp, file, propPath, effStability, mode, visited)
-        }
 
-        for reqName in candShape.Required {
-            if baseShape.Required.Contains(reqName) || baseShape.Fields.ContainsKey(reqName) {
+            // Always evaluate use-site required transitions BEFORE any ref-body deduplication!
+            let wasRequired = baseComposed.Required.Contains(propName)
+            let isRequiredNow = candComposed.Required.Contains(propName)
+            let reqSrcBase = baseComposed.RequiredSources.GetValueOrDefault(propName, "")
+            let reqSrcCand = candComposed.RequiredSources.GetValueOrDefault(propName, "")
+
+            if !wasRequired && isRequiredNow {
+                let reqFromSameRef = reqSrcCand != "" && baseComposed.DirectRefs.Contains(reqSrcCand) && ApiShape.Resolve(candRoot, reqSrcCand) != nil
+                if !reqFromSameRef {
+                    Report("field-made-required", file, propPath, effStability, false, "Optional field '$propName' was made required.")
+                }
+            } else if wasRequired && !isRequiredNow && (direction == SchemaDirection.Response || direction == SchemaDirection.Invariant) {
+                let reqFromSameRef = reqSrcBase != "" && candComposed.DirectRefs.Contains(reqSrcBase) && ApiShape.Resolve(candRoot, reqSrcBase) != nil
+                if !reqFromSameRef {
+                    if !(propStab == "stable" && versionBumped && IsComposedDeprecationWindowSatisfied(propBaseComposed)) {
+                        Report("field-made-optional", file, propPath, propStab, false, "Required response field '$propName' was made optional.")
+                    }
+                }
+            }
+
+            // Only skip recursing into the property body if BOTH sides came SOLELY from the exact same surviving $ref!
+            let candSrcRef = candComposed.FieldSources.GetValueOrDefault(propName, "")
+            if inheritedFromSameRef && candSrcRef == srcRef {
                 continue
             }
-            let srcRef = candShape.RequiredSources.GetValueOrDefault(reqName, "")
-            if srcRef != "" && baseShape.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
+
+            DiffComposedNodes(
+                baseRoot,
+                propBaseComposed,
+                candRoot,
+                ComposedSchema(candRoot, candFrags),
+                file,
+                propPath,
+                effStability,
+                mode,
+                direction,
+                versionBumped,
+                activePairs
+            )
+        }
+
+        // Check newly required fields that weren't in base properties or base required.
+        for reqName in candComposed.Required {
+            if baseComposed.Required.Contains(reqName) || baseComposed.Fields.ContainsKey(reqName) {
+                continue
+            }
+            let srcRef = candComposed.RequiredSources.GetValueOrDefault(reqName, "")
+            if srcRef != "" && baseComposed.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
                 continue
             }
             Report("required-field-added", file, "$path/properties/$reqName", effStability, false, "New required field '$reqName' was added.")
+        }
+
+        // Also check required names that weren't in base properties but WERE in base required (response/invariant weakening).
+        if direction == SchemaDirection.Response || direction == SchemaDirection.Invariant {
+            for reqName in baseComposed.Required {
+                if baseComposed.Fields.ContainsKey(reqName) || candComposed.Required.Contains(reqName) {
+                    continue
+                }
+                let srcRef = baseComposed.RequiredSources.GetValueOrDefault(reqName, "")
+                if srcRef != "" && candComposed.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
+                    continue
+                }
+                Report("field-made-optional", file, "$path/properties/$reqName", effStability, false, "Required response field '$reqName' was made optional.")
+            }
         }
     }
 
     private func DiffPersistedObjectFields(
         baseRoot JsonElement,
-        baseShape FlattenedObjectShape,
+        baseComposed ComposedSchema,
         candRoot JsonElement,
-        candShape FlattenedObjectShape,
+        candComposed ComposedSchema,
         file string,
         path string,
         effStability string,
-        visited HashSet[string]
+        activePairs HashSet[string]
     ) {
-        let addedPropNames = candShape.Fields.Keys.Where(k -> !baseShape.Fields.ContainsKey(k)).ToArray()
-        var dualWriteDeprecatedCount = 0
+        let addedFields = List[PersistedAddedField]()
+        for candName, candFrags in candComposed.Fields {
+            if !baseComposed.Fields.ContainsKey(candName) {
+                addedFields.Add(PersistedAddedField(candName, ComposedSchema(candRoot, candFrags)))
+            }
+        }
 
-        for propName, baseProp in baseShape.Fields {
-            let srcRef = baseShape.FieldSources.GetValueOrDefault(propName, "")
-            if srcRef != "" && candShape.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
-                if !candShape.Fields.ContainsKey(propName) || candShape.FieldSources.GetValueOrDefault(propName, "") == srcRef {
+        let deprecatedCandidates = List[PersistedDeprecatedCandidate]()
+
+        for propName, baseFrags in baseComposed.Fields {
+            let propPath = "$path/properties/$propName"
+            let baseProp = ComposedSchema(baseRoot, baseFrags)
+            let propStab = EffectiveComposedStability(baseProp, effStability)
+            let srcRef = baseComposed.FieldSources.GetValueOrDefault(propName, "")
+            let inheritedFromSameRef = srcRef != "" && candComposed.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil
+            let wasRequired = baseComposed.Required.Contains(propName)
+
+            if !candComposed.Fields.TryGetValue(propName, out let candFrags) {
+                if inheritedFromSameRef {
                     continue
                 }
-            }
-            let propPath = "$path/properties/$propName"
-            let wasRequired = baseShape.Required.Contains(propName)
-            let propStab = EffectiveNodeStability(baseProp, effStability)
-
-            if !candShape.Fields.TryGetValue(propName, out let candProp) {
                 if wasRequired {
                     Report(
                         "required-persisted-field-removed",
@@ -1313,39 +1926,52 @@ internal class SchemaDiffEngine {
                         true,
                         "Required persisted field '$propName' was removed."
                     )
+                } else if baseProp.Deprecated {
+                    if !IsComposedDeprecationWindowSatisfied(baseProp) {
+                        Report(
+                            "required-persisted-field-removed",
+                            file,
+                            propPath,
+                            propStab,
+                            true,
+                            "Deprecated persisted field '$propName' cannot be removed before its 2-month dual-write window expires (requires x-deprecated-since >= 2 months prior)."
+                        )
+                    }
                 } else {
-                    Report("field-removed", file, propPath, propStab, false, "Optional persisted field '$propName' was removed.")
+                    Report(
+                        "field-removed",
+                        file,
+                        propPath,
+                        propStab,
+                        true,
+                        "Persisted field '$propName' was removed."
+                    )
                 }
                 continue
             }
 
-            let isRequiredNow = candShape.Required.Contains(propName)
-            let wasDeprecated = BoolFlag(baseProp, "deprecated")
-            let isDeprecatedNow = BoolFlag(candProp, "deprecated")
+            let candProp = ComposedSchema(candRoot, candFrags)
+            let isRequiredNow = candComposed.Required.Contains(propName)
+            let reqSrcBase = baseComposed.RequiredSources.GetValueOrDefault(propName, "")
+            let reqSrcCand = candComposed.RequiredSources.GetValueOrDefault(propName, "")
 
             if wasRequired && !isRequiredNow {
-                if !isDeprecatedNow {
-                    Report(
-                        "required-persisted-field-removed",
-                        file,
-                        propPath,
-                        propStab,
-                        true,
-                        "Required persisted field '$propName' became optional without 'deprecated: true' (dual-write rename required)."
-                    )
-                } else if addedPropNames.Length == 0 {
-                    Report(
-                        "required-persisted-field-removed",
-                        file,
-                        propPath,
-                        propStab,
-                        true,
-                        "Required persisted field '$propName' became optional without a dual-write replacement field."
-                    )
-                } else {
-                    dualWriteDeprecatedCount++
+                let reqFromSameRef = reqSrcBase != "" && candComposed.DirectRefs.Contains(reqSrcBase) && ApiShape.Resolve(candRoot, reqSrcBase) != nil
+                if !reqFromSameRef {
+                    if !candProp.Deprecated {
+                        Report(
+                            "required-persisted-field-removed",
+                            file,
+                            propPath,
+                            propStab,
+                            true,
+                            "Required persisted field '$propName' became optional without 'deprecated: true' (dual-write rename required)."
+                        )
+                    } else {
+                        deprecatedCandidates.Add(PersistedDeprecatedCandidate(propName, propPath, propStab, baseProp, candProp))
+                    }
                 }
-            } else if wasRequired && isRequiredNow && !wasDeprecated && isDeprecatedNow {
+            } else if wasRequired && isRequiredNow && !baseProp.Deprecated && candProp.Deprecated {
                 Report(
                     "required-persisted-field-removed",
                     file,
@@ -1355,60 +1981,231 @@ internal class SchemaDiffEngine {
                     "Deprecated persisted field '$propName' is still required; dual-write rename requires making the old field optional."
                 )
             } else if !wasRequired && isRequiredNow {
-                Report(
-                    "field-made-required",
-                    file,
-                    propPath,
-                    effStability,
-                    true,
-                    "Optional persisted field '$propName' was made required."
-                )
+                let reqFromSameRef = reqSrcCand != "" && baseComposed.DirectRefs.Contains(reqSrcCand) && ApiShape.Resolve(candRoot, reqSrcCand) != nil
+                if !reqFromSameRef {
+                    Report(
+                        "field-made-required",
+                        file,
+                        propPath,
+                        effStability,
+                        true,
+                        "Optional persisted field '$propName' was made required."
+                    )
+                }
             }
 
-            DiffSchemaNode(baseRoot, baseProp, candRoot, candProp, file, propPath, effStability, DiffMode.PersistedEvent, visited)
+            let candSrcRef = candComposed.FieldSources.GetValueOrDefault(propName, "")
+            if inheritedFromSameRef && candSrcRef == srcRef {
+                continue
+            }
+
+            DiffComposedNodes(
+                baseRoot,
+                baseProp,
+                candRoot,
+                candProp,
+                file,
+                propPath,
+                effStability,
+                DiffMode.PersistedEvent,
+                SchemaDirection.Invariant,
+                false,
+                activePairs
+            )
         }
 
-        let newRequired = candShape.Required
-            .Where(r -> !baseShape.Required.Contains(r) && !baseShape.Fields.ContainsKey(r))
-            .Where(r -> {
-                let srcRef = candShape.RequiredSources.GetValueOrDefault(r, "")
-                return !(srcRef != "" && baseShape.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil)
-            })
-            .OrderBy(r -> r, StringComparer.Ordinal)
-            .ToArray()
-
-        if newRequired.Length > dualWriteDeprecatedCount {
-            for i in dualWriteDeprecatedCount ... newRequired.Length {
-                let reqName = newRequired[i]
-                Report(
-                    "required-field-added",
-                    file,
-                    "$path/properties/$reqName",
-                    effStability,
-                    true,
-                    "New required field '$reqName' was added to a persistable event."
-                )
+        // Also catch outer allOf / sibling required removals for names not declared in properties.
+        for reqName in baseComposed.Required {
+            if baseComposed.Fields.ContainsKey(reqName) || candComposed.Required.Contains(reqName) {
+                continue
             }
+            let reqSrc = baseComposed.RequiredSources.GetValueOrDefault(reqName, "")
+            if reqSrc != "" && candComposed.DirectRefs.Contains(reqSrc) && ApiShape.Resolve(candRoot, reqSrc) != nil {
+                continue
+            }
+            Report(
+                "required-persisted-field-removed",
+                file,
+                "$path/properties/$reqName",
+                effStability,
+                true,
+                "Required persisted field '$reqName' lost required status."
+            )
+        }
+
+        // 1-to-1 distinct, shape-compatible bipartite matching for dual-write persisted field renames.
+        let claimedAdded = HashSet[string](StringComparer.Ordinal)
+        let unmatchedCandidates = List[PersistedDeprecatedCandidate]()
+
+        // First resolve explicit x-replaced-by annotations.
+        for cand in deprecatedCandidates {
+            let explicitTarget = cand.CandComposed.XReplacedBy
+            if explicitTarget == "" {
+                unmatchedCandidates.Add(cand)
+                continue
+            }
+            let target = addedFields.FirstOrDefault(a -> a.Name == explicitTarget)
+            if target == nil || claimedAdded.Contains(target.Name) ||
+               !ArePersistedRenameShapesCompatible(baseRoot, cand.BaseComposed, candRoot, target.CandComposed) {
+                Report(
+                    "required-persisted-field-removed",
+                    file,
+                    cand.Path,
+                    cand.Stability,
+                    true,
+                    "Required persisted field '${cand.Name}' declares x-replaced-by '$explicitTarget', which is not a distinct, newly added, shape-compatible replacement field."
+                )
+            } else {
+                let _ = claimedAdded.Add(target.Name)
+            }
+        }
+
+        // Next perform maximum 1-to-1 bipartite matching on remaining deprecated candidates vs unclaimed added fields.
+        let remainingAdded = addedFields.Where(a -> !claimedAdded.Contains(a.Name)).ToList()
+        if unmatchedCandidates.Count > 0 {
+            let assignedAddedToCand = Dictionary[int32, int32]()
+            let matchedCandIndices = HashSet[int32]()
+            for ci in 0 ... unmatchedCandidates.Count {
+                let visitedAdded = HashSet[int32]()
+                if TryMatchPersistedRename(ci, unmatchedCandidates, remainingAdded, baseRoot, candRoot, visitedAdded, assignedAddedToCand) {
+                    let _ = matchedCandIndices.Add(ci)
+                }
+            }
+            for ai, _ in assignedAddedToCand {
+                let _ = claimedAdded.Add(remainingAdded[ai].Name)
+            }
+            for ci in 0 ... unmatchedCandidates.Count {
+                if !matchedCandIndices.Contains(ci) {
+                    let cand = unmatchedCandidates[ci]
+                    Report(
+                        "required-persisted-field-removed",
+                        file,
+                        cand.Path,
+                        cand.Stability,
+                        true,
+                        "Required persisted field '${cand.Name}' became optional without a distinct, shape-compatible dual-write replacement field."
+                    )
+                }
+            }
+        }
+
+        // Newly required persisted fields are only allowed when matched 1-to-1 as a dual-write replacement.
+        for reqName in candComposed.Required.OrderBy(r -> r, StringComparer.Ordinal) {
+            if baseComposed.Required.Contains(reqName) || baseComposed.Fields.ContainsKey(reqName) {
+                continue
+            }
+            if claimedAdded.Contains(reqName) {
+                continue
+            }
+            let srcRef = candComposed.RequiredSources.GetValueOrDefault(reqName, "")
+            if srcRef != "" && baseComposed.DirectRefs.Contains(srcRef) && ApiShape.Resolve(candRoot, srcRef) != nil {
+                continue
+            }
+            Report(
+                "required-field-added",
+                file,
+                "$path/properties/$reqName",
+                effStability,
+                true,
+                "New required field '$reqName' was added to a persistable event."
+            )
         }
     }
 
-    private func DiffArray(
+    private func TryMatchPersistedRename(
+        candIdx int32,
+        candidates List[PersistedDeprecatedCandidate],
+        added List[PersistedAddedField],
         baseRoot JsonElement,
-        baseSchema JsonElement,
         candRoot JsonElement,
-        candSchema JsonElement,
+        visitedAdded HashSet[int32],
+        assignedAddedToCand Dictionary[int32, int32]
+    ) bool {
+        let candidate = candidates[candIdx]
+        for ai in 0 ... added.Count {
+            if !visitedAdded.Add(ai) {
+                continue
+            }
+            if !ArePersistedRenameShapesCompatible(baseRoot, candidate.BaseComposed, candRoot, added[ai].CandComposed) {
+                continue
+            }
+            if !assignedAddedToCand.TryGetValue(ai, out let prevCand) ||
+               TryMatchPersistedRename(prevCand, candidates, added, baseRoot, candRoot, visitedAdded, assignedAddedToCand) {
+                assignedAddedToCand[ai] = candIdx
+                return true
+            }
+        }
+        return false
+    }
+
+    private func ArePersistedRenameShapesCompatible(
+        baseRoot JsonElement,
+        oldShape ComposedSchema,
+        candRoot JsonElement,
+        newShape ComposedSchema
+    ) bool {
+        if oldShape.IsNullable != newShape.IsNullable {
+            return false
+        }
+        if oldShape.XType != newShape.XType || oldShape.XMoney != newShape.XMoney {
+            return false
+        }
+        if !SetEquals(oldShape.Types, newShape.Types) {
+            return false
+        }
+        if let oldEnum = oldShape.ClosedEnum {
+            if let newEnum = newShape.ClosedEnum {
+                if !SetEquals(oldEnum, newEnum) {
+                    return false
+                }
+            } else {
+                return false
+            }
+        } else if newShape.ClosedEnum != nil {
+            return false
+        }
+        if oldShape.IsArrayLike != newShape.IsArrayLike || oldShape.IsObjectLike != newShape.IsObjectLike {
+            return false
+        }
+        if let oldTuple = oldShape.TupleItems {
+            if let newTuple = newShape.TupleItems {
+                if oldTuple.Count != newTuple.Count {
+                    return false
+                }
+                for i in 0 ... oldTuple.Count {
+                    if !ArePersistedRenameShapesCompatible(baseRoot, ComposedSchema(baseRoot, oldTuple[i]), candRoot, ComposedSchema(candRoot, newTuple[i])) {
+                        return false
+                    }
+                }
+            } else {
+                return false
+            }
+        } else if oldShape.HomogeneousItems.Count > 0 && newShape.HomogeneousItems.Count > 0 {
+            if !ArePersistedRenameShapesCompatible(baseRoot, ComposedSchema(baseRoot, oldShape.HomogeneousItems), candRoot, ComposedSchema(candRoot, newShape.HomogeneousItems)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func DiffComposedArray(
+        baseRoot JsonElement,
+        baseComposed ComposedSchema,
+        candRoot JsonElement,
+        candComposed ComposedSchema,
         file string,
         path string,
         effStability string,
         mode DiffMode,
-        visited HashSet[string]
+        direction SchemaDirection,
+        versionBumped bool,
+        activePairs HashSet[string]
     ) {
-        let baseTuple = GetTupleItems(baseSchema)
-        let candTuple = GetTupleItems(candSchema)
         let forceNonWaivable = mode == DiffMode.PersistedEvent
 
-        if let bt = baseTuple {
-            if candTuple == nil {
+        if let bt = baseComposed.TupleItems {
+            let ct = candComposed.TupleItems
+            if ct == nil {
                 if mode == DiffMode.PersistedEvent {
                     Report("persisted-tuple-item-removed", file, "$path/items", effStability, true, "Persisted tuple items were removed.")
                 } else {
@@ -1416,7 +2213,6 @@ internal class SchemaDiffEngine {
                 }
                 return
             }
-            let ct = candTuple
             if ct.Count < bt.Count {
                 if mode == DiffMode.PersistedEvent {
                     Report(
@@ -1431,7 +2227,7 @@ internal class SchemaDiffEngine {
                     Report("field-removed", file, "$path/items", effStability, false, "Tuple shrunk from ${bt.Count} to ${ct.Count} item(s).")
                 }
             } else {
-                if mode == DiffMode.PersistedEvent && ct.Count > bt.Count && Field(baseSchema, "additionalItems").ValueKind == JsonValueKind.False {
+                if mode == DiffMode.PersistedEvent && ct.Count > bt.Count && baseComposed.AdditionalItemsKind == "closed" {
                     Report(
                         "persisted-field-widened",
                         file,
@@ -1441,135 +2237,77 @@ internal class SchemaDiffEngine {
                         "Persisted fixed tuple added item(s) while base had additionalItems: false."
                     )
                 }
-                if mode == DiffMode.PersistedEvent && TryGetInt(baseSchema, "minItems", out let baseMin) && baseMin > 0 {
-                    if !TryGetInt(candSchema, "minItems", out let candMin) || candMin < baseMin {
-                        Report(
-                            "persisted-tuple-item-removed",
-                            file,
-                            "$path/minItems",
-                            effStability,
-                            true,
-                            "Persisted tuple minItems was reduced below $baseMin."
-                        )
+                if mode == DiffMode.PersistedEvent {
+                    if let baseMin = baseComposed.MinItems {
+                        if baseMin > 0 {
+                            if let candMin = candComposed.MinItems {
+                                if candMin < baseMin {
+                                    Report("persisted-tuple-item-removed", file, "$path/minItems", effStability, true, "Persisted tuple minItems was reduced below $baseMin.")
+                                }
+                            } else {
+                                Report("persisted-tuple-item-removed", file, "$path/minItems", effStability, true, "Persisted tuple minItems ($baseMin) was removed.")
+                            }
+                        }
                     }
                 }
             }
+
+            // Check additionalItems widening on persisted tuples (e.g., removing additionalItems: false!).
+            if mode == DiffMode.PersistedEvent {
+                let bAdd = baseComposed.AdditionalItemsKind
+                let cAdd = candComposed.AdditionalItemsKind
+                if (bAdd == "closed" && (cAdd == "typed" || cAdd == "open")) ||
+                   (bAdd == "typed" && cAdd == "open") {
+                    Report(
+                        "persisted-field-widened",
+                        file,
+                        "$path/additionalItems",
+                        effStability,
+                        true,
+                        "Persisted tuple additionalItems widened from $bAdd to $cAdd."
+                    )
+                } else if bAdd == "typed" && cAdd == "typed" {
+                    if let bSchema = baseComposed.AdditionalItemsSchema, let cSchema = candComposed.AdditionalItemsSchema {
+                        DiffSchemaNode(baseRoot, bSchema, candRoot, cSchema, file, "$path/additionalItems", effStability, mode, direction, versionBumped, activePairs)
+                    }
+                }
+            }
+
             let shared = Math.Min(bt.Count, ct.Count)
             for i in 0 ... shared {
-                DiffSchemaNode(baseRoot, bt[i], candRoot, ct[i], file, "$path/items/$i", effStability, mode, visited)
+                DiffSchemaNode(baseRoot, bt[i], candRoot, ct[i], file, "$path/items/$i", effStability, mode, direction, versionBumped, activePairs)
             }
             return
         }
 
-        if candTuple != nil {
+        if candComposed.TupleItems != nil {
             Report("type-changed", file, "$path/items", effStability, forceNonWaivable, "Homogeneous array changed to tuple items.")
             return
         }
 
-        let baseItem = Field(baseSchema, "items")
-        let candItem = Field(candSchema, "items")
-        if baseItem.ValueKind == JsonValueKind.Object && candItem.ValueKind == JsonValueKind.Object {
-            DiffSchemaNode(baseRoot, baseItem, candRoot, candItem, file, "$path/items", effStability, mode, visited)
-        } else if baseItem.ValueKind == JsonValueKind.Object && candItem.ValueKind == JsonValueKind.Undefined && mode == DiffMode.PersistedEvent {
-            Report("persisted-field-widened", file, "$path/items", effStability, true, "Persisted array removed item schema constraint.")
-        } else if baseItem.ValueKind == JsonValueKind.Undefined && candItem.ValueKind == JsonValueKind.Object {
+        // Homogeneous array items.
+        let baseHasConstrainedItems = baseComposed.HomogeneousItems.Count > 0
+        let candHasConstrainedItems = candComposed.HomogeneousItems.Count > 0
+        if baseHasConstrainedItems && candHasConstrainedItems {
+            DiffComposedNodes(
+                baseRoot,
+                ComposedSchema(baseRoot, baseComposed.HomogeneousItems),
+                candRoot,
+                ComposedSchema(candRoot, candComposed.HomogeneousItems),
+                file,
+                "$path/items",
+                effStability,
+                mode,
+                direction,
+                versionBumped,
+                activePairs
+            )
+        } else if baseHasConstrainedItems && !candHasConstrainedItems && mode == DiffMode.PersistedEvent {
+            // Covers items omitted, items: true, and items: {}.
+            Report("persisted-field-widened", file, "$path/items", effStability, true, "Persisted array widened item schema to unconstrained.")
+        } else if !baseHasConstrainedItems && candHasConstrainedItems {
             Report("type-changed", file, "$path/items", effStability, forceNonWaivable, "Array added item schema constraint.")
         }
-    }
-
-    private func ResolveSchemaSafe(root JsonElement, node JsonElement) JsonElement {
-        var current = node
-        let seen = HashSet[string](StringComparer.Ordinal)
-        while current.ValueKind == JsonValueKind.Object && Text(current, "$$ref") != "" {
-            let pointer = Text(current, "$$ref")
-            if !seen.Add(pointer) {
-                break
-            }
-            if let target = ApiShape.Resolve(root, pointer) {
-                current = target
-            } else {
-                break
-            }
-        }
-        return current
-    }
-
-    private func TryGetPureLocalDefinitionRef(node JsonElement, out pointer string) bool {
-        pointer = ""
-        if node.ValueKind != JsonValueKind.Object {
-            return false
-        }
-        let raw = Text(node, "$$ref")
-        if !IsLocalDefinitionPointer(raw) {
-            return false
-        }
-        for entry in node.EnumerateObject() {
-            let k = entry.Name
-            if k != "$$ref" && k != "description" && k != "title" && k != "deprecated" &&
-               k != "x-stability" && k != "x-feature" && k != "x-secret" && k != "$$comment" {
-                return false
-            }
-        }
-        pointer = raw
-        return true
-    }
-
-    private func UnwrapNullable(root JsonElement, schema JsonElement) (JsonElement, bool) {
-        if schema.ValueKind != JsonValueKind.Object {
-            return (schema, false)
-        }
-        let typeProp = Field(schema, "type")
-        if typeProp.ValueKind == JsonValueKind.Array {
-            var hasNull = false
-            var hasNonNull = false
-            for item in typeProp.EnumerateArray() {
-                if item.ValueKind == JsonValueKind.String {
-                    if item.GetString() == "null" {
-                        hasNull = true
-                    } else {
-                        hasNonNull = true
-                    }
-                }
-            }
-            if hasNull && hasNonNull {
-                return (schema, true)
-            }
-        }
-        for keyword in []string{"oneOf", "anyOf"} {
-            let branches = Field(schema, keyword)
-            if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 {
-                let b0 = ResolveSchemaSafe(root, branches[0])
-                let b1 = ResolveSchemaSafe(root, branches[1])
-                if IsNullOnlySchema(b0) && !IsNullOnlySchema(b1) {
-                    return (b1, true)
-                }
-                if IsNullOnlySchema(b1) && !IsNullOnlySchema(b0) {
-                    return (b0, true)
-                }
-            }
-        }
-        return (schema, false)
-    }
-
-    private func IsNullOnlySchema(schema JsonElement) bool {
-        return schema.ValueKind == JsonValueKind.Object && Text(schema, "type") == "null"
-    }
-
-    private func GetUnionBranches(schema JsonElement) (string, List[JsonElement]?) {
-        if schema.ValueKind != JsonValueKind.Object {
-            return ("", nil)
-        }
-        for keyword in []string{"oneOf", "anyOf"} {
-            let arr = Field(schema, keyword)
-            if arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0 {
-                let list = List[JsonElement]()
-                for item in arr.EnumerateArray() {
-                    list.Add(item)
-                }
-                return (keyword, list)
-            }
-        }
-        return ("", nil)
     }
 
     private func DetectDiscriminatorProperty(root JsonElement, branches List[JsonElement]) string {
@@ -1577,7 +2315,7 @@ internal class SchemaDiffEngine {
             var allHave = true
             let seen = HashSet[string](StringComparer.Ordinal)
             for branch in branches {
-                let tag = Discriminator(root, branch, candidate)
+                let tag = ExtractBranchDiscriminator(root, branch, candidate)
                 if tag == "" || !seen.Add(tag) {
                     allHave = false
                     break
@@ -1590,36 +2328,67 @@ internal class SchemaDiffEngine {
         return ""
     }
 
-    private func FindMatchingBranch(
+    private func ExtractBranchDiscriminator(root JsonElement, branch JsonElement, propName string) string {
+        let composed = ComposedSchema(root, branch)
+        return ExtractEnvelopeStringConst(root, composed, propName)
+    }
+
+    private func FindBestMatchingBranch(
         sourceRoot JsonElement,
         sourceBranch JsonElement,
         targetRoot JsonElement,
         targetBranches List[JsonElement],
         alreadyMatched HashSet[int32]
     ) int32 {
+        let srcComposed = ComposedSchema(sourceRoot, sourceBranch)
         let srcSig = BranchSignature(sourceRoot, sourceBranch)
+
+        var bestIdx int32 = -1
+        var bestScore int32 = -1
+
         for i in 0 ... targetBranches.Count {
             if alreadyMatched.Contains(i) {
                 continue
             }
-            if BranchSignature(targetRoot, targetBranches[i]) == srcSig {
-                return i
+            let tgtBranch = targetBranches[i]
+            let tgtComposed = ComposedSchema(targetRoot, tgtBranch)
+            let tgtSig = BranchSignature(targetRoot, tgtBranch)
+
+            var score int32 = 0
+            if srcComposed.DirectRef != "" && srcComposed.DirectRef == tgtComposed.DirectRef {
+                score += 100
             }
-        }
-        // Fallback: match by effective primary type set if exact signature differs (e.g., object with modified field).
-        let srcTypes = GetEffectiveTypeSet(ResolveSchemaSafe(sourceRoot, sourceBranch), false)
-        if srcTypes.Count > 0 {
-            for i in 0 ... targetBranches.Count {
-                if alreadyMatched.Contains(i) {
+            if srcSig == tgtSig {
+                score += 50
+            }
+            if srcComposed.Types.Count > 0 && SetEquals(srcComposed.Types, tgtComposed.Types) {
+                score += 20
+            } else if srcComposed.Types.Count > 0 && tgtComposed.Types.Count > 0 {
+                // Incompatible primary types cannot match.
+                continue
+            }
+
+            // For object branches, score by shared property and required field names.
+            if srcComposed.IsObjectLike && tgtComposed.IsObjectLike && srcComposed.Fields.Count > 0 && tgtComposed.Fields.Count > 0 {
+                var shared = 0
+                for k in srcComposed.Fields.Keys {
+                    if tgtComposed.Fields.ContainsKey(k) {
+                        shared++
+                    }
+                }
+                if shared == 0 {
+                    // Completely disjoint object alternatives should NOT be paired as edits of each other.
                     continue
                 }
-                let tgtTypes = GetEffectiveTypeSet(ResolveSchemaSafe(targetRoot, targetBranches[i]), false)
-                if SetEquals(srcTypes, tgtTypes) {
-                    return i
-                }
+                score += shared * 15
+            }
+
+            if score > bestScore {
+                bestScore = score
+                bestIdx = i
             }
         }
-        return -1
+        return bestIdx
     }
 
     private func BranchSignature(root JsonElement, branch JsonElement) string {
@@ -1627,74 +2396,69 @@ internal class SchemaDiffEngine {
         if pointer != "" {
             return "ref:$pointer"
         }
-        let resolved = ResolveSchemaSafe(root, branch)
-        if resolved.ValueKind == JsonValueKind.Object && resolved.TryGetProperty("const", out let c) {
-            return "const:${CanonicalToken(c)}"
+        let composed = ComposedSchema(root, branch)
+        if let closed = composed.ClosedEnum {
+            if closed.Count == 1 {
+                for token in closed {
+                    return "const:$token"
+                }
+            }
         }
-        let types = GetEffectiveTypeSet(resolved, false)
-        if types.Count > 0 {
-            return "type:${string.Join("|", types.OrderBy(t -> t, StringComparer.Ordinal))}"
+        if composed.Types.Count > 0 {
+            return "type:${string.Join("|", composed.Types.OrderBy(t -> t, StringComparer.Ordinal))}"
         }
-        return "raw:${CanonicalToken(resolved)}"
+        return "raw:${CanonicalJson.Token(branch)}"
     }
 
-    private func GetEffectiveTypeSet(schema JsonElement, stripNull bool) HashSet[string] {
-        let set = HashSet[string](StringComparer.Ordinal)
-        if schema.ValueKind != JsonValueKind.Object {
-            return set
+    private func IsGroupDeprecationWindowSatisfied(grp ApiGroupEntry, leaves Dictionary[string, ApiLeafEntry]) bool {
+        if !grp.HasStableLeaf {
+            return IsLeafDeprecationWindowSatisfied(grp.Node)
         }
-        let typeProp = Field(schema, "type")
-        if typeProp.ValueKind == JsonValueKind.String {
-            let t = typeProp.GetString()!!
-            if !stripNull || t != "null" {
-                let _ = set.Add(t)
-            }
-            return set
-        }
-        if typeProp.ValueKind == JsonValueKind.Array {
-            for item in typeProp.EnumerateArray() {
-                if item.ValueKind == JsonValueKind.String {
-                    let t = item.GetString()!!
-                    if !stripNull || t != "null" {
-                        let _ = set.Add(t)
-                    }
+        for leafKey in grp.LeafMethods {
+            if leaves.TryGetValue(leafKey, out let leaf) && leaf.Stability == "stable" {
+                if !IsLeafDeprecationWindowSatisfied(leaf.Schema) {
+                    return false
                 }
             }
-            return set
         }
-        if schema.TryGetProperty("const", out let c) {
-            let t = JsonValueTypeName(c)
-            if !stripNull || t != "null" {
-                let _ = set.Add(t)
-            }
-            return set
+        return true
+    }
+
+    private func IsLeafDeprecationWindowSatisfied(leafSchema JsonElement) bool {
+        if leafSchema.ValueKind != JsonValueKind.Object {
+            return false
         }
-        if schema.TryGetProperty("enum", out let e) && e.ValueKind == JsonValueKind.Array && e.GetArrayLength() > 0 {
-            for item in e.EnumerateArray() {
-                let t = JsonValueTypeName(item)
-                if !stripNull || t != "null" {
-                    let _ = set.Add(t)
-                }
-            }
-            return set
+        if !leafSchema.TryGetProperty("deprecated", out let dep) || dep.ValueKind != JsonValueKind.True {
+            return false
         }
-        if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || Text(schema, "pattern") != "" {
-            let _ = set.Add("string")
-            return set
+        let ds = Text(leafSchema, "x-deprecated-since")
+        let effectiveDs = if ds != "" { ds } else { Text(leafSchema, "deprecatedSince") }
+        return IsDateAtLeastTwoMonthsAgo(effectiveDs)
+    }
+
+    private func IsNodeDeprecationWindowSatisfied(root JsonElement, node JsonElement) bool {
+        return IsComposedDeprecationWindowSatisfied(ComposedSchema(root, node))
+    }
+
+    private func IsComposedDeprecationWindowSatisfied(composed ComposedSchema) bool {
+        return composed.Deprecated && IsDateAtLeastTwoMonthsAgo(composed.DeprecatedSince)
+    }
+
+    private func IsDateAtLeastTwoMonthsAgo(rawDate string) bool {
+        if string.IsNullOrWhiteSpace(rawDate) {
+            return false
         }
-        if IsObjectLike(schema) {
-            let _ = set.Add("object")
-            return set
+        let today = DateOnly.FromDateTime(asOf.UtcDateTime)
+        if DateOnly.TryParseExact(rawDate.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out let d) {
+            return d.AddMonths(2) <= today
         }
-        if IsArrayLike(schema) {
-            let _ = set.Add("array")
-            return set
+        if DateTimeOffset.TryParse(rawDate.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out let dto) {
+            return DateOnly.FromDateTime(dto.UtcDateTime).AddMonths(2) <= today
         }
-        return set
+        return false
     }
 
     private func IsPersistedTypeWidened(baseTypes HashSet[string], candTypes HashSet[string]) bool {
-        // Empty set represents unconstrained 'any'.
         if baseTypes.Count == 0 {
             return false
         }
@@ -1703,8 +2467,6 @@ internal class SchemaDiffEngine {
         }
         for ct in candTypes {
             if !baseTypes.Contains(ct) {
-                // Any newly accepted JSON type (including integer -> number, or string -> integer)
-                // can produce records older readers reject.
                 return true
             }
         }
@@ -1718,101 +2480,14 @@ internal class SchemaDiffEngine {
         return string.Join("|", types.OrderBy(t -> t, StringComparer.Ordinal))
     }
 
-    private func GetClosedEnumTokens(schema JsonElement) HashSet[string]? {
-        if schema.ValueKind != JsonValueKind.Object {
-            return nil
+    private func EffectiveComposedStability(composed ComposedSchema, inherited string) string {
+        if composed.ExplicitXStability == "experimental" {
+            return "experimental"
         }
-        if schema.TryGetProperty("enum", out let e) && e.ValueKind == JsonValueKind.Array {
-            let set = HashSet[string](StringComparer.Ordinal)
-            for item in e.EnumerateArray() {
-                let _ = set.Add(CanonicalToken(item))
-            }
-            return set
+        if composed.ExplicitXStability == "stable" {
+            return "stable"
         }
-        if schema.TryGetProperty("const", out let c) {
-            let set = HashSet[string](StringComparer.Ordinal)
-            let _ = set.Add(CanonicalToken(c))
-            return set
-        }
-        return nil
-    }
-
-    private func GetExtensibleEnumValues(schema JsonElement) HashSet[string]? {
-        if schema.ValueKind != JsonValueKind.Object {
-            return nil
-        }
-        let ext = Field(schema, "x-extensible-enum")
-        if ext.ValueKind != JsonValueKind.Array {
-            return nil
-        }
-        let set = HashSet[string](StringComparer.Ordinal)
-        for item in ext.EnumerateArray() {
-            if item.ValueKind == JsonValueKind.String {
-                let _ = set.Add(item.GetString()!!)
-            }
-        }
-        return set
-    }
-
-    private func ClassifyAdditionalProperties(shape FlattenedObjectShape) string {
-        if !shape.HasAdditional || shape.Additional.ValueKind == JsonValueKind.True {
-            return "open"
-        }
-        if shape.Additional.ValueKind == JsonValueKind.False {
-            return "closed"
-        }
-        if shape.Additional.ValueKind == JsonValueKind.Object && shape.Additional.GetPropertyCount() == 0 {
-            return "open"
-        }
-        return "typed"
-    }
-
-    private func GetTupleItems(schema JsonElement) List[JsonElement]? {
-        if schema.ValueKind != JsonValueKind.Object {
-            return nil
-        }
-        for key in []string{"items", "prefixItems"} {
-            let val = Field(schema, key)
-            if val.ValueKind == JsonValueKind.Array {
-                let list = List[JsonElement]()
-                for item in val.EnumerateArray() {
-                    list.Add(item)
-                }
-                return list
-            }
-        }
-        return nil
-    }
-
-    private func IsObjectLike(schema JsonElement) bool {
-        if schema.ValueKind != JsonValueKind.Object {
-            return false
-        }
-        return HasProperty(schema, "properties") || HasProperty(schema, "required") ||
-               HasProperty(schema, "additionalProperties") || HasProperty(schema, "allOf") ||
-               TypeIncludes(schema, "object")
-    }
-
-    private func IsArrayLike(schema JsonElement) bool {
-        if schema.ValueKind != JsonValueKind.Object {
-            return false
-        }
-        return HasProperty(schema, "items") || HasProperty(schema, "prefixItems") || TypeIncludes(schema, "array")
-    }
-
-    private func TypeIncludes(schema JsonElement, target string) bool {
-        let t = Field(schema, "type")
-        if t.ValueKind == JsonValueKind.String {
-            return t.GetString() == target
-        }
-        if t.ValueKind == JsonValueKind.Array {
-            for item in t.EnumerateArray() {
-                if item.ValueKind == JsonValueKind.String && item.GetString() == target {
-                    return true
-                }
-            }
-        }
-        return false
+        return inherited
     }
 
     private func EffectiveNodeStability(node JsonElement, inherited string) string {
@@ -1841,61 +2516,6 @@ internal class SchemaDiffEngine {
 
     private func HasProperty(node JsonElement, name string) bool {
         return node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out _)
-    }
-
-    private func BoolFlag(node JsonElement, name string) bool {
-        return node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out let val) && val.ValueKind == JsonValueKind.True
-    }
-
-    private func TryGetInt(node JsonElement, name string, out value int32) bool {
-        value = 0
-        if node.ValueKind == JsonValueKind.Object && node.TryGetProperty(name, out let elem) && elem.ValueKind == JsonValueKind.Number {
-            return elem.TryGetInt32(out value)
-        }
-        return false
-    }
-
-    private func JsonValueTypeName(value JsonElement) string {
-        return switch value.ValueKind {
-            case JsonValueKind.String: "string"
-            case JsonValueKind.True or JsonValueKind.False: "boolean"
-            case JsonValueKind.Null: "null"
-            case JsonValueKind.Object: "object"
-            case JsonValueKind.Array: "array"
-            case JsonValueKind.Number: if value.TryGetInt64(out _) { "integer" } else { "number" }
-            default: "any"
-        }
-    }
-
-    private func CanonicalToken(value JsonElement) string {
-        using let ms = MemoryStream()
-        using let writer = Utf8JsonWriter(ms)
-        WriteCanonical(writer, value)
-        writer.Flush()
-        return Encoding.UTF8.GetString(ms.ToArray())
-    }
-
-    private func WriteCanonical(writer Utf8JsonWriter, value JsonElement) {
-        switch value.ValueKind {
-            case JsonValueKind.Object {
-                writer.WriteStartObject()
-                for entry in value.EnumerateObject().OrderBy(p -> p.Name, StringComparer.Ordinal) {
-                    writer.WritePropertyName(entry.Name)
-                    WriteCanonical(writer, entry.Value)
-                }
-                writer.WriteEndObject()
-            }
-            case JsonValueKind.Array {
-                writer.WriteStartArray()
-                for item in value.EnumerateArray() {
-                    WriteCanonical(writer, item)
-                }
-                writer.WriteEndArray()
-            }
-            default {
-                value.WriteTo(writer)
-            }
-        }
     }
 }
 

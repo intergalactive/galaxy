@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Galaxy.Spikes.S9</RootNamespace>
+    <CppCompilerAndLinker Condition="$([MSBuild]::IsOSPlatform('Linux')) and '$(CppCompilerAndLinker)' == '' and !Exists('/usr/bin/clang') and Exists('/usr/bin/gcc')">gcc</CppCompilerAndLinker>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+    <EmbeddedResource Include="sandbox.js" LogicalName="sandbox.js" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+  <Import Project="../native/QuickJs.targets" />
+</Project>

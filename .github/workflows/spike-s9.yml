@@ -1,0 +1,30 @@
+name: Spike S9 (QuickJS)
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S9-quickjs/**"
+      - "src/Galaxy.Base/**"
+      - "test/Galaxy.Testing.Common/**"
+      - "tools/Galaxy.SpikeCheck/**"
+      - "ci/runners.md"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-s9.yml"
+  push:
+    branches: [main]
+    paths:
+      - "spikes/S9-quickjs/**"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-s9.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s9:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S9
+      project_path: spikes/S9-quickjs/Spike.S9.Tests/Spike.S9.Tests.gsproj
+      run_mode: test

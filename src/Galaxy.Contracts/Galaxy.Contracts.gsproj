@@ -6,6 +6,12 @@
     <RootNamespace>Galaxy.Contracts</RootNamespace>
   </PropertyGroup>
 
+  <!-- The CLI's default output is for inspection; parallel RID builds compile
+       their own inputs rather than racing on files in the source tree. -->
+  <ItemGroup>
+    <Compile Remove="Generated/**/*.gs" />
+  </ItemGroup>
+
   <!-- Build a host tool in a private output tree. The library has no reference
        to the generator, even when building it alone or targeting another RID. -->
   <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile">
@@ -15,11 +21,14 @@
       <_ContractDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'contract'))</_ContractDir>
     </PropertyGroup>
     <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --artifacts-path &quot;$(_ContractDir)/host&quot; -- bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --no-build --artifacts-path &quot;$(_ContractDir)/host&quot; -- generate --schema-dir &quot;$(_SchemaDir)&quot; --out-dir &quot;$(_ContractDir)/Generated&quot;" />
     <ItemGroup>
       <Compile Include="$(_ContractDir)/ContractInfo.g.gs" />
+      <_ContractSources Include="$(_ContractDir)/Generated/*.g.gs" />
+      <Compile Include="@(_ContractSources)" />
       <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />
       <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false" />
-      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(EmbeddedResource)" />
+      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(_ContractSources);@(EmbeddedResource)" />
     </ItemGroup>
   </Target>
 

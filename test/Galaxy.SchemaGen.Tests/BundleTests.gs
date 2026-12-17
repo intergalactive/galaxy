@@ -61,7 +61,10 @@ public class BundleTests {
         let root = document.RootElement
         let envelope = root.GetProperty("sessionEvents").GetProperty("definitions").GetProperty("SessionEventEnvelope")
         let error = root.GetProperty("api").GetProperty("definitions").GetProperty("JsonRpcError")
-        Assert.Equal([]string{"type", "data"}, envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+        Assert.Equal(
+            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId"},
+            envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray()
+        )
         Assert.Equal([]string{"code", "message", "data"}, error.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
     }
 

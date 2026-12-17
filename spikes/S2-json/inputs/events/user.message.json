@@ -1,0 +1,1 @@
+{"id":"evt-002","timestamp":"2026-12-17T00:00:01Z","parentId":"evt-001","type":"user.message","data":{"content":"Inspect the build logs","source":"cli","attachments":[{"type":"file","path":"logs/build.txt","displayName":"build.txt"}]}}

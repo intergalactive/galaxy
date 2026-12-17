@@ -1,0 +1,1 @@
+{"loneHigh":"\ud800","loneLow":"\udc00","mixed":"prefix-\ud800-mid-\udfff-suffix","validPair":"\uD83D\uDE00","escapedBackslash":"\\ud800","nested":["\ud800",{"inner":"\ud800"}]}

@@ -1,0 +1,1 @@
+{"id":"evt-006","timestamp":"2026-12-17T00:00:05Z","parentId":"evt-005","type":"user.message","data":{"content":"Hello with extra fields","attachments":[{"type":"file","path":"src/main.gs"}]}}

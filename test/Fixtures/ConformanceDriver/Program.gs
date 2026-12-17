@@ -26,6 +26,14 @@ func Main(args []string) int32 {
                 continue
             }
         } else if op == "client.ping" {
+            if options.TryGetProperty("plainText", out let plainText) && plainText.GetBoolean() {
+                Console.WriteLine("ready")
+                continue
+            }
+            if options.TryGetProperty("echo", out let echo) {
+                Console.WriteLine("{\"kind\":\"result\",\"step\":$step,\"value\":${echo.GetRawText()}}")
+                continue
+            }
             Console.WriteLine("{\"kind\":\"callback\",\"name\":\"π\",\"args\":{}}")
         } else {
             Console.WriteLine("{\"kind\":\"error\",\"step\":$step,\"errorKind\":\"other\",\"message\":\"unknown\"}")

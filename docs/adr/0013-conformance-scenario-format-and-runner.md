@@ -62,8 +62,9 @@ gate in P12; `--strict-coverage` enables that failure now.
 Launch a fresh `<driver> --conformance-protocol 1` per non-skipped scenario.
 The runner merges `client` with `client.new` arguments, fills the private
 data directory for owned connections, and sends compact UTF-8 NDJSON commands
-with IDs. The duplex transport drains stderr separately; the common child
-test harness's one-shot stdin cannot drive interactive steps.
+with IDs. The duplex transport drains stdout into an ordered queue while
+commands are written and discards stderr separately. The common child test
+harness's one-shot stdin cannot drive interactive steps.
 
 `async` leaves a driver operation pending. The control steps `cancel`, `await`
 and `observe` are synchronous. `cancel` names the operation to the driver.
@@ -81,7 +82,9 @@ CLI uses system time. Ordinary driver operations have
 a five-minute safety budget, and the final drain has five seconds. Unknown
 observations, duplicate outcomes and `other` errors fail. Never retry.
 Write one JUnit case per scenario, including skips, failure details and
-invariant elapsed seconds. Do not echo payloads or driver stderr into reports.
+invariant elapsed seconds. Malformed driver diagnostics identify the protocol
+problem without echoing driver values. Do not echo payloads or driver stderr
+into reports.
 
 The [shared matcher](../../conformance/patterns/Patterns.gs) compares objects
 as subsets unless marked `"$exact": true`. Arrays have exact length and order.

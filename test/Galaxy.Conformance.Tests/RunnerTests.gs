@@ -206,6 +206,22 @@ public class RunnerTests {
     }
 
     @Theory
+    @InlineData("{\"kind\":\"sample-kind\"}", "unknown observation kind")
+    @InlineData("{\"kind\":\"result\",\"step\":\"sample-step\",\"value\":1}", "unexpected or duplicate outcome")
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"sample-error\",\"message\":\"error\"}", "unknown errorKind")
+    @InlineData("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"rpcError\",\"message\":\"error\",\"code\":\"sample-code\"}", "code must be an integer")
+    public async func MalformedDriverEnvelopesHaveValueFreeJUnitDiagnostics(line string, diagnostic string) Task {
+        using let directory = TestTempDirectory("conformance-report")
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\"}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, ScriptDriver(line), ".")
+        let file = directory.ChildPath("report.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
+        let xml = XmlDocument()
+        xml.Load(file)
+        Assert.Equal("s (client.ping): $diagnostic", xml.SelectSingleNode("//failure")!!.InnerText)
+    }
+
+    @Theory
     @InlineData("{}", "missing property")
     @InlineData("{\"sample-key\":[{\"nested-key\":2}]}", "numbers differ")
     public async func CaptureReferenceMismatchKeepsDriverPropertyNamesOutOfJUnit(actual string, diagnostic string) Task {
@@ -232,6 +248,34 @@ public class RunnerTests {
         driver.Dispose()
         driver.Dispose()
         Assert.Contains("unmatchable errorKind 'other'", result.Failure!!, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func DriverDrainsEarlierAsyncResultWhileSendingNextCommand() Task {
+        let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        let text = String('a', 512 * 1024)
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"first\",\"async\":true," +
+                                "\"args\":{\"echo\":\"$text\"},\"expect\":{\"result\":\"$text\"}}," +
+                                "{\"op\":\"client.ping\",\"id\":\"second\",\"args\":{\"echo\":\"$text\"}," +
+                                "\"expect\":{\"result\":\"$text\"}}," +
+                                "{\"op\":\"await\",\"args\":{\"step\":\"first\"}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
+    public async func MalformedDriverLineHasValueFreeJUnitDiagnostic() Task {
+        using let directory = TestTempDirectory("conformance-report")
+        let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"args\":{\"plainText\":true}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TimeSpan.FromSeconds(10))
+        let file = directory.ChildPath("report.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
+        let xml = XmlDocument()
+        xml.Load(file)
+        Assert.Equal("s (client.ping): invalid JSON in driver output", xml.SelectSingleNode("//failure")!!.InnerText)
     }
 
     @Fact

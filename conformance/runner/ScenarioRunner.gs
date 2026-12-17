@@ -223,71 +223,96 @@ internal class Execution {
         return if outcome.TryGetProperty("errorKind", out let kind) { kind.GetString()!! } else { "success" }
     }
 
-    // Only this reader consumes the stream. Buffer other completions by id and
-    // unsolicited notifications in arrival order; never search past a mismatch.
+    // Route the transport's ordered observations without searching past a mismatch.
     private async func ReceiveAsync(token CancellationToken) Task[bool] {
         let item = await driver.ReadAsync(token)
         if item.ValueKind == JsonValueKind.Undefined {
             return false
         }
-        let kind = SuiteJson.Text(item, "kind")
+        if item.ValueKind != JsonValueKind.Object {
+            throw InvalidDataException("driver observation must be an object")
+        }
+        let kind = DriverText(item, "kind")
         switch kind {
             case "result" or "error" {
-                let id = SuiteJson.Text(item, "step")
+                let id = DriverText(item, "step")
                 if kind == "result" {
                     if item.TryGetProperty("errorKind", out _) {
                         throw InvalidDataException("result cannot carry errorKind")
                     }
-                    let _ = item.GetProperty("value")
+                    let _ = DriverField(item, "value")
                 } else {
                     CheckError(item)
                 }
                 if !pending.ContainsKey(id) || !outcomes.TryAdd(id, item) {
-                    throw InvalidDataException("unexpected or duplicate outcome '$id'")
+                    throw InvalidDataException("unexpected or duplicate outcome")
                 }
                 return true
             }
             case "event" {
-                let _ = SuiteJson.Text(item, "session")
-                if item.GetProperty("event").ValueKind != JsonValueKind.Object {
+                let _ = DriverText(item, "session")
+                if DriverField(item, "event").ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
                 }
             }
             case "callback" {
-                let _ = SuiteJson.Text(item, "name")
-                let _ = item.GetProperty("args")
+                let _ = DriverText(item, "name")
+                let _ = DriverField(item, "args")
             }
-            case "callback.cancelled" { let _ = SuiteJson.Text(item, "name") }
+            case "callback.cancelled" { let _ = DriverText(item, "name") }
             case "recovery" {
-                let _ = SuiteJson.Text(item, "type")
-                let _ = item.GetProperty("payload")
+                let _ = DriverText(item, "type")
+                let _ = DriverField(item, "payload")
             }
             case "lifecycle" {
-                let _ = SuiteJson.Text(item, "type")
-                let _ = SuiteJson.Text(item, "sessionId")
+                let _ = DriverText(item, "type")
+                let _ = DriverText(item, "sessionId")
             }
-            default { throw InvalidDataException("unknown observation kind '$kind'") }
+            default { throw InvalidDataException("unknown observation kind") }
         }
         notifications.Enqueue(item)
         return true
     }
 
     private func CheckError(item JsonElement) {
-        let kind = SuiteJson.Text(item, "errorKind")
+        let kind = DriverText(item, "errorKind")
         switch kind {
             case "optionsError" or "startupFailed" or "protocolMismatch" or "rpcError" or
                  "cancelled" or "timeout" or "aborted" or "runtimeRestarted" or "recoveryFailed" or
                  "disconnected" or "featureUnavailable" or "structuredOutput" { }
-            default { throw InvalidDataException("unmatchable errorKind '$kind'") }
+            case "other" { throw InvalidDataException("unmatchable errorKind 'other'") }
+            default { throw InvalidDataException("unknown errorKind") }
         }
-        let _ = SuiteJson.Text(item, "message")
+        let _ = DriverText(item, "message")
         if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null {
-            let _ = code.GetInt32()
-        }
-        if item.TryGetProperty("problems", out let problems) && problems.ValueKind != JsonValueKind.Null {
-            for problem in problems.EnumerateArray() {
-                let _ = problem.GetString()!!
+            if code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out _) {
+                throw InvalidDataException("code must be an integer")
             }
         }
+        if item.TryGetProperty("problems", out let problems) && problems.ValueKind != JsonValueKind.Null {
+            if problems.ValueKind != JsonValueKind.Array {
+                throw InvalidDataException("problems must be an array")
+            }
+            for problem in problems.EnumerateArray() {
+                if problem.ValueKind != JsonValueKind.String {
+                    throw InvalidDataException("problems must contain strings")
+                }
+            }
+        }
+    }
+
+    private func DriverField(item JsonElement, field string) JsonElement {
+        if !item.TryGetProperty(field, out let value) {
+            throw InvalidDataException("driver observation lacks '$field'")
+        }
+        return value
+    }
+
+    private func DriverText(item JsonElement, field string) string {
+        let value = DriverField(item, field)
+        if value.ValueKind != JsonValueKind.String {
+            throw InvalidDataException("driver field '$field' must be a string")
+        }
+        return value.GetString()!!
     }
 }

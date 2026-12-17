@@ -7,28 +7,91 @@ import System.IO
 import System.Text.Json
 import System.Text.RegularExpressions
 
+public data class ParsedSpikeResult(
+    SpikeId string?,
+    Rid string?,
+    Errors []string
+)
+
 public shared class SpikeResultValidator {
     private let iso8601UtcRegex Regex = Regex(
         "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,7})?(?:Z|\\+00:00)$",
         RegexOptions.CultureInvariant
     )
+
     public func ValidateFile(jsonPath string, runners RunnerRecord?) []string {
+        return ParseAndValidateFile(jsonPath, runners).Errors
+    }
+
+    public func ParseAndValidateFile(jsonPath string, runners RunnerRecord?) ParsedSpikeResult {
         if !File.Exists(jsonPath) {
-            return []string{"Spike result JSON file does not exist: '$jsonPath'."}
+            return ParsedSpikeResult(nil, nil, []string{"Spike result JSON file does not exist: '$jsonPath'."})
         }
         let content = File.ReadAllText(jsonPath)
-        return ValidateJson(content, jsonPath, runners)
+        return ParseAndValidateJson(content, jsonPath, runners)
     }
 
     public func ValidateJson(json string, sourceName string, runners RunnerRecord?) []string {
+        return ParseAndValidateJson(json, sourceName, runners).Errors
+    }
+
+    public func ValidateResultSet(
+        resultFiles []string,
+        expectedSpikeId string,
+        runners RunnerRecord
+    ) []string {
         let errors = List[string]()
+        let normalizedExpected = expectedSpikeId.Trim().ToUpperInvariant()
+        if !SpikeCheckConstants.IsExactSpikeId(normalizedExpected) {
+            errors.Add("Expected spike ID '$expectedSpikeId' must match 'S<digits>'.")
+            return errors.ToArray()
+        }
+
+        let seenRids = Dictionary[string, string](StringComparer.Ordinal)
+        for file in resultFiles {
+            let parsed = ParseAndValidateFile(file, runners)
+            errors.AddRange(parsed.Errors)
+
+            if let sid = parsed.SpikeId {
+                if !string.Equals(sid, normalizedExpected, StringComparison.OrdinalIgnoreCase) {
+                    errors.Add(
+                        "$file: spike result has spikeId '$sid', expected '$normalizedExpected'."
+                    )
+                }
+            }
+            if let rid = parsed.Rid {
+                if seenRids.TryGetValue(rid, out let existingFile) {
+                    errors.Add(
+                        "$file: duplicate spike result for RID '$rid' (already provided by '$existingFile')."
+                    )
+                } else {
+                    seenRids[rid] = file
+                }
+            }
+        }
+
+        for requiredRid in SpikeCheckConstants.RequiredRids {
+            if !seenRids.ContainsKey(requiredRid) {
+                errors.Add(
+                    "Missing spike result for spike '$normalizedExpected' and required RID '$requiredRid'."
+                )
+            }
+        }
+
+        return errors.ToArray()
+    }
+
+    public func ParseAndValidateJson(json string, sourceName string, runners RunnerRecord?) ParsedSpikeResult {
+        let errors = List[string]()
+        var parsedSpikeId string? = nil
+        var parsedRid string? = nil
 
         try {
             using let doc = JsonDocument.Parse(json)
             let root = doc.RootElement
             if root.ValueKind != JsonValueKind.Object {
                 errors.Add("$sourceName: root JSON value must be an object.")
-                return errors.ToArray()
+                return ParsedSpikeResult(nil, nil, errors.ToArray())
             }
 
             let spikeId = ReadRequiredString(root, "spikeId", sourceName, errors)
@@ -37,6 +100,9 @@ public shared class SpikeResultValidator {
             let status = ReadRequiredString(root, "status", sourceName, errors)
             let _ = ReadRequiredString(root, "commit", sourceName, errors)
             let timestamp = ReadRequiredString(root, "timestampUtc", sourceName, errors)
+
+            parsedSpikeId = spikeId
+            parsedRid = rid
 
             if spikeId != nil && !SpikeCheckConstants.IsExactSpikeId(spikeId) {
                 errors.Add("$sourceName: 'spikeId' ('$spikeId') must match 'S<digits>'.")
@@ -78,9 +144,11 @@ public shared class SpikeResultValidator {
             }
 
             if status != nil && status != "not-run" {
-                if runUrl == nil || !SpikeCheckConstants.ContainsValidCiRunUrl(runUrl) {
-                    errors.Add("$sourceName: non-not-run spike result ('$status') must include a valid GitHub Actions 'runUrl'.")
+                if runUrl == nil || !SpikeCheckConstants.IsExactValidCiRunUrl(runUrl) {
+                    errors.Add("$sourceName: non-not-run spike result ('$status') must include an exact valid GitHub Actions 'runUrl'.")
                 }
+            } else if runUrl != nil && !string.IsNullOrWhiteSpace(runUrl) && !SpikeCheckConstants.IsExactValidCiRunUrl(runUrl) {
+                errors.Add("$sourceName: non-empty 'runUrl' ('$runUrl') must be an exact valid GitHub Actions run URL.")
             }
 
             if !root.TryGetProperty("metrics", out let metricsProp) {
@@ -111,7 +179,7 @@ public shared class SpikeResultValidator {
             errors.Add("$sourceName: invalid JSON: ${ex.Message}")
         }
 
-        return errors.ToArray()
+        return ParsedSpikeResult(parsedSpikeId, parsedRid, errors.ToArray())
     }
 
     private func ReadRequiredString(

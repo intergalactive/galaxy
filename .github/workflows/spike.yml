@@ -32,8 +32,32 @@ env:
   MSBUILDDISABLENODEREUSE: "1"
 
 jobs:
-  run-spike:
+  preflight:
+    name: Validate spike workflow inputs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate run_mode and spike_id inputs
+        shell: bash
+        env:
+          SPIKE_ID: ${{ inputs.spike_id }}
+          RUN_MODE: ${{ inputs.run_mode }}
+        run: |
+          set -euo pipefail
+          case "$RUN_MODE" in
+            test|run) ;;
+            *)
+              echo "ERROR: Unsupported inputs.run_mode '$RUN_MODE'. Expected 'test' or 'run'." >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "$SPIKE_ID" | grep -Eq '^[Ss][0-9]+$'; then
+            echo "ERROR: Invalid inputs.spike_id '$SPIKE_ID'. Expected format 'S<digits>'." >&2
+            exit 1
+          fi
+
+  spike:
     name: ${{ inputs.spike_id }} / ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -44,43 +68,65 @@ jobs:
             runner: ubuntu-24.04
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: linux-arm64
             os_family: linux
             runner: ubuntu-24.04-arm
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: linux-musl-x64
             os_family: linux-musl
             runner: ubuntu-24.04
             runner_mode: native
             alpine: true
+            container_image: alpine:3.21
           - rid: linux-musl-arm64
             os_family: linux-musl
             runner: ubuntu-24.04-arm
             runner_mode: native
             alpine: true
+            container_image: alpine:3.21
           - rid: osx-x64
             os_family: macos
             runner: macos-15-intel
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: osx-arm64
             os_family: macos
             runner: macos-15
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: win-x64
             os_family: windows
             runner: windows-2025
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: win-arm64
             os_family: windows
             runner: windows-11-arm
             runner_mode: native
             alpine: false
+            container_image: ""
 
     steps:
+      - name: Reject unsupported run_mode before setup
+        shell: bash
+        env:
+          RUN_MODE: ${{ inputs.run_mode }}
+        run: |
+          set -euo pipefail
+          case "$RUN_MODE" in
+            test|run) ;;
+            *)
+              echo "ERROR: Unsupported inputs.run_mode '$RUN_MODE'. Expected 'test' or 'run'." >&2
+              exit 1
+              ;;
+          esac
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -122,7 +168,7 @@ jobs:
             if [ "$RUN_MODE" = "run" ]; then
               dotnet run --project "$PROJECT_PATH" -c Release
               exit_code=$?
-            else
+            elif [ "$RUN_MODE" = "test" ]; then
               trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
               rm -f "$trx_file"
               if [ -n "$TEST_FILTER" ]; then
@@ -145,6 +191,9 @@ jobs:
                 echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
                 exit_code=1
               fi
+            else
+              echo "ERROR: Unsupported RUN_MODE '$RUN_MODE'. Expected 'test' or 'run'." >&2
+              exit_code=1
             fi
             set -e
             if [ "$exit_code" -eq 0 ]; then
@@ -197,12 +246,13 @@ jobs:
           TEST_FILTER: ${{ inputs.test_filter }}
           TARGET_RID: ${{ matrix.rid }}
           RUNNER_MODE: ${{ matrix.runner_mode }}
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           HOST_UID="$(id -u)"
           HOST_GID="$(id -g)"
-          docker run --rm \
+          docker run -i --rm \
             -v "$PWD:/work" \
             -w /work \
             -e CI=true \
@@ -219,63 +269,66 @@ jobs:
             -e COMMIT_SHA="$COMMIT_SHA" \
             -e HOST_UID="$HOST_UID" \
             -e HOST_GID="$HOST_GID" \
-            alpine:3.21 sh -euxc '
-              apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
-              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
-              export DOTNET_ROOT=/usr/local/dotnet
-              export PATH="/usr/local/dotnet:$PATH"
-              mkdir -p artifacts/spike-results artifacts/spike-trx
-              start_sec="$(date -u +%s)"
-              status="not-run"
-              exit_code=0
-              executed_tests=0
+            "$CONTAINER_IMAGE" sh -eux <<'CONTAINER_EOF'
+          apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+          curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+          export DOTNET_ROOT=/usr/local/dotnet
+          export PATH="/usr/local/dotnet:$PATH"
+          mkdir -p artifacts/spike-results artifacts/spike-trx
+          start_sec="$(date -u +%s)"
+          status="not-run"
+          exit_code=0
+          executed_tests=0
 
-              if [ "$RUNNER_MODE" = "native" ]; then
-                set +e
-                if [ "$RUN_MODE" = "run" ]; then
-                  dotnet run --project "$PROJECT_PATH" -c Release
-                  exit_code=$?
-                else
-                  trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
-                  rm -f "$trx_file"
-                  if [ -n "$TEST_FILTER" ]; then
-                    dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
-                      --results-directory artifacts/spike-trx \
-                      --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
-                      --nologo
-                  else
-                    dotnet test "$PROJECT_PATH" -c Release \
-                      --results-directory artifacts/spike-trx \
-                      --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
-                      --nologo
-                  fi
-                  exit_code=$?
-                  if [ -f "$trx_file" ]; then
-                    executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
-                    executed_tests="${executed_tests:-0}"
-                  fi
-                  if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
-                    echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
-                    exit_code=1
-                  fi
-                fi
-                set -e
-                if [ "$exit_code" -eq 0 ]; then
-                  status="pass"
-                else
-                  status="fail"
-                fi
+          if [ "$RUNNER_MODE" = "native" ]; then
+            set +e
+            if [ "$RUN_MODE" = "run" ]; then
+              dotnet run --project "$PROJECT_PATH" -c Release
+              exit_code=$?
+            elif [ "$RUN_MODE" = "test" ]; then
+              trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
+              rm -f "$trx_file"
+              if [ -n "$TEST_FILTER" ]; then
+                dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
+                  --results-directory artifacts/spike-trx \
+                  --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                  --nologo
               else
-                dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
-                status="not-run"
+                dotnet test "$PROJECT_PATH" -c Release \
+                  --results-directory artifacts/spike-trx \
+                  --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+                  --nologo
               fi
+              exit_code=$?
+              if [ -f "$trx_file" ]; then
+                executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
+                executed_tests="${executed_tests:-0}"
+              fi
+              if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
+                echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
+                exit_code=1
+              fi
+            else
+              echo "ERROR: Unsupported RUN_MODE '$RUN_MODE'. Expected 'test' or 'run'." >&2
+              exit_code=1
+            fi
+            set -e
+            if [ "$exit_code" -eq 0 ]; then
+              status="pass"
+            else
+              status="fail"
+            fi
+          else
+            dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
+            status="not-run"
+          fi
 
-              end_sec="$(date -u +%s)"
-              elapsed_sec="$((end_sec - start_sec))"
-              ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-              result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
+          end_sec="$(date -u +%s)"
+          elapsed_sec="$((end_sec - start_sec))"
+          ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
 
-              cat > "$result_file" <<EOF
+          cat > "$result_file" <<EOF
           {
             "spikeId": "${SPIKE_ID}",
             "rid": "${TARGET_RID}",
@@ -292,14 +345,14 @@ jobs:
           }
           EOF
 
-              rc=0
-              dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
-                --runners-file ci/runners.md \
-                --check-result "$result_file" || rc=$?
-              chown -R "$HOST_UID:$HOST_GID" artifacts 2>/dev/null || true
-              if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-              exit "$exit_code"
-            '
+          rc=0
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --runners-file ci/runners.md \
+            --check-result "$result_file" || rc=$?
+          chown -R "$HOST_UID:$HOST_GID" artifacts 2>/dev/null || true
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          exit "$exit_code"
+          CONTAINER_EOF
 
       - name: Run spike and emit JSON result (Windows)
         if: ${{ matrix.os_family == 'windows' }}
@@ -326,7 +379,7 @@ jobs:
               if ($env:RUN_MODE -eq "run") {
                   dotnet run --project $env:PROJECT_PATH -c Release
                   $exitCode = $LASTEXITCODE
-              } else {
+              } elseif ($env:RUN_MODE -eq "test") {
                   $trxName = "spike-$($env:SPIKE_ID)-$($env:TARGET_RID).trx"
                   $trxFile = Join-Path "artifacts\spike-trx" $trxName
                   if (Test-Path $trxFile) { Remove-Item -Force $trxFile }
@@ -348,9 +401,12 @@ jobs:
                       if ($executedAttr) { $executedTests = [int]$executedAttr }
                   }
                   if ($exitCode -eq 0 -and $executedTests -le 0) {
-                      Write-Error "Spike test run executed 0 tests; refusing to record pass."
+                      [Console]::Error.WriteLine("ERROR: Spike test run executed 0 tests; refusing to record pass.")
                       $exitCode = 1
                   }
+              } else {
+                  [Console]::Error.WriteLine("ERROR: Unsupported RUN_MODE '$($env:RUN_MODE)'. Expected 'test' or 'run'.")
+                  $exitCode = 1
               }
               $status = if ($exitCode -eq 0) { "pass" } else { "fail" }
           } else {
@@ -394,8 +450,8 @@ jobs:
 
   validate-verdicts:
     name: validate-verdicts
-    needs: run-spike
-    if: ${{ always() }}
+    needs: [preflight, spike]
+    if: ${{ always() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -414,10 +470,19 @@ jobs:
 
       - name: Validate spike results and verdicts with galaxy-spikecheck
         shell: bash
+        env:
+          SPIKE_ID: ${{ inputs.spike_id }}
         run: |
           set -euo pipefail
-          args=(--repo-root .)
-          while IFS= read -r -d '' file; do
-            args+=(--check-result "$file")
-          done < <(find spike-results -type f -name '*.json' -print0 | sort -z)
+          if [ ! -d spike-results ]; then
+            echo "ERROR: spike-results directory was not created." >&2
+            exit 1
+          fi
+          discovered="$(find spike-results -type f -name '*.json' | LC_ALL=C sort)"
+          args=(--repo-root . --require-complete-spike "$SPIKE_ID")
+          while IFS= read -r file; do
+            if [ -n "$file" ]; then
+              args+=(--check-result "$file")
+            fi
+          done <<< "$discovered"
           dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- "${args[@]}"

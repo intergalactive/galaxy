@@ -8,7 +8,7 @@ import System.Text
 
 public shared class SpikeCheckRunner {
     public func Run(runnersFile string, spikesDir string?, resultFiles []string) SpikeCheckReport {
-        return Run(runnersFile, spikesDir, false, resultFiles, Array.Empty[string]())
+        return Run(runnersFile, spikesDir, false, resultFiles, nil, Array.Empty[string]())
     }
 
     public func Run(
@@ -16,6 +16,17 @@ public shared class SpikeCheckRunner {
         spikesDir string?,
         requireSpikesDirExists bool,
         resultFiles []string,
+        workflowFiles []string
+    ) SpikeCheckReport {
+        return Run(runnersFile, spikesDir, requireSpikesDirExists, resultFiles, nil, workflowFiles)
+    }
+
+    public func Run(
+        runnersFile string,
+        spikesDir string?,
+        requireSpikesDirExists bool,
+        resultFiles []string,
+        requireCompleteSpikeId string?,
         workflowFiles []string
     ) SpikeCheckReport {
         let errors = List[string]()
@@ -38,8 +49,12 @@ public shared class SpikeCheckRunner {
             }
         }
 
-        for resultFile in resultFiles {
-            errors.AddRange(SpikeResultValidator.ValidateFile(resultFile, runners))
+        if let expectedSpike = requireCompleteSpikeId {
+            errors.AddRange(SpikeResultValidator.ValidateResultSet(resultFiles, expectedSpike, runners))
+        } else {
+            for resultFile in resultFiles {
+                errors.AddRange(SpikeResultValidator.ValidateFile(resultFile, runners))
+            }
         }
 
         for workflowFile in workflowFiles {
@@ -68,6 +83,7 @@ func Main(args[]string) int32 {
     var repoRoot string? = nil
     var runnersFile string? = nil
     var spikesDir string? = nil
+    var requireCompleteSpikeId string? = nil
     let resultFiles = List[string]()
     let workflowFiles = List[string]()
 
@@ -114,6 +130,15 @@ func Main(args[]string) int32 {
             i += 2
             continue
         }
+        if arg == "--require-complete-spike" {
+            if i + 1 >= args.Length {
+                Console.Error.WriteLine("Missing value for '--require-complete-spike'.")
+                return 2
+            }
+            requireCompleteSpikeId = args[i + 1]
+            i += 2
+            continue
+        }
         if arg == "--check-workflow" {
             if i + 1 >= args.Length {
                 Console.Error.WriteLine("Missing value for '--check-workflow'.")
@@ -133,7 +158,7 @@ func Main(args[]string) int32 {
     let requireSpikesDirExists = spikesDir != nil
     let effectiveSpikes = if spikesDir != nil {
         spikesDir
-    } else if (resultFiles.Count > 0 || workflowFiles.Count > 0) && repoRoot == nil {
+    } else if (resultFiles.Count > 0 || workflowFiles.Count > 0 || requireCompleteSpikeId != nil) && repoRoot == nil {
         nil
     } else {
         Path.Combine(effectiveRoot, "spikes")
@@ -144,6 +169,7 @@ func Main(args[]string) int32 {
         effectiveSpikes,
         requireSpikesDirExists,
         resultFiles.ToArray(),
+        requireCompleteSpikeId,
         workflowFiles.ToArray()
     )
     let formatted = SpikeCheckRunner.FormatReport(report)
@@ -158,6 +184,6 @@ func Main(args[]string) int32 {
 
 func PrintUsage() {
     Console.Error.WriteLine(
-        "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
+        "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--require-complete-spike <spikeId>] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
     )
 }

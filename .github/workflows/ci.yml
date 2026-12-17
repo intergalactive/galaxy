@@ -29,41 +29,49 @@ jobs:
             runner: ubuntu-24.04
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: linux-arm64
             os_family: linux
             runner: ubuntu-24.04-arm
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: linux-musl-x64
             os_family: linux-musl
             runner: ubuntu-24.04
             runner_mode: native
             alpine: true
+            container_image: alpine:3.21
           - rid: linux-musl-arm64
             os_family: linux-musl
             runner: ubuntu-24.04-arm
             runner_mode: native
             alpine: true
+            container_image: alpine:3.21
           - rid: osx-x64
             os_family: macos
             runner: macos-15-intel
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: osx-arm64
             os_family: macos
             runner: macos-15
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: win-x64
             os_family: windows
             runner: windows-2025
             runner_mode: native
             alpine: false
+            container_image: ""
           - rid: win-arm64
             os_family: windows
             runner: windows-11-arm
             runner_mode: native
             alpine: false
+            container_image: ""
 
     steps:
       - name: Checkout repository
@@ -98,6 +106,7 @@ jobs:
         env:
           TARGET_RID: ${{ matrix.rid }}
           RUNNER_MODE: ${{ matrix.runner_mode }}
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
           EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: |
@@ -120,7 +129,7 @@ jobs:
             -e MSBUILDDISABLENODEREUSE=1 \
             -e HOST_UID="$HOST_UID" \
             -e HOST_GID="$HOST_GID" \
-            alpine:3.21 sh -euxc '
+            "$CONTAINER_IMAGE" sh -euxc '
               apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet

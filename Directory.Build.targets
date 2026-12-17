@@ -68,14 +68,17 @@
       <_GalaxyResolvedCommit Condition="'$(_GalaxyResolvedCommit)' == '' and '$(_GalaxyGitExitCode)' == '0' and '$(_GalaxyGitRevParseOutput)' != ''">$(_GalaxyGitRevParseOutput.Trim())</_GalaxyResolvedCommit>
       <_GalaxyResolvedCommit Condition="'$(_GalaxyResolvedCommit)' == ''">unknown</_GalaxyResolvedCommit>
 
-      <_GalaxyOrgEsc>$([System.String]::Copy('$(GalaxyOrganizationName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyOrgEsc>
-      <_GalaxyPkgEsc>$([System.String]::Copy('$(GalaxyPackageName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyPkgEsc>
-      <_GalaxyVerPrefixEsc>$([System.String]::Copy('$(VersionPrefix)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyVerPrefixEsc>
-      <_GalaxyVerFullEsc>$([System.String]::Copy('$(GalaxyFullVersion)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyVerFullEsc>
-      <_GalaxyCommitEsc>$([System.String]::Copy('$(_GalaxyResolvedCommit)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyCommitEsc>
-      <_GalaxyRidEsc>$([System.String]::Copy('$(_GalaxyEffectiveRid)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyRidEsc>
-      <_GalaxyFormEsc>$([System.String]::Copy('$(_GalaxyEffectiveBuildForm)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyFormEsc>
-      <_GalaxyCiRunIdEsc>$([System.String]::Copy('$(_GalaxyEffectiveCiRunId)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '\$'))</_GalaxyCiRunIdEsc>
+      <_GalaxyEffectiveVersion Condition="'$(Version)' != ''">$(Version)</_GalaxyEffectiveVersion>
+      <_GalaxyEffectiveVersion Condition="'$(_GalaxyEffectiveVersion)' == ''">$(GalaxyFullVersion)</_GalaxyEffectiveVersion>
+
+      <_GalaxyOrgEsc>$([System.String]::Copy('$(GalaxyOrganizationName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyOrgEsc>
+      <_GalaxyPkgEsc>$([System.String]::Copy('$(GalaxyPackageName)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyPkgEsc>
+      <_GalaxyVerPrefixEsc>$([System.String]::Copy('$(VersionPrefix)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyVerPrefixEsc>
+      <_GalaxyVerFullEsc>$([System.String]::Copy('$(_GalaxyEffectiveVersion)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyVerFullEsc>
+      <_GalaxyCommitEsc>$([System.String]::Copy('$(_GalaxyResolvedCommit)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyCommitEsc>
+      <_GalaxyRidEsc>$([System.String]::Copy('$(_GalaxyEffectiveRid)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyRidEsc>
+      <_GalaxyFormEsc>$([System.String]::Copy('$(_GalaxyEffectiveBuildForm)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyFormEsc>
+      <_GalaxyCiRunIdEsc>$([System.String]::Copy('$(_GalaxyEffectiveCiRunId)').Trim().Replace('\', '\\').Replace('&quot;', '\&quot;').Replace('$', '$$'))</_GalaxyCiRunIdEsc>
 
       <_GalaxyBuildIdentitySource>// &lt;auto-generated/&gt;
 package Galaxy.Base

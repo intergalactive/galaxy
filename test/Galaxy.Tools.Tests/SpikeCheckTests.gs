@@ -3,6 +3,7 @@ package Galaxy.Tools.Tests
 import Galaxy.Testing.Common
 import Galaxy.Tools.SpikeCheck
 import System
+import System.Collections.Generic
 import System.IO
 import System.Threading.Tasks
 import Xunit
@@ -342,6 +343,122 @@ public class SpikeCheckTests {
         let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
         let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
         Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
+
+        let matrixRunnerExpr = "$" + "{{ matrix.runner }}"
+        let hardcodedRunsOn = File.ReadAllText(ciPath).Replace("runs-on: $matrixRunnerExpr", "runs-on: ubuntu-24.04")
+        let runsOnErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedRunsOn, "hardcoded-ci.yml", runners)
+        Assert.Contains(runsOnErrors, e -> e.Contains("runs-on", StringComparison.Ordinal) && e.Contains("ubuntu-24.04", StringComparison.Ordinal))
+
+        let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
+        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, "drifted-spike.yml", runners)
+        Assert.Contains(containerErrors, e -> e.Contains("alpine:3.20", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsVerdictWhoseDeclaredSpikeIdDiffersFromDirectory() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "pass")
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/S3-unix-pty/VERDICT.md", "S3-unix-pty", runners)
+        Assert.Contains(errors, e -> e.Contains("does not match directory", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("cross-build-only", StringComparison.Ordinal) && e.Contains("S3", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func RejectsTrailingJunkInCiRunUrlForVerdictsAndJsonResults() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let badUrl = "${SampleCiRun}oops"
+
+        let verdictBare = BuildBaseVerdict("S1", "not-run").Replace(SampleCiRun, badUrl)
+        let bareErrors = VerdictValidator.ValidateMarkdown(verdictBare, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(bareErrors, e -> e.Contains("CI run URL", StringComparison.OrdinalIgnoreCase))
+
+        let verdictLink = BuildBaseVerdict("S1", "not-run").Replace(SampleCiRun, "[CI]($badUrl)")
+        let linkErrors = VerdictValidator.ValidateMarkdown(verdictLink, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(linkErrors, e -> e.Contains("CI run URL", StringComparison.OrdinalIgnoreCase))
+
+        let badJson =
+            "{\n" +
+            "  \"spikeId\": \"S1\",\n" +
+            "  \"rid\": \"linux-x64\",\n" +
+            "  \"runnerMode\": \"native\",\n" +
+            "  \"status\": \"pass\",\n" +
+            "  \"runUrl\": \"$badUrl\",\n" +
+            "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+            "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+            "  \"metrics\": {}\n" +
+            "}"
+        let jsonErrors = SpikeResultValidator.ValidateJson(badJson, "bad-url.json", runners)
+        Assert.Contains(jsonErrors, e -> e.Contains("runUrl", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func HandlesEscapedPipesInsideGsharpGapMarkdownTableCells() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice | Notes |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| Bitwise `a \\| b` codegen issue | DavidObando/gsharp#7010 | P01.02 | Escaped pipe inside cell. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.True(errors.Length == 0, string.Join("\n", errors))
+    }
+
+    @Fact
+    public func RejectsMissingGapCellEvenWhenDescriptionMentionsWaitingSlice() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice |\n" +
+            "| --- | --- | --- |\n" +
+            "| Regression in P01.03 | DavidObando/gsharp#7002 |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Contains(errors, e -> e.Contains("Pnn.mm", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func ValidatesCompleteSpikeResultSetAndRejectsMissingDuplicateOrWrongSpike() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        using let temp = TestTempDirectory("spikecheck-set")
+        let files = List[string]()
+
+        for rid in SpikeCheckConstants.RequiredRids {
+            let mode = runners.Entries[rid].Mode
+            let status = if mode == "native" { "pass" } else { "not-run" }
+            let runUrl = if mode == "native" { SampleCiRun } else { "" }
+            let p = temp.ChildPath("spike-S5-$rid.json")
+            File.WriteAllText(
+                p,
+                "{\n" +
+                "  \"spikeId\": \"S5\",\n" +
+                "  \"rid\": \"$rid\",\n" +
+                "  \"runnerMode\": \"$mode\",\n" +
+                "  \"status\": \"$status\",\n" +
+                "  \"runUrl\": \"$runUrl\",\n" +
+                "  \"commit\": \"f6418df6cd6fdd7c46e1c1644cc34cc3fb4fbfe9\",\n" +
+                "  \"timestampUtc\": \"2026-12-16T20:00:00Z\",\n" +
+                "  \"metrics\": {}\n" +
+                "}\n"
+            )
+            files.Add(p)
+        }
+
+        let completeErrors = SpikeResultValidator.ValidateResultSet(files.ToArray(), "S5", runners)
+        Assert.True(completeErrors.Length == 0, string.Join("\n", completeErrors))
+
+        let missingOne = files.GetRange(0, files.Count - 1).ToArray()
+        let missingErrors = SpikeResultValidator.ValidateResultSet(missingOne, "S5", runners)
+        Assert.Contains(missingErrors, e -> e.Contains("Missing spike result", StringComparison.Ordinal))
+
+        let withDuplicate = List[string](files)
+        withDuplicate.Add(files[0])
+        let dupErrors = SpikeResultValidator.ValidateResultSet(withDuplicate.ToArray(), "S5", runners)
+        Assert.Contains(dupErrors, e -> e.Contains("duplicate spike result", StringComparison.Ordinal))
+
+        let wrongSpikeErrors = SpikeResultValidator.ValidateResultSet(files.ToArray(), "S3", runners)
+        Assert.Contains(wrongSpikeErrors, e -> e.Contains("expected 'S3'", StringComparison.Ordinal))
     }
 
     @Fact

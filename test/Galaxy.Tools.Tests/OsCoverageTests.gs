@@ -203,6 +203,92 @@ public class OsCoverageTests {
     }
 
     @Fact
+    public func ReconcilesMixedAssemblyMetadataWhenUnambiguous() {
+        using let temp = TestTempDirectory("os-cov-mixed-meta")
+        let qualifiedTrx = temp.ChildPath("linux.trx")
+        let unqualifiedTrx = temp.ChildPath("win.trx")
+
+        File.WriteAllText(
+            qualifiedTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"t-win\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "  </Results>\n" +
+            "  <TestDefinitions>\n" +
+            "    <UnitTest id=\"t-win\" name=\"Galaxy.Tests.WindowsOnly\" storage=\"/work/galaxy.base.tests.dll\">\n" +
+            "      <TestMethod codeBase=\"/work/Galaxy.Base.Tests.dll\" className=\"Galaxy.Tests\" name=\"WindowsOnly\" />\n" +
+            "    </UnitTest>\n" +
+            "  </TestDefinitions>\n" +
+            "</TestRun>\n"
+        )
+
+        // Second TRX omits TestDefinitions/assembly metadata; matches unambiguously by testId/method name.
+        File.WriteAllText(
+            unqualifiedTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"t-win\" testName=\"Galaxy.Tests.WindowsOnly\" outcome=\"Passed\" />\n" +
+            "  </Results>\n" +
+            "</TestRun>\n"
+        )
+
+        let report = OsCoverageChecker.AnalyzePaths([]string{temp.Path})
+        Assert.True(report.IsSuccess, OsCoverageChecker.FormatReport(report))
+        Assert.Single(report.CoveredTests)
+        Assert.Equal("galaxy.base.tests::Galaxy.Tests.WindowsOnly", report.CoveredTests[0].TestKey)
+        Assert.Empty(report.UncoveredTests)
+    }
+
+    @Fact
+    public func ReportsAmbiguityErrorWhenUnqualifiedResultMatchesMultipleAssemblies() {
+        using let temp = TestTempDirectory("os-cov-ambiguous")
+        let qualifiedTrx = temp.ChildPath("linux.trx")
+        let ambiguousWinTrx = temp.ChildPath("win.trx")
+
+        File.WriteAllText(
+            qualifiedTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"a-id\" testName=\"Shared.Tests.WindowsCheck\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] AssemblyA Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "    <UnitTestResult testId=\"b-id\" testName=\"Shared.Tests.WindowsCheck\" outcome=\"NotExecuted\">\n" +
+            "      <Output><ErrorInfo><Message>[os-gated:Windows] AssemblyB Windows only.</Message></ErrorInfo></Output>\n" +
+            "    </UnitTestResult>\n" +
+            "  </Results>\n" +
+            "  <TestDefinitions>\n" +
+            "    <UnitTest id=\"a-id\" name=\"Shared.Tests.WindowsCheck\" storage=\"/work/assemblya.dll\">\n" +
+            "      <TestMethod codeBase=\"/work/AssemblyA.dll\" className=\"Shared.Tests\" name=\"WindowsCheck\" />\n" +
+            "    </UnitTest>\n" +
+            "    <UnitTest id=\"b-id\" name=\"Shared.Tests.WindowsCheck\" storage=\"/work/assemblyb.dll\">\n" +
+            "      <TestMethod codeBase=\"/work/AssemblyB.dll\" className=\"Shared.Tests\" name=\"WindowsCheck\" />\n" +
+            "    </UnitTest>\n" +
+            "  </TestDefinitions>\n" +
+            "</TestRun>\n"
+        )
+
+        File.WriteAllText(
+            ambiguousWinTrx,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<TestRun xmlns=\"$TrxNs\">\n" +
+            "  <Results>\n" +
+            "    <UnitTestResult testId=\"unknown-id\" testName=\"Shared.Tests.WindowsCheck\" outcome=\"Passed\" />\n" +
+            "  </Results>\n" +
+            "</TestRun>\n"
+        )
+
+        let report = OsCoverageChecker.AnalyzePaths([]string{temp.Path})
+        Assert.False(report.IsSuccess)
+        Assert.Contains(report.Errors, e -> e.Contains("Ambiguous unqualified test result", StringComparison.Ordinal))
+        Assert.Equal(2, report.UncoveredTests.Length)
+    }
+
+    @Fact
     public async func CliReturnsNonZeroForUncoveredTestAndZeroWhenCovered() Task {
         using let temp = TestTempDirectory("os-cov-cli")
         let leg1 = temp.ChildPath("leg1.trx")

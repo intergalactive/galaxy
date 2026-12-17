@@ -32,7 +32,7 @@ public shared class VerdictValidator {
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let lines = normalized.Split('\n')
 
-        let spikeId = DetectSpikeId(lines, parentDirName)
+        let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, parentDirName, sourceName, errors)
         if spikeId == nil {
             errors.Add("$sourceName: could not determine spike ID (expected e.g. 'Spike: S3' or '# S3: ...').")
         }
@@ -116,15 +116,21 @@ public shared class VerdictValidator {
                     }
                 }
 
-                if let sid = spikeId {
-                    if SpikeCheckConstants.RequiresNativeExecution(sid) &&
-                       runners.Entries.TryGetValue(rid, out let runnerEntry) &&
-                       runnerEntry.Mode == "cross-build-only" &&
-                       (verdict == "pass" || verdict == "pass-with-workaround") {
-                        errors.Add(
-                            "$sourceName:$lineNumber: spike $sid must not record '$verdict' on cross-build-only target '$rid' (must be 'not-run' unless executed natively)."
-                        )
+                let requiresNative =
+                    (spikeId != nil && SpikeCheckConstants.RequiresNativeExecution(spikeId)) ||
+                    (dirSpikeId != nil && SpikeCheckConstants.RequiresNativeExecution(dirSpikeId))
+                if requiresNative &&
+                   runners.Entries.TryGetValue(rid, out let runnerEntry) &&
+                   runnerEntry.Mode == "cross-build-only" &&
+                   (verdict == "pass" || verdict == "pass-with-workaround") {
+                    let effectiveSpike = if dirSpikeId != nil && SpikeCheckConstants.RequiresNativeExecution(dirSpikeId) {
+                        dirSpikeId
+                    } else {
+                        spikeId ?? ""
                     }
+                    errors.Add(
+                        "$sourceName:$lineNumber: spike $effectiveSpike must not record '$verdict' on cross-build-only target '$rid' (must be 'not-run' unless executed natively)."
+                    )
                 }
             }
 
@@ -186,16 +192,15 @@ public shared class VerdictValidator {
             }
 
             for (lineNumber, cells) in table.Rows {
-                let rowText = string.Join(" | ", cells)
-                let issueSource = if issueCol >= 0 && issueCol < cells.Length { cells[issueCol] } else { rowText }
-                let sliceSource = if sliceCol >= 0 && sliceCol < cells.Length { cells[sliceCol] } else { rowText }
+                let issueSource = if issueCol >= 0 && issueCol < cells.Length { cells[issueCol] } else { "" }
+                let sliceSource = if sliceCol >= 0 && sliceCol < cells.Length { cells[sliceCol] } else { "" }
 
-                if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(issueSource) {
+                if issueCol >= 0 && !SpikeCheckConstants.ContainsUpstreamGsharpIssue(issueSource) {
                     errors.Add(
                         "$sourceName:$lineNumber: G# gap row must reference an upstream DavidObando/gsharp issue (URL or 'DavidObando/gsharp#<number>')."
                     )
                 }
-                if !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
+                if sliceCol >= 0 && !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
                     errors.Add(
                         "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm')."
                     )
@@ -250,22 +255,46 @@ public shared class VerdictValidator {
                lower.Contains("gsharp gap", StringComparison.Ordinal)
     }
 
-    private func DetectSpikeId(lines []string, parentDirName string) string? {
+    private func DetectAndValidateSpikeId(
+        lines []string,
+        parentDirName string,
+        sourceName string,
+        errors List[string]
+    ) (string?, string?) {
+        var fieldId string? = nil
         if let fieldValue = ExtractFieldValue(lines, []string{"spike", "spike id"}) {
-            if let id = SpikeCheckConstants.TryExtractSpikeId(fieldValue) {
-                return id
-            }
+            fieldId = SpikeCheckConstants.TryExtractSpikeId(fieldValue)
         }
+
+        var headingId string? = nil
         for line in lines {
             let trimmed = line.Trim()
             if trimmed.StartsWith("# ", StringComparison.Ordinal) {
-                if let id = SpikeCheckConstants.TryExtractSpikeId(trimmed) {
-                    return id
-                }
+                headingId = SpikeCheckConstants.TryExtractSpikeId(trimmed)
                 break
             }
         }
-        return SpikeCheckConstants.TryExtractSpikeId(parentDirName)
+
+        let dirId = SpikeCheckConstants.TryExtractSpikeId(parentDirName)
+
+        if dirId != nil && fieldId != nil && !string.Equals(dirId, fieldId, StringComparison.OrdinalIgnoreCase) {
+            errors.Add(
+                "$sourceName: declared Spike ID '$fieldId' does not match directory '$parentDirName' (expected '$dirId')."
+            )
+        }
+        if dirId != nil && headingId != nil && !string.Equals(dirId, headingId, StringComparison.OrdinalIgnoreCase) {
+            errors.Add(
+                "$sourceName: heading Spike ID '$headingId' does not match directory '$parentDirName' (expected '$dirId')."
+            )
+        }
+        if fieldId != nil && headingId != nil && !string.Equals(fieldId, headingId, StringComparison.OrdinalIgnoreCase) {
+            errors.Add(
+                "$sourceName: declared Spike ID '$fieldId' does not match heading Spike ID '$headingId'."
+            )
+        }
+
+        let resolved = fieldId ?? headingId ?? dirId
+        return (resolved, dirId)
     }
 
     private func ExtractTables(lines []string) []MarkdownTable {
@@ -280,7 +309,9 @@ public shared class VerdictValidator {
                 continue
             }
 
-            if i + 1 < lines.Length && trimmed.Contains('|') && lines[i + 1].Trim().Contains('|') {
+            if i + 1 < lines.Length &&
+               SpikeCheckConstants.ContainsUnescapedPipe(trimmed) &&
+               SpikeCheckConstants.ContainsUnescapedPipe(lines[i + 1].Trim()) {
                 let headers = SpikeCheckConstants.SplitMarkdownTableRow(trimmed)
                 let sep = SpikeCheckConstants.SplitMarkdownTableRow(lines[i + 1].Trim())
                 if headers.Length == sep.Length && SpikeCheckConstants.IsMarkdownTableSeparator(sep) {
@@ -290,7 +321,7 @@ public shared class VerdictValidator {
                     while rowIdx < lines.Length {
                         let rowLine = lines[rowIdx].Trim()
                         if rowLine.Length == 0 ||
-                           !rowLine.Contains('|') ||
+                           !SpikeCheckConstants.ContainsUnescapedPipe(rowLine) ||
                            rowLine.StartsWith("- ", StringComparison.Ordinal) ||
                            rowLine.StartsWith("* ", StringComparison.Ordinal) ||
                            rowLine.StartsWith("#", StringComparison.Ordinal) {

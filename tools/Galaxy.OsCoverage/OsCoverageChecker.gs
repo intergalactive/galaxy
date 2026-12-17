@@ -35,6 +35,20 @@ internal class OsTestTracking {
     public let SkippedInFiles HashSet[string] = HashSet[string](StringComparer.Ordinal)
 }
 
+internal data class ParsedTrxResult(
+    FileLabel string,
+    TestId string,
+    MethodName string,
+    AssemblyName string?,
+    Outcome string,
+    OsGatedTags []string
+)
+
+internal data class UnitTestDefinition(
+    MethodName string,
+    AssemblyName string?
+)
+
 public shared class OsCoverageChecker {
     private const OsGatedPrefix string = "[os-gated:"
 
@@ -103,10 +117,12 @@ public shared class OsCoverageChecker {
             .ToArray()
 
         let errors = List[string]()
-        let osGated = Dictionary[string, OsTestTracking](StringComparer.Ordinal)
-        let executed = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
+        let parsedResults = List[ParsedTrxResult]()
+        let qualifiedByTestId = Dictionary[string, HashSet[string]](StringComparer.OrdinalIgnoreCase)
+        let qualifiedByMethod = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
         var totalResults int32 = 0
 
+        // Pass 1: Parse all TRX files and index qualified (assembly-scoped) identities.
         for file in uniqueFiles {
             if !File.Exists(file) {
                 errors.Add("TRX file does not exist: '$file'.")
@@ -122,7 +138,7 @@ public shared class OsCoverageChecker {
                     continue
                 }
 
-                let testIdToCanonical = BuildCanonicalTestMap(root)
+                let definitions = BuildTestDefinitionMap(root)
                 let resultElements = root.Descendants()
                     .Where(e -> string.Equals(e.Name.LocalName, "UnitTestResult", StringComparison.Ordinal))
                     .ToArray()
@@ -139,34 +155,73 @@ public shared class OsCoverageChecker {
                     let testId = elem.Attribute("testId")?.Value?.Trim() ?? ""
                     let outcome = elem.Attribute("outcome")?.Value?.Trim() ?? ""
 
-                    let canonicalKey = ResolveCanonicalKey(testId, testName, testIdToCanonical)
-                    if string.IsNullOrWhiteSpace(canonicalKey) {
+                    let (methodName, assemblyName) = ResolveMethodAndAssembly(testId, testName, definitions)
+                    if string.IsNullOrWhiteSpace(methodName) {
                         continue
                     }
 
+                    var tags = Array.Empty[string]()
                     if string.Equals(outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase) {
                         let markerTexts = ExtractOutputTexts(elem)
-                        let tags = ExtractOsGatedTags(markerTexts)
-                        if tags.Length > 0 {
-                            if !osGated.ContainsKey(canonicalKey) {
-                                osGated[canonicalKey] = OsTestTracking()
-                            }
-                            let tracking = osGated[canonicalKey]
-                            let _ = tracking.SkippedInFiles.Add(fileLabel)
-                            for tag in tags {
-                                let _ = tracking.SkipTags.Add(tag)
-                            }
+                        tags = ExtractOsGatedTags(markerTexts)
+                    }
+
+                    parsedResults.Add(ParsedTrxResult(fileLabel, testId, methodName, assemblyName, outcome, tags))
+
+                    if let asm = assemblyName {
+                        let qualifiedKey = "${asm}::${methodName}"
+                        if !qualifiedByMethod.ContainsKey(methodName) {
+                            qualifiedByMethod[methodName] = HashSet[string](StringComparer.Ordinal)
                         }
-                    } else if string.Equals(outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
-                              string.Equals(outcome, "Failed", StringComparison.OrdinalIgnoreCase) {
-                        if !executed.ContainsKey(canonicalKey) {
-                            executed[canonicalKey] = HashSet[string](StringComparer.Ordinal)
+                        let _ = qualifiedByMethod[methodName].Add(qualifiedKey)
+
+                        if testId.Length > 0 {
+                            if !qualifiedByTestId.ContainsKey(testId) {
+                                qualifiedByTestId[testId] = HashSet[string](StringComparer.Ordinal)
+                            }
+                            let _ = qualifiedByTestId[testId].Add(qualifiedKey)
                         }
-                        let _ = executed[canonicalKey].Add(fileLabel)
                     }
                 }
             } catch (ex Exception) {
                 errors.Add("Failed to parse TRX file '$file': ${ex.Message}")
+            }
+        }
+
+        // Pass 2: Reconcile qualified and unqualified entries, reporting ambiguity instead of miscrediting.
+        let osGated = Dictionary[string, OsTestTracking](StringComparer.Ordinal)
+        let executed = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
+        let recordedAmbiguityErrors = HashSet[string](StringComparer.Ordinal)
+
+        for item in parsedResults {
+            let resolvedKey = ReconcileKey(
+                item,
+                qualifiedByTestId,
+                qualifiedByMethod,
+                errors,
+                recordedAmbiguityErrors
+            )
+            if resolvedKey == nil {
+                continue
+            }
+
+            if string.Equals(item.Outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase) {
+                if item.OsGatedTags.Length > 0 {
+                    if !osGated.ContainsKey(resolvedKey) {
+                        osGated[resolvedKey] = OsTestTracking()
+                    }
+                    let tracking = osGated[resolvedKey]
+                    let _ = tracking.SkippedInFiles.Add(item.FileLabel)
+                    for tag in item.OsGatedTags {
+                        let _ = tracking.SkipTags.Add(tag)
+                    }
+                }
+            } else if string.Equals(item.Outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(item.Outcome, "Failed", StringComparison.OrdinalIgnoreCase) {
+                if !executed.ContainsKey(resolvedKey) {
+                    executed[resolvedKey] = HashSet[string](StringComparer.Ordinal)
+                }
+                let _ = executed[resolvedKey].Add(item.FileLabel)
             }
         }
 
@@ -269,8 +324,57 @@ public shared class OsCoverageChecker {
         }
     }
 
-    private func BuildCanonicalTestMap(root XElement) Dictionary[string, string] {
-        let canonicalMap = Dictionary[string, string](StringComparer.OrdinalIgnoreCase)
+    private func ReconcileKey(
+        item ParsedTrxResult,
+        qualifiedByTestId Dictionary[string, HashSet[string]],
+        qualifiedByMethod Dictionary[string, HashSet[string]],
+        errors List[string],
+        recordedAmbiguityErrors HashSet[string]
+    ) string? {
+        if let asm = item.AssemblyName {
+            return "${asm}::${item.MethodName}"
+        }
+
+        if item.TestId.Length > 0 && qualifiedByTestId.TryGetValue(item.TestId, out let idCandidates) {
+            let matchingMethod = idCandidates
+                .Where(k -> k.EndsWith("::${item.MethodName}", StringComparison.Ordinal))
+                .OrderBy(k -> k, StringComparer.Ordinal)
+                .ToArray()
+            if matchingMethod.Length == 1 {
+                return matchingMethod[0]
+            }
+            if matchingMethod.Length > 1 {
+                let err =
+                    "Ambiguous unqualified test result in '${item.FileLabel}' for testId '${item.TestId}' " +
+                    "('${item.MethodName}'): matches multiple assemblies [${string.Join(", ", matchingMethod)}]."
+                if recordedAmbiguityErrors.Add(err) {
+                    errors.Add(err)
+                }
+                return nil
+            }
+        }
+
+        if qualifiedByMethod.TryGetValue(item.MethodName, out let methodCandidates) {
+            let sorted = methodCandidates.OrderBy(k -> k, StringComparer.Ordinal).ToArray()
+            if sorted.Length == 1 {
+                return sorted[0]
+            }
+            if sorted.Length > 1 {
+                let err =
+                    "Ambiguous unqualified test result in '${item.FileLabel}' for '${item.MethodName}': " +
+                    "matches multiple assemblies [${string.Join(", ", sorted)}]."
+                if recordedAmbiguityErrors.Add(err) {
+                    errors.Add(err)
+                }
+                return nil
+            }
+        }
+
+        return item.MethodName
+    }
+
+    private func BuildTestDefinitionMap(root XElement) Dictionary[string, UnitTestDefinition] {
+        let defMap = Dictionary[string, UnitTestDefinition](StringComparer.OrdinalIgnoreCase)
         for unitTest in root.Descendants().Where(e -> string.Equals(e.Name.LocalName, "UnitTest", StringComparison.Ordinal)) {
             let id = unitTest.Attribute("id")?.Value?.Trim()
             if string.IsNullOrWhiteSpace(id) {
@@ -278,23 +382,24 @@ public shared class OsCoverageChecker {
             }
             let testMethod = unitTest.Elements()
                 .FirstOrDefault(e -> string.Equals(e.Name.LocalName, "TestMethod", StringComparison.Ordinal))
-            if testMethod == nil {
-                continue
-            }
-            let className = testMethod.Attribute("className")?.Value?.Trim()
-            let methodName = testMethod.Attribute("name")?.Value?.Trim()
+            let storage = unitTest.Attribute("storage")?.Value?.Trim()
+            let codeBase = testMethod?.Attribute("codeBase")?.Value?.Trim()
+            let assemblyName = ExtractAssemblyName(codeBase) ?? ExtractAssemblyName(storage)
+
+            let className = testMethod?.Attribute("className")?.Value?.Trim()
+            let methodName = testMethod?.Attribute("name")?.Value?.Trim()
+            var canonicalMethod = ""
             if !string.IsNullOrWhiteSpace(className) && !string.IsNullOrWhiteSpace(methodName) {
-                let codeBase = testMethod.Attribute("codeBase")?.Value?.Trim()
-                let storage = unitTest.Attribute("storage")?.Value?.Trim()
-                let assemblyName = ExtractAssemblyName(codeBase) ?? ExtractAssemblyName(storage)
-                if assemblyName != nil {
-                    canonicalMap[id] = "${assemblyName}::${className}.${methodName}"
-                } else {
-                    canonicalMap[id] = "$className.$methodName"
-                }
+                canonicalMethod = "$className.$methodName"
+            } else {
+                let rawName = unitTest.Attribute("name")?.Value?.Trim() ?? ""
+                canonicalMethod = StripTheoryArguments(rawName)
+            }
+            if !string.IsNullOrWhiteSpace(canonicalMethod) {
+                defMap[id] = UnitTestDefinition(canonicalMethod, assemblyName)
             }
         }
-        return canonicalMap
+        return defMap
     }
 
     private func ExtractAssemblyName(pathOrName string?) string? {
@@ -314,14 +419,18 @@ public shared class OsCoverageChecker {
         return withoutExt.ToLowerInvariant()
     }
 
-    private func ResolveCanonicalKey(
+    private func ResolveMethodAndAssembly(
         testId string,
         testName string,
-        testIdToCanonical Dictionary[string, string]
-    ) string {
-        if testId.Length > 0 && testIdToCanonical.TryGetValue(testId, out let mapped) {
-            return mapped
+        definitions Dictionary[string, UnitTestDefinition]
+    ) (string, string?) {
+        if testId.Length > 0 && definitions.TryGetValue(testId, out let def) {
+            return (def.MethodName, def.AssemblyName)
         }
+        return (StripTheoryArguments(testName), nil)
+    }
+
+    private func StripTheoryArguments(testName string) string {
         if testName.Length == 0 {
             return ""
         }

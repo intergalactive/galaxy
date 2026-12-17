@@ -19,13 +19,28 @@ if [ -z "$VERSION_PREFIX" ]; then
   exit 1
 fi
 
-echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | Version: $VERSION_PREFIX | Commit: $COMMIT_SHA | CI Run: $CI_RUN_ID"
+MSBUILD_VERSION_ARGS=()
+if [ -n "${GalaxyVersionSuffix:-}" ]; then
+  MSBUILD_VERSION_ARGS+=("-p:GalaxyVersionSuffix=${GalaxyVersionSuffix}")
+fi
+if [ -n "${Version:-}" ]; then
+  MSBUILD_VERSION_ARGS+=("-p:Version=${Version}")
+fi
+
+EFFECTIVE_VERSION="$(dotnet msbuild src/Galaxy.Base/Galaxy.Base.gsproj -nologo -nr:false ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} -getProperty:Version | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+if [ -z "$EFFECTIVE_VERSION" ]; then
+  echo "ERROR: Could not resolve effective MSBuild Version." >&2
+  exit 1
+fi
+
+echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | VersionPrefix: $VERSION_PREFIX | Version: $EFFECTIVE_VERSION | Commit: $COMMIT_SHA | CI Run: $CI_RUN_ID"
 
 mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
 
 if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Building Galaxy.slnx (Release)"
   dotnet build Galaxy.slnx -c Release \
+    ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
     -p:GalaxyGitCommit="$COMMIT_SHA" \
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     --nologo
@@ -33,6 +48,8 @@ if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Running dotnet test Galaxy.slnx (Release)"
   rm -rf test/*/TestResults
   set +e
+  GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
+  GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
   dotnet test Galaxy.slnx -c Release --no-build \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
@@ -69,6 +86,7 @@ publish_one() {
 
   echo "==> Publishing ${assembly_name} (${TARGET_RID}, aot)"
   dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
+    ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
     -p:PublishAot=true \
     -p:GalaxyBuildRid="$TARGET_RID" \
     -p:GalaxyGitCommit="$COMMIT_SHA" \
@@ -88,6 +106,7 @@ publish_one() {
 
   echo "==> Publishing ${assembly_name} (${TARGET_RID}, r2r)"
   dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
+    ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
     --self-contained true \
     -p:PublishReadyToRun=true \
     -p:PublishSingleFile=true \
@@ -160,7 +179,7 @@ verify_binary_identity() {
   local binary_name="$2"
   shift 2
   local exe="artifacts/bin/${TARGET_RID}/${form}/${binary_name}-${TARGET_RID}-${form}"
-  local expected_json="{\"organizationName\":\"intergalactive\",\"packageName\":\"Galaxy\",\"versionPrefix\":\"${VERSION_PREFIX}\",\"version\":\"${VERSION_PREFIX}\",\"commit\":\"${COMMIT_SHA}\",\"rid\":\"${TARGET_RID}\",\"buildForm\":\"${form}\",\"ciRunId\":\"${CI_RUN_ID}\"}"
+  local expected_json="{\"organizationName\":\"intergalactive\",\"packageName\":\"Galaxy\",\"versionPrefix\":\"${VERSION_PREFIX}\",\"version\":\"${EFFECTIVE_VERSION}\",\"commit\":\"${COMMIT_SHA}\",\"rid\":\"${TARGET_RID}\",\"buildForm\":\"${form}\",\"ciRunId\":\"${CI_RUN_ID}\"}"
   local actual_json
   actual_json="$("$exe" "$@" | tr -d '\r\n')"
   echo "==> ${binary_name} (${form}): $actual_json"

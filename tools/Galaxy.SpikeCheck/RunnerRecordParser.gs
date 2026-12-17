@@ -30,7 +30,8 @@ public shared class RunnerRecordParser {
             let headerLine = lines[i].Trim()
             let sepLine = lines[i + 1].Trim()
 
-            if headerLine.Contains('|') && sepLine.Contains('|') {
+            if SpikeCheckConstants.ContainsUnescapedPipe(headerLine) &&
+               SpikeCheckConstants.ContainsUnescapedPipe(sepLine) {
                 let headers = SpikeCheckConstants.SplitMarkdownTableRow(headerLine)
                 let sepCells = SpikeCheckConstants.SplitMarkdownTableRow(sepLine)
                 if headers.Length == sepCells.Length && SpikeCheckConstants.IsMarkdownTableSeparator(sepCells) {
@@ -45,7 +46,7 @@ public shared class RunnerRecordParser {
                         var rowIdx = i + 2
                         while rowIdx < lines.Length {
                             let rowLine = lines[rowIdx].Trim()
-                            if rowLine.Length == 0 || !rowLine.Contains('|') {
+                            if rowLine.Length == 0 || !SpikeCheckConstants.ContainsUnescapedPipe(rowLine) {
                                 break
                             }
                             let cells = SpikeCheckConstants.SplitMarkdownTableRow(rowLine)

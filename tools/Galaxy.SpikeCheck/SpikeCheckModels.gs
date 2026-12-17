@@ -3,6 +3,7 @@ package Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Text
 import System.Text.RegularExpressions
 
 public data class RunnerEntry(
@@ -54,9 +55,14 @@ public shared class SpikeCheckConstants {
         "S5"
     }
 
-    private let actionsRunUrlRegex Regex = Regex(
-        "https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/(?:job|attempts)/[0-9]+)?",
+    private let exactActionsRunUrlRegex Regex = Regex(
+        "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(?:/(?:job|attempts)/[0-9]+)?$",
         RegexOptions.CultureInvariant
+    )
+
+    private let urlTokenRegex Regex = Regex(
+        "https?://[^\\s\\)>\\]`\"']+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
     )
 
     private let gsharpIssueUrlRegex Regex = Regex(
@@ -96,11 +102,27 @@ public shared class SpikeCheckConstants {
         return NativeRequiredSpikes.Contains(spikeId, StringComparer.OrdinalIgnoreCase)
     }
 
+    public func IsExactValidCiRunUrl(url string) bool {
+        if string.IsNullOrWhiteSpace(url) {
+            return false
+        }
+        return exactActionsRunUrlRegex.IsMatch(url.Trim())
+    }
+
     public func ContainsValidCiRunUrl(text string) bool {
         if string.IsNullOrWhiteSpace(text) {
             return false
         }
-        return actionsRunUrlRegex.IsMatch(text)
+        let matches = urlTokenRegex.Matches(text)
+        if matches.Count == 0 {
+            return false
+        }
+        for m in matches {
+            if exactActionsRunUrlRegex.IsMatch(m.Value) {
+                return true
+            }
+        }
+        return false
     }
 
     public func ContainsUpstreamGsharpIssue(text string) bool {
@@ -169,20 +191,73 @@ public shared class SpikeCheckConstants {
                lower == "todo"
     }
 
+    public func ContainsUnescapedPipe(line string) bool {
+        var i = 0
+        while i < line.Length {
+            let ch = line[i]
+            if ch == '\\' && i + 1 < line.Length {
+                i += 2
+                continue
+            }
+            if ch == '|' {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
     public func SplitMarkdownTableRow(line string) []string {
         var trimmed = line.Trim()
         if trimmed.StartsWith("|", StringComparison.Ordinal) {
             trimmed = trimmed.Substring(1)
         }
-        if trimmed.EndsWith("|", StringComparison.Ordinal) {
+        if EndsWithUnescapedPipe(trimmed) {
             trimmed = trimmed.Substring(0, trimmed.Length - 1)
         }
-        let parts = trimmed.Split('|')
-        let result = [parts.Length]string
-        for i in 0 ... parts.Length {
-            result[i] = parts[i].Trim()
+
+        let cells = List[string]()
+        let current = StringBuilder()
+        var i = 0
+        while i < trimmed.Length {
+            let ch = trimmed[i]
+            if ch == '\\' && i + 1 < trimmed.Length {
+                let next = trimmed[i + 1]
+                if next == '|' {
+                    let _ = current.Append('|')
+                    i += 2
+                    continue
+                }
+                if next == '\\' {
+                    let _ = current.Append("\\\\")
+                    i += 2
+                    continue
+                }
+            }
+            if ch == '|' {
+                cells.Add(current.ToString().Trim())
+                let _ = current.Clear()
+                i += 1
+                continue
+            }
+            let _ = current.Append(ch)
+            i += 1
         }
-        return result
+        cells.Add(current.ToString().Trim())
+        return cells.ToArray()
+    }
+
+    private func EndsWithUnescapedPipe(text string) bool {
+        if text.Length == 0 || text[text.Length - 1] != '|' {
+            return false
+        }
+        var backslashes = 0
+        var idx = text.Length - 2
+        while idx >= 0 && text[idx] == '\\' {
+            backslashes += 1
+            idx -= 1
+        }
+        return (backslashes % 2) == 0
     }
 
     public func IsMarkdownTableSeparator(cells []string) bool {

@@ -34,7 +34,20 @@ if ([string]::IsNullOrWhiteSpace($VersionPrefix)) {
     throw "Could not parse <VersionPrefix> from version.props."
 }
 
-Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | Version: $VersionPrefix | Commit: $CommitSha | CI Run: $CiRunId"
+$MsbuildVersionArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($env:GalaxyVersionSuffix)) {
+    $MsbuildVersionArgs += "-p:GalaxyVersionSuffix=$($env:GalaxyVersionSuffix)"
+}
+if (-not [string]::IsNullOrWhiteSpace($env:Version)) {
+    $MsbuildVersionArgs += "-p:Version=$($env:Version)"
+}
+
+$EffectiveVersion = (dotnet msbuild src\Galaxy.Base\Galaxy.Base.gsproj -nologo -nr:false @MsbuildVersionArgs -getProperty:Version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($EffectiveVersion)) {
+    throw "Could not resolve effective MSBuild Version."
+}
+
+Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $VersionPrefix | Version: $EffectiveVersion | Commit: $CommitSha | CI Run: $CiRunId"
 
 $AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
 $R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
@@ -44,6 +57,7 @@ New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
 if ($RunnerMode -eq "native") {
     Write-Host "==> Building Galaxy.slnx (Release)"
     dotnet build Galaxy.slnx -c Release `
+        @MsbuildVersionArgs `
         "-p:GalaxyGitCommit=$CommitSha" `
         "-p:GalaxyCiRunId=$CiRunId" `
         --nologo
@@ -55,10 +69,19 @@ if ($RunnerMode -eq "native") {
         if (Test-Path $tr) { Remove-Item -Recurse -Force $tr }
     }
 
-    dotnet test Galaxy.slnx -c Release --no-build `
-        --logger "trx;LogFileName=results-$TargetRid.trx" `
-        --nologo
-    $testExitCode = $LASTEXITCODE
+    $prevExpectedRunId = $env:GALAXY_EXPECTED_CI_RUN_ID
+    $prevExpectedVersion = $env:GALAXY_EXPECTED_VERSION
+    $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
+    $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
+    try {
+        dotnet test Galaxy.slnx -c Release --no-build `
+            --logger "trx;LogFileName=results-$TargetRid.trx" `
+            --nologo
+        $testExitCode = $LASTEXITCODE
+    } finally {
+        $env:GALAXY_EXPECTED_CI_RUN_ID = $prevExpectedRunId
+        $env:GALAXY_EXPECTED_VERSION = $prevExpectedVersion
+    }
 
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
@@ -91,6 +114,7 @@ function Publish-Executable {
 
     Write-Host "==> Publishing $AssemblyName ($TargetRid, aot)"
     dotnet publish $ProjectPath -c Release -r $TargetRid `
+        @MsbuildVersionArgs `
         -p:PublishAot=true `
         "-p:GalaxyBuildRid=$TargetRid" `
         "-p:GalaxyGitCommit=$CommitSha" `
@@ -107,6 +131,7 @@ function Publish-Executable {
 
     Write-Host "==> Publishing $AssemblyName ($TargetRid, r2r)"
     dotnet publish $ProjectPath -c Release -r $TargetRid `
+        @MsbuildVersionArgs `
         --self-contained true `
         -p:PublishReadyToRun=true `
         -p:PublishSingleFile=true `
@@ -171,7 +196,7 @@ function Verify-BinaryIdentity {
     if ($obj.organizationName -ne "intergalactive") { throw "organizationName mismatch: $($obj.organizationName)" }
     if ($obj.packageName -ne "Galaxy") { throw "packageName mismatch: $($obj.packageName)" }
     if ($obj.versionPrefix -ne $VersionPrefix) { throw "versionPrefix mismatch: $($obj.versionPrefix) != $VersionPrefix" }
-    if ($obj.version -ne $VersionPrefix) { throw "version mismatch: $($obj.version) != $VersionPrefix" }
+    if ($obj.version -ne $EffectiveVersion) { throw "version mismatch: $($obj.version) != $EffectiveVersion" }
     if ($obj.commit -ne $CommitSha) { throw "commit mismatch: $($obj.commit) != $CommitSha" }
     if ($obj.rid -ne $TargetRid) { throw "rid mismatch: $($obj.rid) != $TargetRid" }
     if ($obj.buildForm -ne $Form) { throw "buildForm mismatch: $($obj.buildForm) != $Form" }

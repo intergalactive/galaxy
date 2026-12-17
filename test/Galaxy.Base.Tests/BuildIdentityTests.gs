@@ -37,17 +37,37 @@ public class BuildIdentityTests {
         let expectedCommit = gitResult.StdoutUtf8.Trim()
         Assert.False(string.IsNullOrWhiteSpace(expectedCommit))
 
-        let envRunId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID")
-        let expectedCiRunId = if !string.IsNullOrWhiteSpace(envRunId) { envRunId.Trim() } else { "local" }
+        let expectedCiRunId = ResolveExpectedCiRunId()
+        let expectedVersionOverride = Environment.GetEnvironmentVariable("GALAXY_EXPECTED_VERSION")
 
         Assert.Equal("intergalactive", BuildIdentity.OrganizationName)
         Assert.Equal("Galaxy", BuildIdentity.PackageName)
         Assert.Equal(expectedVersionPrefix, BuildIdentity.VersionPrefix)
-        Assert.StartsWith(expectedVersionPrefix, BuildIdentity.Version, StringComparison.Ordinal)
+        if !string.IsNullOrWhiteSpace(expectedVersionOverride) {
+            Assert.Equal(expectedVersionOverride.Trim(), BuildIdentity.Version)
+        } else {
+            Assert.StartsWith(expectedVersionPrefix, BuildIdentity.Version, StringComparison.Ordinal)
+        }
         Assert.Equal(expectedCommit, BuildIdentity.Commit)
         Assert.Equal(expectedCiRunId, BuildIdentity.CiRunId)
         Assert.False(string.IsNullOrWhiteSpace(BuildIdentity.Rid))
         Assert.False(string.IsNullOrWhiteSpace(BuildIdentity.BuildForm))
+    }
+
+    private func ResolveExpectedCiRunId() string {
+        let explicitExpected = Environment.GetEnvironmentVariable("GALAXY_EXPECTED_CI_RUN_ID")
+        if !string.IsNullOrWhiteSpace(explicitExpected) {
+            return explicitExpected.Trim()
+        }
+        let ciRunId = Environment.GetEnvironmentVariable("CI_RUN_ID")
+        if !string.IsNullOrWhiteSpace(ciRunId) {
+            return ciRunId.Trim()
+        }
+        let githubRunId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID")
+        if !string.IsNullOrWhiteSpace(githubRunId) {
+            return githubRunId.Trim()
+        }
+        return "local"
     }
 
     @Fact
@@ -136,6 +156,45 @@ public class BuildIdentityTests {
         Assert.Equal("linux-x64", jsonRoot.GetProperty("rid").GetString())
         Assert.Equal("aot", jsonRoot.GetProperty("buildForm").GetString())
         Assert.Equal("555123", jsonRoot.GetProperty("ciRunId").GetString())
+    }
+
+    @Fact
+    public async func IdentityProbe_EmbedsExplicitVersionOverride() Task {
+        let root = RepoPaths.FindRepoRoot()
+        let probeProject = Path.Combine(root, "tools", "IdentityProbe", "IdentityProbe.gsproj")
+
+        using let temp = TestTempDirectory("identity-probe-version")
+        let artifactsDir = temp.ChildPath("artifacts")
+
+        let build = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        build.WorkingDirectory = root
+        build.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        build.Arguments.Add("build")
+        build.Arguments.Add(probeProject)
+        build.Arguments.Add("-c")
+        build.Arguments.Add("Release")
+        build.Arguments.Add("-nr:false")
+        build.Arguments.Add("--nologo")
+        build.Arguments.Add("-p:Version=0.1.0-preview.7")
+        build.Arguments.Add("-p:UseArtifactsOutput=true")
+        build.Arguments.Add("-p:ArtifactsPath=$artifactsDir")
+
+        let buildResult = await ChildProcessRunner.RunAsync(build)
+        Assert.True(buildResult.ExitCode == 0, "IdentityProbe build failed:\n${buildResult.StdoutUtf8}\n${buildResult.StderrUtf8}")
+
+        let dllMatches = Directory.GetFiles(Path.Combine(artifactsDir, "bin"), "IdentityProbe.dll", SearchOption.AllDirectories)
+        Assert.NotEmpty(dllMatches)
+
+        let run = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        run.WorkingDirectory = root
+        run.Arguments.Add(dllMatches[0])
+        let runResult = await ChildProcessRunner.RunAsync(run)
+        Assert.True(runResult.ExitCode == 0, "IdentityProbe run failed:\n${runResult.StdoutUtf8}\n${runResult.StderrUtf8}")
+
+        using let doc = JsonDocument.Parse(runResult.StdoutUtf8.Trim())
+        let jsonRoot = doc.RootElement
+        Assert.Equal(BuildIdentity.VersionPrefix, jsonRoot.GetProperty("versionPrefix").GetString())
+        Assert.Equal("0.1.0-preview.7", jsonRoot.GetProperty("version").GetString())
     }
 
     @Fact

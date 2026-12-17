@@ -1,4 +1,10 @@
-<Project Sdk="Gsharp.NET.Sdk">
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -9,5 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
   </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
 
 </Project>

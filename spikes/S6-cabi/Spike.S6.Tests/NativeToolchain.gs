@@ -159,7 +159,7 @@ public shared class NativeToolchain {
             if name.StartsWith("galaxy_runtime_", StringComparison.Ordinal) {
                 let _ = galaxyExports.Add(name)
             }
-            if symType == "T" || symType == "W" {
+            if symType == "T" || symType == "W" || (symType == "D" && name != "DotNetRuntimeContractDescriptor") {
                 if name != "_init" && name != "_fini" {
                     let _ = userExports.Add(name)
                 }
@@ -209,7 +209,9 @@ public shared class NativeToolchain {
             if name.StartsWith("galaxy_runtime_", StringComparison.Ordinal) {
                 let _ = galaxyExports.Add(name)
             }
-            if symType == "T" {
+            // NativeAOT places exported managed code in Mach-O __TEXT,__managedcode,
+            // which nm -gU reports with section symbol type 'S' (other section) rather than 'T'.
+            if symType == "T" || symType == "S" || (symType == "D" && name != "DotNetRuntimeContractDescriptor") {
                 let _ = userExports.Add(name)
             }
         }

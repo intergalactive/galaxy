@@ -1,0 +1,227 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  MSBUILDDISABLENODEREUSE: "1"
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os_family: linux
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-arm64
+            os_family: linux
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-musl-x64
+            os_family: linux-musl
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: linux-musl-arm64
+            os_family: linux-musl
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: osx-x64
+            os_family: macos
+            runner: macos-15-intel
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: osx-arm64
+            os_family: macos
+            runner: macos-15
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-x64
+            os_family: windows
+            runner: windows-2025
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-arm64
+            os_family: windows
+            runner: windows-11-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        if: ${{ !matrix.alpine }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Install Linux NativeAOT prerequisites
+        if: ${{ matrix.os_family == 'linux' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+
+      - name: Build, test, publish, and verify (Unix native host)
+        if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          EXPECTED_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: bash ci/publish-and-verify.sh
+
+      - name: Build, test, publish, and verify (Alpine musl container)
+        if: ${{ matrix.alpine }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
+          EXPECTED_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: |
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e CI=true \
+            -e GITHUB_ACTIONS=true \
+            -e GITHUB_SHA="$EXPECTED_SHA" \
+            -e GITHUB_RUN_ID="$CI_RUN_ID" \
+            -e TARGET_RID="$TARGET_RID" \
+            -e RUNNER_MODE="$RUNNER_MODE" \
+            -e EXPECTED_SHA="$EXPECTED_SHA" \
+            -e CI_RUN_ID="$CI_RUN_ID" \
+            -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            -e DOTNET_NOLOGO=true \
+            -e DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+            -e MSBUILDDISABLENODEREUSE=1 \
+            -e HOST_UID="$HOST_UID" \
+            -e HOST_GID="$HOST_GID" \
+            "$CONTAINER_IMAGE" sh -euxc '
+              apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              export DOTNET_ROOT=/usr/local/dotnet
+              export PATH="/usr/local/dotnet:$PATH"
+              dotnet --info
+              rc=0
+              bash ci/publish-and-verify.sh || rc=$?
+              chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true
+              exit "$rc"
+            '
+
+      - name: Build, test, publish, and verify (Windows)
+        if: ${{ matrix.os_family == 'windows' }}
+        shell: pwsh
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          EXPECTED_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: ./ci/publish-and-verify.ps1
+
+      - name: Upload TRX test results
+        if: ${{ always() && matrix.runner_mode == 'native' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trx-${{ matrix.rid }}
+          path: artifacts/trx/${{ matrix.rid }}/*.trx
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+      - name: Upload published executables (Unix tar.gz preserving +x mode)
+        if: ${{ matrix.os_family != 'windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.rid }}
+          path: artifacts/bin/${{ matrix.rid }}/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+      - name: Upload published executables (Windows)
+        if: ${{ matrix.os_family == 'windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.rid }}
+          path: artifacts/bin/${{ matrix.rid }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  os-coverage:
+    name: os-coverage
+    needs: build-and-test
+    if: ${{ !cancelled() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Download all TRX artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: trx-*
+          path: trx-results
+
+      - name: Verify every OS-gated test executed on at least one leg
+        shell: bash
+        run: |
+          dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- --trx-dir trx-results
+
+  spikecheck:
+    name: spikecheck
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Validate runner record, workflow matrices, and spike verdicts
+        shell: bash
+        run: |
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --repo-root . \
+            --check-workflow .github/workflows/ci.yml \
+            --check-workflow .github/workflows/spike.yml

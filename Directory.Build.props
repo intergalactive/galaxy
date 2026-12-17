@@ -1,7 +1,61 @@
 <Project>
 
+  <Import Project="$(MSBuildThisFileDirectory)version.props" />
+
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
+    <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(GalaxyVersionSuffix)' != ''">$(GalaxyVersionSuffix)</VersionSuffix>
+    <GalaxyFullVersion Condition="'$(VersionSuffix)' != ''">$(VersionPrefix)-$(VersionSuffix)</GalaxyFullVersion>
+    <GalaxyFullVersion Condition="'$(VersionSuffix)' == ''">$(VersionPrefix)</GalaxyFullVersion>
+    <Version Condition="'$(Version)' == ''">$(GalaxyFullVersion)</Version>
+
+    <GalaxyOrganizationName>intergalactive</GalaxyOrganizationName>
+    <GalaxyPackageName>Galaxy</GalaxyPackageName>
+
+    <_GalaxyBuildRidWasExplicit Condition="'$(GalaxyBuildRid)' != ''">true</_GalaxyBuildRidWasExplicit>
+    <_GalaxyBuildFormWasExplicit Condition="'$(GalaxyBuildForm)' != ''">true</_GalaxyBuildFormWasExplicit>
+
+    <!-- Partition intermediate and binary output paths whenever non-default build
+         identity properties are active so distinct MSBuild instances of Galaxy.Base
+         (or referencing libraries) never share BuildIdentity.g.gs or overwrite
+         each other's assemblies while keeping BaseIntermediateOutputPath intact for
+         NuGet restore assets. -->
+    <_GalaxyPartitionRidRaw Condition="'$(GalaxyBuildRid)' != ''">$(GalaxyBuildRid)</_GalaxyPartitionRidRaw>
+    <_GalaxyPartitionRidRaw Condition="'$(_GalaxyPartitionRidRaw)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_GalaxyPartitionRidRaw>
+    <_GalaxyPartitionRidRaw Condition="'$(_GalaxyPartitionRidRaw)' == ''">portable</_GalaxyPartitionRidRaw>
+
+    <_GalaxyPartitionFormRaw Condition="'$(GalaxyBuildForm)' != ''">$(GalaxyBuildForm)</_GalaxyPartitionFormRaw>
+    <_GalaxyPartitionFormRaw Condition="'$(_GalaxyPartitionFormRaw)' == '' and '$(PublishAot)' == 'true'">aot</_GalaxyPartitionFormRaw>
+    <_GalaxyPartitionFormRaw Condition="'$(_GalaxyPartitionFormRaw)' == '' and '$(PublishReadyToRun)' == 'true'">r2r</_GalaxyPartitionFormRaw>
+    <_GalaxyPartitionFormRaw Condition="'$(_GalaxyPartitionFormRaw)' == ''">jit</_GalaxyPartitionFormRaw>
+
+    <_GalaxyPartitionRid>$([System.String]::Copy('$(_GalaxyPartitionRidRaw)').Trim().ToLowerInvariant().Replace('/', '-').Replace('\', '-').Replace(':', '-').Replace(' ', '-'))</_GalaxyPartitionRid>
+    <_GalaxyPartitionForm>$([System.String]::Copy('$(_GalaxyPartitionFormRaw)').Trim().ToLowerInvariant().Replace('/', '-').Replace('\', '-').Replace(':', '-').Replace(' ', '-'))</_GalaxyPartitionForm>
+    <_GalaxyShouldPartitionIdentityOutputs Condition="('$(GalaxyBuildRid)' != '' and '$(_GalaxyPartitionRid)' != 'portable') or ('$(GalaxyBuildForm)' != '' and '$(_GalaxyPartitionForm)' != 'jit') or ('$(MSBuildProjectName)' == 'Galaxy.Base' and ('$(_GalaxyPartitionRid)' != 'portable' or '$(_GalaxyPartitionForm)' != 'jit'))">true</_GalaxyShouldPartitionIdentityOutputs>
+    <_GalaxyIdentityPartition Condition="'$(_GalaxyShouldPartitionIdentityOutputs)' == 'true'">id-$(_GalaxyPartitionRid)-$(_GalaxyPartitionForm)</_GalaxyIdentityPartition>
+    <_GalaxyOutputConfig Condition="'$(Configuration)' != ''">$(Configuration)</_GalaxyOutputConfig>
+    <_GalaxyOutputConfig Condition="'$(_GalaxyOutputConfig)' == ''">Debug</_GalaxyOutputConfig>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_GalaxyShouldPartitionIdentityOutputs)' == 'true' and '$(UseArtifactsOutput)' == 'true' and '$(ArtifactsPivots)' == ''">
+    <ArtifactsPivots>$(_GalaxyOutputConfig.ToLowerInvariant())_$(_GalaxyIdentityPartition)</ArtifactsPivots>
+    <ArtifactsPivots Condition="'$(TargetFrameworks)' != '' and '$(TargetFramework)' != ''">$(ArtifactsPivots)_$(TargetFramework.ToLowerInvariant())</ArtifactsPivots>
+    <ArtifactsPivots Condition="'$(RuntimeIdentifier)' != '' and !('$(RuntimeIdentifier)' == 'browser-wasm' and '$(AppendRuntimeIdentifierToOutputPath)' == 'false')">$(ArtifactsPivots)_$(RuntimeIdentifier.ToLowerInvariant())</ArtifactsPivots>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_GalaxyShouldPartitionIdentityOutputs)' == 'true' and '$(UseArtifactsOutput)' != 'true'">
+    <_GalaxyBaseOut Condition="'$(BaseOutputPath)' != ''">$(BaseOutputPath)</_GalaxyBaseOut>
+    <_GalaxyBaseOut Condition="'$(_GalaxyBaseOut)' == ''">bin\</_GalaxyBaseOut>
+    <_GalaxyBaseOut Condition="!HasTrailingSlash('$(_GalaxyBaseOut)')">$(_GalaxyBaseOut)\</_GalaxyBaseOut>
+    <_GalaxyBaseInt Condition="'$(BaseIntermediateOutputPath)' != ''">$(BaseIntermediateOutputPath)</_GalaxyBaseInt>
+    <_GalaxyBaseInt Condition="'$(_GalaxyBaseInt)' == ''">obj\</_GalaxyBaseInt>
+    <_GalaxyBaseInt Condition="!HasTrailingSlash('$(_GalaxyBaseInt)')">$(_GalaxyBaseInt)\</_GalaxyBaseInt>
+
+    <OutputPath Condition="'$(OutputPath)' == ''">$(_GalaxyBaseOut)$(_GalaxyOutputConfig)\$(_GalaxyIdentityPartition)\</OutputPath>
+    <IntermediateOutputPath Condition="'$(IntermediateOutputPath)' == ''">$(_GalaxyBaseInt)$(_GalaxyOutputConfig)\$(_GalaxyIdentityPartition)\</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <DebugType>portable</DebugType>
@@ -22,11 +76,12 @@
     <_GalaxyRelativeProjectDirRaw>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)'))</_GalaxyRelativeProjectDirRaw>
     <_GalaxyRelativeProjectDir>$([System.String]::Copy('$(_GalaxyRelativeProjectDirRaw)').Replace('\', '/'))/</_GalaxyRelativeProjectDir>
     <_GalaxyIsProductProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('src/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsProductProject>
+    <_GalaxyIsToolsProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('tools/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsToolsProject>
     <_GalaxyIsTestTreeProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('test/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsTestTreeProject>
   </PropertyGroup>
 
-  <!-- Every project under src/ builds with trim and AOT analyzers on and reflection JSON off. -->
-  <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
+  <!-- Every project under src/ and tools/ builds with trim and AOT analyzers on and reflection JSON off. -->
+  <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(_GalaxyIsToolsProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>

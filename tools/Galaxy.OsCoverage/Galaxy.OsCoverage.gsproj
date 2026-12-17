@@ -1,0 +1,9 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-oscoverage</AssemblyName>
+    <RootNamespace>Galaxy.Tools.OsCoverage</RootNamespace>
+  </PropertyGroup>
+
+</Project>

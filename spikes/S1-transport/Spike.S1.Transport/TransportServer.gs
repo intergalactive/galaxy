@@ -21,10 +21,9 @@ public class TransportStats {
     public prop OutboundFlushes int64 -> Interlocked.Read(in outboundFlushes)
     public prop MaxBatchSize int32 -> Volatile.Read(in maxBatchSize)
 
-    public func RecordBatch(bytes int64, frames int32) {
+    public func RecordWrite(bytes int64, frames int32) {
         let _ = Interlocked.Add(ref outboundBytes, bytes)
         let _ = Interlocked.Add(ref outboundFrames, int64(frames))
-        let _ = Interlocked.Increment(ref outboundFlushes)
 
         for {
             let current = Volatile.Read(in maxBatchSize)
@@ -36,7 +35,13 @@ public class TransportStats {
             }
         }
     }
+
+    public func RecordFlush() {
+        let _ = Interlocked.Increment(ref outboundFlushes)
+    }
 }
+
+internal data struct OutboundItem(Frame ([]uint8)?, StatsId string?)
 
 public class TransportServer {
     public const OutboundChannelCapacity int32 = 256
@@ -66,7 +71,7 @@ public class TransportServer {
         channelOptions.SingleReader = true
         channelOptions.SingleWriter = false
         channelOptions.FullMode = BoundedChannelFullMode.Wait
-        let outbound = Channel.CreateBounded[[]uint8](channelOptions)
+        let outbound = Channel.CreateBounded[OutboundItem](channelOptions)
 
         using let connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
         let pipeReader = PipeReader.Create(input)
@@ -75,7 +80,7 @@ public class TransportServer {
         // If stdout write/flush fails, the writer completes the channel exceptionally and cancels connectionCts
         // so neither DispatchPayloadAsync nor PipeReader.ReadAsync can deadlock.
         let writerTask = Task.Factory.StartNew(
-            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts, stats, CancellationToken.None),
+            () -> RunOutboundWriterLoop(outbound.Reader, outbound.Writer, connectionCts),
             CancellationToken.None,
             TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
             TaskScheduler.Default
@@ -162,7 +167,7 @@ public class TransportServer {
 
     private async func DispatchPayloadAsync(
         payload []uint8,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter ChannelWriter[OutboundItem],
         connectionToken CancellationToken
     ) Task {
         let msg = JsonRpcProtocol.ParseMessage(payload)
@@ -171,18 +176,10 @@ public class TransportServer {
             case RpcMessageKind.Ping {
                 let reply = JsonRpcProtocol.BuildPongPayload(msg.IdRawJson!!, msg.Seq)
                 let frame = ContentLengthFramer.EncodeFrame(reply)
-                await outboundWriter.WriteAsync(frame, connectionToken)
+                await outboundWriter.WriteAsync(OutboundItem(frame, nil), connectionToken)
             }
             case RpcMessageKind.Stats {
-                let reply = JsonRpcProtocol.BuildStatsPayload(
-                    msg.IdRawJson!!,
-                    stats.OutboundBytes,
-                    stats.OutboundFrames,
-                    stats.OutboundFlushes,
-                    stats.MaxBatchSize
-                )
-                let frame = ContentLengthFramer.EncodeFrame(reply)
-                await outboundWriter.WriteAsync(frame, connectionToken)
+                await outboundWriter.WriteAsync(OutboundItem(nil, msg.IdRawJson!!), connectionToken)
             }
             case RpcMessageKind.CancelRequest {
                 if let targetKey = msg.CancelTargetIdKey {
@@ -207,7 +204,7 @@ public class TransportServer {
                         JsonRpcProtocol.InvalidRequestCode,
                         "Duplicate in-flight request id."
                     )
-                    await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
+                    await outboundWriter.WriteAsync(OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil), connectionToken)
                     return
                 }
 
@@ -234,7 +231,7 @@ public class TransportServer {
                     JsonRpcProtocol.MethodNotFoundCode,
                     msg.ErrorMessage ?? "Method not found."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
+                await outboundWriter.WriteAsync(OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil), connectionToken)
             }
             case RpcMessageKind.InvalidRequest {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
@@ -242,7 +239,7 @@ public class TransportServer {
                     JsonRpcProtocol.InvalidRequestCode,
                     msg.ErrorMessage ?? "Invalid request."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
+                await outboundWriter.WriteAsync(OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil), connectionToken)
             }
             case RpcMessageKind.ParseError {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
@@ -250,7 +247,7 @@ public class TransportServer {
                     JsonRpcProtocol.ParseErrorCode,
                     msg.ErrorMessage ?? "Parse error."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
+                await outboundWriter.WriteAsync(OutboundItem(ContentLengthFramer.EncodeFrame(errPayload), nil), connectionToken)
             }
         }
     }
@@ -264,7 +261,7 @@ public class TransportServer {
         idRawJson string,
         sleepMs float64,
         requestCts CancellationTokenSource,
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter ChannelWriter[OutboundItem],
         connectionToken CancellationToken
     ) Task {
         using let linkedCts = CancellationTokenSource.CreateLinkedTokenSource(requestCts.Token, connectionToken)
@@ -303,53 +300,61 @@ public class TransportServer {
     }
 
     private async func TryWriteOutboundFrameAsync(
-        outboundWriter ChannelWriter[[]uint8],
+        outboundWriter ChannelWriter[OutboundItem],
         frame []uint8
     ) Task {
         try {
-            await outboundWriter.WriteAsync(frame, CancellationToken.None)
+            await outboundWriter.WriteAsync(OutboundItem(frame, nil), CancellationToken.None)
         } catch (ChannelClosedException) {
         } catch (OperationCanceledException) {
         }
     }
 
+    private func WriteBatch(batchBuffer MemoryStream, batchCount int32) {
+        let byteCount = int32(batchBuffer.Length)
+        output.WriteAsync(batchBuffer.GetBuffer(), 0, byteCount, CancellationToken.None).GetAwaiter().GetResult()
+        stats.RecordWrite(int64(byteCount), batchCount)
+        output.FlushAsync(CancellationToken.None).GetAwaiter().GetResult()
+        stats.RecordFlush()
+        batchBuffer.SetLength(0L)
+    }
+
     private func RunOutboundWriterLoop(
-        outputStream Stream,
-        reader ChannelReader[[]uint8],
-        writer ChannelWriter[[]uint8],
-        connectionCts CancellationTokenSource,
-        counters TransportStats,
-        cancellationToken CancellationToken
+        reader ChannelReader[OutboundItem],
+        writer ChannelWriter[OutboundItem],
+        connectionCts CancellationTokenSource
     ) {
         using let batchBuffer = MemoryStream(65536)
         try {
             for {
-                let hasMore = reader.WaitToReadAsync(cancellationToken).AsTask().GetAwaiter().GetResult()
+                let hasMore = reader.WaitToReadAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult()
                 if !hasMore {
                     break
                 }
 
-                batchBuffer.SetLength(0L)
                 var batchCount int32 = 0
-                var batchBytes int64 = 0L
-
-                while batchCount < MaxFramesPerWriterBatch && reader.TryRead(out let frame) {
+                while batchCount < MaxFramesPerWriterBatch && reader.TryRead(out let item) {
+                    let frame = if let id = item.StatsId {
+                        // Only the writer takes snapshots, after flushing all earlier replies.
+                        if batchCount > 0 {
+                            WriteBatch(batchBuffer, batchCount)
+                            batchCount = 0
+                        }
+                        ContentLengthFramer.EncodeFrame(JsonRpcProtocol.BuildStatsPayload(
+                            id, stats.OutboundBytes, stats.OutboundFrames,
+                            stats.OutboundFlushes, stats.MaxBatchSize
+                        ))
+                    } else {
+                        item.Frame!!
+                    }
                     batchBuffer.Write(frame, 0, frame.Length)
-                    batchBytes += int64(frame.Length)
                     batchCount += 1
                 }
 
                 if batchCount > 0 {
-                    let rawBuffer = batchBuffer.GetBuffer()
-                    let byteCount = int32(batchBuffer.Length)
-                    // Record batch accounting before writing to the pipe so any peer observing
-                    // the flushed frame and immediately querying `stats` sees the updated totals.
-                    counters.RecordBatch(batchBytes, batchCount)
-                    outputStream.Write(rawBuffer, 0, byteCount)
-                    outputStream.Flush()
+                    WriteBatch(batchBuffer, batchCount)
                 }
             }
-        } catch (OperationCanceledException) {
         } catch (ex Exception) {
             let _ = writer.TryComplete(ex)
             try {

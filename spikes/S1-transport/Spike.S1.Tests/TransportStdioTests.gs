@@ -241,6 +241,7 @@ public class TransportStdioTests {
             let result = root.GetProperty("result")
             Assert.Equal(bytesAfterFirstReply, result.GetProperty("outboundBytes").GetInt64())
             Assert.Equal(1L, result.GetProperty("outboundFrames").GetInt64())
+            Assert.Equal(1L, result.GetProperty("outboundFlushes").GetInt64())
         }
 
         // Start a long sleep and close stdin without cancelling; clean EOF must cancel and exit 0 promptly.
@@ -297,6 +298,26 @@ public class TransportStdioTests {
         let unterminated = Encoding.ASCII.GetBytes(String('x', ContentLengthFramer.MaxHeaderBytes))
         let unterminatedOutcome = ContentLengthFramer.TryReadFrame(ReadOnlySequence[uint8](unterminated))
         Assert.Equal(FrameReadStatus.ProtocolError, unterminatedOutcome.Status)
+    }
+
+    @Fact
+    public func ContentLengthFrameReader_OneByteHeaderReads_SearchLinearlyAcrossSplitDelimiter() {
+        let reader = ContentLengthFrameReader()
+        let header = Encoding.ASCII.GetBytes(
+            "Content-Length: 0\r\nX-Pad: " + String('x', 60 * 1024) + "\r\n\r\n"
+        )
+        let buffer = ReadOnlySequence[uint8](header)
+        for length in 1 ... header.Length {
+            let result = reader.TryReadFrame(buffer.Slice(0L, int64(length)))
+            Assert.Equal(FrameReadStatus.NeedMoreData, result.Status)
+        }
+        Assert.Equal(FrameReadStatus.FrameReady, reader.TryReadFrame(buffer).Status)
+        // Each byte plus at most three bytes of delimiter overlap per read.
+        Assert.InRange(reader.HeaderSearchBytes, int64(header.Length), 4L * int64(header.Length))
+        let next = Encoding.ASCII.GetBytes("Content-Length: 2\r\n\r\n{}")
+        let second = reader.TryReadFrame(ReadOnlySequence[uint8](next))
+        Assert.Equal(FrameReadStatus.FrameReady, second.Status)
+        Assert.Equal("{}", Encoding.ASCII.GetString(second.Payload!!))
     }
 
     @Fact
@@ -360,6 +381,23 @@ public class TransportStdioTests {
 
         let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10))
         Assert.Equal(1, exitCode)
+        Assert.Equal(0L, server.Stats.OutboundBytes)
+        Assert.Equal(0L, server.Stats.OutboundFrames)
+        Assert.Equal(0L, server.Stats.OutboundFlushes)
+        Assert.Equal(0, server.Stats.MaxBatchSize)
+    }
+
+    @Fact
+    public async func OutboundFlushFailure_CountsSuccessfulWriteButNotFailedFlush() Task {
+        using let input = MemoryStream(ContentLengthFramer.EncodeFrame(BuildPingRequestBody(1, 1)))
+        using let output = FaultingWriteStream(false)
+        let server = TransportServer(input, output, ManualTimeProvider())
+        let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(1, exitCode)
+        Assert.True(output.BytesWritten > 0L)
+        Assert.Equal(output.BytesWritten, server.Stats.OutboundBytes)
+        Assert.Equal(1L, server.Stats.OutboundFrames)
+        Assert.Equal(0L, server.Stats.OutboundFlushes)
     }
 
     @Fact
@@ -781,6 +819,13 @@ internal class ByteSequenceSegment : ReadOnlySequenceSegment[uint8] {
 }
 
 internal class FaultingWriteStream : Stream {
+    private let failOnWrite bool
+    public var BytesWritten int64 = 0L
+
+    public init(failOnWrite bool = true) {
+        this.failOnWrite = failOnWrite
+    }
+
     public override prop CanRead bool -> false
     public override prop CanSeek bool -> false
     public override prop CanWrite bool -> true
@@ -799,7 +844,10 @@ internal class FaultingWriteStream : Stream {
     public override func SetLength(value int64) -> throw NotSupportedException()
 
     public override func Write(buffer []uint8, offset int32, count int32) {
-        throw IOException("Simulated broken stdout pipe on write.")
+        if failOnWrite {
+            throw IOException("Simulated broken stdout pipe on write.")
+        }
+        BytesWritten += int64(count)
     }
 }
 

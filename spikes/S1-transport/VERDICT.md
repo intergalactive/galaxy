@@ -24,7 +24,7 @@ All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests
 ## Transport Feasibility Summary
 
 1. **Framing (`PipeReader` + `SequenceReader<byte>`):**
-   - `Spike.S1.Transport` reads raw `stdin` through `System.IO.Pipelines.PipeReader` and parses `Content-Length: <n>\r\n\r\n<body>` frames inside a synchronous helper (`ContentLengthFramer.TryReadFrame`) using `System.Buffers.SequenceReader<byte>` (`ref struct` kept strictly out of `async` methods).
+   - `Spike.S1.Transport` reads raw `stdin` through `System.IO.Pipelines.PipeReader` and parses `Content-Length: <n>\r\n\r\n<body>` frames inside `ContentLengthFrameReader.TryReadFrame` using `System.Buffers.SequenceReader<byte>` (`ref struct` kept strictly out of `async` methods). Incomplete headers retain the scan offset with three bytes of overlap for split delimiters. Each completed header is parsed once.
    - Header names are matched case-insensitively (`StringComparison.OrdinalIgnoreCase`), extra headers are ignored, and the 64 KiB (`65536` bytes including `\r\n\r\n`) header cap is enforced on both terminated and unterminated streams.
 2. **10,000-Frame Random-Chunking Verification (JIT + NativeAOT):**
    - Sending 10,000 `ping` frames split across deterministic random chunk sizes (`1 B–64 KiB`, fixed seed `10003`) with mixed header casing and extra headers returned all 10,000 replies complete and in exact sequence order on both JIT and NativeAOT across all 8 native targets.
@@ -33,7 +33,7 @@ All eight native matrix legs built and executed the full 17-test `Spike.S1.Tests
    - Sending `sleep` (`60 s` on `RuntimeClock.CreateForProcess()` backed by `ManualTimeProvider` via `ClockHookServer`) followed by `$/cancelRequest` without advancing the clock produced JSON-RPC error `-32800` promptly, and closing `stdin` drained shutdown cleanly with exit status `0` on both JIT and NativeAOT across all 8 targets.
    - Advancing `ManualTimeProvider` by `60 s` completed an active `60 s` `sleep` in milliseconds; closing `stdin` with an uncancelled `sleep` cancelled the connection token and exited `0` promptly.
 4. **Outbound Writer Batching:**
-   - One dedicated `TaskCreationOptions.LongRunning` writer task drains a bounded `Channel<byte[]>` (capacity `256`), coalesces up to `64` frames per wake-up into a reused buffer, performs a single stdout write + flush per batch, and maintains exact atomic byte/frame/flush counters.
+   - One dedicated `TaskCreationOptions.LongRunning` writer drains a bounded `Channel<OutboundItem>` (capacity `256`) and coalesces up to `64` frames per batch into a reused buffer. It counts bytes and frames after a successful write, and flushes after a successful flush. A queued `stats` request takes its snapshot after the writer flushes all earlier replies.
 5. **Trim & NativeAOT Discipline:**
    - `Spike.S1.Transport.gsproj` sets `GalaxyEnforceProductAnalyzers=true` before `Sdk.props` (`IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`). Both Release and Debug (`GalaxyTestHooks=true`) NativeAOT publishes produced zero `IL2xxx`/`IL3xxx` warnings across all 8 targets using `JsonDocument` + `Utf8JsonWriter`.
 

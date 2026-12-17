@@ -20,14 +20,18 @@ public data class FrameReadOutcome(
 
 public class ContentLengthFrameReader {
     private var pendingBodyLength int32 = -1
+    private var headerScannedBytes int64 = 0L
+    private var headerSearchBytes int64 = 0L
     private var headerParseCount int64 = 0L
 
     public prop HasPendingBody bool -> pendingBodyLength >= 0
     public prop PendingBodyLength int32 -> pendingBodyLength
+    public prop HeaderSearchBytes int64 -> headerSearchBytes
     public prop HeaderParseCount int64 -> headerParseCount
 
     public func Reset() {
         pendingBodyLength = -1
+        headerScannedBytes = 0L
     }
 
     // Synchronous stateful framing helper: consumes and parses each frame header once so
@@ -37,13 +41,18 @@ public class ContentLengthFrameReader {
         var current = buffer
 
         if pendingBodyLength < 0 {
+            // The retained prefix may end with up to three bytes of CRLFCRLF.
+            let scanOffset = Math.Max(0L, headerScannedBytes - 3L)
             let headerStatus = ContentLengthFramer.TryParseHeader(
                 current,
+                scanOffset,
+                ref headerSearchBytes,
                 out let contentLength,
                 out let afterHeader,
                 out let errorMessage,
                 out let parsedHeader
             )
+            headerScannedBytes = if headerStatus == FrameReadStatus.NeedMoreData { current.Length } else { 0L }
             if parsedHeader {
                 headerParseCount += 1L
             }
@@ -91,6 +100,8 @@ public shared class ContentLengthFramer {
 
     internal func TryParseHeader(
         buffer ReadOnlySequence[uint8],
+        scanOffset int64,
+        ref searchBytes int64,
         out contentLength int32,
         out afterHeader ReadOnlySequence[uint8],
         out errorMessage string?,
@@ -101,9 +112,11 @@ public shared class ContentLengthFramer {
         errorMessage = nil
         parsedHeader = false
 
-        var reader = SequenceReader[uint8](buffer)
-        var headerBlock ReadOnlySequence[uint8]
-        if !reader.TryReadTo(out headerBlock, ReadOnlySpan[uint8](headerDelimiter), true) {
+        let searchBuffer = buffer.Slice(scanOffset)
+        var reader = SequenceReader[uint8](searchBuffer)
+        var headerTail ReadOnlySequence[uint8]
+        if !reader.TryReadTo(out headerTail, ReadOnlySpan[uint8](headerDelimiter), true) {
+            searchBytes += searchBuffer.Length
             if buffer.Length >= int64(MaxHeaderBytes) {
                 errorMessage = "Header block exceeds $MaxHeaderBytes-byte limit without CRLFCRLF terminator."
                 return FrameReadStatus.ProtocolError
@@ -111,13 +124,15 @@ public shared class ContentLengthFramer {
             return FrameReadStatus.NeedMoreData
         }
 
-        let totalHeaderBytes = headerBlock.Length + int64(headerDelimiter.Length)
+        searchBytes += reader.Consumed
+        let totalHeaderBytes = scanOffset + reader.Consumed
         if totalHeaderBytes > int64(MaxHeaderBytes) {
             errorMessage = "Header block ($totalHeaderBytes bytes) exceeds $MaxHeaderBytes-byte limit."
             return FrameReadStatus.ProtocolError
         }
 
         parsedHeader = true
+        let headerBlock = buffer.Slice(0L, scanOffset + headerTail.Length)
         if !TryParseContentLength(headerBlock, out contentLength, out errorMessage) {
             return FrameReadStatus.ProtocolError
         }

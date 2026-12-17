@@ -584,11 +584,12 @@ public class UnixPtySession : IDisposable {
             // if the supervisor dies between those two calls.
             return S3PtyShimNative.SignalReserved(supervisorChannel, sig, if includeRoot { 1 } else { 0 }) == 0
         }
-        let rootOutsideGroup = includeRoot && !rootExitObserved &&
-            ProcessTreeScanner.TryReadProcessGroupAndStartTime(rootPid, out let pgid, out let isZombie, out _) &&
-            !isZombie && pgid != reservedPgid
+        // A live root may leave the group before delivery; forced cleanup must target its reserved PID.
+        let signalRoot = includeRoot && !rootExitObserved && (sig == UnixPtyNative.SigKill ||
+            (ProcessTreeScanner.TryReadProcessGroupAndStartTime(rootPid, out let pgid, out let isZombie, out _) &&
+             !isZombie && pgid != reservedPgid))
         let sent = UnixPtyNative.Kill(-reservedPgid, sig) == 0
-        if rootOutsideGroup {
+        if signalRoot {
             return (UnixPtyNative.Kill(rootPid, sig) == 0) || sent
         }
         return sent

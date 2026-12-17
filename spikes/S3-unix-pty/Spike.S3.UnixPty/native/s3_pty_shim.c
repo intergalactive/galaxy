@@ -423,9 +423,10 @@ static void hold_reservation(pid_t root, int channel) {
                 (command[0] != SIGTERM && command[0] != SIGKILL)) {
                 return;
             }
-            int root_outside_group = command[1] && getpgid(root) != root;
+            int signal_root = command[1] &&
+                (command[0] == SIGKILL || getpgid(root) != root);
             (void)kill(-root, command[0]);
-            if (root_outside_group) {
+            if (signal_root) {
                 (void)kill(root, command[0]);
             }
         }

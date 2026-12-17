@@ -1161,6 +1161,7 @@ public shared class SpikeS3AcceptanceChecks {
             let dir = Directory.CreateDirectory(Path.Combine(workingDir, if disposeOnly { "dispose" } else { "teardown" })).FullName
             let options = HelperOptions(dir, executable, prefix, "--hold-outside-group", hostGroup.ToString())
             options.AcquireControllingTerminal = false
+            options.DisableLinuxPidFd = true
             using let session = UnixPtySession.Start(options)
             try {
                 let _ = await session.WaitForOutputAsync("OUTSIDE_GROUP_READY", TimeSpan.FromSeconds(5))

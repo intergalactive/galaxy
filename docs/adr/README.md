@@ -25,6 +25,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0001](0001-dotnet-11-and-gsharp-toolchain.md) | .NET 11, G# SDK Toolchain, Layering, and Trim/AOT Discipline | Accepted | 2026-12-16 |
 | [0002](0002-deterministic-test-harness-and-clock-hook.md) | Deterministic Test Harness, Controllable Clock, and Release-Stripped Clock Hook | Accepted | 2026-12-16 |
 | [0003](0003-build-identity-and-ci-matrix.md) | Central Version Source, Compile-Time Build Identity, OS-Matrix CI, and Spike Governance | Accepted | 2026-12-16 |
+| [0005](0005-layering-exposure-and-seam-registry.md) | Layering, Core Exposure, and the Registration Seam Registry | Accepted | 2026-12-17 |
 
 ## Template
 

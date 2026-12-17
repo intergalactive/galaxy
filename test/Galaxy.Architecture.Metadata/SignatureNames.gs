@@ -1,0 +1,71 @@
+package Galaxy.Architecture.Metadata
+
+import System
+import System.Collections.Immutable
+import System.Reflection.Metadata
+
+// Resolve tokens to names: private metadata row numbers can change between builds.
+public class SignatureNames : ISignatureTypeProvider[string, int32] {
+    private let assembly ManagedAssembly
+
+    public init(assembly ManagedAssembly) {
+        this.assembly = assembly
+    }
+
+    public func TypeName(handle EntityHandle) string {
+        let reader = assembly.Metadata
+        return switch handle.Kind {
+            case HandleKind.TypeDefinition: GetTypeFromDefinition(reader, TypeDefinitionHandle(handle), 0)
+            case HandleKind.TypeReference: GetTypeFromReference(reader, TypeReferenceHandle(handle), 0)
+            case HandleKind.TypeSpecification: GetTypeFromSpecification(reader, 0, TypeSpecificationHandle(handle), 0)
+            default: throw BadImageFormatException("Invalid type handle: ${handle.Kind}")
+        }
+    }
+
+    public func GetTypeFromDefinition(reader MetadataReader, handle TypeDefinitionHandle, rawTypeKind uint8) string {
+        return assembly.TypeName(reader.GetTypeDefinition(handle))
+    }
+
+    public func GetTypeFromReference(reader MetadataReader, handle TypeReferenceHandle, rawTypeKind uint8) string {
+        let reference = reader.GetTypeReference(handle)
+        let name = reader.GetString(reference.Name)
+        let parent = reference.ResolutionScope
+        if parent.Kind == HandleKind.TypeReference {
+            return "${TypeName(parent)}+$name"
+        }
+        let ns = reader.GetString(reference.Namespace)
+        let qualified = if ns.Length == 0 { name } else { "$ns.$name" }
+        if parent.Kind == HandleKind.AssemblyReference {
+            let owner = reader.GetAssemblyReference(AssemblyReferenceHandle(parent))
+            return "[${reader.GetString(owner.Name)}]$qualified"
+        }
+        return qualified
+    }
+
+    public func GetTypeFromSpecification(reader MetadataReader, context int32, handle TypeSpecificationHandle, rawTypeKind uint8) string {
+        return reader.GetTypeSpecification(handle).DecodeSignature[string, int32](this, context)
+    }
+
+    public func Method(signature MethodSignature[string]) string {
+        let arity = if signature.GenericParameterCount == 0 { "" } else { "``${signature.GenericParameterCount}" }
+        return "$arity(${string.Join(", ", signature.ParameterTypes)}):${signature.ReturnType}"
+    }
+
+    public func GetPrimitiveType(code PrimitiveTypeCode) string -> code.ToString()
+    public func GetGenericTypeParameter(context int32, index int32) string -> "!$index"
+    public func GetGenericMethodParameter(context int32, index int32) string -> "!!$index"
+    public func GetGenericInstantiation(typeName string, arguments ImmutableArray[string]) string ->
+        "$typeName<${string.Join(", ", arguments)}>"
+    public func GetArrayType(element string, shape ArrayShape) string ->
+        "$element[rank=${shape.Rank};sizes=${string.Join(",", shape.Sizes)};lower=${string.Join(",", shape.LowerBounds)}]"
+    public func GetSZArrayType(element string) string -> "$element[]"
+    public func GetByReferenceType(element string) string -> "$element&"
+    public func GetPointerType(element string) string -> "$element*"
+    public func GetPinnedType(element string) string -> "pinned $element"
+    public func GetFunctionPointerType(signature MethodSignature[string]) string ->
+        "fnptr ${signature.Header.CallingConvention}${Method(signature)}"
+    public func GetModifiedType(modifier string, element string, required bool) string {
+        let kind = if required { "modreq" } else { "modopt" }
+        return "$kind($modifier) $element"
+    }
+}

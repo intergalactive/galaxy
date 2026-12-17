@@ -1,0 +1,64 @@
+# ADR-0005: Layering, Core Exposure, and the Registration Seam Registry
+
+- **Status:** Accepted
+- **Date:** 2026-12-17
+
+## Context
+
+[ADR-0001](0001-dotnet-11-and-gsharp-toolchain.md) establishes one-way dependencies
+and NativeAOT compatibility. Core needs access to optional feature behavior without
+referencing leaves, handing every leaf access to its internals, or discovering
+providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
+
+## Decision
+
+- **R1, R2, R7:** [Architecture tests](../../test/Galaxy.Architecture.Tests/LayeringRules.gs)
+  read the emitted assembly references of each solution product with the
+  [PE metadata reader](../../test/Galaxy.Architecture.Metadata/ManagedAssembly.gs).
+  Bases (`Galaxy.Base`, `Galaxy.Contracts`) may depend only on other bases within
+  the product. Core may depend on bases, not on `Galaxy.Runtime.*` leaves, the
+  `Galaxy.Runtime` composition root, clients, hosts or helpers. No runtime layer,
+  including `galaxy-runtime`, may reference `Galaxy.Cli` (`galaxy`) or `Galaxy.Tui`.
+  The SDK clients and `galaxy-index` / `galaxyd` helpers are distinct from leaves.
+- **R3:** In the [pull request checklist](../../.github/pull_request_template.md),
+  explain why the first viable option is (1) moving shared code to Core or a base,
+  (2) moving the caller to the leaf and using an existing dispatch table, or
+  (3) introducing a new per-feature registration seam as a last resort.
+- **R5:** [Core exposure checks](../../test/Galaxy.Architecture.Tests/CoreExposure.gs)
+  compare visible types, fields, methods (including constructors and accessors),
+  properties and events to the [reviewed surface](../../test/Galaxy.Architecture.Tests/core-exposed.txt).
+  The inventory uses decoded signatures rather than metadata tokens. Include
+  public and externally accessible protected members, respecting enclosing type
+  visibility. Review each `Unlisted` / `Stale` delta and explicitly edit the
+  ordinal-sorted, LF-terminated file in the same change. Listing an exposed
+  `ProcessGlobalMutator` never permits it. Core cannot grant `InternalsVisibleTo`
+  to a leaf, including a friend specified with a public key.
+- **R4 and startup:** The [composition root](../../src/Galaxy.Runtime/FeatureRegistrationCatalog.gs)
+  registers typed hooks in source order, then validates and freezes the
+  [registry](../../src/Galaxy.Runtime.Core/SeamRegistry.gs) before any lookup.
+  Registration is single-threaded and scoped to one runtime, not process-global.
+  The initial session hooks establish registration identity only. Add actual
+  operations to the corresponding contract as each feature lands.
+
+| Cardinality | Hooks | Absence |
+| --- | --- | --- |
+| `SingleRequired` | SessionConstruction, SessionControl, NativeSessionExecution, MethodInvocation, LifecycleProvider | `MissingRequiredSeamException` names all omissions at startup. |
+| `SingleOptional` | All other single-provider hooks | `SeamLookupResult` identifies the compiled-out seam. No fallback provider runs. |
+| `Many` | NativeHandlerRegistrars, ExecutionTargets | Empty read-only lists. Unknown target kinds return compiled-out with `-32602`; there is no implicit local target. |
+
+## Alternatives Considered
+
+Project files alone cannot prove which references or public signatures survive
+compilation. Keep existing project checks and inspect the compiled image too.
+Reflection scanning, automatic module initialization, and a global mutable
+provider table would make ordering, ownership, or trimming less predictable.
+
+## Consequences
+
+Adding a new hook requires an explicit contract, slot, exposure review, and
+registration in the composition root when available. The negative assembly
+graph and [seam probe](../../test/Fixtures/Architecture/SeamHost/Program.gs)
+stay outside the product solution. The architecture suite builds them in
+isolated outputs and compares actual registration output between JIT and
+fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`), rejecting
+`IL2xxx` and `IL3xxx` diagnostics. Native build prerequisites are required.

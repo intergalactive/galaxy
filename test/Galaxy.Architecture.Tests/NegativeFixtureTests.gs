@@ -322,6 +322,18 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public async func ExternalFriendBaseInterfaceSlotsRejectOnlyCallableMutatorOverrides() Task {
+        using let temp = TestTempDirectory("external-interface-slot")
+        let output = await FixtureTools.Build("ExposureCore", temp.Path)
+        using let assembly = ManagedAssembly(Path.Combine(output, "Galaxy.Runtime.Core.dll"))
+        let exposure = CoreExposure(assembly)
+        let errors = exposure.Check(exposure.Entries.ToArray())
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.FriendDisposableMutator::Dispose():Void", errors)
+        Assert.Contains("ProcessGlobalMutator: method Public Fixture.FriendInheritedDisposableMutator::Dispose():Void", errors)
+        Assert.Equal(2, errors.Length)
+    }
+
+    @Fact
     public func MethodImplBaseClassOverridesRejectMutatorsOnHiddenTypes() {
         using let temp = TestTempDirectory("methodimpl-base")
         let dllPath = Path.Combine(temp.Path, "Synthetic.Core.dll")

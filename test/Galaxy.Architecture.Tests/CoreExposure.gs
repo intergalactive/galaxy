@@ -203,24 +203,26 @@ internal class CoreExposure {
         return builder.MoveToImmutable()
     }
 
-    private func ResolveLocalMethodBody(body EntityHandle, ownerContext ImmutableArray[string]) MethodDefinitionHandle {
+    private func ResolveMethodBody(
+        metadata MetadataReader, body EntityHandle, ownerContext ImmutableArray[string]
+    ) MethodDefinitionHandle {
         if body.Kind == HandleKind.MethodDefinition {
             return MethodDefinitionHandle(body)
         }
         if body.Kind != HandleKind.MemberReference {
             return default
         }
-        let memberRef = reader.GetMemberReference(MemberReferenceHandle(body))
-        let target = DecodeTypeTarget(reader, memberRef.Parent, ownerContext)
+        let memberRef = metadata.GetMemberReference(MemberReferenceHandle(body))
+        let target = DecodeTypeTarget(metadata, memberRef.Parent, ownerContext)
         if target == nil || target.Handle.Kind != HandleKind.TypeDefinition {
             return default
         }
-        let targetDef = reader.GetTypeDefinition(TypeDefinitionHandle(target.Handle))
-        let name = reader.GetString(memberRef.Name)
+        let targetDef = metadata.GetTypeDefinition(TypeDefinitionHandle(target.Handle))
+        let name = metadata.GetString(memberRef.Name)
         let expected = contractNames.Method(memberRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, target.TypeArguments))
         for handle in targetDef.GetMethods() {
-            let candidate = reader.GetMethodDefinition(handle)
-            if reader.GetString(candidate.Name) != name {
+            let candidate = metadata.GetMethodDefinition(handle)
+            if metadata.GetString(candidate.Name) != name {
                 continue
             }
             let signature = contractNames.Method(candidate.DecodeSignature[string, ImmutableArray[string]](contractNames, target.TypeArguments))
@@ -234,8 +236,8 @@ internal class CoreExposure {
     // Scope reachability to one inheritance chain: an interface introduced by
     // a derived class can bind an inherited method without exposing its siblings.
     private func CollectCallableMembers(typeHandle TypeDefinitionHandle, definition TypeDefinition) {
-        let chain = BuildLocalBaseChain(typeHandle, definition)
-        let slots = VirtualSlots(reader)
+        let chain = BuildBaseChain(typeHandle, definition, out let unresolvedBase)
+        let slots = VirtualSlots()
         for step in chain {
             CollectExplicitBindings(step, slots)
             if (step.Definition.Attributes & TypeAttributes.Interface) == TypeAttributes(0) {
@@ -243,40 +245,43 @@ internal class CoreExposure {
             }
         }
         if (definition.Attributes & TypeAttributes.Interface) == TypeAttributes(0) {
-            CollectInheritedContracts(chain, slots)
+            CollectInheritedContracts(chain, slots, unresolvedBase)
         }
         for body in slots.Reachable() {
-            let _ = callableBodies.Add(body)
-            let _ = hiddenVisibleTypes.Add(reader.GetMethodDefinition(body).GetDeclaringType())
+            if Object.ReferenceEquals(body.Metadata, reader) {
+                let _ = callableBodies.Add(body.Handle)
+                let _ = hiddenVisibleTypes.Add(reader.GetMethodDefinition(body.Handle).GetDeclaringType())
+            }
         }
     }
 
-    private func CollectExplicitBindings(step LocalBaseStep, slots VirtualSlots) {
+    private func CollectExplicitBindings(step BaseStep, slots VirtualSlots) {
+        let metadata = step.Metadata
         for handle in step.Definition.GetMethodImplementations() {
-            let implementation = reader.GetMethodImplementation(handle)
+            let implementation = metadata.GetMethodImplementation(handle)
             let declaration = implementation.MethodDeclaration
-            let body = ResolveLocalMethodBody(implementation.MethodBody, step.Context)
+            let body = MethodSlot(metadata, ResolveMethodBody(metadata, implementation.MethodBody, step.Context))
             if declaration.Kind == HandleKind.MethodDefinition {
                 let declared = MethodDefinitionHandle(declaration)
-                let declMethod = reader.GetMethodDefinition(declared)
-                if !VisibleInterface(reader, EntityHandle(declMethod.GetDeclaringType())) {
-                    slots.Bind(declared, body)
+                let declMethod = metadata.GetMethodDefinition(declared)
+                if !VisibleInterface(metadata, EntityHandle(declMethod.GetDeclaringType())) {
+                    slots.Bind(MethodSlot(metadata, declared), body)
                     continue
                 }
-                let contractName = contractNames.DefinitionTypeName(reader, reader.GetTypeDefinition(declMethod.GetDeclaringType()))
-                let methodName = reader.GetString(declMethod.Name)
+                let contractName = contractNames.DefinitionTypeName(metadata, metadata.GetTypeDefinition(declMethod.GetDeclaringType()))
+                let methodName = metadata.GetString(declMethod.Name)
                 let signature = contractNames.Method(declMethod.DecodeSignature[string, ImmutableArray[string]](contractNames, ImmutableArray[string].Empty))
                 let _ = step.ExplicitSlots.Add("$contractName::$methodName$signature")
             } else if declaration.Kind == HandleKind.MemberReference {
-                let declRef = reader.GetMemberReference(MemberReferenceHandle(declaration))
+                let declRef = metadata.GetMemberReference(MemberReferenceHandle(declaration))
                 // Decode in the constructed base's context, e.g. Base<int> : IGeneric<int>.
-                let decoded = DecodeTypeTarget(reader, declRef.Parent, step.Context)
+                let decoded = DecodeTypeTarget(metadata, declRef.Parent, step.Context)
                 if decoded == nil {
                     continue
                 }
-                let methodName = reader.GetString(declRef.Name)
+                let methodName = metadata.GetString(declRef.Name)
                 let signature = contractNames.Method(declRef.DecodeMethodSignature[string, ImmutableArray[string]](contractNames, decoded.TypeArguments))
-                if !VisibleInterface(reader, declRef.Parent) {
+                if !VisibleInterface(metadata, declRef.Parent) {
                     BindClassSlot(decoded, methodName, signature, body, slots)
                     continue
                 }
@@ -285,7 +290,9 @@ internal class CoreExposure {
                 continue
             }
             slots.Expose(body)
-            let _ = hiddenVisibleTypes.Add(step.Handle)
+            if Object.ReferenceEquals(metadata, reader) {
+                let _ = hiddenVisibleTypes.Add(step.Handle)
+            }
         }
     }
 
@@ -304,28 +311,31 @@ internal class CoreExposure {
                contractName == "System.MulticastDelegate"
     }
 
-    private func CollectInheritedContracts(chain List[LocalBaseStep], graph VirtualSlots) {
+    private func CollectInheritedContracts(chain List[BaseStep], graph VirtualSlots, unresolvedBase bool) {
         let visited = HashSet[string](StringComparer.Ordinal)
         let slots = List[InterfaceSlot]()
         var hasVisibleInterface = false
         var hasUnresolvedVisibleInterface = false
 
-        var currentReader = reader
-        var currentHandle = chain[0].Handle
-        var currentContext = chain[0].Context
-        let ancestors = HashSet[ValueTuple[MetadataReader, TypeDefinitionHandle]]()
-        while ancestors.Add(ValueTuple.Create(currentReader, currentHandle)) {
-            let currentDef = currentReader.GetTypeDefinition(currentHandle)
-            let depth = ancestors.Count - 1
-            if depth > 0 && Visible(currentReader, currentDef) {
-                let _ = hiddenVisibleTypes.Add(chain[0].Handle)
+        if unresolvedBase {
+            let _ = hiddenVisibleTypes.Add(chain[0].Handle)
+        }
+        for depth in 0 ... chain.Count {
+            let step = chain[depth]
+            if depth > 0 {
+                if IsUniversalRuntimeBase(contractNames.DefinitionTypeName(step.Metadata, step.Definition)) {
+                    break
+                }
+                if Visible(step.Metadata, step.Definition) {
+                    let _ = hiddenVisibleTypes.Add(chain[0].Handle)
+                }
             }
-            for ifaceHandle in currentDef.GetInterfaceImplementations() {
-                let iface = currentReader.GetInterfaceImplementation(ifaceHandle).Interface
+            for ifaceHandle in step.Definition.GetInterfaceImplementations() {
+                let iface = step.Metadata.GetInterfaceImplementation(ifaceHandle).Interface
                 CollectVisibleInterfaceSlots(
-                    currentReader,
+                    step.Metadata,
                     iface,
-                    currentContext,
+                    step.Context,
                     depth,
                     visited,
                     slots,
@@ -333,30 +343,6 @@ internal class CoreExposure {
                     ref hasUnresolvedVisibleInterface
                 )
             }
-            if currentDef.BaseType.IsNil {
-                break
-            }
-            let decodedBase = DecodeTypeTarget(currentReader, currentDef.BaseType, currentContext)
-            if decodedBase == nil {
-                break
-            }
-            if IsUniversalRuntimeBase(decodedBase.ContractName) {
-                break
-            }
-            if decodedBase.Handle.Kind == HandleKind.TypeDefinition {
-                currentHandle = TypeDefinitionHandle(decodedBase.Handle)
-            } else if decodedBase.Handle.Kind == HandleKind.TypeReference {
-                let resolved = externals.Resolve(currentReader, TypeReferenceHandle(decodedBase.Handle))
-                if resolved == nil {
-                    let _ = hiddenVisibleTypes.Add(chain[0].Handle)
-                    break
-                }
-                currentReader = resolved.Assembly.Metadata
-                currentHandle = resolved.Handle
-            } else {
-                break
-            }
-            currentContext = decodedBase.TypeArguments
         }
 
         if !hasVisibleInterface {
@@ -374,7 +360,7 @@ internal class CoreExposure {
                 if depth >= slot.DeclaringDepth {
                     let matched = FindImplicitMethod(step, slot)
                     if !matched.IsNil {
-                        graph.Expose(matched)
+                        graph.Expose(MethodSlot(step.Metadata, matched))
                         break
                     }
                 }
@@ -388,31 +374,33 @@ internal class CoreExposure {
                 if access == MethodAttributes.Public &&
                    (method.Attributes & MethodAttributes.Virtual) != MethodAttributes(0) &&
                    (method.Attributes & MethodAttributes.Static) == MethodAttributes(0) {
-                    graph.Expose(methodHandle)
+                    graph.Expose(MethodSlot(reader, methodHandle))
                 }
             }
         }
     }
 
-    private func CollectClassBindings(step LocalBaseStep, slots VirtualSlots) {
-        let visible = Visible(reader, step.Definition)
+    private func CollectClassBindings(step BaseStep, slots VirtualSlots) {
+        let metadata = step.Metadata
+        let visible = Visible(metadata, step.Definition)
         for methodHandle in step.Definition.GetMethods() {
-            let method = reader.GetMethodDefinition(methodHandle)
+            let method = metadata.GetMethodDefinition(methodHandle)
             if (method.Attributes & (MethodAttributes.Virtual | MethodAttributes.Static)) != MethodAttributes.Virtual {
                 continue
             }
+            let body = MethodSlot(metadata, methodHandle)
             if visible && IsExternallyAccessibleMethod(method.Attributes) {
-                slots.Expose(methodHandle)
+                slots.Expose(body)
             }
             if step.Definition.BaseType.IsNil ||
                (method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private ||
                (method.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
                 continue
             }
-            let methodName = reader.GetString(method.Name)
+            let methodName = metadata.GetString(method.Name)
             let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
-            let parent = DecodeTypeTarget(reader, step.Definition.BaseType, step.Context)
-            BindClassSlot(parent, methodName, signature, methodHandle, slots)
+            let parent = DecodeTypeTarget(metadata, step.Definition.BaseType, step.Context)
+            BindClassSlot(parent, methodName, signature, body, slots)
         }
     }
 
@@ -420,26 +408,18 @@ internal class CoreExposure {
         start DecodedType?,
         methodName string,
         normalizedSignature string,
-        body MethodDefinitionHandle,
+        body MethodSlot,
         slots VirtualSlots
     ) {
-        var currentReader = reader
+        var currentReader = body.Metadata
         var target = start
         let ancestors = HashSet[ValueTuple[MetadataReader, TypeDefinitionHandle]]()
         while target != nil {
-            var owner TypeDefinitionHandle = default
-            if target.Handle.Kind == HandleKind.TypeDefinition {
-                owner = TypeDefinitionHandle(target.Handle)
-            } else if target.Handle.Kind == HandleKind.TypeReference {
-                let resolved = externals.Resolve(currentReader, TypeReferenceHandle(target.Handle))
-                if resolved == nil {
+            if !ResolveDefinition(ref currentReader, target.Handle, out let owner) {
+                if target.Handle.Kind == HandleKind.TypeReference {
                     // Fail closed if an external base type cannot be resolved.
                     slots.Expose(body)
-                    return
                 }
-                currentReader = resolved.Assembly.Metadata
-                owner = resolved.Handle
-            } else {
                 return
             }
             if !ancestors.Add(ValueTuple.Create(currentReader, owner)) {
@@ -451,20 +431,9 @@ internal class CoreExposure {
             }
             let matched = FindVirtualMethod(currentReader, definition, target.TypeArguments, methodName, normalizedSignature)
             if !matched.IsNil {
-                // Bind only the nearest local slot, even if it is newslot: it may
-                // itself be reachable through an interface or another MethodImpl.
-                if Object.ReferenceEquals(currentReader, reader) {
-                    slots.Bind(matched, body)
-                    return
-                }
-                let baseMethod = currentReader.GetMethodDefinition(matched)
-                if Visible(currentReader, definition) && IsExternallyAccessibleMethod(baseMethod.Attributes) {
-                    slots.Expose(body)
-                    return
-                }
-                if (baseMethod.Attributes & MethodAttributes.NewSlot) != MethodAttributes(0) {
-                    return
-                }
+                // A newslot in any assembly can be rooted by an interface or MethodImpl.
+                slots.Bind(MethodSlot(currentReader, matched), body)
+                return
             }
             if definition.BaseType.IsNil {
                 return
@@ -506,38 +475,63 @@ internal class CoreExposure {
         return reuseMatch
     }
 
-    private func BuildLocalBaseChain(typeHandle TypeDefinitionHandle, definition TypeDefinition) List[LocalBaseStep] {
-        let chain = List[LocalBaseStep]()
+    private func ResolveDefinition(
+        ref metadata MetadataReader, handle EntityHandle, out owner TypeDefinitionHandle
+    ) bool {
+        owner = default
+        if handle.Kind == HandleKind.TypeDefinition {
+            owner = TypeDefinitionHandle(handle)
+            return true
+        }
+        if handle.Kind == HandleKind.TypeReference {
+            if let resolved = externals.Resolve(metadata, TypeReferenceHandle(handle)) {
+                metadata = resolved.Assembly.Metadata
+                owner = resolved.Handle
+                return true
+            }
+        }
+        return false
+    }
+
+    private func BuildBaseChain(
+        typeHandle TypeDefinitionHandle, definition TypeDefinition, out unresolvedBase bool
+    ) List[BaseStep] {
+        let chain = List[BaseStep]()
+        var metadata = reader
         var currentHandle = typeHandle
         var currentDef = definition
         var currentContext = GenericTypeContext(definition)
-        let visited = HashSet[TypeDefinitionHandle]()
-        while visited.Add(currentHandle) {
-            chain.Add(LocalBaseStep(currentHandle, currentDef, currentContext))
+        let visited = HashSet[ValueTuple[MetadataReader, TypeDefinitionHandle]]()
+        unresolvedBase = false
+        while visited.Add(ValueTuple.Create(metadata, currentHandle)) {
+            chain.Add(BaseStep(metadata, currentHandle, currentDef, currentContext))
             if currentDef.BaseType.IsNil {
                 break
             }
-            let decodedBase = DecodeTypeTarget(reader, currentDef.BaseType, currentContext)
-            if decodedBase == nil || decodedBase.Handle.Kind != HandleKind.TypeDefinition {
+            let decodedBase = DecodeTypeTarget(metadata, currentDef.BaseType, currentContext)
+            if decodedBase == nil {
                 break
             }
-            currentHandle = TypeDefinitionHandle(decodedBase.Handle)
-            currentDef = reader.GetTypeDefinition(currentHandle)
+            if !ResolveDefinition(ref metadata, decodedBase.Handle, out currentHandle) {
+                unresolvedBase = decodedBase.Handle.Kind == HandleKind.TypeReference
+                break
+            }
+            currentDef = metadata.GetTypeDefinition(currentHandle)
             currentContext = decodedBase.TypeArguments
         }
         return chain
     }
 
-    private func FindImplicitMethod(step LocalBaseStep, slot InterfaceSlot) MethodDefinitionHandle {
+    private func FindImplicitMethod(step BaseStep, slot InterfaceSlot) MethodDefinitionHandle {
         for handle in step.Definition.GetMethods() {
-            let method = reader.GetMethodDefinition(handle)
+            let method = step.Metadata.GetMethodDefinition(handle)
             let access = method.Attributes & MethodAttributes.MemberAccessMask
             if access != MethodAttributes.Public ||
                (method.Attributes & MethodAttributes.Virtual) == MethodAttributes(0) ||
                (method.Attributes & MethodAttributes.Static) != MethodAttributes(0) {
                 continue
             }
-            if reader.GetString(method.Name) != slot.Name {
+            if step.Metadata.GetString(method.Name) != slot.Name {
                 continue
             }
             let signature = contractNames.Method(method.DecodeSignature[string, ImmutableArray[string]](contractNames, step.Context))
@@ -752,29 +746,26 @@ internal class CoreExposure {
         }
     }
 
+    private data struct MethodSlot(Metadata MetadataReader, Handle MethodDefinitionHandle)
+
     private class VirtualSlots {
-        private let metadata MetadataReader
-        private let overrides Dictionary[MethodDefinitionHandle, List[MethodDefinitionHandle]] = Dictionary[MethodDefinitionHandle, List[MethodDefinitionHandle]]()
-        private let reachable HashSet[MethodDefinitionHandle] = HashSet[MethodDefinitionHandle]()
-        private let pending Queue[MethodDefinitionHandle] = Queue[MethodDefinitionHandle]()
+        private let overrides Dictionary[MethodSlot, List[MethodSlot]] = Dictionary[MethodSlot, List[MethodSlot]]()
+        private let reachable HashSet[MethodSlot] = HashSet[MethodSlot]()
+        private let pending Queue[MethodSlot] = Queue[MethodSlot]()
 
-        internal init(metadata MetadataReader) {
-            this.metadata = metadata
-        }
-
-        internal func Expose(body MethodDefinitionHandle) {
-            if !body.IsNil && reachable.Add(body) {
+        internal func Expose(body MethodSlot) {
+            if !body.Handle.IsNil && reachable.Add(body) {
                 pending.Enqueue(body)
             }
         }
 
-        internal func Bind(declaration MethodDefinitionHandle, body MethodDefinitionHandle) {
-            let attributes = metadata.GetMethodDefinition(declaration).Attributes
+        internal func Bind(declaration MethodSlot, body MethodSlot) {
+            let attributes = declaration.Metadata.GetMethodDefinition(declaration.Handle).Attributes
             if (attributes & (MethodAttributes.Virtual | MethodAttributes.Static | MethodAttributes.Final)) != MethodAttributes.Virtual {
                 return
             }
             if !overrides.TryGetValue(declaration, out var bodies) {
-                bodies = List[MethodDefinitionHandle]()
+                bodies = List[MethodSlot]()
                 overrides[declaration] = bodies
             }
             bodies.Add(body)
@@ -782,7 +773,7 @@ internal class CoreExposure {
 
         // Both implicit overrides and MethodImpl rows are edges. Following
         // reachable bodies to a fixed point makes metadata order irrelevant.
-        internal func Reachable() HashSet[MethodDefinitionHandle] {
+        internal func Reachable() HashSet[MethodSlot] {
             while pending.Count > 0 {
                 let slot = pending.Dequeue()
                 if overrides.TryGetValue(slot, out var bodies) {
@@ -795,13 +786,15 @@ internal class CoreExposure {
         }
     }
 
-    private class LocalBaseStep {
+    private class BaseStep {
+        internal let Metadata MetadataReader
         internal let Handle TypeDefinitionHandle
         internal let Definition TypeDefinition
         internal let Context ImmutableArray[string]
         internal let ExplicitSlots HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-        internal init(handle TypeDefinitionHandle, definition TypeDefinition, context ImmutableArray[string]) {
+        internal init(metadata MetadataReader, handle TypeDefinitionHandle, definition TypeDefinition, context ImmutableArray[string]) {
+            Metadata = metadata
             Handle = handle
             Definition = definition
             Context = context

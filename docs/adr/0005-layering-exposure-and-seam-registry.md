@@ -33,6 +33,8 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
   visible interfaces, identified by the `MethodImpl` table. For each inheritance
   chain, follow implicit overrides and explicit `MethodImpl` mappings from
   visible interface and base-class slots until no more bodies are reachable.
+  Resolve interface bindings across referenced assemblies, including slots
+  implemented by internal base types that grant Core friend access.
   A renamed or `newslot` body reached this way exposes its own overrides;
   unrelated shadow slots and sibling classes do not inherit that exposure.
   Private interface helpers do not expose same-named class methods.

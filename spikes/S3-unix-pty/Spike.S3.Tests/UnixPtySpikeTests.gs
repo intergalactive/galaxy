@@ -3,6 +3,7 @@ package Spike.S3.Tests
 import Galaxy.Testing.Common
 import Spike.S3.UnixPty
 import System
+import System.IO
 import System.Reflection
 import System.Threading.Tasks
 import Xunit
@@ -166,18 +167,32 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     @OsFact(TestOs.Unix, "Empirical posix_spawn(POSIX_SPAWN_SETSID) probe requires Linux or macOS.")
     public async func PosixSpawnSetsidProbe_ExecutesAndReportsControllingTerminalBehavior() Task {
         using let temp = TestTempDirectory("s3-probe")
-        let probe = await Task.Run(() -> UnixPtySession.ProbePosixSpawnSetsidControllingTerminal())
-            .WaitAsync(TimeSpan.FromSeconds(15))
-        let aotProbe = await aotFixture.RunAotCommandAsync("--probe-posix-spawn", temp.Path)
+        let jit = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        jit.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "Spike.S3.UnixPty.dll"))
+        await RunSpawnProbeAsync(jit, "JIT", temp.Path)
+        await RunSpawnProbeAsync(ChildProcessOptions(aotFixture.ExecutablePath), "AOT", temp.Path)
+    }
+
+    private async func RunSpawnProbeAsync(options ChildProcessOptions, mode string, workingDir string) Task {
+        // Probe the alternative spawner in isolation: Darwin may block inside
+        // posix_spawn itself, before the probe can start its bounded waitpid loop.
+        options.WorkingDirectory = workingDir
+        options.Timeout = TimeSpan.FromSeconds(10)
+        options.Arguments.Add("--probe-posix-spawn")
+        let result = await ChildProcessRunner.RunAsync(options)
         let rid = RepoPaths.GetCurrentPortableRid()
-        Console.Error.WriteLine(
-            "[Spike.S3][$rid] JIT POSIX_SPAWN_PROBE: rc=${probe.SpawnReturnCode} ctty=${probe.AcquiredControllingTerminal} output=${probe.Output}"
+        if OperatingSystem.IsMacOS() && result.TimedOut &&
+           result.StderrUtf8.Contains("POSIX_SPAWN_PROBE: calling posix_spawn", StringComparison.Ordinal) &&
+           !result.StderrUtf8.Contains("POSIX_SPAWN_PROBE: returned", StringComparison.Ordinal) {
+            Console.Error.WriteLine("[Spike.S3][$rid] $mode POSIX_SPAWN_PROBE: unsupported (posix_spawn timed out before returning)")
+            return
+        }
+        Assert.True(
+            !result.TimedOut && result.ExitCode == 0,
+            "Spawn probe failed ($mode, exit=${result.ExitCode}, timeout=${result.TimedOut}): ${result.StderrUtf8}"
         )
-        Console.Error.WriteLine(
-            "[Spike.S3][$rid] AOT ${aotProbe.StdoutUtf8.Trim()}"
-        )
-        Assert.True(probe.SpawnReturnCode >= 0)
-        Assert.Contains("POSIX_SPAWN_PROBE:", aotProbe.StdoutUtf8, StringComparison.Ordinal)
+        Assert.Contains("POSIX_SPAWN_PROBE: rc=", result.StdoutUtf8, StringComparison.Ordinal)
+        Console.Error.WriteLine("[Spike.S3][$rid] $mode ${result.StdoutUtf8.Trim()}")
     }
 
     private func FindAssemblyMetadata(assembly Assembly, key string) string? {

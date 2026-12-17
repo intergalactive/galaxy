@@ -935,16 +935,25 @@ public class UnixPtySession : IDisposable {
                 let _ = UnixPtyNative.FileActionsAddDup2(actionsBuf, 0, 2)
 
                 shBuf = Marshal.StringToCoTaskMemUTF8("/bin/sh")
+                // Opening /dev/tty can block on Darwin. Ask ps about the probe's
+                // controlling terminal, not whether its redirected stdin is a tty.
+                let script = if OperatingSystem.IsMacOS() {
+                    "case \"$(/bin/ps -p $$ -o tty=)\" in *ttys*) echo CTTY=YES;; *) echo CTTY=NO;; esac"
+                } else {
+                    "if (exec < /dev/tty) 2>/dev/null; then echo CTTY=YES; else echo CTTY=NO; fi"
+                }
                 let argvList = List[string]{
                     "/bin/sh",
                     "-c",
-                    "if (exec < /dev/tty) 2>/dev/null; then echo CTTY=YES; else echo CTTY=NO; fi"
+                    script
                 }
                 let envList = List[string]{"TERM=dumb", "COLUMNS=120", "LINES=40"}
                 argvPtrs = AllocNativeStringArray(argvList, allocatedUtf8)
                 envpPtrs = AllocNativeStringArray(envList, allocatedUtf8)
 
+                Console.Error.WriteLine("POSIX_SPAWN_PROBE: calling posix_spawn")
                 let spawnRc = UnixPtyNative.PosixSpawn(out let pid, shBuf, actionsBuf, attrBuf, argvPtrs, envpPtrs)
+                Console.Error.WriteLine("POSIX_SPAWN_PROBE: returned $spawnRc")
                 if spawnRc != 0 {
                     return PosixSpawnProbeResult(spawnRc, "SPAWN_ERRNO=$spawnRc", false)
                 }

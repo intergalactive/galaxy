@@ -1,19 +1,19 @@
 # S3: Unix PTY and Process-Group Teardown
 
 - **Spike:** S3
-- **Status:** Four Linux targets passed the earlier CI run. The updated JIT and NativeAOT checks pass locally on Linux x64. Native macOS verification is pending.
+- **Status:** All four Linux targets passed the JIT and NativeAOT checks in CI. Native macOS verification of the corrected ioctl request is pending.
 - **Scope:** [S3](../../.github/workflows/spike-s3.yml) uses `os_scope: unix` per [ADR-0004](../../docs/adr/0004-ci-minute-discipline-and-pr-gating.md): four Linux and two macOS RIDs. The workflow skips Windows before runner allocation.
 
 ## Target Verdicts
 
 | RID | Verdict | CI Run | Notes |
 | --- | --- | --- | --- |
-| `linux-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50004349522/attempts/1 | Native `ubuntu-24.04` (glibc); JIT + NativeAOT (0 `IL2xxx`/`IL3xxx` warnings) all acceptance checks passed. |
-| `linux-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50004349522/attempts/1 | Native `ubuntu-24.04-arm` (glibc); JIT + NativeAOT (0 `IL2xxx`/`IL3xxx` warnings) all acceptance checks passed. |
-| `linux-musl-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50004349522/attempts/1 | Native `alpine:3.21` (musl); JIT + NativeAOT (0 `IL2xxx`/`IL3xxx` warnings) all acceptance checks passed, including `PR_SET_CHILD_SUBREAPER` zero-zombie reaping inside Docker. |
-| `linux-musl-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50004349522/attempts/1 | Native `alpine:3.21` (musl); JIT + NativeAOT (0 `IL2xxx`/`IL3xxx` warnings) all acceptance checks passed. |
-| `osx-x64` | `not-run` | — | The earlier job did not start the suite. Awaiting native verification of the new reader and descriptor cleanup. |
-| `osx-arm64` | `not-run` | — | The earlier job was cancelled before completing the suite. Awaiting native verification of the new reader and descriptor cleanup. |
+| `linux-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `ubuntu-24.04` (glibc); 22/22 tests passed. |
+| `linux-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `ubuntu-24.04-arm` (glibc); 22/22 tests passed. |
+| `linux-musl-x64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
+| `linux-musl-arm64` | `pass` | https://github.com/intergalactive/galaxy/actions/runs/50105693517/attempts/1 | Native `alpine:3.21` (musl); 22/22 tests passed. |
+| `osx-x64` | `not-run` | — | Awaiting native verification after the Darwin ioctl correction. |
+| `osx-arm64` | `not-run` | — | Awaiting native verification after the Darwin ioctl correction. |
 | `win-x64` | `not-run` | — | Excluded by Unix scope; S4 covers Windows ConPTY. |
 | `win-arm64` | `not-run` | — | Excluded by Unix scope; S4 covers Windows ConPTY. |
 
@@ -27,7 +27,7 @@
   - A close-on-exec pipe reports exact pre-exec/`execve` `errno` back to the parent without racing against child startup.
 - **Why pure `posix_spawn` (`POSIX_SPAWN_SETSID` + `addopen`) was not chosen as the primary mechanism:**
   - On Linux glibc and musl, the empirical diagnostic probe (`--probe-posix-spawn`) confirmed `posix_spawn(POSIX_SPAWN_SETSID + addopen(slave))` acquires `/dev/tty` (`CTTY=YES`), but `posix_spawn` cannot write `/proc/self/oom_score_adj` before `execve()`, introducing a race for short-lived children.
-  - On macOS, `POSIX_SPAWN_SETSID` (`0x0400`) is a non-standard Darwin SPI flag and `open(slave)` does not issue `TIOCSCTTY`, causing `/dev/tty` access in the child to stop or block (`exit=137` under blocking `waitpid` in run `50003301762`).
+  - On macOS the alternative `POSIX_SPAWN_SETSID` (`0x0400`) probe stalled in [the original run](https://github.com/intergalactive/galaxy/actions/runs/50003301762). JIT and NativeAOT now probe this alternative in separate processes and inspect the controlling terminal via `ps`. A Darwin `posix_spawn` call that does not return within 10 seconds is reported as unsupported. Timeouts in the selected C shim's acceptance checks remain failures.
 
 ## Key Platform & Toolchain Findings
 
@@ -36,7 +36,7 @@
   - Verified live under both JIT and NativeAOT (`PublishAot=true`, `GalaxyEnforceProductAnalyzers=true`) with zero `IL2xxx`/`IL3xxx` warnings across `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r` (Linux), `ptsname` (macOS), `ioctl`, `fcntl`, `open`, `read`, `write`, `close`, `poll`, `kill`, `waitpid`, `waitid`, `prctl`, `realpath` (`StringMarshalling: StringMarshalling.Utf8`), and `s3_pty_spawn` (`DirectPInvoke`).
   - Verified `SetLastError: true` populates `Marshal.GetLastPInvokeError()` accurately under both JIT and NativeAOT (`kill(2147483640, 0)` -> `-1`, `ESRCH = 3`).
 - **`TIOCSWINSZ` and Darwin arm64 variadic ABI:**
-  - Linux `TIOCSWINSZ` is `0x5414` (`0x5413` is `TIOCGWINSZ`); macOS `TIOCSWINSZ` is `0x80087467` (`0x40087468` is `TIOCGWINSZ`).
+  - Linux `TIOCSWINSZ` is `0x5414` (`0x5413` is `TIOCGWINSZ`); macOS `TIOCSWINSZ` is `0x80087467` (`0x40087468` is `TIOCGWINSZ`). Pass the Darwin request as `nuint(0x80087467L)` to avoid sign-extending bit 31 to `0xffffffff80087467`, which causes `ENOTTY` even after the slave opens.
   - Open the slave before setting the size. [Darwin's PTY driver](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty_dev.c) returns `ENOTTY` for extended master ioctls before the first slave open, as seen in [the earlier arm64 run](https://github.com/intergalactive/galaxy/actions/runs/50004349522/job/154138069820). The separate `posix_spawn` probe drains its nonblocking master before the final slave close.
   - On `osx-arm64`, variadic `ioctl`, `fcntl`, and `open` pass variadic arguments on the stack (`[sp + 0]`) rather than `x2..x7`; `DarwinPtyNative` pads `x2..x7` with six dummy `nint` arguments so the variadic argument lands at `[sp + 0]`.
 - **Container orphan reaping & PID-reuse safety:**

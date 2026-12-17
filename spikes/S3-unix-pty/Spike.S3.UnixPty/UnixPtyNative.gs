@@ -31,7 +31,8 @@ public shared class UnixPtyNative {
     public let LinuxTiocGWinsz nuint = nuint(0x5413)
     public let LinuxTiocSWinsz nuint = nuint(0x5414)
     public let DarwinTiocGWinsz nuint = nuint(0x40087468)
-    public let DarwinTiocSWinsz nuint = nuint(0x80087467)
+    // ioctl takes an unsigned long; an int32 literal sign-extends the high IOC_IN bit.
+    public let DarwinTiocSWinsz nuint = nuint(0x80087467L)
 
     public const SigInt int32 = 2
     public const SigKill int32 = 9

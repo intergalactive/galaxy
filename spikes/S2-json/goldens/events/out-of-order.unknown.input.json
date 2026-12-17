@@ -1,0 +1,1 @@
+{"id":"evt-008","timestamp":"2026-12-17T00:00:07Z","parentId":"evt-007","data":{"opaque":true,"items":[1,"two",{"k":"v"}]},"ignoredEnvelopeExtra":42,"type":"future.out_of_order.v1"}

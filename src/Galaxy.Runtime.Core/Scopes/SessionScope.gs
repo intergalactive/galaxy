@@ -10,6 +10,7 @@ import System.Threading.Tasks
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
     internal let PublicId string
+    internal let CallerCancellation CancellationToken
     internal let HostEvents SessionHostEvents
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope = OwnedTaskScope()
@@ -19,21 +20,24 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         ArgumentException.ThrowIfNullOrEmpty(publicId)
         Engine = engine
         PublicId = publicId
-        HostEvents = SessionHostEvents(engine.HostEvents, engine.Clock)
+        CallerCancellation = caller
+        HostEvents = SessionHostEvents(engine.HostEvents, engine.Clock, caller, Tasks)
         // A linked CTS can wait for a running parent callback during disposal.
         // RequestShutdown dispatches callbacks asynchronously on our own source.
+        let _ = Tasks.Token.Register(HostEvents.Dispose)
         registration = caller.Register(() -> Tasks.RequestShutdown())
     }
 
     internal func TryPublishHostEvent(kind string, payload JsonElement) bool {
-        return !Tasks.IsShuttingDown && Engine.Process.HostEvents.IsAddressed(Engine.HostEvents) &&
+        return !CallerCancellation.IsCancellationRequested && !Tasks.IsShuttingDown &&
+            Engine.Process.HostEvents.IsAddressed(Engine.HostEvents) &&
             HostEvents.TryEnqueue(HostEvent(kind, payload, this))
     }
 
     public func Dispose() {
-        HostEvents.Dispose()
         let _ = registration.Unregister()
         Tasks.Dispose()
+        HostEvents.Dispose()
         Engine.RemoveSession(this)
     }
 
@@ -44,8 +48,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         if budget < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("budget")
         }
-        HostEvents.Dispose()
         let completion = Tasks.DisposeAsync().AsTask()
+        HostEvents.Dispose()
         if Tasks.IsShuttingDown {
             let _ = registration.Unregister()
         }

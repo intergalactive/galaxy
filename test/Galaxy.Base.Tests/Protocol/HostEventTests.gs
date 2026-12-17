@@ -6,6 +6,7 @@ import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
+import System.Runtime.CompilerServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -253,6 +254,8 @@ public class HostEventTests {
         let offer = await NextOffer(first)
         Assert.Equal(SessionHostHandoff.WaitingForWriter, offer.Handoff())
         Assert.Equal(1, (await Next(readyFrames)).GetProperty("payload").GetInt32())
+        readyAttachment.Dispose()
+        using let reattached = ready.AttachSession(session)
         Assert.Equal(SessionHostHandoff.WaitingForWriter, offer.Handoff())
         Assert.False(session.HostEvents.CanReportIdle)
         clock.Advance(TimeSpan.FromSeconds(120))
@@ -272,6 +275,59 @@ public class HostEventTests {
     }
 
     @Fact
+    public async func ExpiredHostCanBeReplacedBeforeItsTimerCallbackRuns() Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock)
+        using let session = engine.OpenSession(CancellationToken.None, "replace")
+        using let first = session.HostEvents.Register(true, true)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        let original = await NextOffer(first)
+        let _ = Assert.Throws[InvalidOperationException](() -> session.HostEvents.Register(true, true))
+        clock.Advance(TimeSpan.FromSeconds(120))
+
+        using let replacement = session.HostEvents.Register(true, true)
+        let replay = await NextOffer(replacement)
+        Assert.True(first.HasFailed)
+        Assert.Equal(HostEventAcknowledgement.Disconnected, original.State)
+        Assert.Equal(SessionHostHandoff.Inactive, original.Handoff())
+        Assert.Equal(1, replay.Event.Payload.GetInt32())
+        Assert.Equal(SessionHostHandoff.Acknowledged, replay.Handoff())
+    }
+
+    @Fact
+    public async func PendingFanoutDoesNotOwnDisposedRecipients() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch())
+        using let session = engine.OpenSession(CancellationToken.None, "weak")
+        using let notReady = engine.OpenConnection()
+        using let pendingAttachment = notReady.AttachSession(session)
+        using let host = session.HostEvents.Register(false, true)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        let offer = await NextOffer(host)
+        let retired = HandOffToRetiredConnection(engine, session, offer)
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        GC.Collect()
+        Assert.False(retired.IsAlive)
+        Assert.False(session.HostEvents.CanReportIdle)
+        let available = Capture(notReady)
+        Assert.Equal(SessionHostHandoff.Acknowledged, offer.Handoff())
+        Assert.Equal(1, (await Next(available)).GetProperty("payload").GetInt32())
+    }
+
+    @MethodImpl(MethodImplOptions.NoInlining)
+    private func HandOffToRetiredConnection(engine EngineScope, session SessionScope, offer SessionHostDelivery) WeakReference {
+        using let connection = engine.OpenConnection()
+        using let attachment = connection.AttachSession(session)
+        let wrote = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let _ = connection.StartWriter(IdentityEncoder(), InProcessFrameSink(_ -> wrote.SetResult()), UnexpectedFatal)
+        Assert.Equal(SessionHostHandoff.WaitingForWriter, offer.Handoff())
+        wrote.Task.WaitAsync(watchdog).GetAwaiter().GetResult()
+        return WeakReference(connection)
+    }
+
+    @Fact
     public async func RouterContentionCannotCommitAnExpiredEventEvenIfTheTimerHasNotRun() Task {
         let clock = DeferredTimerClock()
         let process = NewProcess()
@@ -283,7 +339,7 @@ public class HostEventTests {
         using let host = session.HostEvents.Register(true, true)
         Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
         let offer = await NextOffer(host)
-        let inFlight = BeginContendedHandoff(engine, offer, clock)
+        let inFlight = BeginContendedHandoff(engine, offer, clock, () -> clock.Advance(TimeSpan.FromSeconds(120)))
         Assert.Equal(SessionHostHandoff.Inactive, await inFlight.WaitAsync(watchdog))
         Assert.True(host.HasFailed)
         Assert.False(session.HostEvents.CanReportIdle)
@@ -293,12 +349,38 @@ public class HostEventTests {
         Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
     }
 
-    private func BeginContendedHandoff(engine EngineScope, offer SessionHostDelivery, clock DeferredTimerClock) Task[SessionHostHandoff] {
+    @Fact
+    public async func CancellationAfterOfferClosesDeliveryWithoutFailingTheHost() Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock)
+        using let caller = CancellationTokenSource()
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let session = engine.OpenSession(caller.Token, "cancel")
+        using let attachment = connection.AttachSession(session)
+        using let host = session.HostEvents.Register(true, true)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        let offer = await NextOffer(host)
+        let pending = BeginContendedHandoff(engine, offer, clock, () -> caller.Cancel())
+        Assert.Equal(SessionHostHandoff.Inactive, await pending.WaitAsync(watchdog))
+        Assert.Equal(HostEventAcknowledgement.Disconnected, offer.State)
+        Assert.False(host.HasFailed)
+        Assert.False(session.HostEvents.CanReportIdle)
+        Assert.False(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+        let _ = Assert.Throws[ObjectDisposedException](() -> session.HostEvents.Register(true, true))
+        await host.Offers!!.Completion.WaitAsync(watchdog)
+        Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("3"))))
+        Assert.Equal(3, (await Next(frames)).GetProperty("payload").GetInt32())
+    }
+
+    private func BeginContendedHandoff(engine EngineScope, offer SessionHostDelivery, clock DeferredTimerClock,
+                                       whileRoutingBlocked Action) Task[SessionHostHandoff] {
         lock engine.SessionGate {
             let admitted = clock.ObserveTimestamp()
             let pending = Task.Run(() -> offer.Handoff())
             admitted.WaitAsync(watchdog).GetAwaiter().GetResult()
-            clock.Advance(TimeSpan.FromSeconds(120))
+            whileRoutingBlocked()
             return pending
         }
     }

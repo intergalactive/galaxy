@@ -32,7 +32,7 @@ public class InProcessFrameSink : IOutboundFrameSink {
     public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
 }
 
-public enum OutboundEnqueueResult { Queued, Closed, Expired }
+public enum OutboundEnqueueResult { Queued, Closed, Expired, Cancelled }
 
 public class OutboundFrameWriter {
     private let admission object = Object()
@@ -71,10 +71,12 @@ public class OutboundFrameWriter {
         }
     }
 
-    public func TryEnqueueBefore(body ReadOnlyMemory[uint8], clock TimeProvider, start int64,
-                                 budget TimeSpan) OutboundEnqueueResult {
+    public func TryEnqueueForDelivery(body ReadOnlyMemory[uint8], clock TimeProvider?, start int64, budget TimeSpan,
+                                      caller CancellationToken, lifetime CancellationToken) OutboundEnqueueResult {
         lock admission {
-            if clock.GetElapsedTime(start) >= budget { return OutboundEnqueueResult.Expired }
+            let expired = clock != nil && clock.GetElapsedTime(start) >= budget
+            if caller.IsCancellationRequested || lifetime.IsCancellationRequested { return OutboundEnqueueResult.Cancelled }
+            if expired { return OutboundEnqueueResult.Expired }
             return if queue.Writer.TryWrite(body) { OutboundEnqueueResult.Queued } else { OutboundEnqueueResult.Closed }
         }
     }

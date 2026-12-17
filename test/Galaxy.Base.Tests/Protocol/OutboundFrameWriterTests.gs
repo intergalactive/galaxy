@@ -13,6 +13,21 @@ import Xunit
 
 public class OutboundFrameWriterTests {
     @Fact
+    public async func CancellationObservedDuringAdmissionTakesPrecedenceOverExpiration() Task {
+        await using let tasks = OwnedTaskScope()
+        using let caller = CancellationTokenSource()
+        using let stream = MemoryStream()
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(stream, TimeProvider.System), UnexpectedFatal)
+        let clock = CancellingClock(caller)
+        let result = writer.TryEnqueueForDelivery(Bytes([]uint8{42}), clock, 0L, TimeSpan.Zero,
+                                                  caller.Token, tasks.Token)
+        Assert.Equal(OutboundEnqueueResult.Cancelled, result)
+        Assert.True(writer.Complete())
+        await writer.Completion
+        Assert.Equal(0L, stream.Length)
+    }
+
+    @Fact
     public async func EightProducersNeverInterleaveAndFlushInBoundedBatches() Task {
         let producerCount = 8
         let framesPerProducer = 10_000
@@ -180,6 +195,17 @@ public class OutboundFrameWriterTests {
     }
 
     private func Bytes(bytes []uint8) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](bytes)
+
+    private class CancellingClock : TimeProvider {
+        private let caller CancellationTokenSource
+
+        internal init(caller CancellationTokenSource) { this.caller = caller }
+
+        public override func GetTimestamp() int64 {
+            caller.Cancel()
+            return 0L
+        }
+    }
 
     private class TaggedEncoder : IFrameEncoder {
         public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {

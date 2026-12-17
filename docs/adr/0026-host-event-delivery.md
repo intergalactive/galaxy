@@ -34,11 +34,13 @@ for a host or for a client to read a notification.
 - Deadline failure fences the registration, prevents successful idle, and
   retains the unsent head and everything after it. Re-registration installs a
   fresh delivery lifetime and reoffers the retained work in order. Stale
-  delivery handles cannot hand off retained events.
+  delivery handles cannot hand off retained events. Replacement checks the
+  deadline even if its timer callback has not run. Session cancellation closes
+  the offers and fences writer admission without marking a delivery failure.
 - A live addressed connection with no accepting writer leaves the event pending.
   Writer installation or recipient removal wakes automatic delivery. Partial
-  fan-out remembers which connection instances already accepted the event, so
-  a retry or re-registration does not duplicate those writes. A disconnected
+  fan-out remembers accepted writes by weak connection identity, so retry,
+  live reattachment or re-registration does not duplicate those writes. A disconnected
   or detached connection no longer blocks handoff. Routing locks precede the
   delivery and writer-admission locks; timeout and registration changes never
   acquire routing locks.

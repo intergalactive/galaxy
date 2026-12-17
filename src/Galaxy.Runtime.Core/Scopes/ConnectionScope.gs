@@ -19,7 +19,7 @@ internal class SessionAttachment : IDisposable {
     public func Dispose() -> connection.DetachSession(Session, this)
 }
 
-internal enum HostEventWriterHandoff { NotRecipient, Queued, Unavailable, Expired }
+internal enum HostEventWriterHandoff { NotRecipient, Queued, Unavailable, Expired, Cancelled }
 
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
@@ -92,12 +92,11 @@ internal class ConnectionScope : IDisposable {
         if closed || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
         let current = writer
         if current == nil { return HostEventWriterHandoff.Unavailable }
-        if clock == nil {
-            return if current.TryEnqueue(body) { HostEventWriterHandoff.Queued } else { HostEventWriterHandoff.Unavailable }
-        }
-        return switch current.TryEnqueueBefore(body, clock, start, Limits.SessionHostEventDeliveryDeadline) {
+        return switch current.TryEnqueueForDelivery(body, clock, start, Limits.SessionHostEventDeliveryDeadline,
+                                                     session.CallerCancellation, session.Tasks.Token) {
             case OutboundEnqueueResult.Queued: HostEventWriterHandoff.Queued
             case OutboundEnqueueResult.Closed: HostEventWriterHandoff.Unavailable
+            case OutboundEnqueueResult.Cancelled: HostEventWriterHandoff.Cancelled
             default: HostEventWriterHandoff.Expired
         }
     }

@@ -1,8 +1,10 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.Runtime.CompilerServices
 import System.Threading
 import System.Threading.Channels
 
@@ -80,9 +82,15 @@ internal class SessionHostDelivery {
 }
 
 internal class SessionHostEvents : IDisposable {
+    shared {
+        private let committedMarker object = Object()
+    }
+
     private let gate object = Object()
     private let subscriber EngineHostEvents
     private let clock TimeProvider
+    private let caller CancellationToken
+    private let tasks OwnedTaskScope
     private let pending Queue[PendingEvent] = Queue[PendingEvent]()
     private var registration SessionHostRegistration? = nil
     private var offered DeliveryAttempt? = nil
@@ -93,8 +101,8 @@ internal class SessionHostEvents : IDisposable {
     private class PendingEvent {
         internal let Event HostEvent
         internal let EnqueuedAt int64
-        // Only the FIFO head can accumulate entries; retain connection identity across re-registration.
-        internal let Committed HashSet[ConnectionScope] = HashSet[ConnectionScope]()
+        // A live instance can reattach, but a pending event must not keep a retired connection alive.
+        internal let Committed ConditionalWeakTable[ConnectionScope, object] = ConditionalWeakTable[ConnectionScope, object]()
 
         internal init(event HostEvent, enqueuedAt int64) {
             Event = event
@@ -111,14 +119,16 @@ internal class SessionHostEvents : IDisposable {
         }
     }
 
-    internal init(subscriber EngineHostEvents, clock TimeProvider) {
+    internal init(subscriber EngineHostEvents, clock TimeProvider, caller CancellationToken, tasks OwnedTaskScope) {
         this.subscriber = subscriber
         this.clock = clock
+        this.caller = caller
+        this.tasks = tasks
     }
 
     internal func TryEnqueue(event HostEvent) bool {
         lock gate {
-            if closed { return false }
+            if CloseIfCancelledLocked() { return false }
             pending.Enqueue(PendingEvent(event, clock.GetTimestamp()))
             if pending.Count == 1 {
                 ScheduleLocked()
@@ -129,9 +139,10 @@ internal class SessionHostEvents : IDisposable {
 
     internal func Register(boundDelivery bool, pullOffers bool = false) SessionHostRegistration {
         lock gate {
-            if closed { throw ObjectDisposedException("SessionHostEvents") }
+            if CloseIfCancelledLocked() { throw ObjectDisposedException("SessionHostEvents") }
             if let current = registration {
-                if !current.Failed { throw InvalidOperationException("The session already has a live host.") }
+                if UpdateDeadlineLocked(current) { throw InvalidOperationException("The session already has a live host.") }
+                if closed { throw ObjectDisposedException("SessionHostEvents") }
                 DisconnectLocked(current)
             }
 
@@ -142,6 +153,7 @@ internal class SessionHostEvents : IDisposable {
             registrationStart = clock.GetTimestamp()
             registration = host
             ScheduleLocked()
+            if closed { throw ObjectDisposedException("SessionHostEvents") }
             return host
         }
     }
@@ -149,6 +161,7 @@ internal class SessionHostEvents : IDisposable {
     internal prop CanReportIdle bool {
         get {
             lock gate {
+                if CloseIfCancelledLocked() { return false }
                 if let host = registration {
                     return !host.Failed && pending.Count == 0
                 }
@@ -196,10 +209,11 @@ internal class SessionHostEvents : IDisposable {
     }
 
     private func UpdateDeadlineLocked(host SessionHostRegistration) bool {
-        if host.Failed { return false }
+        if CloseIfCancelledLocked() || host.Failed { return false }
         if let timer = host.Timer {
             if pending.TryPeek(out let entry) {
                 let elapsed = clock.GetElapsedTime(Math.Max(entry.EnqueuedAt, registrationStart))
+                if CloseIfCancelledLocked() { return false }
                 let remaining = Limits.SessionHostEventDeliveryDeadline - elapsed
                 if remaining <= TimeSpan.Zero {
                     FailLocked(host)
@@ -281,21 +295,27 @@ internal class SessionHostEvents : IDisposable {
                 var waiting bool = false
                 if let connections = recipients {
                     for connection in connections {
-                        if entry.Committed.Contains(connection) { continue }
+                        if entry.Committed.TryGetValue(connection, out _) { continue }
                         switch connection.HandoffHostEventLocked(session, body, deliveryClock, start) {
                             case HostEventWriterHandoff.Queued {
-                                let _ = entry.Committed.Add(connection)
+                                entry.Committed.Add(connection, committedMarker)
                                 committed = true
                             }
                             case HostEventWriterHandoff.Unavailable { waiting = true }
                             case HostEventWriterHandoff.Expired {
+                                if CloseIfCancelledLocked() { return SessionHostHandoff.Inactive }
                                 FailLocked(host)
+                                return SessionHostHandoff.Inactive
+                            }
+                            case HostEventWriterHandoff.Cancelled {
+                                CloseLocked()
                                 return SessionHostHandoff.Inactive
                             }
                             default { }
                         }
                     }
                 } else {
+                    if CloseIfCancelledLocked() { return SessionHostHandoff.Inactive }
                     waiting = !subscriber.TryHandoffLog(delivery.Event)
                     committed = !waiting
                 }
@@ -310,11 +330,16 @@ internal class SessionHostEvents : IDisposable {
         }
     }
 
-    public func Dispose() {
-        lock gate {
-            closed = true
-            if let host = registration { DisconnectLocked(host) }
-            pending.Clear()
-        }
+    private func CloseIfCancelledLocked() bool {
+        if !closed && (caller.IsCancellationRequested || tasks.IsShuttingDown) { CloseLocked() }
+        return closed
     }
+
+    private func CloseLocked() {
+        closed = true
+        if let host = registration { DisconnectLocked(host) }
+        pending.Clear()
+    }
+
+    public func Dispose() { lock gate { CloseLocked() } }
 }

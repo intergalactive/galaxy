@@ -298,6 +298,69 @@ public class TransportStdioTests {
         Assert.Equal(FrameReadStatus.ProtocolError, unterminatedOutcome.Status)
     }
 
+    @Fact
+    public async func NotificationsProduceNoReplies_AndOutOfRangeSleepDurationsReturnInvalidRequest() Task {
+        let invocation = artifacts.GetReleaseInvocation(TransportRuntimeMode.Jit)
+        using let session = TransportProcessSession.Start(invocation, artifacts.RepoRoot, nil)
+
+        // Valid JSON-RPC notifications (absent 'id') must receive zero replies.
+        let pingNotify = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}")
+        let unknownNotify = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"$/unknownNotify\"}")
+        // Out-of-range sleep durations must be rejected with -32600 InvalidRequest before dispatching Task.Delay.
+        let overflowMsSleep = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"sleep\",\"params\":{\"ms\":1e100}}")
+        let overTimerMaxSleep = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"sleep\",\"params\":{\"ms\":5000000000}}")
+        let overflowSecSleep = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":52,\"method\":\"sleep\",\"params\":{\"seconds\":1e20}}")
+        let sentinelPing = BuildPingRequestBody(53, 53)
+
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(pingNotify), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(unknownNotify), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(overflowMsSleep), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(overTimerMaxSleep), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(overflowSecSleep), CancellationToken.None)
+        await session.WriteFrameAsync(ContentLengthFramer.EncodeFrame(sentinelPing), CancellationToken.None)
+
+        // Expect ONLY 4 replies (ids 50, 51, 52 errors + id 53 pong); zero replies for the 2 notifications.
+        let expectedErrorIds = []int32{50, 51, 52}
+        for expectedId in expectedErrorIds {
+            let reply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+            Assert.NotNull(reply)
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(expectedId, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(JsonRpcProtocol.InvalidRequestCode, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        }
+
+        let pongReply = await session.ReadNextFrameAsync(TimeSpan.FromSeconds(15))
+        Assert.NotNull(pongReply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](pongReply!!))
+            Assert.Equal(53, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.GetProperty("result").GetProperty("pong").GetBoolean())
+        }
+
+        let summary = await session.WaitForCleanExitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal(0, summary.ExitCode)
+        Assert.Equal(4L, summary.ReportedOutboundFrames)
+        Assert.Equal(summary.TotalStdoutBytesRead, summary.ReportedOutboundBytes)
+    }
+
+    @Fact
+    public async func OutboundWriterFailure_UnblocksFullBoundedChannelAndShutsDownWithoutDeadlock() Task {
+        // Queue more ping frames than OutboundChannelCapacity (256) so DispatchPayloadAsync
+        // would deadlock if a faulting stdout writer failed to complete the channel and cancel the connection.
+        using let inputStream = MemoryStream()
+        for i in 1 ... 501 {
+            let frame = ContentLengthFramer.EncodeFrame(BuildPingRequestBody(i, i))
+            inputStream.Write(frame, 0, frame.Length)
+        }
+        inputStream.Position = 0L
+
+        using let faultingOutput = FaultingWriteStream()
+        let server = TransportServer(inputStream, faultingOutput, ManualTimeProvider())
+
+        let exitCode = await server.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(1, exitCode)
+    }
+
     private func BuildSingleByteSegmentedSequence(bytes []uint8) ReadOnlySequence[uint8] {
         var first ByteSequenceSegment? = nil
         var current ByteSequenceSegment? = nil
@@ -384,5 +447,28 @@ internal class ByteSequenceSegment : ReadOnlySequenceSegment[uint8] {
         next.RunningIndex = RunningIndex + int64(Memory.Length)
         Next = next
         return next
+    }
+}
+
+internal class FaultingWriteStream : Stream {
+    public override prop CanRead bool -> false
+    public override prop CanSeek bool -> false
+    public override prop CanWrite bool -> true
+    public override prop Length int64 -> throw NotSupportedException()
+    public override prop Position int64 {
+        get -> throw NotSupportedException()
+        set -> throw NotSupportedException()
+    }
+
+    public override func Flush() {
+        throw IOException("Simulated broken stdout pipe on flush.")
+    }
+
+    public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
+    public override func Seek(offset int64, origin SeekOrigin) int64 -> throw NotSupportedException()
+    public override func SetLength(value int64) -> throw NotSupportedException()
+
+    public override func Write(buffer []uint8, offset int32, count int32) {
+        throw IOException("Simulated broken stdout pipe on write.")
     }
 }

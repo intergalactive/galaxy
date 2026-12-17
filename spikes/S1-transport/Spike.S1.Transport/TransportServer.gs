@@ -71,14 +71,17 @@ public class TransportServer {
         let pipeReader = PipeReader.Create(input)
 
         // One dedicated LongRunning writer task draining the bounded outbound channel in batches of up to 64 frames.
+        // If stdout write/flush fails, the writer completes the channel exceptionally and cancels connectionCts
+        // so neither DispatchPayloadAsync nor PipeReader.ReadAsync can deadlock.
         let writerTask = Task.Factory.StartNew(
-            () -> RunOutboundWriterLoop(output, outbound.Reader, stats, CancellationToken.None),
+            () -> RunOutboundWriterLoop(output, outbound.Reader, outbound.Writer, connectionCts, stats, CancellationToken.None),
             CancellationToken.None,
             TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
             TaskScheduler.Default
         )
 
         var protocolFailed = false
+        var writerFailed = false
         try {
             while true {
                 let readResult = await pipeReader.ReadAsync(connectionCts.Token)
@@ -113,8 +116,10 @@ public class TransportServer {
             }
         } catch (OperationCanceledException) {
             if !cancellationToken.IsCancellationRequested {
-                protocolFailed = true
+                writerFailed = true
             }
+        } catch (ChannelClosedException) {
+            writerFailed = true
         } finally {
             try {
                 await pipeReader.CompleteAsync()
@@ -133,9 +138,17 @@ public class TransportServer {
             }
 
             let _ = outbound.Writer.TryComplete()
-            await writerTask
+            try {
+                await writerTask
+            } catch (ex Exception) {
+                writerFailed = true
+                Console.Error.WriteLine("WRITER_ERROR=${ex.GetType().Name}: ${ex.Message}")
+            }
         }
 
+        if writerFailed {
+            return 1
+        }
         return if protocolFailed { 2 } else { 0 }
     }
 
@@ -150,7 +163,7 @@ public class TransportServer {
             case RpcMessageKind.Ping {
                 let reply = JsonRpcProtocol.BuildPongPayload(msg.IdRawJson!!, msg.Seq)
                 let frame = ContentLengthFramer.EncodeFrame(reply)
-                await outboundWriter.WriteAsync(frame, CancellationToken.None)
+                await outboundWriter.WriteAsync(frame, connectionToken)
             }
             case RpcMessageKind.Stats {
                 let reply = JsonRpcProtocol.BuildStatsPayload(
@@ -161,7 +174,7 @@ public class TransportServer {
                     stats.MaxBatchSize
                 )
                 let frame = ContentLengthFramer.EncodeFrame(reply)
-                await outboundWriter.WriteAsync(frame, CancellationToken.None)
+                await outboundWriter.WriteAsync(frame, connectionToken)
             }
             case RpcMessageKind.CancelRequest {
                 if let targetKey = msg.CancelTargetIdKey {
@@ -171,6 +184,9 @@ public class TransportServer {
                         } catch (ObjectDisposedException) { }
                     }
                 }
+            }
+            case RpcMessageKind.Notification {
+                // Valid JSON-RPC notifications without an 'id' must not receive a reply.
             }
             case RpcMessageKind.Sleep {
                 let idKey = msg.IdKey!!
@@ -183,7 +199,7 @@ public class TransportServer {
                         JsonRpcProtocol.InvalidRequestCode,
                         "Duplicate in-flight request id."
                     )
-                    await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), CancellationToken.None)
+                    await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
                     return
                 }
 
@@ -210,7 +226,7 @@ public class TransportServer {
                     JsonRpcProtocol.MethodNotFoundCode,
                     msg.ErrorMessage ?? "Method not found."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), CancellationToken.None)
+                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
             }
             case RpcMessageKind.InvalidRequest {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
@@ -218,7 +234,7 @@ public class TransportServer {
                     JsonRpcProtocol.InvalidRequestCode,
                     msg.ErrorMessage ?? "Invalid request."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), CancellationToken.None)
+                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
             }
             case RpcMessageKind.ParseError {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
@@ -226,7 +242,7 @@ public class TransportServer {
                     JsonRpcProtocol.ParseErrorCode,
                     msg.ErrorMessage ?? "Parse error."
                 )
-                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), CancellationToken.None)
+                await outboundWriter.WriteAsync(ContentLengthFramer.EncodeFrame(errPayload), connectionToken)
             }
         }
     }
@@ -252,7 +268,7 @@ public class TransportServer {
                 clock.GetUtcNow().UtcTicks
             )
             let frame = ContentLengthFramer.EncodeFrame(resultPayload)
-            await outboundWriter.WriteAsync(frame, CancellationToken.None)
+            await TryWriteOutboundFrameAsync(outboundWriter, frame)
         } catch (OperationCanceledException) {
             if requestCts.IsCancellationRequested {
                 let errPayload = JsonRpcProtocol.BuildErrorPayload(
@@ -261,7 +277,7 @@ public class TransportServer {
                     "Request cancelled."
                 )
                 let frame = ContentLengthFramer.EncodeFrame(errPayload)
-                await outboundWriter.WriteAsync(frame, CancellationToken.None)
+                await TryWriteOutboundFrameAsync(outboundWriter, frame)
             }
         } finally {
             let _ = inFlightCts.TryRemove(idKey, out _)
@@ -269,9 +285,22 @@ public class TransportServer {
         }
     }
 
+    private async func TryWriteOutboundFrameAsync(
+        outboundWriter ChannelWriter[[]uint8],
+        frame []uint8
+    ) Task {
+        try {
+            await outboundWriter.WriteAsync(frame, CancellationToken.None)
+        } catch (ChannelClosedException) {
+        } catch (OperationCanceledException) {
+        }
+    }
+
     private func RunOutboundWriterLoop(
         outputStream Stream,
         reader ChannelReader[[]uint8],
+        writer ChannelWriter[[]uint8],
+        connectionCts CancellationTokenSource,
         counters TransportStats,
         cancellationToken CancellationToken
     ) {
@@ -304,6 +333,12 @@ public class TransportServer {
                 }
             }
         } catch (OperationCanceledException) {
+        } catch (ex Exception) {
+            let _ = writer.TryComplete(ex)
+            try {
+                connectionCts.Cancel()
+            } catch (ObjectDisposedException) { }
+            rethrow
         }
     }
 }

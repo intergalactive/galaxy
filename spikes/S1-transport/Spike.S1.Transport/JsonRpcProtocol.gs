@@ -10,6 +10,7 @@ public enum RpcMessageKind {
     Sleep,
     Stats,
     CancelRequest,
+    Notification,
     UnknownMethod,
     InvalidRequest,
     ParseError
@@ -31,6 +32,8 @@ public shared class JsonRpcProtocol {
     public const InvalidRequestCode int32 = -32600
     public const MethodNotFoundCode int32 = -32601
     public const RequestCancelledCode int32 = -32800
+    // Maximum non-infinite timeout accepted by .NET Task.Delay / TimeProvider.CreateTimer (uint.MaxValue - 1 ms).
+    public const MaxSleepMs float64 = 4294967294.0
 
     public func ParseMessage(payload []uint8) ParsedRpcMessage {
         try {
@@ -63,10 +66,11 @@ public shared class JsonRpcProtocol {
             }
             let method = methodProp.GetString() ?? ""
 
+            let hasId = root.TryGetProperty("id", out let idProp)
             var idKey string? = nil
             var idRawJson string? = nil
-            if root.TryGetProperty("id", out let idProp) && idProp.ValueKind != JsonValueKind.Null {
-                if !TryFormatId(idProp, out idKey, out idRawJson) {
+            if hasId {
+                if idProp.ValueKind == JsonValueKind.Null || !TryFormatId(idProp, out idKey, out idRawJson) {
                     return ParsedRpcMessage(
                         RpcMessageKind.InvalidRequest,
                         nil,
@@ -75,7 +79,7 @@ public shared class JsonRpcProtocol {
                         nil,
                         0.0,
                         nil,
-                        "JSON-RPC 'id' must be a number or string."
+                        "JSON-RPC 'id' must be a non-null number or string."
                     )
                 }
             }
@@ -99,16 +103,17 @@ public shared class JsonRpcProtocol {
                 )
             }
 
-            if idKey == nil || idRawJson == nil {
+            // Per JSON-RPC 2.0, valid messages without an 'id' member are notifications and must not receive replies.
+            if !hasId {
                 return ParsedRpcMessage(
-                    RpcMessageKind.InvalidRequest,
+                    RpcMessageKind.Notification,
                     nil,
                     nil,
                     method,
                     nil,
                     0.0,
                     nil,
-                    "Request '$method' requires a non-null 'id'."
+                    nil
                 )
             }
 
@@ -136,7 +141,11 @@ public shared class JsonRpcProtocol {
                         hasDuration = true
                     }
                 }
-                if !hasDuration || sleepMs < 0.0 || float64.IsNaN(sleepMs) || float64.IsInfinity(sleepMs) {
+                if !hasDuration ||
+                   float64.IsNaN(sleepMs) ||
+                   float64.IsInfinity(sleepMs) ||
+                   sleepMs < 0.0 ||
+                   sleepMs > MaxSleepMs {
                     return ParsedRpcMessage(
                         RpcMessageKind.InvalidRequest,
                         idKey,
@@ -145,7 +154,7 @@ public shared class JsonRpcProtocol {
                         nil,
                         0.0,
                         nil,
-                        "Request 'sleep' requires non-negative numeric 'params.ms' or 'params.seconds'."
+                        "Request 'sleep' duration must be a finite value in [0, 4294967294] ms."
                     )
                 }
                 return ParsedRpcMessage(RpcMessageKind.Sleep, idKey, idRawJson, method, nil, sleepMs, nil, nil)

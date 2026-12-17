@@ -6,6 +6,7 @@ import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Linq
+import System.Text
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -306,9 +307,24 @@ public class TransportServer {
                     )
                     return
                 }
+                // Reserve the reply's raw ID/frame allowance plus the canonical key kept by the delay.
+                let retainedIdBytes = JsonRpcProtocol.GetReplyReservationBytes(idRaw) +
+                                      Math.Max(2 * idKey.Length, Encoding.UTF8.GetByteCount(idKey))
+                if !outboundBudget.TryReserve(retainedIdBytes, false, out _) {
+                    await AdmitReplyAsync(
+                        ErrorReply(idRaw, JsonRpcProtocol.ServerBusyCode, "Not enough space for another in-flight request."),
+                        outboundWriter,
+                        outboundCompletion,
+                        connectionToken,
+                        shutdownToken,
+                        false
+                    )
+                    return
+                }
                 let requestCts = CancellationTokenSource()
                 if !inFlightCts.TryAdd(idKey, requestCts) {
                     requestCts.Dispose()
+                    outboundBudget.Release(retainedIdBytes)
                     await AdmitReplyAsync(
                         ErrorReply(idRaw, JsonRpcProtocol.InvalidRequestCode, "Duplicate in-flight request id."),
                         outboundWriter,
@@ -322,6 +338,7 @@ public class TransportServer {
                 let sleepTask = RunSleepRequestAsync(
                     idKey,
                     idRaw,
+                    retainedIdBytes,
                     msg.SleepMs,
                     requestCts,
                     outboundWriter,
@@ -374,17 +391,17 @@ public class TransportServer {
         )
     }
 
-    private func SleepReply(id string, sleepMs float64, utcTicks int64) OutboundItem {
+    private func SleepReply(id string, sleepMs float64, utcTicks int64, reservedBytes int32) OutboundItem {
         return OutboundItem(
-            JsonRpcProtocol.GetReplyReservationBytes(id),
+            reservedBytes,
             () -> JsonRpcProtocol.BuildSleepResultPayload(id, sleepMs, utcTicks)
         )
     }
 
-    private func ErrorReply(id string?, code int32, message string) OutboundItem {
+    private func ErrorReply(id string?, code int32, message string, reservedBytes int32? = nil) OutboundItem {
         let encodedMessage = JsonRpcProtocol.EncodeErrorMessage(message)
         return OutboundItem(
-            JsonRpcProtocol.GetReplyReservationBytes(id),
+            reservedBytes ?? JsonRpcProtocol.GetReplyReservationBytes(id),
             () -> JsonRpcProtocol.BuildErrorPayload(id, code, encodedMessage)
         )
     }
@@ -394,11 +411,12 @@ public class TransportServer {
         outboundWriter ChannelWriter[OutboundItem],
         outboundCompletion Task,
         connectionToken CancellationToken,
-        shutdownToken CancellationToken
+        shutdownToken CancellationToken,
+        allowWait bool = true
     ) Task {
         // Only the reader can start new async work. If none is active, it can wait
         // for bytes or a channel slot without blocking a cancellable request.
-        let canWait = inFlightTasks.IsEmpty && inFlightCts.IsEmpty
+        let canWait = allowWait && inFlightTasks.IsEmpty && inFlightCts.IsEmpty
         while !outboundBudget.TryReserve(item.ReservedBytes, canWait, out let waitForSpace) {
             if let space = waitForSpace {
                 await space.WaitAsync(connectionToken)
@@ -456,53 +474,45 @@ public class TransportServer {
     private async func RunSleepRequestAsync(
         idKey string,
         idRawJson string,
+        retainedIdBytes int32,
         sleepMs float64,
         requestCts CancellationTokenSource,
         outboundWriter ChannelWriter[OutboundItem],
         connectionToken CancellationToken,
         shutdownToken CancellationToken
     ) Task {
-        using let linkedCts = CancellationTokenSource.CreateLinkedTokenSource(requestCts.Token, connectionToken)
+        var reservationHandedOff = false
         try {
-            // Register the delay timer synchronously before the first await so subsequent
-            // $/cancelRequest or ping frames observe the registered timer deterministically.
-            let delayTask = Task.Delay(TimeSpan.FromMilliseconds(sleepMs), clock, linkedCts.Token)
-            await delayTask
+            using let linkedCts = CancellationTokenSource.CreateLinkedTokenSource(requestCts.Token, connectionToken)
+            var cancelled = false
+            try {
+                // Register the timer before yielding to the reader again.
+                await Task.Delay(TimeSpan.FromMilliseconds(sleepMs), clock, linkedCts.Token)
+            } catch (OperationCanceledException) {
+                if !requestCts.IsCancellationRequested {
+                    return
+                }
+                cancelled = true
+            }
 
             // Release the request ID before enqueueing the response so a peer reusing the same ID
             // immediately upon receiving the reply cannot hit a false duplicate-ID error.
             let _ = TryReleaseInFlightRequest(idKey, requestCts)
-            await TryAdmitSleepReplyAsync(
-                outboundWriter,
-                SleepReply(idRawJson, sleepMs, clock.GetUtcNow().UtcTicks),
-                shutdownToken
-            )
-        } catch (OperationCanceledException) {
-            let _ = TryReleaseInFlightRequest(idKey, requestCts)
-            if requestCts.IsCancellationRequested {
-                await TryAdmitSleepReplyAsync(
-                    outboundWriter,
-                    ErrorReply(idRawJson, JsonRpcProtocol.RequestCancelledCode, "Request cancelled."),
-                    shutdownToken
-                )
+            let reply = if cancelled {
+                ErrorReply(idRawJson, JsonRpcProtocol.RequestCancelledCode, "Request cancelled.", retainedIdBytes)
+            } else {
+                SleepReply(idRawJson, sleepMs, clock.GetUtcNow().UtcTicks, retainedIdBytes)
             }
+            reservationHandedOff = true
+            await WriteReservedReplyAsync(outboundWriter, reply, shutdownToken)
         } finally {
             // Guarded by exact CTS instance so late cleanup can never remove a newer request reusing idKey.
             let _ = TryReleaseInFlightRequest(idKey, requestCts)
             requestCts.Dispose()
+            if !reservationHandedOff {
+                outboundBudget.Release(retainedIdBytes)
+            }
         }
-    }
-
-    private func TryAdmitSleepReplyAsync(
-        outboundWriter ChannelWriter[OutboundItem],
-        item OutboundItem,
-        cancellationToken CancellationToken
-    ) Task {
-        if !outboundBudget.TryReserve(item.ReservedBytes, false, out _) {
-            stats.RecordDroppedOverloadReply()
-            return Task.CompletedTask
-        }
-        return WriteReservedReplyAsync(outboundWriter, item, cancellationToken)
     }
 
     private async func WriteReservedReplyAsync(

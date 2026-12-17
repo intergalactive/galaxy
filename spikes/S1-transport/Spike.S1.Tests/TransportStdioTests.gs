@@ -691,6 +691,59 @@ public class TransportStdioTests {
     }
 
     @Fact
+    public async func LongSleeps_LargeDistinctIdsShareBudgetAndReleaseItAfterCancellation() Task {
+        let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
+        using let input = pipe.Reader.AsStream()
+        using let output = MemoryStream()
+        let manualClock = ManualTimeProvider()
+        using let clock = RecordingTimeProvider(manualClock)
+        // Two raw IDs fit, but two pairs of raw and canonical IDs do not.
+        let server = TransportServer(input, output, clock, 160 * 1024)
+        let run = server.RunAsync(CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        let firstId = String('a', 24 * 1024)
+        let secondId = String('b', 24 * 1024)
+        let firstSleep = Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"$firstId\",\"method\":\"sleep\",\"params\":{\"ms\":60000}}"
+        )
+        let secondSleep = Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"$secondId\",\"method\":\"sleep\",\"params\":{\"ms\":60000}}"
+        )
+        let cancel = Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"$firstId\"}}"
+        )
+        try {
+            await WritePipeFrameAsync(pipe.Writer, firstSleep)
+            Assert.True(await clock.WaitForTimerAsync(timeout))
+            await WritePipeFrameAsync(pipe.Writer, secondSleep)
+            await WritePipeFrameAsync(pipe.Writer, cancel)
+            Assert.True(await clock.WaitForTimerDisposedAsync(timeout))
+            Assert.True(SpinWait.SpinUntil(() -> server.Stats.OutboundFrames == 2L, timeout))
+
+            await WritePipeFrameAsync(pipe.Writer, secondSleep)
+            Assert.True(await clock.WaitForTimerAsync(timeout))
+            manualClock.Advance(TimeSpan.FromSeconds(60))
+            Assert.True(SpinWait.SpinUntil(() -> server.Stats.OutboundFrames == 3L, timeout))
+        } finally {
+            await pipe.Writer.CompleteAsync()
+            Assert.Equal(0, await run.WaitAsync(timeout))
+        }
+
+        let busy = ContentLengthFramer.TryReadFrame(ReadOnlySequence[uint8](output.ToArray()))
+        using let busyDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](busy.Payload!!))
+        Assert.Equal(secondId, busyDoc.RootElement.GetProperty("id").GetString())
+        Assert.Equal(JsonRpcProtocol.ServerBusyCode, busyDoc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        let cancelled = ContentLengthFramer.TryReadFrame(busy.Remaining)
+        using let cancelledDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](cancelled.Payload!!))
+        Assert.Equal(firstId, cancelledDoc.RootElement.GetProperty("id").GetString())
+        Assert.Equal(JsonRpcProtocol.RequestCancelledCode, cancelledDoc.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        let completed = ContentLengthFramer.TryReadFrame(cancelled.Remaining)
+        using let completedDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](completed.Payload!!))
+        Assert.Equal(secondId, completedDoc.RootElement.GetProperty("id").GetString())
+        Assert.Equal(60000.0, completedDoc.RootElement.GetProperty("result").GetProperty("sleptMs").GetDouble())
+    }
+
+    @Fact
     public async func OversizedFrame_WritesDirectlyAndLeavesBatchBufferCapped() Task {
         let pipe = Pipe(PipeOptions(nil, nil, nil, 0L, 0L))
         using let input = pipe.Reader.AsStream()

@@ -61,6 +61,43 @@ public shared class ProcessTreeScanner {
             startUsec.ToString("D6", CultureInfo.InvariantCulture)
     }
 
+    public func TryReadProcessGroupAndStartTime(
+        pid int32,
+        out pgid int32,
+        out isZombie bool,
+        out startTimeToken string
+    ) bool {
+        pgid = -1
+        isZombie = false
+        startTimeToken = ""
+        if pid <= 1 {
+            return false
+        }
+        if OperatingSystem.IsLinux() {
+            if TryReadLinuxProcStatFull(pid, out let state, out _, out pgid, out _, out startTimeToken) {
+                isZombie = state == 'Z'
+                return true
+            }
+            return false
+        }
+        if OperatingSystem.IsMacOS() {
+            if UnixPtyNative.TryGetDarwinProcInfo(
+                pid,
+                out _,
+                out pgid,
+                out _,
+                out isZombie,
+                out let startSec,
+                out let startUsec
+            ) {
+                startTimeToken = FormatDarwinStartTimeToken(startSec, startUsec)
+                return true
+            }
+            return false
+        }
+        return false
+    }
+
     public func TryReadProcessStartTimeToken(pid int32) string? {
         if pid <= 1 {
             return nil

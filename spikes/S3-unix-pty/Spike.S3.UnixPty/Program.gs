@@ -47,15 +47,17 @@ public shared class SpikeS3AcceptanceChecks {
             throw InvalidOperationException("ResolveRealPath('$workingDir') returned invalid path '$resolved'.")
         }
 
-        // 3. Verify posix_openpt/grantpt/unlockpt/ptsname[_r]/ioctl(TIOCSWINSZ -> TIOCGWINSZ) at 120x40.
-        let fd = UnixPtyNative.PosixOpenPt(UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty())
+        // 3. Verify atomic O_CLOEXEC on posix_openpt/open plus grantpt/unlockpt/ptsname[_r]/ioctl(TIOCSWINSZ -> TIOCGWINSZ) at 120x40.
+        let openFlags = UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty() | UnixPtyNative.GetOCloExec()
+        let fd = UnixPtyNative.PosixOpenPt(openFlags)
         if fd < 0 {
             throw InvalidOperationException("posix_openpt failed with errno ${Marshal.GetLastPInvokeError()}.")
         }
         var slaveFd = -1
         try {
-            if UnixPtyNative.SetFdCloExec(fd) != 0 {
-                throw InvalidOperationException("fcntl(FD_CLOEXEC) failed with errno ${Marshal.GetLastPInvokeError()}.")
+            let masterFdFlags = UnixPtyNative.GetFdFlags(fd)
+            if masterFdFlags < 0 || (masterFdFlags & UnixPtyNative.FdCloExec) == 0 {
+                throw InvalidOperationException("Expected atomic FD_CLOEXEC on master PTY fd (flags=$masterFdFlags, errno=${Marshal.GetLastPInvokeError()}).")
             }
             if UnixPtyNative.GrantPt(fd) != 0 {
                 throw InvalidOperationException("grantpt failed with errno ${Marshal.GetLastPInvokeError()}.")
@@ -67,9 +69,13 @@ public shared class SpikeS3AcceptanceChecks {
             if !slave.StartsWith("/dev/", StringComparison.Ordinal) {
                 throw InvalidOperationException("Expected slave PTY path under /dev/, got '$slave'.")
             }
-            slaveFd = UnixPtyNative.OpenPath(slave, UnixPtyNative.OReadWrite | UnixPtyNative.GetONoCtty())
+            slaveFd = UnixPtyNative.OpenPath(slave, openFlags)
             if slaveFd < 0 {
                 throw InvalidOperationException("open('$slave') failed with errno ${Marshal.GetLastPInvokeError()}.")
+            }
+            let slaveFdFlags = UnixPtyNative.GetFdFlags(slaveFd)
+            if slaveFdFlags < 0 || (slaveFdFlags & UnixPtyNative.FdCloExec) == 0 {
+                throw InvalidOperationException("Expected atomic FD_CLOEXEC on slave PTY fd (flags=$slaveFdFlags, errno=${Marshal.GetLastPInvokeError()}).")
             }
 
             var setWs = default(UnixWinSize)
@@ -314,7 +320,8 @@ public shared class SpikeS3AcceptanceChecks {
             ) || pgid == session.ProcessGroupId {
                 throw InvalidOperationException("Expected a live background job outside the root group.")
             }
-            if session.TrySignalEscapedDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm) {
+            if session.TrySignalDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm, false) ||
+                session.TrySignalDescendantLinux(DescendantEntry(pid, 1, "stale"), UnixPtyNative.SigTerm, true) {
                 throw InvalidOperationException("A stale identity was allowed to signal the background job.")
             }
 
@@ -327,6 +334,219 @@ public shared class SpikeS3AcceptanceChecks {
             }
         } finally {
             File.WriteAllText(Path.Combine(workingDir, "stop"), "")
+        }
+    }
+
+    // Regression check: root's SIGTERM handler forks a late child that stays in the original
+    // process group and traps SIGTERM to exit cleanly. Teardown must deliver one SIGTERM to the
+    // late child without repeating delivery to the root or existing same-group members.
+    public async func VerifyLateSameGroupChildReceivesSigtermOnceAsync(workingDir string) Task {
+        let clock = ManualTimeProvider()
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "trap '' HUP; " +
+            "trap 'echo TERM >> root-term; " +
+            "(trap \"echo TERM >> late-term; exit 0\" TERM; " +
+            "echo READY > late-ready; " +
+            "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
+            "echo $! > late-pid; " +
+            "while [ ! -s late-ready ]; do sleep 0.02; done; " +
+            "exit 0' TERM; " +
+            "(trap 'echo TERM >> existing-term; (trap \"\" TERM; sleep 0.25); exit 0' TERM; " +
+            "echo EXISTING_READY; " +
+            "while [ ! -s existing-term ]; do sleep 0.05; done) & " +
+            "echo ROOT_READY; " +
+            "while [ ! -s root-term ]; do sleep 0.05; done"
+        )
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("EXISTING_READY", TimeSpan.FromSeconds(5))
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+
+        // Never advance the manual clock: graceful teardown can complete only if the late
+        // same-group child actually receives SIGTERM and exits cleanly.
+        let result = await session.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+        let latePid = int32.Parse(File.ReadAllText(Path.Combine(workingDir, "late-pid")).Trim())
+        let rootTerms = File.ReadAllLines(Path.Combine(workingDir, "root-term")).Length
+        let existingTerms = File.ReadAllLines(Path.Combine(workingDir, "existing-term")).Length
+        let lateTerms = File.ReadAllLines(Path.Combine(workingDir, "late-term")).Length
+        if !result.GracefulExit || result.ForcedKillSent || result.ExitStatus.ExitCode != 0 ||
+            rootTerms != 1 || existingTerms != 1 || lateTerms != 1 ||
+            !result.CapturedDescendants.Any(e -> e.Pid == latePid) {
+            throw InvalidOperationException(
+                "Expected graceful exit with late child $latePid captured and exactly one SIGTERM each (root=$rootTerms, existing=$existingTerms, late=$lateTerms), got $result."
+            )
+        }
+
+        // On Linux (with pidfd), verify a late same-group child also receives one identity-bound
+        // SIGTERM while the root itself stays alive waiting for it, without repeating SIGTERM to root,
+        // and also verify the pidfd-less reserved-group fallback path used on macOS / older kernels.
+        if OperatingSystem.IsLinux() {
+            let subDir = Path.Combine(workingDir, "root-waits")
+            let _ = Directory.CreateDirectory(subDir)
+            let waitClock = ManualTimeProvider()
+            let waitOptions = UnixPtyOptions("/bin/sh", subDir)
+            waitOptions.TimeProvider = waitClock
+            waitOptions.Arguments.Add("-c")
+            waitOptions.Arguments.Add(
+                "trap '' HUP; " +
+                "trap 'echo TERM >> root-term; " +
+                "(trap \"echo TERM >> late-term; exit 0\" TERM; " +
+                "echo READY > late-ready; " +
+                "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
+                "while [ ! -s late-ready ]; do sleep 0.02; done; " +
+                "wait; exit 0' TERM; " +
+                "echo ROOT_READY; " +
+                "while [ ! -s root-term ]; do sleep 0.05; done"
+            )
+            using let waitSession = UnixPtySession.Start(waitOptions)
+            let _ = await waitSession.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+            let waitResult = await waitSession.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+            let waitRootTerms = File.ReadAllLines(Path.Combine(subDir, "root-term")).Length
+            let waitLateTerms = File.ReadAllLines(Path.Combine(subDir, "late-term")).Length
+            if !waitResult.GracefulExit || waitResult.ForcedKillSent || waitResult.ExitStatus.ExitCode != 0 ||
+                waitRootTerms != 1 || waitLateTerms != 1 {
+                throw InvalidOperationException(
+                    "Expected Linux root-waiting late child graceful exit with 1 SIGTERM each (root=$waitRootTerms, late=$waitLateTerms), got $waitResult."
+                )
+            }
+
+            let noPidFdDir = Path.Combine(workingDir, "no-pidfd")
+            let _ = Directory.CreateDirectory(noPidFdDir)
+            let noPidFdClock = ManualTimeProvider()
+            let noPidFdOptions = UnixPtyOptions("/bin/sh", noPidFdDir)
+            noPidFdOptions.TimeProvider = noPidFdClock
+            noPidFdOptions.DisableLinuxPidFd = true
+            noPidFdOptions.Arguments.Add("-c")
+            noPidFdOptions.Arguments.Add(
+                "trap '' HUP; " +
+                "trap 'echo TERM >> root-term; " +
+                "(trap \"echo TERM >> late-term; exit 0\" TERM; " +
+                "echo READY > late-ready; " +
+                "while [ ! -s late-term ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & " +
+                "echo $! > late-pid; " +
+                "while [ ! -s late-ready ]; do sleep 0.02; done; " +
+                "exit 0' TERM; " +
+                "(trap 'echo TERM >> existing-term; (trap \"\" TERM; sleep 0.25); exit 0' TERM; " +
+                "echo EXISTING_READY; " +
+                "while [ ! -s existing-term ]; do sleep 0.05; done) & " +
+                "echo ROOT_READY; " +
+                "while [ ! -s root-term ]; do sleep 0.05; done"
+            )
+            using let noPidFdSession = UnixPtySession.Start(noPidFdOptions)
+            let _ = await noPidFdSession.WaitForOutputAsync("EXISTING_READY", TimeSpan.FromSeconds(5))
+            let _ = await noPidFdSession.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+            let noPidFdResult = await noPidFdSession.TeardownAsync(TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(10))
+            let noPidFdLatePid = int32.Parse(File.ReadAllText(Path.Combine(noPidFdDir, "late-pid")).Trim())
+            let noPidFdRootTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "root-term")).Length
+            let noPidFdExistingTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "existing-term")).Length
+            let noPidFdLateTerms = File.ReadAllLines(Path.Combine(noPidFdDir, "late-term")).Length
+            if !noPidFdResult.GracefulExit || noPidFdResult.ForcedKillSent || noPidFdResult.ExitStatus.ExitCode != 0 ||
+                noPidFdRootTerms != 1 || noPidFdExistingTerms != 1 || noPidFdLateTerms != 1 ||
+                !noPidFdResult.CapturedDescendants.Any(e -> e.Pid == noPidFdLatePid) {
+                throw InvalidOperationException(
+                    "Expected pidfd-less fallback graceful exit with 1 SIGTERM each (root=$noPidFdRootTerms, existing=$noPidFdExistingTerms, late=$noPidFdLateTerms), got $noPidFdResult."
+                )
+            }
+        }
+    }
+
+    // Regression check: when a job escapes the root's process group on macOS (or Linux without
+    // pidfd), teardown refuses to signal an unreserved numeric PID, keeps the root reservation,
+    // and surfaces PtyCleanupException instead of returning normally with owned jobs still running.
+    public async func VerifyEscapedDescendantSurfacesCleanupFailureAsync(workingDir string) Task {
+        let clock = ManualTimeProvider()
+        let options = UnixPtyOptions("/bin/bash", workingDir)
+        options.TimeProvider = clock
+        if OperatingSystem.IsLinux() {
+            options.DisableLinuxPidFd = true
+        }
+        options.Arguments.Add("-c")
+        options.Arguments.Add(
+            "set -m; trap '' HUP TTOU TTIN; " +
+            "(trap 'while [ ! -f stop ]; do sleep 0.05; done; exit 0' TERM; " +
+            "echo READY > escaped-ready; " +
+            "while [ ! -f stop ]; do sleep 0.05; done) </dev/null >/dev/null 2>&1 & " +
+            "echo ESCAPED_PID=$!; " +
+            "while [ ! -s escaped-ready ]; do sleep 0.02; done; " +
+            "trap '' TERM; echo ROOT_READY; " +
+            "while [ ! -f stop ]; do sleep 0.05; done"
+        )
+        let stopFile = Path.Combine(workingDir, "stop")
+        var escapedEntry DescendantEntry? = nil
+        using let session = UnixPtySession.Start(options)
+        try {
+            let output = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+            let pid = ParseTaggedPid(output, "ESCAPED_PID=")
+            if !ProcessTreeScanner.TryReadProcessGroupAndStartTime(
+                pid, out let pgid, out let isZombie, out let token
+            ) || isZombie || pgid == session.ProcessGroupId {
+                throw InvalidOperationException(
+                    "Expected a live background job outside root PGID ${session.ProcessGroupId}, got pid=$pid pgid=$pgid zombie=$isZombie."
+                )
+            }
+            let entry = DescendantEntry(pid, 1, token)
+            escapedEntry = entry
+
+            let teardown = session.TeardownAsync(TimeSpan.FromSeconds(5))
+            clock.Advance(TimeSpan.FromSeconds(5))
+
+            var caught PtyCleanupException? = nil
+            try {
+                let _ = await teardown.WaitAsync(TimeSpan.FromSeconds(15))
+            } catch (ex PtyCleanupException) {
+                caught = ex
+            }
+
+            if caught == nil {
+                throw InvalidOperationException(
+                    "Expected PtyCleanupException when escaped job $pid survives without pidfd, but TeardownAsync returned normally."
+                )
+            }
+            if !caught.SurvivingDescendants.Any(e -> e.Pid == pid && e.StartTimeToken == token) {
+                throw InvalidOperationException(
+                    "Expected surviving descendant $pid ($token) in PtyCleanupException, got: ${caught.Message}"
+                )
+            }
+            if !caught.ExitStatus.TerminatedBySignal || caught.ExitStatus.Signal != UnixPtyNative.SigKill {
+                throw InvalidOperationException(
+                    "Expected root to terminate via SIGKILL before cleanup failure was surfaced, got ${caught.ExitStatus}."
+                )
+            }
+            if !session.HasExited || !ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+                throw InvalidOperationException(
+                    "Expected root ${session.ProcessId} to have exited while keeping its reservation intact until survivors exit or Dispose."
+                )
+            }
+            if !ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                throw InvalidOperationException("Expected escaped job $pid to still be running when cleanup failure was surfaced.")
+            }
+
+            // Release the escaped job cleanly and confirm a retry finishes cleanup and releases the root reservation.
+            File.WriteAllText(stopFile, "")
+            let sw = Stopwatch.StartNew()
+            while ProcessTreeScanner.IsMatchingProcessLive(entry) && sw.ElapsedMilliseconds < 5000L {
+                await Task.Delay(20)
+            }
+            if ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                throw TimeoutException("Escaped test job $pid did not exit after stop file was written.")
+            }
+
+            let retry = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
+            if ProcessTreeScanner.IsProcessPresent(session.ProcessId) || ProcessTreeScanner.MatchesCapturedIdentity(entry) {
+                throw InvalidOperationException(
+                    "Expected retry teardown to reap root ${session.ProcessId} and escaped job $pid after survivor exited, got $retry."
+                )
+            }
+        } finally {
+            File.WriteAllText(stopFile, "")
+            if let entry = escapedEntry {
+                let sw = Stopwatch.StartNew()
+                while ProcessTreeScanner.IsMatchingProcessLive(entry) && sw.ElapsedMilliseconds < 3000L {
+                    Thread.Sleep(20)
+                }
+            }
         }
     }
 
@@ -859,6 +1079,16 @@ func Main(args []string) int32 {
             case "--verify-escaped-descendant" {
                 SpikeS3AcceptanceChecks.VerifyLinuxEscapedDescendantAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:escaped-descendant")
+                return 0
+            }
+            case "--verify-late-same-group-term" {
+                SpikeS3AcceptanceChecks.VerifyLateSameGroupChildReceivesSigtermOnceAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:late-same-group-term")
+                return 0
+            }
+            case "--verify-escaped-cleanup-failure" {
+                SpikeS3AcceptanceChecks.VerifyEscapedDescendantSurfacesCleanupFailureAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:escaped-cleanup-failure")
                 return 0
             }
             case "--verify-surviving-descendant" {

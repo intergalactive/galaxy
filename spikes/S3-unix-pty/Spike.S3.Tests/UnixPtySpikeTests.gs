@@ -139,6 +139,32 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Contains("PASS:escaped-descendant", result.StdoutUtf8, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Unix, "Late same-group child SIGTERM delivery requires Linux or macOS.")
+    public async func Jit_LateSameGroupChildForkedInSigtermHandler_ReceivesOneSigtermAndExitsGracefully() Task {
+        using let temp = TestTempDirectory("s3-jit-late-same-group")
+        await SpikeS3AcceptanceChecks.VerifyLateSameGroupChildReceivesSigtermOnceAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Late same-group child SIGTERM delivery requires Linux or macOS.")
+    public async func Aot_LateSameGroupChildForkedInSigtermHandler_ReceivesOneSigtermAndExitsGracefully() Task {
+        using let temp = TestTempDirectory("s3-aot-late-same-group")
+        let result = await aotFixture.RunAotCommandAsync("--verify-late-same-group-term", temp.Path)
+        Assert.Contains("PASS:late-same-group-term", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Unix, "Escaped job cleanup-failure regression requires Linux or macOS.")
+    public async func Jit_EscapedDescendantWithoutPidfd_SurfacesCleanupFailureAndPreservesReservation() Task {
+        using let temp = TestTempDirectory("s3-jit-escaped-failure")
+        await SpikeS3AcceptanceChecks.VerifyEscapedDescendantSurfacesCleanupFailureAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "Escaped job cleanup-failure regression requires Linux or macOS.")
+    public async func Aot_EscapedDescendantWithoutPidfd_SurfacesCleanupFailureAndPreservesReservation() Task {
+        using let temp = TestTempDirectory("s3-aot-escaped-failure")
+        let result = await aotFixture.RunAotCommandAsync("--verify-escaped-cleanup-failure", temp.Path)
+        Assert.Contains("PASS:escaped-cleanup-failure", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Unix, "Unix PTY process-group teardown check requires Linux or macOS.")
     public async func Jit_GracefulThenForcedTeardown_WithInjectedClock_KillsAllDescendantsAndLeavesZeroZombies() Task {
         using let temp = TestTempDirectory("s3-jit-teardown")

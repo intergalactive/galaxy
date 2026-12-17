@@ -23,7 +23,10 @@ public shared class UnixPtyNative {
     public const OReadWrite int32 = 2
     public const LinuxONoCtty int32 = 0x100
     public const DarwinONoCtty int32 = 0x20000
+    public const LinuxOCloExec int32 = 0x80000
+    public const DarwinOCloExec int32 = 0x01000000
 
+    public const FGetFd int32 = 1
     public const FSetFd int32 = 2
     public const FdCloExec int32 = 1
 
@@ -68,6 +71,7 @@ public shared class UnixPtyNative {
     private let ptsnameLock object = Object()
 
     public func GetONoCtty() int32 -> if OperatingSystem.IsMacOS() { DarwinONoCtty } else { LinuxONoCtty }
+    public func GetOCloExec() int32 -> if OperatingSystem.IsMacOS() { DarwinOCloExec } else { LinuxOCloExec }
     public func GetTiocSWinsz() nuint -> if OperatingSystem.IsMacOS() { DarwinTiocSWinsz } else { LinuxTiocSWinsz }
     public func GetTiocGWinsz() nuint -> if OperatingSystem.IsMacOS() { DarwinTiocGWinsz } else { LinuxTiocGWinsz }
     public func GetEAgain() int32 -> if OperatingSystem.IsMacOS() { DarwinEAgain } else { LinuxEAgain }
@@ -167,6 +171,26 @@ public shared class UnixPtyNative {
             return DarwinPtyNative.IoctlX64(fd, request, arg)
         }
         return LinuxPtyNative.Ioctl(fd, request, arg)
+    }
+
+    public func GetFdFlags(fd int32) int32 {
+        if OperatingSystem.IsMacOS() {
+            if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 {
+                return DarwinPtyNative.FcntlArm64(
+                    fd,
+                    FGetFd,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero
+                )
+            }
+            return DarwinPtyNative.FcntlX64(fd, FGetFd, 0)
+        }
+        return LinuxPtyNative.Fcntl(fd, FGetFd, 0)
     }
 
     public func SetFdCloExec(fd int32) int32 {
@@ -415,10 +439,10 @@ internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_set_nonblocking")
     internal func SetNonBlocking(fd int32) int32;
 
-    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_pidfd_open")
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_pidfd_open", SetLastError: true)
     internal func PidFdOpen(pid int32) int32;
 
-    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_pidfd_send_signal")
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_pidfd_send_signal", SetLastError: true)
     internal func PidFdSendSignal(pidfd int32, sig int32) int32;
 
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_wait_status")

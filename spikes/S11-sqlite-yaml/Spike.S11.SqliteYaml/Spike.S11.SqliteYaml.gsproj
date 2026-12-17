@@ -15,6 +15,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Spike.S11.Tests" />
     <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
   </ItemGroup>
 

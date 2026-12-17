@@ -1283,7 +1283,7 @@ internal class DbWorkQueue : IDisposable {
     private let maxPending int32
     private let gate object = Object()
     private let items LinkedList[DbWorkItem] = LinkedList[DbWorkItem]()
-    private let signal SemaphoreSlim = SemaphoreSlim(0)
+    private var parkedWorker TaskCompletionSource[bool]? = nil
     private var activeAndQueued int32 = 0
     private var queuedOpenCount int32 = 0
     private var completed bool = false
@@ -1342,7 +1342,7 @@ internal class DbWorkQueue : IDisposable {
             } else {
                 item.State = DbWorkState.Queued
                 item.QueueNode = items.AddLast(item)
-                let _ = signal.Release()
+                WakeWorkerLocked()
                 accepted = true
             }
         }
@@ -1375,8 +1375,7 @@ internal class DbWorkQueue : IDisposable {
 
     public async func DequeueAsync(ct CancellationToken) Task[DbWorkItem?] {
         while true {
-            var nextItem DbWorkItem? = nil
-            var done = false
+            var wakeup Task[bool]
             lock gate {
                 if aborted {
                     return nil
@@ -1386,22 +1385,28 @@ internal class DbWorkQueue : IDisposable {
                     let candidate = first.Value
                     candidate.QueueNode = nil
                     candidate.State = DbWorkState.Dequeued
-                    nextItem = candidate
-                } else if completed {
-                    done = true
+                    return candidate
                 }
-            }
-            if nextItem != nil {
-                return nextItem
-            }
-            if done {
-                return nil
+                if completed {
+                    return nil
+                }
+                // Register only when empty, under the same lock as enqueue and shutdown.
+                let waiter = parkedWorker ?? TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+                parkedWorker = waiter
+                wakeup = waiter.Task
             }
             try {
-                await signal.WaitAsync(ct)
+                let _ = await wakeup.WaitAsync(ct)
             } catch (OperationCanceledException) {
                 return nil
             }
+        }
+    }
+
+    private func WakeWorkerLocked() {
+        if let waiter = parkedWorker {
+            parkedWorker = nil
+            let _ = waiter.TrySetResult(true)
         }
     }
 
@@ -1409,7 +1414,7 @@ internal class DbWorkQueue : IDisposable {
         lock gate {
             if !completed {
                 completed = true
-                let _ = signal.Release()
+                WakeWorkerLocked()
             }
         }
     }
@@ -1432,7 +1437,7 @@ internal class DbWorkQueue : IDisposable {
                 }
                 drained.Add(item)
             }
-            let _ = signal.Release()
+            WakeWorkerLocked()
         }
         for item in drained {
             item.Dispose()
@@ -1444,6 +1449,5 @@ internal class DbWorkQueue : IDisposable {
             return
         }
         AbortAndDrain()
-        signal.Dispose()
     }
 }

@@ -948,6 +948,41 @@ public class SpikeS11StdioTests {
     }
 
     @Fact
+    public async func DbWorkQueue_DrainsInOrderAndWakesParkedWorker() Task {
+        using let queue = DbWorkQueue(3)
+        let parameters = Array.Empty[DbParameterBinding]()
+        using let first = DbWorkItem(DbWorkKind.Query, "1", "", "SELECT 1;", parameters, 0L, 1024, true)
+        using let expired = DbWorkItem(DbWorkKind.Query, "2", "", "SELECT 2;", parameters, 30_000L, 1024, true)
+        using let third = DbWorkItem(DbWorkKind.Query, "3", "", "SELECT 3;", parameters, 0L, 1024, true)
+        using let last = DbWorkItem(DbWorkKind.Query, "4", "", "SELECT 4;", parameters, 0L, 1024, true)
+        let ct = CancellationToken.None
+        let timeout = TimeSpan.FromSeconds(5)
+
+        for item in []DbWorkItem{first, expired, third} {
+            Assert.True(queue.TryReserveSlot(false, out _))
+            Assert.True(queue.EnqueueReserved(item))
+        }
+        Assert.True(queue.TryClaimQueuedForTimeout(expired))
+        queue.ReleaseSlot(false)
+        Assert.Same(first, await queue.DequeueAsync(ct).WaitAsync(timeout))
+        queue.ReleaseSlot(false)
+        Assert.Same(third, await queue.DequeueAsync(ct).WaitAsync(timeout))
+        queue.ReleaseSlot(false)
+
+        let parked = queue.DequeueAsync(ct)
+        Assert.False(parked.IsCompleted)
+        Assert.True(queue.TryReserveSlot(false, out _))
+        Assert.True(queue.EnqueueReserved(last))
+        Assert.Same(last, await parked.WaitAsync(timeout))
+        queue.ReleaseSlot(false)
+
+        let idle = queue.DequeueAsync(ct)
+        Assert.False(idle.IsCompleted)
+        queue.CompleteClean()
+        Assert.Null(await idle.WaitAsync(timeout))
+    }
+
+    @Fact
     public async func StalledStdout_FatalProtocolErrorAbortsWriteWhileCleanEofDrainsReplies() Task {
         using let dbTemp = TestTempDirectory("s11-stalled-stdout")
         let dbPath = dbTemp.ChildPath("stalled.db")
@@ -1218,6 +1253,41 @@ public class SpikeS11StdioTests {
         let result = await queued.WaitAsync(timeout)
         using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](result))
         Assert.Equal(0L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
+    }
+
+    @Fact
+    public async func QueryCancellationAfterStartCallback_DoesNotAffectNextGateHolder() Task {
+        using let host = SqliteDatabaseHost()
+        using let cancel = CancellationTokenSource()
+        let timeout = TimeSpan.FromSeconds(5)
+        let parameters = Array.Empty[DbParameterBinding]()
+        let _ = host.Open(":memory:")
+        let starting = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let nextQueued = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let pending = host.BeginQuery("SELECT 1;", parameters, 0L, TimeProvider.System, cancel.Token)
+        let first = Task.Run(async () -> await host.ExecuteQueryToJsonUtf8Async(
+            pending,
+            1024,
+            () -> {
+                let _ = starting.TrySetResult(true)
+                let _ = nextQueued.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+                cancel.Cancel()
+            }
+        ))
+        let _ = await starting.Task.WaitAsync(timeout)
+        let next = host.BeginQuery("SELECT 7;", parameters, 0L, TimeProvider.System, CancellationToken.None)
+        let queued = host.ExecuteQueryToJsonUtf8Async(next, 1024, nil)
+        let _ = nextQueued.TrySetResult(true)
+
+        let error = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
+            let _ = await first.WaitAsync(timeout)
+        })
+        Assert.True(error.Interrupted)
+        Assert.Equal(SqliteDatabaseHost.SqliteInterruptCode, error.SqliteErrorCode)
+        Assert.Contains("before execution", error.Message, StringComparison.Ordinal)
+        let result = await queued.WaitAsync(timeout)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](result))
+        Assert.Equal(7L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
     }
 
     @Fact

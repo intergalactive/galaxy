@@ -462,15 +462,7 @@ public class SqliteDatabaseHost : IDisposable {
             } else {
                 RequireOpenConnectionLocked()
             }
-            if !pending.TryBindHandle(conn.Handle) {
-                throw SqliteOperationException(
-                    "SQLite query interrupted before execution started.",
-                    SqliteInterruptCode,
-                    SqliteInterruptCode,
-                    true
-                )
-            }
-            if !pending.TryEnterExecution() {
+            if !pending.TryBindHandle(conn.Handle) || !pending.TryEnterExecution() {
                 throw SqliteOperationException(
                     "SQLite query interrupted before execution started.",
                     SqliteInterruptCode,
@@ -494,6 +486,14 @@ public class SqliteDatabaseHost : IDisposable {
                     using let ms = MemoryStream()
                     using let writer = Utf8JsonWriter(ms, writerOptions)
                     EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+                    if pending.WaitCancellationToken.IsCancellationRequested || !pending.TryEnterExecution() {
+                        throw SqliteOperationException(
+                            "SQLite query interrupted before execution started.",
+                            SqliteInterruptCode,
+                            SqliteInterruptCode,
+                            true
+                        )
+                    }
                     using let reader = cmd.ExecuteReader()
                     try {
                         var result ([]uint8)? = nil

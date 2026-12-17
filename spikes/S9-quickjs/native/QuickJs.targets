@@ -1,0 +1,60 @@
+<Project>
+  <PropertyGroup>
+    <_S9Version>0.18.0</_S9Version>
+    <_S9Hash>f640eeed1c91ceee5c26e6d0b939765c906ef46936db2956b169aff5c3726b7e</_S9Hash>
+    <_S9Rid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_S9Rid>
+    <_S9Rid Condition="'$(_S9Rid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_S9Rid>
+    <_S9Dir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 's9', '$(_S9Rid)'))</_S9Dir>
+    <_S9Zip>$(_S9Dir)quickjs-$(_S9Version).zip</_S9Zip>
+    <_S9Source>quickjs-$(_S9Version)</_S9Source>
+    <_S9Sources>$(_S9Source)/quickjs.c;$(_S9Source)/dtoa.c;$(_S9Source)/libregexp.c;$(_S9Source)/libunicode.c</_S9Sources>
+    <_S9Objects>quickjs.o dtoa.o libregexp.o libunicode.o s9_quickjs_shim.o</_S9Objects>
+    <_S9Shim>$(MSBuildThisFileDirectory)s9_quickjs_shim.c</_S9Shim>
+    <_S9Windows>$(MSBuildThisFileDirectory)build-windows.cmd</_S9Windows>
+    <_S9Dynamic>libs9_quickjs.so</_S9Dynamic>
+    <_S9Static>libs9_quickjs.a</_S9Static>
+    <_S9SharedFlag>-shared</_S9SharedFlag>
+    <_S9Dynamic Condition="$([MSBuild]::IsOSPlatform('OSX'))">libs9_quickjs.dylib</_S9Dynamic>
+    <_S9SharedFlag Condition="$([MSBuild]::IsOSPlatform('OSX'))">-dynamiclib</_S9SharedFlag>
+    <_S9Dynamic Condition="'$(OS)' == 'Windows_NT'">s9_quickjs.dll</_S9Dynamic>
+    <_S9Static Condition="'$(OS)' == 'Windows_NT'">s9_quickjs.lib</_S9Static>
+    <_S9Direct Condition="'$(PublishAot)' == 'true' and '$(S9DynamicAot)' != 'true'">true</_S9Direct>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="$(MSBuildThisFileDirectory)UPSTREAM.md" Link="QuickJS-NOTICE.md"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(_S9Direct)' == 'true'">
+    <DirectPInvoke Include="s9_quickjs" />
+    <NativeLibrary Include="$(_S9Dir)$(_S9Static)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(_S9Direct)' != 'true'">
+    <Content Include="$(_S9Dir)$(_S9Dynamic)" Link="$(_S9Dynamic)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="S9AcquireQuickJs">
+    <Error Condition="'$(_S9Rid)' != '$(NETCoreSdkRuntimeIdentifier)'"
+           Text="S9 compiles for the native SDK host ($(NETCoreSdkRuntimeIdentifier)); use a matching runner for $(_S9Rid)." />
+    <MakeDir Directories="$(_S9Dir)" />
+    <DownloadFile Condition="!Exists('$(_S9Zip)')"
+                  SourceUrl="https://codeload.github.com/quickjs-ng/quickjs/zip/refs/tags/v$(_S9Version)"
+                  DestinationFolder="$(_S9Dir)" DestinationFileName="quickjs-$(_S9Version).zip" />
+    <VerifyFileHash File="$(_S9Zip)" Algorithm="SHA256" Hash="$(_S9Hash)" />
+  </Target>
+
+  <Target Name="S9BuildQuickJs" BeforeTargets="PrepareForBuild" DependsOnTargets="S9AcquireQuickJs"
+          Inputs="$(_S9Zip);$(_S9Shim);$(_S9Windows);$(MSBuildThisFileFullPath)"
+          Outputs="$(_S9Dir)$(_S9Static);$(_S9Dir)$(_S9Dynamic)">
+    <Unzip SourceFiles="$(_S9Zip)" DestinationFolder="$(_S9Dir)"
+           Include="$(_S9Sources);$(_S9Source)/*.h;$(_S9Source)/LICENSE" />
+    <Exec Condition="'$(OS)' != 'Windows_NT'" WorkingDirectory="$(_S9Dir)" EnvironmentVariables="TMPDIR=$(_S9Dir)"
+          Command="cc -std=c11 -O2 -DNDEBUG -D_GNU_SOURCE -fPIC -fvisibility=hidden -pthread -I$(_S9Source) -c $(_S9Sources.Replace(';',' ')) &quot;$(_S9Shim)&quot; &amp;&amp; ar rcs $(_S9Static) $(_S9Objects) &amp;&amp; cc $(_S9SharedFlag) -o $(_S9Dynamic) $(_S9Objects) -pthread -lm" />
+    <Exec Condition="'$(OS)' == 'Windows_NT'" WorkingDirectory="$(_S9Dir)" EnvironmentVariables="TMP=$(_S9Dir);TEMP=$(_S9Dir)"
+          Command="call &quot;$(_S9Windows)&quot; $(_S9Rid) $(_S9Source)" />
+    <ItemGroup>
+      <FileWrites Include="$(_S9Dir)$(_S9Static);$(_S9Dir)$(_S9Dynamic)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -130,44 +130,58 @@ internal shared class ContractWire {
         if raw.ValueKind != JsonValueKind.Object {
             throw JsonException("Expected a session parameter object.")
         }
-        // Copy member slices unchanged; an unknown union variant can contain opaque JSON.
+        return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId))
+    }
+
+    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T]) {
+        let raw = JsonSerializer.SerializeToElement(payload, info)
+        if raw.ValueKind != JsonValueKind.Object {
+            throw JsonException("Expected a flat union payload object.")
+        }
+        writer.WriteRawValue(WithStringMember(raw, "kind", kind))
+    }
+
+    private func WithStringMember(raw JsonElement, name string, value string) []uint8 {
+        // Keep the other member slices intact, including opaque JSON and number lexemes.
         let input = Encoding.UTF8.GetBytes(raw.GetRawText())
         var reader = Utf8JsonReader(input)
         let _ = reader.Read()
         using let output = MemoryStream()
         output.WriteByte(123)
-        var bound = false
+        var written = false
         while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
             let start = int32(reader.TokenStartIndex)
-            let isId = reader.ValueTextEquals("sessionId")
+            let replace = reader.ValueTextEquals(name)
             let _ = reader.Read()
             reader.Skip()
-            if isId && bound {
+            if replace && written {
                 continue
             }
             if output.Length > 1 {
                 output.WriteByte(44)
             }
-            if isId {
-                WriteSessionId(output, sessionId)
-                bound = true
+            if replace {
+                WriteStringMember(output, name, value)
+                written = true
             } else {
                 output.Write(input, start, int32(reader.BytesConsumed) - start)
             }
         }
-        if !bound {
+        if !written {
             if output.Length > 1 {
                 output.WriteByte(44)
             }
-            WriteSessionId(output, sessionId)
+            WriteStringMember(output, name, value)
         }
         output.WriteByte(125)
-        return JsonElement.Parse(output.ToArray())
+        return output.ToArray()
     }
 
-    private func WriteSessionId(output Stream, sessionId string) {
-        output.Write(Encoding.UTF8.GetBytes("\"sessionId\":\""))
-        output.Write(JsonEncodedText.Encode(sessionId).EncodedUtf8Bytes)
+    private func WriteStringMember(output Stream, name string, value string) {
+        output.WriteByte(34)
+        output.Write(JsonEncodedText.Encode(name).EncodedUtf8Bytes)
+        output.Write(Encoding.UTF8.GetBytes("\":\""))
+        output.Write(JsonEncodedText.Encode(value).EncodedUtf8Bytes)
         output.WriteByte(34)
     }
 

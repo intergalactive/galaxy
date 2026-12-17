@@ -149,6 +149,38 @@ func CheckUnions() {
     Check(JsonSerializer.Serialize(knownDecision, rpc.Decision) == "{\"kind\":\"deny\",\"reason\":\"no\"}", "known kind wire")
     let constructed Decision = DecisionDeny(DecisionDenyPayload{Reason: "no"})
     Check(JsonSerializer.Serialize(constructed, rpc.Decision) == "{\"kind\":\"deny\",\"reason\":\"no\"}", "enum discriminator default")
+    let payload = DecisionDenyPayload{Kind: "allow", Reason: "no"}
+    let conflicting Decision = DecisionDeny(payload)
+    for tag in []string{"allow", "later"} {
+        payload.Kind = tag
+        let serialized = JsonSerializer.Serialize(conflicting, rpc.Decision)
+        let restored = JsonSerializer.Deserialize(serialized, rpc.Decision)
+        Check(restored is DecisionDeny && cast[DecisionDeny](restored).Data.Reason == "no", "variant controls written tag")
+        Check(payload.Kind == tag, "serializing discriminator must not mutate payload")
+    }
+}
+
+func CheckReferenceSiteUnions() {
+    let rpc = RpcJsonContext.Default
+    let known = "{\"shared\":\"base\",\"note\":\"site\",\"kind\":\"sample\",\"score\":5,\"opaque\":{\"value\":1.25e+1}}"
+    let root = JsonSerializer.Deserialize(known, rpc.ReferenceSiteDecision)
+    let sample = cast[ReferenceSiteDecisionSample](root)
+    Check(sample.Data.Shared == "base" && sample.Data.Note == "site" && sample.Data.Score == 5, "root union reference scopes")
+    Check(JsonSerializer.Serialize(root, rpc.ReferenceSiteDecision) == known, "root union known round trip")
+    let future = "{\"kind\":\"future\", \"details\":[1.25e+1]}"
+    let unknown = JsonSerializer.Deserialize(future, rpc.ReferenceSiteDecision)
+    Check(unknown is UnknownReferenceSiteDecision && JsonSerializer.Serialize(unknown, rpc.ReferenceSiteDecision) == future,
+          "root union unknown round trip")
+
+    let nested = "{\"decision\":{\"shared\":\"base\",\"note\":\"field\",\"kind\":\"nested\",\"score\":9}}"
+    let container = JsonSerializer.Deserialize(nested, rpc.ReferenceSiteContainer)
+    let choice = cast[ReferenceSiteContainerDecisionNested](container.Decision!!)
+    Check(choice.Data.Shared == "base" && choice.Data.Note == "field" && choice.Data.Score == 9, "field union reference scopes")
+    Check(JsonSerializer.Serialize(container, rpc.ReferenceSiteContainer) == nested, "field union known round trip")
+    let nestedFuture = "{\"decision\":$future}"
+    let unknownField = JsonSerializer.Deserialize(nestedFuture, rpc.ReferenceSiteContainer)
+    Check(unknownField.Decision is UnknownReferenceSiteContainerDecision &&
+          JsonSerializer.Serialize(unknownField, rpc.ReferenceSiteContainer) == nestedFuture, "field union unknown round trip")
 }
 
 func CheckTables() {
@@ -386,6 +418,7 @@ func Main() {
     CheckObjectComposition()
     CheckRecursiveShapes()
     CheckUnions()
+    CheckReferenceSiteUnions()
     CheckTables()
     CheckSettledCancellation()
     CheckSessionChoices()

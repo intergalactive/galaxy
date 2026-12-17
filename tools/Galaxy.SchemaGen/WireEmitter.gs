@@ -96,12 +96,12 @@ internal partial class WireEmitter {
             throw InvalidDataException("Unable to allocate recursive generated type '$name'.")
         }
         try {
-            if MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor) {
-                Scalar(name, schema, "JsonElement")
+            if KindUnion(root, name, branch, branchAnchor) {
+                let _ = unions.Add(name)
                 return
             }
-            if KindUnion(root, name, branch, branchAnchor, schema, schemaAnchor) {
-                let _ = unions.Add(name)
+            if MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor) {
+                Scalar(name, schema, "JsonElement")
                 return
             }
             let shape = ObjectShape(references, branch, branchAnchor)
@@ -194,7 +194,8 @@ internal partial class WireEmitter {
         if Money(field, wire) || Money(schema, wire) {
             return "decimal"
         }
-        if MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor) {
+        if (MixedAlternatives(references, schema, schemaAnchor) || MixedAlternatives(references, branch, branchAnchor)) &&
+           FindKindUnion(branch, branchAnchor) == nil {
             return "JsonElement"
         }
         let shape = ObjectShape(references, branch, branchAnchor)
@@ -227,7 +228,7 @@ internal partial class WireEmitter {
             if reference != "" {
                 return reference
             }
-            if shape.ConflictingAlternatives.Count > 0 && KindCases(schema, schemaAnchor) == nil {
+            if shape.ConflictingAlternatives.Count > 0 && FindKindUnion(branch, branchAnchor) == nil {
                 return "JsonElement"
             }
             Emit(root, suggested, branch, false, branchAnchor)

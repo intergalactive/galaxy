@@ -6,14 +6,34 @@ import System.IO
 import System.Text.Json
 
 internal partial class WireEmitter {
-    private func KindUnion(
-        root JsonElement, name string, site JsonElement, siteAnchor JsonElement?, schema JsonElement, schemaAnchor JsonElement?
-    ) bool {
-        if let cases = KindCases(schema, schemaAnchor) {
-            Union(root, name, cases, nil, site, siteAnchor, schema, schemaAnchor)
+    private func KindUnion(root JsonElement, name string, site JsonElement, anchor JsonElement?) bool {
+        if let choice = FindKindUnion(site, anchor) {
+            Union(root, name, choice.Cases, nil, site, anchor, choice.Schema, choice.Anchor)
             return true
         }
         return false
+    }
+
+    private func FindKindUnion(site JsonElement, inheritedAnchor JsonElement?) KindUnionSite? {
+        var schema = site
+        var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        var found KindUnionSite? = nil
+        let visited = HashSet[(JsonElement, JsonElement?)]()
+        while visited.Add((schema, anchor)) {
+            if let cases = KindCases(schema, anchor) {
+                if found != nil {
+                    throw InvalidDataException("Multiple kind-discriminated oneOf groups in the same reference chain.")
+                }
+                found = KindUnionSite(schema, anchor, cases)
+            }
+            let keyword = ReferenceKeyword(schema)
+            if keyword == "" {
+                break
+            }
+            schema = Target(references, schema, keyword, anchor)
+            anchor = references.UpdateDynamicAnchor(schema, anchor)
+        }
+        return found
     }
 
     private func KindCases(schema JsonElement, anchor JsonElement?) SortedDictionary[string, JsonElement]? {
@@ -190,13 +210,15 @@ internal partial class WireEmitter {
         } else {
             source.Line("        switch value {")
             for tag, variant in variants {
-                source.Line("            case item is $variant { JsonSerializer.Serialize(writer, item.Data, $context.Default.${payloads[tag]}) }")
+                source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}) }")
             }
             source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }\n        }")
         }
         source.Line("    }\n}\n")
     }
 }
+
+internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
 
 func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
     let shape = ObjectShape(references, branch, anchor)

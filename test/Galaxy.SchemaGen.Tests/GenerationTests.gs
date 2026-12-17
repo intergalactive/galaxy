@@ -15,6 +15,21 @@ public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
 
     @Fact
+    public func MultipleDiscriminatedOneOfGroupsAreRejected() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Base\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}," +
+            "\"Choice\":{\"$$ref\":\"#/$$defs/Base\",\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
+        )
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
+        Assert.Contains("Multiple kind-discriminated oneOf groups", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
     public func ProductionContextsSerializeEmbeddedContractTypes() {
         let rpc = RpcJsonContext.Default
         let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!

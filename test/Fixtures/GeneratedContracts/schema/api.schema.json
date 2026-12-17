@@ -50,6 +50,50 @@
         { "required": ["kind"], "properties": { "kind": { "const": "allow" } } }
       ]
     },
+    "ReferenceSiteDecision": {
+      "$id": "decision-site",
+      "$defs": {
+        "Base": {
+          "$id": "decision-base",
+          "$defs": { "Measure": { "$anchor": "measure", "type": "string" } },
+          "required": ["shared"],
+          "properties": { "shared": { "$ref": "#measure" } }
+        },
+        "Measure": { "$anchor": "measure", "type": "integer" }
+      },
+      "$ref": "#/$defs/Base",
+      "required": ["note"],
+      "properties": { "note": { "type": "string" } },
+      "oneOf": [
+        {
+          "required": ["kind", "score"],
+          "properties": {
+            "kind": { "const": "sample" },
+            "score": { "$ref": "#measure" },
+            "opaque": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "ReferenceSiteContainer": {
+      "properties": {
+        "decision": {
+          "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
+          "$defs": { "Count": { "$anchor": "nested-count", "type": "integer" } },
+          "properties": { "note": { "type": "string" } },
+          "oneOf": [
+            {
+              "required": ["kind", "score"],
+              "properties": { "kind": { "const": "nested" }, "score": { "$ref": "#nested-count" } }
+            },
+            {
+              "required": ["kind"],
+              "properties": { "kind": { "const": "alternate" } }
+            }
+          ]
+        }
+      }
+    },
     "SessionParams": {
       "required": ["sessionId"],
       "properties": { "sessionId": { "type": "string" } }

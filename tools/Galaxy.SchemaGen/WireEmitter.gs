@@ -92,7 +92,7 @@ internal partial class WireEmitter {
         let (branch, branchAnchor, projection) = ValueBranch(references, node, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
         let key = if projection != nil { (node, references.UpdateDynamicAnchor(node, anchor)) }
-                  else { TypeKey(branch, branchAnchor, schema, schemaAnchor) }
+                  else { TypeKey(references, branch, branchAnchor) }
         if !activeNames.TryAdd(key, name) {
             throw InvalidDataException("Unable to allocate recursive generated type '$name'.")
         }
@@ -233,7 +233,7 @@ internal partial class WireEmitter {
         let shape = ObjectShape(references, branch, branchAnchor)
         let branchReference = ReferenceName(root, branch, branchAnchor)
         let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
-        let key = TypeKey(branch, branchAnchor, schema, schemaAnchor)
+        let key = TypeKey(references, branch, branchAnchor)
         if activeNames.TryGetValue(key, out let active) {
             return active
         }
@@ -436,8 +436,20 @@ func ValueBranch(references ApiReferences, node JsonElement, inheritedAnchor Jso
     return (node, nodeAnchor, nil)
 }
 
-func TypeKey(site JsonElement, anchor JsonElement?, resolved JsonElement, resolvedAnchor JsonElement?) (JsonElement, JsonElement?) {
-    return if HasShapeSiblings(site) { (site, anchor) } else { (resolved, resolvedAnchor) }
+func TypeKey(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?) {
+    var schema = site
+    var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+    // Follow bare aliases, not the reference inside the effective shape.
+    // FollowSchema has already checked for alias cycles at the caller.
+    while !HasShapeSiblings(schema) {
+        let keyword = ReferenceKeyword(schema)
+        if keyword == "" {
+            break
+        }
+        schema = Target(references, schema, keyword, anchor)
+        anchor = references.UpdateDynamicAnchor(schema, anchor)
+    }
+    return (schema, anchor)
 }
 
 func ReferenceKeyword(schema JsonElement) string {

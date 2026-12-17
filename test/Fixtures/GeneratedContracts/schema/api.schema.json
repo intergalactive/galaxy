@@ -96,6 +96,17 @@
         { "required": ["kind"], "properties": { "kind": { "const": "allow" } } }
       ]
     },
+    "AliasedDecision": { "$ref": "#/definitions/AliasUnionSite" },
+    "AliasUnionSite": {
+      "$ref": "#/definitions/PlainDecisionBase",
+      "oneOf": [
+        { "properties": {
+          "kind": { "const": "sample" },
+          "child": { "$ref": "#/definitions/PlainDecisionBase" }
+        } }
+      ]
+    },
+    "PlainDecisionBase": { "properties": { "label": { "type": "string" } } },
     "ReferenceSiteDecision": {
       "$id": "decision-site",
       "$defs": {

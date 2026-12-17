@@ -212,6 +212,11 @@ func CheckUnions() {
 
 func CheckReferenceSiteUnions() {
     let rpc = RpcJsonContext.Default
+    let alias = "{\"label\":\"outer\",\"kind\":\"sample\",\"child\":{\"label\":\"plain\"}}"
+    let aliased = JsonSerializer.Deserialize(alias, rpc.AliasedDecision)
+    let child PlainDecisionBase = cast[AliasedDecisionSample](aliased).Data.Child!!
+    Check(child.Label == "plain" && JsonSerializer.Serialize(aliased, rpc.AliasedDecision) == alias,
+          "union alias must not capture a plain base reference")
     let known = "{\"shared\":\"base\",\"note\":\"site\",\"kind\":\"sample\",\"score\":5,\"opaque\":{\"value\":1.25e+1}}"
     let root = JsonSerializer.Deserialize(known, rpc.ReferenceSiteDecision)
     let sample = cast[ReferenceSiteDecisionSample](root)

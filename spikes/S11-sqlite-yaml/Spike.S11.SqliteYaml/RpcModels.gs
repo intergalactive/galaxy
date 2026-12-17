@@ -195,6 +195,7 @@ public partial class SpikeS11JsonContext : JsonSerializerContext {
             let options = JsonSerializerOptions()
             options.PropertyNameCaseInsensitive = false
             options.WriteIndented = false
+            options.MaxDepth = 512
             options.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
             return SpikeS11JsonContext(options)
         }

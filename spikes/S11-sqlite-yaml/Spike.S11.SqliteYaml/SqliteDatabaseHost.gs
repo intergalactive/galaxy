@@ -16,6 +16,10 @@ public class InvalidRpcParamsException : Exception {
     public init(message string) : base(message) { }
 }
 
+public class ResponseSizeLimitExceededException : Exception {
+    public init(message string) : base(message) { }
+}
+
 public class SqliteOperationException : Exception {
     public prop SqliteErrorCode int32
     public prop SqliteExtendedErrorCode int32
@@ -50,8 +54,11 @@ internal shared class DbParamKind {
 
 public class PendingDbQuery : IDisposable {
     private let gate object = Object()
+    private let waitCts CancellationTokenSource
+    private let abortRegistration CancellationTokenRegistration
     private var activeHandle sqlite3? = nil
     private var timedOut bool = false
+    private var aborted bool = false
     private var finished bool = false
     private var timer ITimer? = nil
     private var disposed int32 = 0
@@ -59,13 +66,25 @@ public class PendingDbQuery : IDisposable {
     public prop Sql string
     public prop Parameters []DbParameterBinding
     public prop TimeoutMs int64
+    public prop ExpectedGeneration int64
     internal var PreAcquiredGate bool
+    internal prop WaitCancellationToken CancellationToken -> waitCts.Token
 
-    public init(sql string, parameters []DbParameterBinding, timeoutMs int64) {
+    public init(
+        sql string,
+        parameters []DbParameterBinding,
+        timeoutMs int64,
+        expectedGeneration int64,
+        connectionCt CancellationToken,
+        hostCt CancellationToken
+    ) {
         Sql = sql
         Parameters = parameters
         TimeoutMs = timeoutMs
+        ExpectedGeneration = expectedGeneration
         PreAcquiredGate = false
+        waitCts = CancellationTokenSource.CreateLinkedTokenSource(connectionCt, hostCt)
+        abortRegistration = waitCts.Token.Register(() -> OnWaitTokenCancelled())
     }
 
     internal func ArmTimer(clock TimeProvider) {
@@ -83,11 +102,17 @@ public class PendingDbQuery : IDisposable {
 
     internal func TryBindHandle(handle sqlite3?) bool {
         lock gate {
-            if timedOut || finished {
+            if timedOut || aborted || finished {
                 return false
             }
             activeHandle = handle
             return true
+        }
+    }
+
+    internal func TryEnterExecution() bool {
+        lock gate {
+            return !timedOut && !aborted && !finished
         }
     }
 
@@ -107,13 +132,37 @@ public class PendingDbQuery : IDisposable {
         }
     }
 
+    internal prop WasAborted bool {
+        get {
+            lock gate {
+                return aborted
+            }
+        }
+    }
+
     private func OnDeadlineElapsed() {
+        SignalInterrupt(true)
+        try {
+            waitCts.Cancel()
+        } catch (ObjectDisposedException) { }
+    }
+
+    private func OnWaitTokenCancelled() {
+        // Trigger synchronized sqlite3_interrupt when the connection or host is aborted mid-query.
+        SignalInterrupt(false)
+    }
+
+    private func SignalInterrupt(isTimeout bool) {
         var shouldStartNudge = false
         lock gate {
             if finished {
                 return
             }
-            timedOut = true
+            if isTimeout {
+                timedOut = true
+            } else if !timedOut {
+                aborted = true
+            }
             if let h = activeHandle {
                 try {
                     raw.sqlite3_interrupt(h)
@@ -155,28 +204,44 @@ public class PendingDbQuery : IDisposable {
             timer?.Dispose()
         } catch (Exception) { }
         timer = nil
+        try {
+            abortRegistration.Dispose()
+        } catch (Exception) { }
+        try {
+            waitCts.Dispose()
+        } catch (Exception) { }
     }
 }
 
 public class SqliteDatabaseHost : IDisposable {
     public const SqliteInterruptCode int32 = 9
+    public const DefaultCommandTimeoutSeconds int32 = 5
+
     private let dbGate SemaphoreSlim = SemaphoreSlim(1, 1)
+    private let hostCts CancellationTokenSource = CancellationTokenSource()
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
     }
     private var connection SqliteConnection? = nil
     private var currentPath string? = nil
+    private var connectionGeneration int64 = 0L
     private var disposed int32 = 0
 
     public func Open(path string) DbOpenResult {
+        return OpenAsync(path, CancellationToken.None).GetAwaiter().GetResult()
+    }
+
+    public async func OpenAsync(path string, cancellationToken CancellationToken) Task[DbOpenResult] {
         if string.IsNullOrWhiteSpace(path) {
             throw InvalidRpcParamsException("Parameter 'path' must be a non-empty database path.")
         }
 
-        dbGate.Wait()
+        using let linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, hostCts.Token)
+        await dbGate.WaitAsync(linkedCts.Token)
         try {
             ThrowIfDisposed()
+            // Bump generation immediately on close so any stale queued query targeting the previous DB is fenced out.
             CloseCurrentLocked()
 
             let csb = SqliteConnectionStringBuilder()
@@ -189,9 +254,9 @@ public class SqliteDatabaseHost : IDisposable {
                 conn.Open()
 
                 // Enforce Galaxy required SQLite pragmas on every connection open.
-                ExecuteNonQueryLocked(conn, "PRAGMA journal_mode = WAL;", Array.Empty[DbParameterBinding]())
-                ExecuteNonQueryLocked(conn, "PRAGMA foreign_keys = ON;", Array.Empty[DbParameterBinding]())
-                ExecuteNonQueryLocked(conn, "PRAGMA busy_timeout = 5000;", Array.Empty[DbParameterBinding]())
+                let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA journal_mode = WAL;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
+                let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA foreign_keys = ON;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
+                let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA busy_timeout = 5000;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
 
                 let journalMode = ExecuteScalarStringLocked(conn, "PRAGMA journal_mode;")
                 let foreignKeys = ExecuteScalarInt64Locked(conn, "PRAGMA foreign_keys;")
@@ -200,6 +265,7 @@ public class SqliteDatabaseHost : IDisposable {
 
                 connection = conn
                 currentPath = path
+                let _ = Interlocked.Increment(ref connectionGeneration)
 
                 let res = DbOpenResult()
                 res.Path = path
@@ -226,40 +292,65 @@ public class SqliteDatabaseHost : IDisposable {
     }
 
     public func Exec(sql string, parameters []DbParameterBinding) DbExecResult {
+        return ExecAsync(sql, parameters, CancellationToken.None).GetAwaiter().GetResult()
+    }
+
+    public async func ExecAsync(
+        sql string,
+        parameters []DbParameterBinding,
+        cancellationToken CancellationToken
+    ) Task[DbExecResult] {
         if string.IsNullOrWhiteSpace(sql) {
             throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
         }
 
-        dbGate.Wait()
+        let expectedGen = Volatile.Read(in connectionGeneration)
+        using let linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, hostCts.Token)
+        await dbGate.WaitAsync(linkedCts.Token)
         try {
             ThrowIfDisposed()
-            let conn = RequireOpenConnectionLocked()
+            let conn = RequireOpenConnectionForGenerationLocked(expectedGen)
+            let wasAutocommit = IsAutocommit(conn)
             try {
-                let affected = ExecuteNonQueryLocked(conn, sql, parameters)
+                let affected = ExecuteAllResultSetsLocked(conn, sql, parameters, DefaultCommandTimeoutSeconds)
                 let res = DbExecResult()
                 res.AffectedRows = affected
                 return res
             } catch (ex SqliteException) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
                 throw SqliteOperationException(
                     ex.Message,
                     ex.SqliteErrorCode,
                     ex.SqliteExtendedErrorCode,
                     ex.SqliteErrorCode == SqliteInterruptCode
                 )
+            } catch (ex InvalidOperationException) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                if IsParameterBindingError(ex) {
+                    throw InvalidRpcParamsException(ex.Message)
+                }
+                rethrow
+            } catch (ex ArgumentException) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                throw InvalidRpcParamsException(ex.Message)
+            } catch (Exception) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                rethrow
             }
         } finally {
             let _ = dbGate.Release()
         }
     }
 
-    // Phase 1 (synchronous on the RPC reader loop): validate inputs, bind the active sqlite3 handle
-    // immediately if the serialized DB gate is free, and arm the injected TimeProvider timer before
-    // the server reads the next stdin frame, guaranteeing deterministic test synchronization.
+    // Phase 1 (synchronous on the RPC reader loop): validate inputs, capture the active connection
+    // generation, bind the active sqlite3 handle immediately if the DB gate is free, and arm the
+    // injected TimeProvider timer before the server reads the next stdin frame.
     public func BeginQuery(
         sql string,
         parameters []DbParameterBinding,
         timeoutMs int64,
-        clock TimeProvider
+        clock TimeProvider,
+        connectionCt CancellationToken
     ) PendingDbQuery {
         if string.IsNullOrWhiteSpace(sql) {
             throw InvalidRpcParamsException("Parameter 'sql' must be a non-empty SQL string.")
@@ -267,11 +358,15 @@ public class SqliteDatabaseHost : IDisposable {
         if timeoutMs < 0L || timeoutMs > int64(int32.MaxValue) {
             throw InvalidRpcParamsException("Parameter 'timeoutMs' must be between 0 and ${int32.MaxValue}.")
         }
-        let pending = PendingDbQuery(sql, parameters, timeoutMs)
+
+        let expectedGen = Volatile.Read(in connectionGeneration)
+        let pending = PendingDbQuery(sql, parameters, timeoutMs, expectedGen, connectionCt, hostCts.Token)
         if timeoutMs > 0L && dbGate.Wait(0) {
             pending.PreAcquiredGate = true
             if let conn = connection {
-                let _ = pending.TryBindHandle(conn.Handle)
+                if Volatile.Read(in connectionGeneration) == expectedGen {
+                    let _ = pending.TryBindHandle(conn.Handle)
+                }
             }
         }
         try {
@@ -286,60 +381,109 @@ public class SqliteDatabaseHost : IDisposable {
         return pending
     }
 
-    // Phase 2 (executed on a worker task): ensures the serialized DB gate is held, binds conn.Handle
-    // to the interrupt guard, runs the query, and encodes columns + typed rows via Utf8JsonWriter.
-    public func ExecuteQueryToJsonUtf8(pending PendingDbQuery) []uint8 {
-        if !pending.PreAcquiredGate {
-            dbGate.Wait()
-        }
+    // Phase 2: awaits the cancelable serialized DB gate (failing promptly on timeout or shutdown
+    // without disturbing an active query), enforces connection generation fencing, consumes every
+    // result set, and enforces the streaming JSON output byte budget incrementally.
+    public async func ExecuteQueryToJsonUtf8Async(
+        pending PendingDbQuery,
+        maxResultJsonBytes int32,
+        onExecutionStarting Action?
+    ) Task[[]uint8] {
+        var gateHeld = pending.PreAcquiredGate
         try {
+            if !gateHeld {
+                try {
+                    await dbGate.WaitAsync(pending.WaitCancellationToken)
+                    gateHeld = true
+                } catch (OperationCanceledException) {
+                    if pending.WasTimedOut {
+                        throw SqliteOperationException(
+                            "SQLite query timed out while waiting for the database connection lock.",
+                            SqliteInterruptCode,
+                            SqliteInterruptCode,
+                            true
+                        )
+                    }
+                    throw SqliteOperationException(
+                        "SQLite query was cancelled because the RPC connection closed.",
+                        SqliteInterruptCode,
+                        SqliteInterruptCode,
+                        true
+                    )
+                }
+            }
+
             ThrowIfDisposed()
-            let conn = RequireOpenConnectionLocked()
-            if (!pending.PreAcquiredGate && !pending.TryBindHandle(conn.Handle)) || pending.WasTimedOut {
+            let conn = RequireOpenConnectionForGenerationLocked(pending.ExpectedGeneration)
+            if !pending.PreAcquiredGate && !pending.TryBindHandle(conn.Handle) {
                 throw SqliteOperationException(
-                    "SQLite query interrupted by timeout deadline before execution started.",
+                    "SQLite query interrupted before execution started.",
+                    SqliteInterruptCode,
+                    SqliteInterruptCode,
+                    true
+                )
+            }
+            if !pending.TryEnterExecution() {
+                throw SqliteOperationException(
+                    "SQLite query interrupted before execution started.",
                     SqliteInterruptCode,
                     SqliteInterruptCode,
                     true
                 )
             }
 
+            let wasAutocommit = IsAutocommit(conn)
+            let cmdTimeoutSec = ComputeCommandTimeoutSeconds(pending.TimeoutMs)
+
             try {
                 using let cmd = conn.CreateCommand()
                 cmd.CommandText = pending.Sql
-                cmd.CommandTimeout = 0
+                cmd.CommandTimeout = cmdTimeoutSec
                 BindParameters(cmd, pending.Parameters)
 
+                onExecutionStarting?.Invoke()
+
                 using let reader = cmd.ExecuteReader()
-                let fieldCount = reader.FieldCount
 
                 using let ms = MemoryStream()
                 using let writer = Utf8JsonWriter(ms, writerOptions)
-                writer.WriteStartObject()
+                var capturedResultSet = false
 
-                writer.WritePropertyName("columns")
-                writer.WriteStartArray()
-                for i in 0 ... fieldCount {
-                    writer.WriteStringValue(reader.GetName(i))
-                }
-                writer.WriteEndArray()
-
-                writer.WritePropertyName("rows")
-                writer.WriteStartArray()
-                while reader.Read() {
-                    writer.WriteStartArray()
-                    for i in 0 ... fieldCount {
-                        WriteColumnValue(writer, reader, i)
+                var hasResultSet = true
+                while hasResultSet {
+                    if !capturedResultSet && reader.FieldCount > 0 {
+                        capturedResultSet = true
+                        WriteResultSetWithBudget(writer, reader, maxResultJsonBytes)
+                    } else {
+                        // Drain every row of subsequent (or schema-less) result sets so any error
+                        // or interrupt in later statements in a batch surfaces cleanly.
+                        while reader.Read() { }
                     }
-                    writer.WriteEndArray()
+                    hasResultSet = reader.NextResult()
                 }
-                writer.WriteEndArray()
 
-                writer.WriteEndObject()
+                if !capturedResultSet {
+                    EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+                    writer.WriteStartObject()
+                    writer.WritePropertyName("columns")
+                    writer.WriteStartArray()
+                    writer.WriteEndArray()
+                    writer.WritePropertyName("rows")
+                    writer.WriteStartArray()
+                    writer.WriteEndArray()
+                    writer.WriteEndObject()
+                }
+
                 writer.Flush()
+                if ms.Length > int64(maxResultJsonBytes) {
+                    throw ResponseSizeLimitExceededException(
+                        "Serialized SQLite query result (${ms.Length} bytes) exceeds maximum response budget ($maxResultJsonBytes bytes)."
+                    )
+                }
                 return ms.ToArray()
             } catch (ex SqliteException) {
-                let interrupted = ex.SqliteErrorCode == SqliteInterruptCode || pending.WasTimedOut
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                let interrupted = ex.SqliteErrorCode == SqliteInterruptCode || pending.WasTimedOut || pending.WasAborted
                 let code = if interrupted && ex.SqliteErrorCode != SqliteInterruptCode {
                     SqliteInterruptCode
                 } else {
@@ -351,39 +495,174 @@ public class SqliteDatabaseHost : IDisposable {
                     ex.SqliteExtendedErrorCode,
                     interrupted
                 )
+            } catch (ex InvalidOperationException) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                if IsParameterBindingError(ex) {
+                    throw InvalidRpcParamsException(ex.Message)
+                }
+                rethrow
+            } catch (ex ArgumentException) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                throw InvalidRpcParamsException(ex.Message)
+            } catch (Exception) {
+                RollbackIfLeftOpenLocked(conn, wasAutocommit)
+                rethrow
             } finally {
                 // Guarantee no interrupt signal can ever fire after this statement finishes or touch the next query.
                 pending.MarkFinished()
             }
         } finally {
             pending.Dispose()
-            let _ = dbGate.Release()
+            if gateHeld {
+                let _ = dbGate.Release()
+            }
         }
     }
 
-    private func RequireOpenConnectionLocked() SqliteConnection {
-        if let conn = connection {
-            return conn
+    private func WriteResultSetWithBudget(
+        writer Utf8JsonWriter,
+        reader SqliteDataReader,
+        maxResultJsonBytes int32
+    ) {
+        let fieldCount = reader.FieldCount
+        EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+        writer.WriteStartObject()
+
+        writer.WritePropertyName("columns")
+        writer.WriteStartArray()
+        for i in 0 ... fieldCount {
+            let colName = reader.GetName(i)
+            EnsureOutputBudget(writer, int64(Encoding.UTF8.GetByteCount(colName)) + 8L, maxResultJsonBytes)
+            writer.WriteStringValue(colName)
+            EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
         }
-        throw InvalidOperationException("No SQLite database is open. Call 'db.open' or pass '--db <path>' first.")
+        writer.WriteEndArray()
+
+        writer.WritePropertyName("rows")
+        writer.WriteStartArray()
+        while reader.Read() {
+            EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
+            writer.WriteStartArray()
+            for i in 0 ... fieldCount {
+                WriteColumnValueWithBudget(writer, reader, i, maxResultJsonBytes)
+            }
+            writer.WriteEndArray()
+            writer.Flush()
+            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+        }
+        writer.WriteEndArray()
+        writer.WriteEndObject()
     }
 
-    private func ExecuteNonQueryLocked(
+    private func CurrentJsonBytes(writer Utf8JsonWriter) int64 -> writer.BytesCommitted + int64(writer.BytesPending)
+
+    private func EnsureOutputBudget(writer Utf8JsonWriter, additionalEstimatedBytes int64, maxResultJsonBytes int32) {
+        let projected = CurrentJsonBytes(writer) + additionalEstimatedBytes
+        if projected > int64(maxResultJsonBytes) {
+            throw ResponseSizeLimitExceededException(
+                "SQLite query result exceeds maximum response budget ($maxResultJsonBytes bytes)."
+            )
+        }
+    }
+
+    private func WriteColumnValueWithBudget(
+        writer Utf8JsonWriter,
+        reader SqliteDataReader,
+        ordinal int32,
+        maxResultJsonBytes int32
+    ) {
+        if reader.IsDBNull(ordinal) {
+            EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
+            writer.WriteNullValue()
+            return
+        }
+        let val = reader.GetValue(ordinal)
+        if val is int64 {
+            EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+            writer.WriteNumberValue(cast[int64](val))
+            return
+        }
+        if val is float64 {
+            let d = cast[float64](val)
+            if !double.IsFinite(d) {
+                throw InvalidOperationException(
+                    "SQLite query returned non-finite REAL value '$d' in column '${reader.GetName(ordinal)}', which cannot be serialized as a JSON number."
+                )
+            }
+            EnsureOutputBudget(writer, 32L, maxResultJsonBytes)
+            writer.WriteNumberValue(d)
+            return
+        }
+        if val is string {
+            let s = cast[string](val)
+            let utf8Len = int64(Encoding.UTF8.GetByteCount(s))
+            EnsureOutputBudget(writer, utf8Len + 8L, maxResultJsonBytes)
+            writer.WriteStringValue(s)
+            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+            return
+        }
+        if val is []uint8 {
+            let bytes = cast[[]uint8](val)
+            let base64Len = ((int64(bytes.Length) + 2L) / 3L) * 4L + 2L
+            EnsureOutputBudget(writer, base64Len + 6L, maxResultJsonBytes)
+            writer.WriteBase64StringValue(ReadOnlySpan[uint8](bytes))
+            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+            return
+        }
+        let text = Convert.ToString(val, CultureInfo.InvariantCulture) ?? ""
+        let textUtf8Len = int64(Encoding.UTF8.GetByteCount(text))
+        EnsureOutputBudget(writer, textUtf8Len + 8L, maxResultJsonBytes)
+        writer.WriteStringValue(text)
+        EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+    }
+
+    private func ComputeCommandTimeoutSeconds(timeoutMs int64) int32 {
+        if timeoutMs <= 0L {
+            return DefaultCommandTimeoutSeconds
+        }
+        let secs = (timeoutMs + 999L) / 1000L
+        if secs < 1L {
+            return 1
+        }
+        if secs > int64(int32.MaxValue) {
+            return int32.MaxValue
+        }
+        return int32(secs)
+    }
+
+    private func RequireOpenConnectionForGenerationLocked(expectedGeneration int64) SqliteConnection {
+        if connection == nil {
+            throw InvalidOperationException("No SQLite database is open. Call 'db.open' or pass '--db <path>' first.")
+        }
+        if expectedGeneration <= 0L || Volatile.Read(in connectionGeneration) != expectedGeneration {
+            throw InvalidOperationException("Active SQLite connection changed or closed before queued operation could execute.")
+        }
+        return connection!!
+    }
+
+    private func ExecuteAllResultSetsLocked(
         conn SqliteConnection,
         sql string,
-        parameters []DbParameterBinding
+        parameters []DbParameterBinding,
+        commandTimeoutSeconds int32
     ) int32 {
         using let cmd = conn.CreateCommand()
         cmd.CommandText = sql
-        cmd.CommandTimeout = 0
+        cmd.CommandTimeout = commandTimeoutSeconds
         BindParameters(cmd, parameters)
-        return cmd.ExecuteNonQuery()
+        using let reader = cmd.ExecuteReader()
+        var hasMore = true
+        while hasMore {
+            while reader.Read() { }
+            hasMore = reader.NextResult()
+        }
+        return reader.RecordsAffected
     }
 
     private func ExecuteScalarStringLocked(conn SqliteConnection, sql string) string {
         using let cmd = conn.CreateCommand()
         cmd.CommandText = sql
-        cmd.CommandTimeout = 0
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds
         let val = cmd.ExecuteScalar()
         if val == nil || val is DBNull {
             return ""
@@ -394,12 +673,42 @@ public class SqliteDatabaseHost : IDisposable {
     private func ExecuteScalarInt64Locked(conn SqliteConnection, sql string) int64 {
         using let cmd = conn.CreateCommand()
         cmd.CommandText = sql
-        cmd.CommandTimeout = 0
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds
         let val = cmd.ExecuteScalar()
         if val == nil || val is DBNull {
             return 0L
         }
         return Convert.ToInt64(val, CultureInfo.InvariantCulture)
+    }
+
+    private func IsAutocommit(conn SqliteConnection) bool {
+        if let h = conn.Handle {
+            return raw.sqlite3_get_autocommit(h) != 0
+        }
+        return true
+    }
+
+    private func RollbackIfLeftOpenLocked(conn SqliteConnection, wasAutocommitBefore bool) {
+        if !wasAutocommitBefore {
+            return
+        }
+        if !IsAutocommit(conn) {
+            try {
+                using let rb = conn.CreateCommand()
+                rb.CommandText = "ROLLBACK;"
+                rb.CommandTimeout = DefaultCommandTimeoutSeconds
+                let _ = rb.ExecuteNonQuery()
+            } catch (Exception) { }
+        }
+    }
+
+    private func IsParameterBindingError(ex InvalidOperationException) bool {
+        let msg = ex.Message
+        if msg.Contains("Must add values for the following parameters", StringComparison.OrdinalIgnoreCase) {
+            return true
+        }
+        return string.Equals(ex.Source, "Microsoft.Data.Sqlite", StringComparison.OrdinalIgnoreCase) &&
+               msg.Contains("parameter", StringComparison.OrdinalIgnoreCase)
     }
 
     private func BindParameters(cmd SqliteCommand, parameters []DbParameterBinding) {
@@ -422,27 +731,9 @@ public class SqliteDatabaseHost : IDisposable {
         }
     }
 
-    private func WriteColumnValue(writer Utf8JsonWriter, reader SqliteDataReader, ordinal int32) {
-        if reader.IsDBNull(ordinal) {
-            writer.WriteNullValue()
-            return
-        }
-        let val = reader.GetValue(ordinal)
-        if val is int64 {
-            writer.WriteNumberValue(cast[int64](val))
-        } else if val is float64 {
-            writer.WriteNumberValue(cast[float64](val))
-        } else if val is string {
-            writer.WriteStringValue(cast[string](val))
-        } else if val is []uint8 {
-            writer.WriteBase64StringValue(ReadOnlySpan[uint8](cast[[]uint8](val)))
-        } else {
-            writer.WriteStringValue(Convert.ToString(val, CultureInfo.InvariantCulture) ?? "")
-        }
-    }
-
     private func CloseCurrentLocked() {
         if let conn = connection {
+            let _ = Interlocked.Increment(ref connectionGeneration)
             connection = nil
             currentPath = nil
             try {
@@ -464,6 +755,11 @@ public class SqliteDatabaseHost : IDisposable {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
             return
         }
+        // Cancel all active and queued DB operations BEFORE acquiring dbGate so shutdown never stalls.
+        try {
+            hostCts.Cancel()
+        } catch (ObjectDisposedException) { }
+
         dbGate.Wait()
         try {
             CloseCurrentLocked()
@@ -471,6 +767,7 @@ public class SqliteDatabaseHost : IDisposable {
             let _ = dbGate.Release()
         }
         dbGate.Dispose()
+        hostCts.Dispose()
     }
 
     shared {
@@ -491,12 +788,42 @@ public class SqliteDatabaseHost : IDisposable {
                 return list.ToArray()
             }
             if paramProp.ValueKind == JsonValueKind.Object {
+                let seenNormalized = HashSet[string](StringComparer.Ordinal)
                 for prop in paramProp.EnumerateObject() {
-                    list.Add(ToBinding(prop.Name, prop.Value))
+                    let rawName = prop.Name
+                    let normalized = ValidateAndNormalizeParameterName(rawName)
+                    if !seenNormalized.Add(normalized) {
+                        throw InvalidRpcParamsException(
+                            "Ambiguous duplicate SQL parameter name '$rawName' (collides with normalized parameter '$normalized')."
+                        )
+                    }
+                    list.Add(ToBinding(rawName, prop.Value))
                 }
                 return list.ToArray()
             }
             throw InvalidRpcParamsException("Parameter 'parameters' must be a JSON array, object, or null.")
+        }
+
+        private func ValidateAndNormalizeParameterName(rawName string) string {
+            if string.IsNullOrWhiteSpace(rawName) {
+                throw InvalidRpcParamsException("SQL parameter name must be non-empty and non-whitespace.")
+            }
+            for i in 0 ... rawName.Length {
+                let ch = rawName[i]
+                if char.IsWhiteSpace(ch) || char.IsControl(ch) {
+                    throw InvalidRpcParamsException("SQL parameter name '$rawName' must not contain whitespace or control characters.")
+                }
+            }
+            let first = rawName[0]
+            let core = if first == '$' || first == '@' || first == ':' {
+                rawName.Substring(1)
+            } else {
+                rawName
+            }
+            if core.Length == 0 {
+                throw InvalidRpcParamsException("SQL parameter name '$rawName' must include an identifier after prefix '$first'.")
+            }
+            return core
         }
 
         private func ToBinding(name string, elem JsonElement) DbParameterBinding {
@@ -510,10 +837,24 @@ public class SqliteDatabaseHost : IDisposable {
                 return DbParameterBinding(name, DbParamKind.Integer, 0L, 0.0, nil)
             }
             if elem.ValueKind == JsonValueKind.Number {
-                if elem.TryGetInt64(out let i64) {
+                let rawText = elem.GetRawText()
+                let isFloatLiteral = rawText.IndexOf('.') >= 0 ||
+                                     rawText.IndexOf('e') >= 0 ||
+                                     rawText.IndexOf('E') >= 0
+                if !isFloatLiteral {
+                    if !elem.TryGetInt64(out let i64) {
+                        throw InvalidRpcParamsException(
+                            "Integer SQL parameter '$name' value '$rawText' is outside signed 64-bit integer range."
+                        )
+                    }
                     return DbParameterBinding(name, DbParamKind.Integer, i64, 0.0, nil)
                 }
-                return DbParameterBinding(name, DbParamKind.Real, 0L, elem.GetDouble(), nil)
+                if !elem.TryGetDouble(out let d) || !double.IsFinite(d) {
+                    throw InvalidRpcParamsException(
+                        "Floating-point SQL parameter '$name' value '$rawText' is not a finite IEEE-754 double."
+                    )
+                }
+                return DbParameterBinding(name, DbParamKind.Real, 0L, d, nil)
             }
             if elem.ValueKind == JsonValueKind.String {
                 return DbParameterBinding(name, DbParamKind.Text, 0L, 0.0, elem.GetString() ?? "")

@@ -74,7 +74,7 @@ func Main(args []string) int32 {
         using let stdinStream = Console.OpenStandardInput()
         using let stdoutStream = OpenRawStdoutStream()
 
-        using let server = JsonRpcServer(stdinStream, stdoutStream, clockScope.Clock, dbHost)
+        using let server = JsonRpcServer(stdinStream, stdoutStream, clockScope.Clock, dbHost, clockScope.IsHooked)
         return server.RunAsync(CancellationToken.None).GetAwaiter().GetResult()
     } catch (ex Exception) {
         Console.Error.WriteLine("${ex.GetType().Name}: ${ex.Message}")

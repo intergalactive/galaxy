@@ -25,6 +25,7 @@ public class JsonRpcServer : IDisposable {
     private let output Stream
     private let clock TimeProvider
     private let dbHost SqliteDatabaseHost
+    private let emitClockHookMarkers bool
     private let maxOutboundBodyBytes int32
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -43,7 +44,50 @@ public class JsonRpcServer : IDisposable {
         this.output = output
         this.clock = clock
         this.dbHost = dbHost
+        this.emitClockHookMarkers = false
         this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
+    }
+
+    public init(
+        input Stream,
+        output Stream,
+        clock TimeProvider,
+        dbHost SqliteDatabaseHost,
+        emitClockHookMarkers bool
+    ) {
+        ArgumentNullException.ThrowIfNull(input)
+        ArgumentNullException.ThrowIfNull(output)
+        ArgumentNullException.ThrowIfNull(clock)
+        ArgumentNullException.ThrowIfNull(dbHost)
+        this.input = input
+        this.output = output
+        this.clock = clock
+        this.dbHost = dbHost
+        this.emitClockHookMarkers = emitClockHookMarkers
+        this.maxOutboundBodyBytes = ContentLengthFramer.MaxBodyBytes
+    }
+
+    public init(
+        input Stream,
+        output Stream,
+        clock TimeProvider,
+        dbHost SqliteDatabaseHost,
+        emitClockHookMarkers bool,
+        maxOutboundBodyBytes int32
+    ) {
+        ArgumentNullException.ThrowIfNull(input)
+        ArgumentNullException.ThrowIfNull(output)
+        ArgumentNullException.ThrowIfNull(clock)
+        ArgumentNullException.ThrowIfNull(dbHost)
+        if maxOutboundBodyBytes <= 0 || maxOutboundBodyBytes > ContentLengthFramer.MaxBodyBytes {
+            throw ArgumentOutOfRangeException("maxOutboundBodyBytes")
+        }
+        this.input = input
+        this.output = output
+        this.clock = clock
+        this.dbHost = dbHost
+        this.emitClockHookMarkers = emitClockHookMarkers
+        this.maxOutboundBodyBytes = maxOutboundBodyBytes
     }
 
     public async func RunAsync(cancellationToken CancellationToken) Task[int32] {
@@ -134,18 +178,32 @@ public class JsonRpcServer : IDisposable {
                 } catch (Exception) { }
             }
 
-            // Wait for any in-flight async db.query workers to post their replies before closing stdout.
             let pending = SnapshotInflightTasks()
-            if pending.Length > 0 && !writerFailed {
+            if writerFailed || cancellationToken.IsCancellationRequested {
+                // Broken stdout / abort: cancel connectionCts FIRST so active SQLite queries receive
+                // sqlite3_interrupt and queued workers abort immediately without delaying exit.
                 try {
-                    await Task.WhenAll(pending)
-                } catch (Exception) { }
+                    connectionCts.Cancel()
+                } catch (ObjectDisposedException) { }
+                let _ = outbound.Writer.TryComplete()
+                if pending.Length > 0 {
+                    try {
+                        await Task.WhenAll(pending)
+                    } catch (Exception) { }
+                }
+            } else {
+                // Clean stdin EOF: drain in-flight workers so their replies flush before closing stdout.
+                if pending.Length > 0 {
+                    try {
+                        await Task.WhenAll(pending)
+                    } catch (Exception) { }
+                }
+                try {
+                    connectionCts.Cancel()
+                } catch (ObjectDisposedException) { }
+                let _ = outbound.Writer.TryComplete()
             }
 
-            try {
-                connectionCts.Cancel()
-            } catch (ObjectDisposedException) { }
-            let _ = outbound.Writer.TryComplete()
             try {
                 await writerTask
             } catch (ex Exception) {
@@ -180,6 +238,7 @@ public class JsonRpcServer : IDisposable {
 
         using let parsedDoc = doc
         var idRawJson string? = nil
+        var isNotification = false
         try {
             let root = parsedDoc.RootElement
             if root.ValueKind != JsonValueKind.Object {
@@ -244,27 +303,27 @@ public class JsonRpcServer : IDisposable {
                 return
             }
 
-            if !hasId {
-                // JSON-RPC 2.0 notification: no reply.
-                return
-            }
-
-            let reqId = idRawJson!!
+            isNotification = !hasId
+            let reqId string? = if hasId { idRawJson } else { nil }
             let hasParams = root.TryGetProperty("params", out let paramsProp)
 
             if method == "ping" {
-                let res = PingResult()
-                let bytes = JsonSerializer.SerializeToUtf8Bytes(res, SpikeS11JsonContext.Relaxed.PingResult)
-                await EnqueueReplyAsync(outboundWriter, reqId, BuildRawResultPayload(reqId, bytes), ct)
+                if let id = reqId {
+                    let res = PingResult()
+                    let bytes = JsonSerializer.SerializeToUtf8Bytes(res, SpikeS11JsonContext.Relaxed.PingResult)
+                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                }
                 return
             }
 
             if method == "db.open" {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let path = RequireStringParam(paramsObj, "path")
-                let opened = dbHost.Open(path)
-                let bytes = JsonSerializer.SerializeToUtf8Bytes(opened, SpikeS11JsonContext.Relaxed.DbOpenResult)
-                await EnqueueReplyAsync(outboundWriter, reqId, BuildRawResultPayload(reqId, bytes), ct)
+                let opened = await dbHost.OpenAsync(path, ct)
+                if let id = reqId {
+                    let bytes = JsonSerializer.SerializeToUtf8Bytes(opened, SpikeS11JsonContext.Relaxed.DbOpenResult)
+                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                }
                 return
             }
 
@@ -272,9 +331,11 @@ public class JsonRpcServer : IDisposable {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let sql = RequireStringParam(paramsObj, "sql")
                 let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
-                let execRes = dbHost.Exec(sql, bindings)
-                let bytes = JsonSerializer.SerializeToUtf8Bytes(execRes, SpikeS11JsonContext.Relaxed.DbExecResult)
-                await EnqueueReplyAsync(outboundWriter, reqId, BuildRawResultPayload(reqId, bytes), ct)
+                let execRes = await dbHost.ExecAsync(sql, bindings, ct)
+                if let id = reqId {
+                    let bytes = JsonSerializer.SerializeToUtf8Bytes(execRes, SpikeS11JsonContext.Relaxed.DbExecResult)
+                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                }
                 return
             }
 
@@ -283,19 +344,21 @@ public class JsonRpcServer : IDisposable {
                 let sql = RequireStringParam(paramsObj, "sql")
                 let bindings = SqliteDatabaseHost.ParseParameters(paramsObj)
                 let timeoutMs = OptionalInt64Param(paramsObj, "timeoutMs", 0L)
+                let maxResultBytes = ComputeMaxResultJsonBytes(reqId)
 
                 // Phase 1 runs synchronously BEFORE returning to the reader loop so the TimeProvider
                 // timer is guaranteed to be registered before any subsequent 'ping' frame is processed.
-                let pendingQuery = dbHost.BeginQuery(sql, bindings, timeoutMs, clock)
+                let pendingQuery = dbHost.BeginQuery(sql, bindings, timeoutMs, clock, ct)
                 if timeoutMs > 0L {
-                    let worker = Task.Run(async () -> await RunQueryWorkerAsync(reqId, pendingQuery, outboundWriter, ct))
+                    let worker = Task.Run(async () -> await RunQueryWorkerAsync(reqId, pendingQuery, maxResultBytes, outboundWriter, ct))
                     TrackInflightTask(worker)
                     return
                 }
 
-                // Synchronous path when no timeout deadline is requested.
-                let queryBytes = dbHost.ExecuteQueryToJsonUtf8(pendingQuery)
-                await EnqueueReplyAsync(outboundWriter, reqId, BuildRawResultPayload(reqId, queryBytes), ct)
+                let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, maxResultBytes, nil)
+                if let id = reqId {
+                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, queryBytes), ct)
+                }
                 return
             }
 
@@ -303,31 +366,136 @@ public class JsonRpcServer : IDisposable {
                 let paramsObj = RequireParamsObject(hasParams, paramsProp, method)
                 let yamlText = RequireStringParam(paramsObj, "yaml")
                 let parsed = YamlNodeReader.Parse(yamlText)
-                let bytes = JsonSerializer.SerializeToUtf8Bytes(parsed, SpikeS11JsonContext.Relaxed.YamlParseResult)
-                await EnqueueReplyAsync(outboundWriter, reqId, BuildRawResultPayload(reqId, bytes), ct)
+                if let id = reqId {
+                    let bytes = JsonSerializer.SerializeToUtf8Bytes(parsed, SpikeS11JsonContext.Relaxed.YamlParseResult)
+                    await EnqueueReplyAsync(outboundWriter, id, BuildRawResultPayload(id, bytes), ct)
+                }
                 return
             }
 
-            await EnqueueReplyAsync(
-                outboundWriter,
-                reqId,
-                BuildErrorPayload(reqId, MethodNotFoundCode, "Method not found: '$method'.", nil, nil, nil, nil, nil),
-                ct
-            )
+            if let id = reqId {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    id,
+                    BuildErrorPayload(id, MethodNotFoundCode, "Method not found: '$method'.", nil, nil, nil, nil, nil),
+                    ct
+                )
+            }
         } catch (ex InvalidRpcParamsException) {
-            await EnqueueReplyAsync(
-                outboundWriter,
-                idRawJson,
-                BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                ct
-            )
-        } catch (ex SqliteOperationException) {
-            let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
-            await EnqueueReplyAsync(
-                outboundWriter,
-                idRawJson,
-                BuildErrorPayload(
+            if !isNotification {
+                await EnqueueReplyAsync(
+                    outboundWriter,
                     idRawJson,
+                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
+                    ct
+                )
+            }
+        } catch (ex SqliteOperationException) {
+            if !isNotification {
+                let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(
+                        idRawJson,
+                        errCode,
+                        ex.Message,
+                        ex.GetType().FullName,
+                        ex.SqliteErrorCode,
+                        ex.SqliteExtendedErrorCode,
+                        ex.Interrupted,
+                        nil
+                    ),
+                    ct
+                )
+            }
+        } catch (ex ResponseSizeLimitExceededException) {
+            if !isNotification {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(idRawJson, InternalErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
+                    ct
+                )
+            }
+        } catch (ex YamlParseException) {
+            if !isNotification {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(idRawJson, YamlParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, ex.Line),
+                    ct
+                )
+            }
+        } catch (ex JsonException) {
+            if !isNotification {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
+                    ct
+                )
+            }
+        } catch (ex OperationCanceledException) {
+            if !isNotification && !ct.IsCancellationRequested {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil),
+                    ct
+                )
+            }
+        } catch (ex Exception) {
+            if !isNotification {
+                await EnqueueReplyAsync(
+                    outboundWriter,
+                    idRawJson,
+                    BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil),
+                    ct
+                )
+            }
+        }
+    }
+
+    private func ComputeMaxResultJsonBytes(idRawJson string?) int32 {
+        let idBytes = if let raw = idRawJson { Encoding.UTF8.GetByteCount(raw) } else { 4 }
+        // Envelope: {"jsonrpc":"2.0","id":<id>,"result":<result>} => 33 fixed ASCII bytes + id bytes.
+        let remaining = maxOutboundBodyBytes - (33 + idBytes)
+        return if remaining > 64 { remaining } else { 64 }
+    }
+
+    private async func RunQueryWorkerAsync(
+        reqId string?,
+        pendingQuery PendingDbQuery,
+        maxResultJsonBytes int32,
+        outboundWriter ChannelWriter[[]uint8],
+        ct CancellationToken
+    ) Task {
+        let onStart Action? = if emitClockHookMarkers {
+            let markerId = reqId ?? "notification"
+            () -> {
+                Console.Error.WriteLine("TEST_HOOK_QUERY_EXECUTING=$markerId")
+                Console.Error.Flush()
+            }
+        } else {
+            nil
+        }
+
+        var reply ([]uint8)? = nil
+        try {
+            let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, maxResultJsonBytes, onStart)
+            if let id = reqId {
+                reply = BuildRawResultPayload(id, queryBytes)
+            }
+        } catch (ex InvalidRpcParamsException) {
+            if let id = reqId {
+                reply = BuildErrorPayload(id, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
+            }
+        } catch (ex SqliteOperationException) {
+            if let id = reqId {
+                let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
+                reply = BuildErrorPayload(
+                    id,
                     errCode,
                     ex.Message,
                     ex.GetType().FullName,
@@ -335,71 +503,32 @@ public class JsonRpcServer : IDisposable {
                     ex.SqliteExtendedErrorCode,
                     ex.Interrupted,
                     nil
-                ),
-                ct
-            )
-        } catch (ex YamlParseException) {
-            await EnqueueReplyAsync(
-                outboundWriter,
-                idRawJson,
-                BuildErrorPayload(idRawJson, YamlParseErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, ex.Line),
-                ct
-            )
-        } catch (ex JsonException) {
-            await EnqueueReplyAsync(
-                outboundWriter,
-                idRawJson,
-                BuildErrorPayload(idRawJson, InvalidParamsCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil),
-                ct
-            )
+                )
+            }
+        } catch (ex ResponseSizeLimitExceededException) {
+            if let id = reqId {
+                reply = BuildErrorPayload(id, InternalErrorCode, ex.Message, ex.GetType().FullName, nil, nil, nil, nil)
+            }
         } catch (ex Exception) {
-            await EnqueueReplyAsync(
-                outboundWriter,
-                idRawJson,
-                BuildErrorPayload(idRawJson, InternalErrorCode, "${ex.GetType().Name}: ${ex.Message}", ex.GetType().FullName, nil, nil, nil, nil),
-                ct
-            )
-        }
-    }
-
-    private async func RunQueryWorkerAsync(
-        reqId string,
-        pendingQuery PendingDbQuery,
-        outboundWriter ChannelWriter[[]uint8],
-        ct CancellationToken
-    ) Task {
-        var reply []uint8
-        try {
-            let queryBytes = dbHost.ExecuteQueryToJsonUtf8(pendingQuery)
-            reply = BuildRawResultPayload(reqId, queryBytes)
-        } catch (ex SqliteOperationException) {
-            let errCode = if ex.Interrupted { SqliteInterruptedCode } else { SqliteErrorCode }
-            reply = BuildErrorPayload(
-                reqId,
-                errCode,
-                ex.Message,
-                ex.GetType().FullName,
-                ex.SqliteErrorCode,
-                ex.SqliteExtendedErrorCode,
-                ex.Interrupted,
-                nil
-            )
-        } catch (ex Exception) {
-            reply = BuildErrorPayload(
-                reqId,
-                InternalErrorCode,
-                "${ex.GetType().Name}: ${ex.Message}",
-                ex.GetType().FullName,
-                nil,
-                nil,
-                nil,
-                nil
-            )
+            if let id = reqId {
+                reply = BuildErrorPayload(
+                    id,
+                    InternalErrorCode,
+                    "${ex.GetType().Name}: ${ex.Message}",
+                    ex.GetType().FullName,
+                    nil,
+                    nil,
+                    nil,
+                    nil
+                )
+            }
         }
 
-        try {
-            await EnqueueReplyAsync(outboundWriter, reqId, reply, ct)
-        } catch (Exception) { }
+        if let id = reqId, let payload = reply {
+            try {
+                await EnqueueReplyAsync(outboundWriter, id, payload, ct)
+            } catch (Exception) { }
+        }
     }
 
     private async func EnqueueReplyAsync(

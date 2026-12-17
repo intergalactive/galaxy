@@ -4,6 +4,7 @@ import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import Spike.S11.SqliteYaml
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.Globalization
 import System.IO
@@ -22,7 +23,11 @@ public class S11ProcessSession : IDisposable {
     private let process Process
     private let stdoutReader PipeReader
     private let stderrTask Task[string]
+    private let stderrGate object = Object()
+    private let stderrLines List[string] = List[string]()
+    private let stderrWaiters List[(string, TaskCompletionSource[string])] = List[(string, TaskCompletionSource[string])]()
     private var stdinClosed int32 = 0
+    private var stdoutClosed int32 = 0
     private var disposed int32 = 0
 
     public prop ClockServer ClockHookServer?
@@ -30,13 +35,13 @@ public class S11ProcessSession : IDisposable {
     private init(
         process Process,
         stdoutReader PipeReader,
-        stderrTask Task[string],
         clockServer ClockHookServer?
     ) {
         this.process = process
         this.stdoutReader = stdoutReader
-        this.stderrTask = stderrTask
         ClockServer = clockServer
+        let stderrStream = process.StandardError.BaseStream
+        this.stderrTask = Task.Run(() -> DrainStderrLinesAsync(stderrStream))
     }
 
     public async func WriteRpcRequestAsync(
@@ -51,6 +56,23 @@ public class S11ProcessSession : IDisposable {
         } else {
             "{\"jsonrpc\":\"2.0\",\"id\":$idStr,\"method\":\"$method\"}"
         }
+        await WriteRawFrameAsync(bodyText, timeout)
+    }
+
+    public async func WriteRpcNotificationAsync(
+        method string,
+        rawParamsJson string?,
+        timeout TimeSpan
+    ) Task {
+        let bodyText = if let rawParams = rawParamsJson {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$rawParams}"
+        } else {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"$method\"}"
+        }
+        await WriteRawFrameAsync(bodyText, timeout)
+    }
+
+    private async func WriteRawFrameAsync(bodyText string, timeout TimeSpan) Task {
         let bodyBytes = Encoding.UTF8.GetBytes(bodyText)
         let frame = ContentLengthFramer.EncodeFrame(bodyBytes)
 
@@ -72,6 +94,26 @@ public class S11ProcessSession : IDisposable {
             throw InvalidOperationException("Child stdout reached EOF before replying to '$method' (id=$id).")
         }
         return response
+    }
+
+    public async func WaitForStderrLineAsync(expectedExactLine string, timeout TimeSpan) Task[string] {
+        var existing string? = nil
+        let tcs = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        lock stderrGate {
+            for line in stderrLines {
+                if string.Equals(line, expectedExactLine, StringComparison.Ordinal) {
+                    existing = line
+                    break
+                }
+            }
+            if existing == nil {
+                stderrWaiters.Add((expectedExactLine, tcs))
+            }
+        }
+        if let found = existing {
+            return found
+        }
+        return await tcs.Task.WaitAsync(timeout)
     }
 
     public async func ReadNextFrameAsync(timeout TimeSpan) Task[([]uint8)?] {
@@ -112,6 +154,25 @@ public class S11ProcessSession : IDisposable {
         } catch (Exception) { }
     }
 
+    public func CloseStdoutReadEnd() {
+        if Interlocked.Exchange(ref stdoutClosed, 1) != 0 {
+            return
+        }
+        try {
+            stdoutReader.Complete()
+        } catch (Exception) { }
+        try {
+            process.StandardOutput.Close()
+        } catch (Exception) { }
+    }
+
+    public async func WaitForExitOnlyAsync(timeout TimeSpan) Task[S11ProcessExitSummary] {
+        using let exitCts = CancellationTokenSource(timeout)
+        await process.WaitForExitAsync(exitCts.Token)
+        let stderrText = await stderrTask.WaitAsync(timeout)
+        return S11ProcessExitSummary(process.ExitCode, stderrText)
+    }
+
     public async func WaitForCleanExitAsync(timeout TimeSpan) Task[S11ProcessExitSummary] {
         CloseStdin()
         let eofFrame = await ReadNextFrameAsync(timeout)
@@ -129,18 +190,45 @@ public class S11ProcessSession : IDisposable {
         return S11ProcessExitSummary(process.ExitCode, stderrText)
     }
 
+    private async func DrainStderrLinesAsync(stream Stream) Task[string] {
+        let sb = StringBuilder()
+        using let reader = StreamReader(stream, UTF8Encoding(false))
+        while true {
+            let line = await reader.ReadLineAsync()
+            if line == nil {
+                break
+            }
+            let _ = sb.AppendLine(line)
+            let toNotify = List[TaskCompletionSource[string]]()
+            lock stderrGate {
+                stderrLines.Add(line)
+                var i = stderrWaiters.Count - 1
+                while i >= 0 {
+                    let (expected, waiter) = stderrWaiters[i]
+                    if string.Equals(line, expected, StringComparison.Ordinal) {
+                        toNotify.Add(waiter)
+                        stderrWaiters.RemoveAt(i)
+                    }
+                    i -= 1
+                }
+            }
+            for w in toNotify {
+                let _ = w.TrySetResult(line)
+            }
+        }
+        return sb.ToString()
+    }
+
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
             return
         }
         CloseStdin()
+        CloseStdoutReadEnd()
         try {
             if !process.HasExited {
                 process.Kill(true)
             }
-        } catch (Exception) { }
-        try {
-            stdoutReader.Complete()
         } catch (Exception) { }
         try {
             process.Dispose()
@@ -186,26 +274,11 @@ public class S11ProcessSession : IDisposable {
                 }
 
                 let pipeReader = PipeReader.Create(proc.StandardOutput.BaseStream)
-                let stderrStream = proc.StandardError.BaseStream
-                let stderrTask = Task.Run(() -> DrainStreamToUtf8Async(stderrStream))
-                return S11ProcessSession(proc, pipeReader, stderrTask, clockServer)
+                return S11ProcessSession(proc, pipeReader, clockServer)
             } catch (Exception) {
                 clockServer?.Dispose()
                 rethrow
             }
-        }
-
-        private async func DrainStreamToUtf8Async(stream Stream) Task[string] {
-            using let ms = MemoryStream()
-            let buf = [4096]uint8
-            while true {
-                let read = await stream.ReadAsync(buf, 0, buf.Length)
-                if read <= 0 {
-                    break
-                }
-                ms.Write(buf, 0, read)
-            }
-            return Encoding.UTF8.GetString(ms.ToArray())
         }
     }
 }

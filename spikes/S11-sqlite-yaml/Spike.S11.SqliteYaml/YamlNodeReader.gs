@@ -17,7 +17,8 @@ internal data class YamlSourceLine(
     Number int32,
     Raw string,
     Indent int32,
-    IsBlankOrComment bool
+    IsBlankOrComment bool,
+    EndsWithNewline bool
 )
 
 internal data class NodeProperties(
@@ -77,10 +78,11 @@ public class YamlNodeReader {
             if normalized.Length == 0 {
                 return Array.Empty[YamlSourceLine]()
             }
+            let endedWithNewline = normalized.EndsWith('\n')
             let rawLines = normalized.Split('\n')
             var count = rawLines.Length
-            // Ignore trailing empty element after final newline.
-            if count > 0 && rawLines[count - 1].Length == 0 {
+            // Ignore trailing empty element after final newline while preserving physical EOF newline presence.
+            if endedWithNewline && count > 0 && rawLines[count - 1].Length == 0 {
                 count -= 1
             }
             let result = [count]YamlSourceLine
@@ -91,7 +93,8 @@ public class YamlNodeReader {
                     indent += 1
                 }
                 let isBlank = indent >= raw.Length || raw[indent] == '#' || IsOnlyWhitespaceOrComment(raw, indent)
-                result[i] = YamlSourceLine(i + 1, raw, indent, isBlank)
+                let lineEndedWithNewline = (i < count - 1) || endedWithNewline
+                result[i] = YamlSourceLine(i + 1, raw, indent, isBlank, lineEndedWithNewline)
             }
             return result
         }
@@ -180,7 +183,7 @@ public class YamlNodeReader {
             if afterMarker < markerLine.Raw.Length && markerLine.Raw[afterMarker] != '#' {
                 // Inline root node on the '---' line (e.g. `--- "scalar"` or `--- !tag value`).
                 lineIndex += 1
-                rootNode = ParseInlineOrNestedValue(markerLine, afterMarker, -1, 0)
+                rootNode = ParseInlineOrNestedValue(markerLine, afterMarker, -1, 0, false)
             } else {
                 lineIndex += 1
                 SkipBlankAndComments()
@@ -198,7 +201,7 @@ public class YamlNodeReader {
                 rootNode = empty
             } else {
                 ValidateNoTabIndentation(lines[lineIndex])
-                rootNode = ParseBlockNode(lines[lineIndex].Indent, 0, nil, nil)
+                rootNode = ParseBlockNode(lines[lineIndex].Indent, -1, 0, nil, nil)
             }
         }
 
@@ -210,6 +213,10 @@ public class YamlNodeReader {
                 SkipBlankAndComments()
             } else if IsDocumentStartMarker(lines[lineIndex].Raw) {
                 let closingLine = lines[lineIndex]
+                // Closing front-matter '---' fence must have nothing else on the line besides whitespace/comments.
+                if !IsOnlyWhitespaceOrComment(closingLine.Raw, 3) {
+                    throw YamlParseException("Multiple YAML documents are not supported in single-document mode.", closingLine.Number)
+                }
                 lineIndex += 1
                 SkipBlankAndComments()
                 if lineIndex < lines.Length {
@@ -372,6 +379,7 @@ public class YamlNodeReader {
 
     private func ParseBlockNode(
         expectedIndent int32,
+        enclosingIndent int32,
         depth int32,
         pendingAnchor string?,
         pendingTag string?
@@ -412,7 +420,7 @@ public class YamlNodeReader {
             lineIndex += 1
             SkipBlankAndComments()
             if lineIndex < lines.Length && !IsAtDocumentBoundary() && lines[lineIndex].Indent >= expectedIndent {
-                return ParseBlockNode(lines[lineIndex].Indent, depth, mergedAnchor, mergedTag)
+                return ParseBlockNode(lines[lineIndex].Indent, enclosingIndent, depth, mergedAnchor, mergedTag)
             }
             let empty = YamlNodeDto()
             empty.Kind = "scalar"
@@ -424,7 +432,7 @@ public class YamlNodeReader {
         }
 
         lineIndex += 1
-        let val = ParseInlineValueAfterProperties(line, props.NextIndex, expectedIndent - 1, depth, mergedAnchor, mergedTag)
+        let val = ParseInlineValueAfterProperties(line, props.NextIndex, enclosingIndent, depth, mergedAnchor, mergedTag)
         return val
     }
 
@@ -470,7 +478,7 @@ public class YamlNodeReader {
             }
 
             lineIndex += 1
-            let valNode = ParseInlineOrNestedValue(line, split.AfterColonIndex, baseIndent, depth + 1)
+            let valNode = ParseInlineOrNestedValue(line, split.AfterColonIndex, baseIndent, depth + 1, true)
 
             let entry = YamlMappingEntryDto()
             entry.Key = split.KeyText
@@ -524,7 +532,7 @@ public class YamlNodeReader {
                 if lineIndex < lines.Length && !IsAtDocumentBoundary() {
                     ValidateNoTabIndentation(lines[lineIndex])
                     if lines[lineIndex].Indent > baseIndent {
-                        items.Add(ParseBlockNode(lines[lineIndex].Indent, depth + 1, nil, nil))
+                        items.Add(ParseBlockNode(lines[lineIndex].Indent, baseIndent, depth + 1, nil, nil))
                         continue
                     }
                 }
@@ -564,7 +572,7 @@ public class YamlNodeReader {
             if afterInner >= line.Raw.Length || line.Raw[afterInner] == '#' {
                 SkipBlankAndComments()
                 if lineIndex < lines.Length && !IsAtDocumentBoundary() && lines[lineIndex].Indent > col {
-                    nestedItems.Add(ParseBlockNode(lines[lineIndex].Indent, depth + 1, nil, nil))
+                    nestedItems.Add(ParseBlockNode(lines[lineIndex].Indent, col, depth + 1, nil, nil))
                 } else {
                     let empty = YamlNodeDto()
                     empty.Kind = "scalar"
@@ -609,7 +617,7 @@ public class YamlNodeReader {
             // Re-run with recordProperties=true to record any anchor/tag on the first key.
             let recordedSplit = TrySplitMappingEntry(line.Raw, col, line.Number, true)
             let entries = List[YamlMappingEntryDto]()
-            let firstVal = ParseInlineOrNestedValue(line, recordedSplit.AfterColonIndex, col, depth + 1)
+            let firstVal = ParseInlineOrNestedValue(line, recordedSplit.AfterColonIndex, col, depth + 1, true)
 
             let firstEntry = YamlMappingEntryDto()
             firstEntry.Key = recordedSplit.KeyText
@@ -639,29 +647,30 @@ public class YamlNodeReader {
             return mapping
         }
 
-        // Otherwise parse as an ordinary inline/nested value (scalar, alias, flow, block scalar, or properties + nested block).
-        return ParseInlineOrNestedValue(line, col, dashIndent, depth)
+        // Otherwise parse as an ordinary inline/nested value (property-only sequence items do NOT allow indentless child sequences).
+        return ParseInlineOrNestedValue(line, col, dashIndent, depth, false)
     }
 
     private func ParseInlineOrNestedValue(
         line YamlSourceLine,
         startCol int32,
         parentIndent int32,
-        depth int32
+        depth int32,
+        allowIndentlessSequence bool
     ) YamlNodeDto {
         EnsureDepth(depth, line.Number)
         let props = ParseNodeProperties(line.Raw, startCol, line.Number)
         let pos = props.NextIndex
 
         if pos >= line.Raw.Length || line.Raw[pos] == '#' {
-            // Value is on nested indented lines (or a block sequence at same indent as mapping key).
+            // Value is on nested indented lines (or a block sequence at same indent ONLY for mapping values).
             SkipBlankAndComments()
             if lineIndex < lines.Length && !IsAtDocumentBoundary() {
                 let nextLine = lines[lineIndex]
                 ValidateNoTabIndentation(nextLine)
                 if nextLine.Indent > parentIndent ||
-                   (nextLine.Indent == parentIndent && IsSequenceDashAt(nextLine.Raw, nextLine.Indent)) {
-                    return ParseBlockNode(nextLine.Indent, depth, props.Anchor, props.Tag)
+                   (allowIndentlessSequence && nextLine.Indent == parentIndent && IsSequenceDashAt(nextLine.Raw, nextLine.Indent)) {
+                    return ParseBlockNode(nextLine.Indent, parentIndent, depth, props.Anchor, props.Tag)
                 }
             }
 
@@ -790,8 +799,8 @@ public class YamlNodeReader {
         let minParentIndent = if parentIndent < 0 { 0 } else { parentIndent }
         var blockIndent = if explicitIndent > 0 { minParentIndent + explicitIndent } else { -1 }
 
-        // Collect all raw content lines belonging to this block scalar.
-        let collected = List[string]()
+        // Collect all raw content lines belonging to this block scalar, preserving EOF newline presence.
+        let collectedLines = List[YamlSourceLine]()
         var maxBlankIndent = 0
         while lineIndex < lines.Length {
             let candidate = lines[lineIndex]
@@ -802,7 +811,7 @@ public class YamlNodeReader {
                 if blockIndent < 0 && raw.Length > maxBlankIndent {
                     maxBlankIndent = raw.Length
                 }
-                collected.Add(raw)
+                collectedLines.Add(candidate)
                 lineIndex += 1
                 continue
             }
@@ -827,7 +836,7 @@ public class YamlNodeReader {
                 break
             }
 
-            collected.Add(raw)
+            collectedLines.Add(candidate)
             lineIndex += 1
         }
 
@@ -837,7 +846,8 @@ public class YamlNodeReader {
 
         // Strip blockIndent leading spaces from each collected line.
         let stripped = List[string]()
-        for r in collected {
+        for cl in collectedLines {
+            let r = cl.Raw
             if r.Length <= blockIndent {
                 stripped.Add("")
             } else {
@@ -850,7 +860,6 @@ public class YamlNodeReader {
         while contentEnd > 0 && stripped[contentEnd - 1].Length == 0 {
             contentEnd -= 1
         }
-        let trailingBlankCount = stripped.Count - contentEnd
 
         let sb = StringBuilder()
         if contentEnd > 0 {
@@ -897,20 +906,29 @@ public class YamlNodeReader {
                 }
             }
 
+            let lastContentHadNewline = collectedLines[contentEnd - 1].EndsWithNewline
             if chomp == 0 {
-                // Clip: single trailing newline.
-                let _ = sb.Append('\n')
-            } else if chomp > 0 {
-                // Keep: newline for last content line + one per trailing blank line.
-                let _ = sb.Append('\n')
-                for _ in 0 ... trailingBlankCount {
+                // Clip: single trailing newline only when the final content line actually ended with a newline.
+                if lastContentHadNewline {
                     let _ = sb.Append('\n')
+                }
+            } else if chomp > 0 {
+                // Keep: preserve exact physical trailing newlines present in the source.
+                if lastContentHadNewline {
+                    let _ = sb.Append('\n')
+                }
+                for j in contentEnd ... collectedLines.Count {
+                    if collectedLines[j].EndsWithNewline {
+                        let _ = sb.Append('\n')
+                    }
                 }
             }
             // Strip (chomp < 0): no trailing newline.
         } else if chomp > 0 {
-            for _ in 0 ... trailingBlankCount {
-                let _ = sb.Append('\n')
+            for j in 0 ... collectedLines.Count {
+                if collectedLines[j].EndsWithNewline {
+                    let _ = sb.Append('\n')
+                }
             }
         }
 
@@ -980,26 +998,46 @@ public class YamlNodeReader {
         let quote = startLine.Raw[startCol]
         let isDouble = quote == '"'
 
-        // Collect lines until the closing quote is found (handling multiline quoted scalars).
+        // Linear O(N) incremental scan across lines until the unescaped closing quote is found,
+        // then decode the collected scalar text exactly once.
         let textSb = StringBuilder()
-        let _ = textSb.Append(startLine.Raw.Substring(startCol))
+        var chunk = startLine.Raw.Substring(startCol)
+        let _ = textSb.Append(chunk)
         var curLine = startLine.Number
+        var scanIdx = 1 // skip opening quote on first line
+        var closed = false
 
         while true {
-            let combined = textSb.ToString()
-            if TryParseQuotedStringFromText(combined, 0, startLine.Number, isDouble, out let value, out let nextIdx, out let complete) {
-                if complete {
-                    let trailing = SkipSpaces(combined, nextIdx)
-                    if trailing < combined.Length && combined[trailing] != '#' {
-                        throw YamlParseException("Unexpected trailing content after quoted scalar.", curLine)
+            if isDouble {
+                while scanIdx < chunk.Length {
+                    let ch = chunk[scanIdx]
+                    if ch == '\\' {
+                        // Either escapes the next character on this line or escapes the trailing newline.
+                        scanIdx += 2
+                        continue
                     }
-                    let node = YamlNodeDto()
-                    node.Kind = "scalar"
-                    node.Line = startLine.Number
-                    node.Style = if isDouble { "doubleQuoted" } else { "singleQuoted" }
-                    node.Value = value
-                    return node
+                    if ch == '"' {
+                        closed = true
+                        break
+                    }
+                    scanIdx += 1
                 }
+            } else {
+                while scanIdx < chunk.Length {
+                    if chunk[scanIdx] == '\'' {
+                        if scanIdx + 1 < chunk.Length && chunk[scanIdx + 1] == '\'' {
+                            scanIdx += 2
+                            continue
+                        }
+                        closed = true
+                        break
+                    }
+                    scanIdx += 1
+                }
+            }
+
+            if closed {
+                break
             }
             if lineIndex >= lines.Length || IsAtDocumentBoundary() {
                 throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number)
@@ -1007,9 +1045,26 @@ public class YamlNodeReader {
             let next = lines[lineIndex]
             lineIndex += 1
             curLine = next.Number
+            chunk = next.Raw
+            scanIdx = 0
             let _ = textSb.Append('\n')
-            let _ = textSb.Append(next.Raw)
+            let _ = textSb.Append(chunk)
         }
+
+        let combined = textSb.ToString()
+        if !TryParseQuotedStringFromText(combined, 0, startLine.Number, isDouble, out let value, out let nextIdx, out let complete) || !complete {
+            throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number)
+        }
+        let trailing = SkipSpaces(combined, nextIdx)
+        if trailing < combined.Length && combined[trailing] != '#' {
+            throw YamlParseException("Unexpected trailing content after quoted scalar.", curLine)
+        }
+        let node = YamlNodeDto()
+        node.Kind = "scalar"
+        node.Line = startLine.Number
+        node.Style = if isDouble { "doubleQuoted" } else { "singleQuoted" }
+        node.Value = value
+        return node
     }
 
     private func TryParseQuotedStringFromText(
@@ -1152,14 +1207,17 @@ public class YamlNodeReader {
                 throw YamlParseException("Incomplete '\\$esc' unicode escape in double-quoted string.", lineNo)
             }
             let hex = text.Substring(escPos + 1, hexLen)
-            if !int32.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let codePoint) {
+            if !uint32.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let codePoint) {
                 throw YamlParseException("Invalid hex escape '\\$esc$hex' in double-quoted string.", lineNo)
             }
-            consumed = 1 + hexLen
-            if esc == 'U' && codePoint > 0xFFFF {
-                return char.ConvertFromUtf32(codePoint)
+            if esc != 'x' && (codePoint > 0x10FFFFu || (codePoint >= 0xD800u && codePoint <= 0xDFFFu)) {
+                throw YamlParseException("Invalid Unicode scalar value '\\$esc$hex' in double-quoted string.", lineNo)
             }
-            return char(codePoint).ToString()
+            consumed = 1 + hexLen
+            if codePoint > 0xFFFFu {
+                return char.ConvertFromUtf32(int32(codePoint))
+            }
+            return char(int32(codePoint)).ToString()
         }
 
         throw YamlParseException("Unsupported escape sequence '\\$esc' in double-quoted string.", lineNo)
@@ -1283,67 +1341,114 @@ public class YamlNodeReader {
     // ---- Flow collection recursive-descent parser (supports multi-line [...] and {...}) ----
 
     private func ParseFlowValueStartingAt(startLine YamlSourceLine, startCol int32, depth int32) YamlNodeDto {
-        // Collect enough lines for balanced flow brackets/braces while tracking exact 1-based line numbers.
+        // Linear O(N) incremental scan across lines until flow brackets/braces balance.
+        // Recognizes quote delimiters ONLY at scalar-token start so apostrophes/quotes inside plain scalars
+        // (such as `[don't, stop]`) never trigger false quoted-string state.
         let flowBuf = StringBuilder()
-        let _ = flowBuf.Append(startLine.Raw.Substring(startCol))
+        var chunk = startLine.Raw.Substring(startCol)
+        let _ = flowBuf.Append(chunk)
         var bracketDepth = 0
         var inSingle = false
         var inDouble = false
-        var scanPos = 0
+        var atTokenStart = true
+        var prevWasWs = true
+        var justClosedQuote = false
 
         while true {
-            let text = flowBuf.ToString()
-            while scanPos < text.Length {
-                let ch = text[scanPos]
+            var i = 0
+            while i < chunk.Length {
+                let ch = chunk[i]
                 if inSingle {
                     if ch == '\'' {
-                        if scanPos + 1 < text.Length && text[scanPos + 1] == '\'' {
-                            scanPos += 2
+                        if i + 1 < chunk.Length && chunk[i + 1] == '\'' {
+                            i += 2
                             continue
                         }
                         inSingle = false
+                        atTokenStart = false
+                        prevWasWs = false
+                        justClosedQuote = true
                     }
-                    scanPos += 1
+                    i += 1
                     continue
                 }
                 if inDouble {
                     if ch == '\\' {
-                        scanPos += 2
+                        i += 2
                         continue
                     }
                     if ch == '"' {
                         inDouble = false
+                        atTokenStart = false
+                        prevWasWs = false
+                        justClosedQuote = true
                     }
-                    scanPos += 1
+                    i += 1
                     continue
                 }
-                if ch == '#' && (scanPos == 0 || text[scanPos - 1] == ' ' || text[scanPos - 1] == '\t' || text[scanPos - 1] == '\n') {
-                    // Skip comment until end of line.
-                    while scanPos < text.Length && text[scanPos] != '\n' {
-                        scanPos += 1
-                    }
+                if ch == '#' && prevWasWs {
+                    // Comment runs to end of this physical line.
+                    break
+                }
+                if ch == ' ' || ch == '\t' {
+                    prevWasWs = true
+                    atTokenStart = true
+                    i += 1
                     continue
                 }
-                if ch == '\'' {
+                if ch == '\'' && atTokenStart {
                     inSingle = true
-                    scanPos += 1
+                    atTokenStart = false
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
                     continue
                 }
-                if ch == '"' {
+                if ch == '"' && atTokenStart {
                     inDouble = true
-                    scanPos += 1
+                    atTokenStart = false
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
                     continue
                 }
                 if ch == '[' || ch == '{' {
                     bracketDepth += 1
-                } else if ch == ']' || ch == '}' {
+                    atTokenStart = true
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
+                    continue
+                }
+                if ch == ']' || ch == '}' {
                     bracketDepth -= 1
+                    atTokenStart = false
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
                     if bracketDepth == 0 {
-                        scanPos += 1
                         break
                     }
+                    continue
                 }
-                scanPos += 1
+                if ch == ',' {
+                    atTokenStart = true
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
+                    continue
+                }
+                if ch == ':' {
+                    atTokenStart = justClosedQuote || prevWasWs
+                    prevWasWs = false
+                    justClosedQuote = false
+                    i += 1
+                    continue
+                }
+                atTokenStart = false
+                prevWasWs = false
+                justClosedQuote = false
+                i += 1
             }
 
             if bracketDepth == 0 {
@@ -1354,8 +1459,13 @@ public class YamlNodeReader {
             }
             let nextLine = lines[lineIndex]
             lineIndex += 1
+            chunk = nextLine.Raw
             let _ = flowBuf.Append('\n')
-            let _ = flowBuf.Append(nextLine.Raw)
+            let _ = flowBuf.Append(chunk)
+            if !inSingle && !inDouble {
+                atTokenStart = true
+                prevWasWs = true
+            }
         }
 
         let fullText = flowBuf.ToString()
@@ -1519,7 +1629,11 @@ public class YamlNodeReader {
                 cursor.Advance()
                 break
             }
-            items.Add(ParseFlowNode(cursor, depth))
+            if IsSinglePairFlowMapping(cursor) {
+                items.Add(ParseSinglePairFlowMappingItem(cursor, depth + 1))
+            } else {
+                items.Add(ParseFlowNode(cursor, depth))
+            }
             cursor.SkipWhitespaceAndComments()
             if cursor.AtEnd {
                 throw YamlParseException("Unterminated flow sequence '['.", startLine)
@@ -1540,6 +1654,186 @@ public class YamlNodeReader {
         seq.Line = startLine
         seq.Items = items
         return seq
+    }
+
+    private func IsSinglePairFlowMapping(cursor FlowCursor) bool {
+        let text = cursor.Text
+        var idx = SkipFlowWsAndCommentsInText(text, cursor.Index)
+        if idx >= text.Length {
+            return false
+        }
+
+        // Skip optional leading node properties (&anchor / !tag) on the candidate key.
+        while idx < text.Length && (text[idx] == '&' || text[idx] == '!') {
+            if text[idx] == '&' {
+                idx += 1
+                while idx < text.Length && IsAnchorNameChar(text[idx]) {
+                    idx += 1
+                }
+            } else {
+                idx += 1
+                if idx < text.Length && text[idx] == '<' {
+                    idx += 1
+                    while idx < text.Length && text[idx] != '>' {
+                        idx += 1
+                    }
+                    if idx >= text.Length {
+                        return false
+                    }
+                    idx += 1
+                } else {
+                    while idx < text.Length && IsTagChar(text[idx]) {
+                        idx += 1
+                    }
+                }
+            }
+            idx = SkipFlowWsAndCommentsInText(text, idx)
+        }
+
+        if idx >= text.Length {
+            return false
+        }
+        let first = text[idx]
+        if first == '[' || first == '{' || first == ']' || first == '}' || first == ',' {
+            return false
+        }
+
+        // Quoted key followed by ':'
+        if first == '"' || first == '\'' {
+            let isDouble = first == '"'
+            idx += 1
+            while idx < text.Length {
+                let c = text[idx]
+                if isDouble {
+                    if c == '\\' {
+                        idx += 2
+                        continue
+                    }
+                    if c == '"' {
+                        idx += 1
+                        break
+                    }
+                } else {
+                    if c == '\'' {
+                        if idx + 1 < text.Length && text[idx + 1] == '\'' {
+                            idx += 2
+                            continue
+                        }
+                        idx += 1
+                        break
+                    }
+                }
+                idx += 1
+            }
+            idx = SkipFlowWsAndCommentsInText(text, idx)
+            return idx < text.Length && text[idx] == ':'
+        }
+
+        // Plain key (or *alias key) followed by ':' + (whitespace | ',' | ']' | '}' | EOF)
+        let keyStart = idx
+        while idx < text.Length {
+            let c = text[idx]
+            if c == ',' || c == ']' || c == '}' || c == '[' || c == '{' {
+                return false
+            }
+            if c == '#' && (idx == keyStart || text[idx - 1] == ' ' || text[idx - 1] == '\t' || text[idx - 1] == '\n') {
+                while idx < text.Length && text[idx] != '\n' {
+                    idx += 1
+                }
+                continue
+            }
+            if c == ':' {
+                if idx + 1 >= text.Length {
+                    return true
+                }
+                let nextCh = text[idx + 1]
+                if char.IsWhiteSpace(nextCh) || nextCh == ',' || nextCh == ']' || nextCh == '}' {
+                    return true
+                }
+            }
+            idx += 1
+        }
+        return false
+    }
+
+    private func SkipFlowWsAndCommentsInText(text string, start int32) int32 {
+        var i = start
+        while i < text.Length {
+            let c = text[i]
+            if c == ' ' || c == '\t' || c == '\n' {
+                i += 1
+                continue
+            }
+            if c == '#' {
+                while i < text.Length && text[i] != '\n' {
+                    i += 1
+                }
+                continue
+            }
+            break
+        }
+        return i
+    }
+
+    private func ParseSinglePairFlowMappingItem(cursor FlowCursor, depth int32) YamlNodeDto {
+        EnsureDepth(depth, cursor.Line)
+        let keyProps = ParseFlowProperties(cursor)
+        cursor.SkipWhitespaceAndComments()
+        let keyLine = cursor.Line
+        var keyText = ""
+        var keyStyle = "plain"
+
+        if !cursor.AtEnd && (cursor.Peek() == '"' || cursor.Peek() == '\'') {
+            let isDouble = cursor.Peek() == '"'
+            if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, keyLine, isDouble, out let qVal, out let nextIdx, out let complete) || !complete {
+                throw YamlParseException("Unterminated quoted key in flow sequence mapping pair.", keyLine)
+            }
+            cursor.AdvanceTo(nextIdx)
+            keyText = qVal
+            keyStyle = if isDouble { "doubleQuoted" } else { "singleQuoted" }
+        } else {
+            keyText = ReadFlowPlainScalar(cursor, true)
+            keyStyle = "plain"
+            if keyText.Length > 1 && keyText[0] == '*' {
+                RecordAlias(keyText.Substring(1), keyLine)
+            }
+        }
+
+        cursor.SkipWhitespaceAndComments()
+        if cursor.AtEnd || cursor.Peek() != ':' {
+            throw YamlParseException("Expected ':' in flow sequence mapping pair.", cursor.Line)
+        }
+        cursor.Advance()
+        cursor.SkipWhitespaceAndComments()
+
+        var valNode YamlNodeDto
+        if cursor.AtEnd || cursor.Peek() == ',' || cursor.Peek() == ']' {
+            let empty = YamlNodeDto()
+            empty.Kind = "scalar"
+            empty.Line = keyLine
+            empty.Style = "plain"
+            empty.Value = ""
+            empty.IsNull = true
+            valNode = empty
+        } else {
+            valNode = ParseFlowNode(cursor, depth)
+        }
+
+        let entry = YamlMappingEntryDto()
+        entry.Key = keyText
+        entry.KeyLine = keyLine
+        entry.KeyStyle = keyStyle
+        entry.KeyAnchor = keyProps.Anchor
+        entry.KeyTag = keyProps.Tag
+        entry.Value = valNode
+
+        let entries = List[YamlMappingEntryDto]()
+        entries.Add(entry)
+        let mapping = YamlNodeDto()
+        mapping.Kind = "mapping"
+        mapping.Line = keyLine
+        mapping.Entries = entries
+        return mapping
     }
 
     private func ParseFlowMapping(cursor FlowCursor, depth int32) YamlNodeDto {
@@ -1637,8 +1931,13 @@ public class YamlNodeReader {
     }
 
     private func ReadFlowPlainScalar(cursor FlowCursor, stopAtColon bool) string {
+        // Preserve intra-line whitespace verbatim (e.g. `{my  key: a, my key: b}`)
+        // while trimming leading/trailing line whitespace and folding multiline breaks per YAML 1.2.
         let sb = StringBuilder()
-        var pendingSpace = false
+        let pendingInlineWs = StringBuilder()
+        var sawNewline = false
+        var blankLines = 0
+
         while !cursor.AtEnd {
             let ch = cursor.Peek()
             if ch == ',' || ch == ']' || ch == '}' || ch == '[' || ch == '{' {
@@ -1654,19 +1953,43 @@ public class YamlNodeReader {
                     break
                 }
             }
-            if ch == '#' && (sb.Length == 0 || pendingSpace) {
+            if ch == '#' && (sb.Length == 0 || pendingInlineWs.Length > 0 || sawNewline) {
                 break
             }
-            if ch == ' ' || ch == '\t' || ch == '\n' {
-                if sb.Length > 0 {
-                    pendingSpace = true
+            if ch == ' ' || ch == '\t' {
+                if sb.Length > 0 && !sawNewline {
+                    let _ = pendingInlineWs.Append(ch)
                 }
                 cursor.Advance()
                 continue
             }
-            if pendingSpace {
-                let _ = sb.Append(' ')
-                pendingSpace = false
+            if ch == '\n' {
+                if sb.Length > 0 {
+                    let _ = pendingInlineWs.Clear()
+                    if sawNewline {
+                        blankLines += 1
+                    } else {
+                        sawNewline = true
+                    }
+                }
+                cursor.Advance()
+                continue
+            }
+
+            if sawNewline {
+                if blankLines == 0 {
+                    let _ = sb.Append(' ')
+                } else {
+                    for _ in 0 ... blankLines {
+                        let _ = sb.Append('\n')
+                    }
+                }
+                sawNewline = false
+                blankLines = 0
+                let _ = pendingInlineWs.Clear()
+            } else if pendingInlineWs.Length > 0 {
+                let _ = sb.Append(pendingInlineWs.ToString())
+                let _ = pendingInlineWs.Clear()
             }
             let _ = sb.Append(ch)
             cursor.Advance()

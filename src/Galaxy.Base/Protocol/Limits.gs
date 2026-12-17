@@ -9,6 +9,7 @@ public shared class Limits {
     public const MaxWebSocketConnections int32 = 128
     public const MaxLocalSocketConnections int32 = 128
     public const StdioReadChunkBytes int32 = 64 * 1024
+    public const StreamWriteChunkBytes int32 = StdioReadChunkBytes
     public const MaxHeaderBlockBytes int32 = 64 * 1024
     public const MaxWebSocketUpgradeHeaderBytes int32 = 64 * 1024
     public const MaxNdjsonLineBytes int32 = 256 * 1024 * 1024

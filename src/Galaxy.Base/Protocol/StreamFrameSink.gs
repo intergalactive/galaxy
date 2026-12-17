@@ -49,8 +49,13 @@ public class StreamFrameSink : IOutboundFrameSink {
         try {
             var offset = 0
             while offset < frame.Length {
-                offset += await WriteUntilProgressAsync(frame.Slice(offset), offset > 0, io.Token, cancellationToken)
-                    .ConfigureAwait(false)
+                let chunk = frame.Slice(offset, Math.Min(Limits.StreamWriteChunkBytes, frame.Length - offset))
+                var written = 0
+                while written < chunk.Length {
+                    written += await WriteUntilProgressAsync(chunk.Slice(written), written > 0, io.Token, cancellationToken)
+                        .ConfigureAwait(false)
+                }
+                offset += chunk.Length
             }
         } catch (Exception) {
             CancelIo(io)

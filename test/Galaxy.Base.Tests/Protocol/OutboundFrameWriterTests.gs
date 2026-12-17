@@ -112,6 +112,46 @@ public class OutboundFrameWriterTests {
         Assert.Equal(1L, tasks.TotalFaultCount)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CompletedStreamChunksRefreshTheStallDeadline(stallSecondChunk bool) Task {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        using let tasks = OwnedTaskScope(clock)
+        using let stream = SlowProgressStream(clock, stallSecondChunk)
+        let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(stream, clock), fatal.SetResult)
+        let body = [64 * 1024 + 17]uint8
+        body.AsSpan().Fill(0x51)
+        Assert.True(writer.TryEnqueue(Bytes(body)))
+        Assert.True(writer.Complete())
+
+        Assert.Equal(64 * 1024, await stream.Started.Reader.ReadAsync())
+        clock.Advance(TimeSpan.FromSeconds(10))
+        Assert.Equal(19, await stream.Started.Reader.ReadAsync())
+        if stallSecondChunk {
+            clock.Advance(TimeSpan.FromMilliseconds(14_999))
+            Assert.False(fatal.Task.IsCompleted)
+            Assert.False(writer.Completion.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let fault = await Assert.ThrowsAsync[TimeoutException](() -> writer.Completion)
+            Assert.Same(fault, await fatal.Task)
+            Assert.Equal(TimeSpan.FromSeconds(25), clock.GetElapsedTime(start))
+            Assert.Equal(64L * 1024L, stream.Length)
+            return
+        }
+        clock.Advance(TimeSpan.FromSeconds(5))
+        Assert.False(writer.Completion.IsCompleted)
+        clock.Advance(TimeSpan.FromSeconds(5))
+        await writer.Completion
+
+        Assert.Equal(TimeSpan.FromSeconds(20), clock.GetElapsedTime(start))
+        Assert.Equal(TaggedEncoder().Encode(Bytes(body)).ToArray(), stream.ToArray())
+        Assert.Equal(0L, tasks.TotalFaultCount)
+        Assert.False(fatal.Task.IsCompleted)
+    }
+
     @Fact
     public async func PartialWritesRetryAtFiveMillisecondsFromTheExactByteOffset() Task {
         let clock = RetryClock()
@@ -202,6 +242,25 @@ public class OutboundFrameWriterTests {
 
         public func FlushAsync(cancellationToken CancellationToken) ValueTask ->
             stallDuringFlush ? ValueTask(Stall(cancellationToken)) : ValueTask.CompletedTask
+    }
+
+    private class SlowProgressStream : MemoryStream {
+        private let clock TimeProvider
+        private let stallSecondChunk bool
+        internal let Started Channel[int32] = Channel.CreateUnbounded[int32]()
+
+        internal init(clock TimeProvider, stallSecondChunk bool) {
+            this.clock = clock
+            this.stallSecondChunk = stallSecondChunk
+        }
+
+        public override async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            let duration = stallSecondChunk && Length > 0L ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(10)
+            let transfer = Task.Delay(duration, clock, cancellationToken)
+            Assert.True(Started.Writer.TryWrite(bytes.Length))
+            await transfer
+            await base.WriteAsync(bytes, cancellationToken)
+        }
     }
 
     private class RetryClock : TimeProvider {

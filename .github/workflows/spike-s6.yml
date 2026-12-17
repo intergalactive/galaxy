@@ -1,0 +1,31 @@
+name: Spike S6 (C ABI)
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S6-cabi/**"
+      - "src/Galaxy.Base/**"
+      - "test/Galaxy.Testing.Common/**"
+      - "tools/Galaxy.SpikeCheck/**"
+      - "ci/runners.md"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-s6.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/S6-cabi/**"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-s6.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s6:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S6
+      project_path: spikes/S6-cabi/Spike.S6.Tests/Spike.S6.Tests.gsproj
+      run_mode: test

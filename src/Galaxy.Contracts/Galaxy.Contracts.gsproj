@@ -1,0 +1,38 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Contracts</AssemblyName>
+    <RootNamespace>Galaxy.Contracts</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+                      ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
+                      Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
+  </ItemGroup>
+
+  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile"
+          DependsOnTargets="ResolveProjectReferences">
+    <PropertyGroup>
+      <_BuildContractBundle Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildingProject)' != 'false'">true</_BuildContractBundle>
+      <_SchemaHost>$(DOTNET_HOST_PATH)</_SchemaHost>
+      <_SchemaHost Condition="'$(_SchemaHost)' == ''">dotnet</_SchemaHost>
+      <_SchemaDir>$(MSBuildThisFileDirectory)../../schema</_SchemaDir>
+      <_ContractDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'contract'))</_ContractDir>
+    </PropertyGroup>
+    <Exec Condition="'$(_BuildContractBundle)' == 'true'"
+          Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(_ContractDir)/ContractInfo.g.gs"
+               Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/ContractInfo.g.gs')" />
+      <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />
+      <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false"
+                        Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/%(_ContractDocument.Identity)')" />
+      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(EmbeddedResource)" Condition="'$(_BuildContractBundle)' == 'true'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

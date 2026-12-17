@@ -33,6 +33,9 @@ internal data class DockerRunInvocation(
 internal data class ParsedWorkflowJob(
     FoundJob bool,
     RunsOn string?,
+    Uses string?,
+    TargetInput string?,
+    Condition string?,
     Targets []WorkflowMatrixTarget,
     UnsupportedMatrixKeys []string,
     DockerRunInvocations []DockerRunInvocation
@@ -97,18 +100,44 @@ public shared class WorkflowMatrixValidator {
         expectedJobName string
     ) []string {
         let errors = List[string]()
-        let parsed = ParseJobMatrix(yaml, expectedJobName)
+        var targetExpr = "matrix"
+        let parsed = ParseJobMatrix(yaml, expectedJobName, targetExpr)
 
         if !parsed.FoundJob {
             errors.Add("$sourceName: could not find expected matrix job '$expectedJobName' under 'jobs:'.")
             return errors.ToArray()
         }
 
-        let expectedRunsOn = "$" + "{{ matrix.runner }}"
-        let runsOn = parsed.RunsOn?.Trim() ?? ""
+        // Follow only the fixed local spike job. The entire row must reach the
+        // callee unchanged, where the runner and Docker image are consumed.
+        var execution = parsed
+        var executionLabel = "$sourceName: job '$expectedJobName'"
+        if expectedJobName == "spike" && parsed.Uses != nil {
+            if parsed.Uses != "./.github/workflows/spike-target.yml" {
+                errors.Add("$sourceName: job 'spike' must use './.github/workflows/spike-target.yml'.")
+                return errors.ToArray()
+            }
+            if parsed.TargetInput != "$" + "{{ toJSON(matrix) }}" {
+                errors.Add("$sourceName: job 'spike' must pass toJSON(matrix) as its target input.")
+            }
+            let targetPath = Path.Combine(Path.GetDirectoryName(sourceName) ?? "", "spike-target.yml")
+            if !File.Exists(targetPath) {
+                errors.Add("$sourceName: missing called workflow '$targetPath'.")
+                return errors.ToArray()
+            }
+            targetExpr = "fromJSON(inputs.target)"
+            execution = ParseJobMatrix(File.ReadAllText(targetPath), "execute", targetExpr)
+            executionLabel = "$targetPath: job 'execute'"
+            if !execution.FoundJob || execution.Condition != "$" + "{{ inputs.enabled }}" {
+                errors.Add("$executionLabel must be gated by inputs.enabled before runner allocation.")
+            }
+        }
+
+        let expectedRunsOn = "$" + "{{ ${targetExpr}.runner }}"
+        let runsOn = execution.RunsOn?.Trim() ?? ""
         if runsOn != expectedRunsOn {
             errors.Add(
-                "$sourceName: job '$expectedJobName' must declare 'runs-on: $expectedRunsOn' " +
+                "$executionLabel must declare 'runs-on: $expectedRunsOn' " +
                 "(found '${if runsOn.Length > 0 { runsOn } else { "<missing>" }}')."
             )
         }
@@ -203,16 +232,16 @@ public shared class WorkflowMatrixValidator {
         }
 
         if anyContainerImage {
-            let expectedContainerExpr = "$" + "{{ matrix.container_image }}"
-            if parsed.DockerRunInvocations.Length == 0 {
+            let expectedContainerExpr = "$" + "{{ ${targetExpr}.container_image }}"
+            if execution.DockerRunInvocations.Length == 0 {
                 errors.Add(
-                    "$sourceName: job '$expectedJobName' defines container_image matrix targets but has no 'docker run' invocation passing '$expectedContainerExpr'."
+                    "$executionLabel has no 'docker run' invocation passing '$expectedContainerExpr' for container_image matrix targets."
                 )
             } else {
-                for invocation in parsed.DockerRunInvocations {
+                for invocation in execution.DockerRunInvocations {
                     if !IsVerifiedMatrixContainerImageToken(invocation, expectedContainerExpr) {
                         errors.Add(
-                            "$sourceName: job '$expectedJobName' step '${invocation.StepName}' runs docker with image '${invocation.ImageToken}' " +
+                            "$executionLabel step '${invocation.StepName}' runs docker with image '${invocation.ImageToken}' " +
                             "instead of passing '$expectedContainerExpr' (or an env variable bound to it)."
                         )
                     }
@@ -225,6 +254,9 @@ public shared class WorkflowMatrixValidator {
 
     public func InferExpectedJobName(pathOrName string) string {
         let fileName = Path.GetFileName(pathOrName).ToLowerInvariant()
+        if fileName == "bench.yml" || fileName == "bench.yaml" {
+            return "bench"
+        }
         if fileName == "spike.yml" || fileName == "spike.yaml" || fileName.Contains("spike", StringComparison.Ordinal) {
             return "spike"
         }
@@ -300,7 +332,7 @@ public shared class WorkflowMatrixValidator {
         return runnerField.Substring(openIdx + 1, closeIdx - openIdx - 1).Trim().Trim('`')
     }
 
-    private func ParseJobMatrix(yaml string, expectedJobName string) ParsedWorkflowJob {
+    private func ParseJobMatrix(yaml string, expectedJobName string, targetExpr string) ParsedWorkflowJob {
         let normalized = yaml.Replace("\r\n", "\n").Replace('\r', '\n')
         let lines = normalized.Split('\n')
 
@@ -309,6 +341,10 @@ public shared class WorkflowMatrixValidator {
         var foundJob = false
         var jobIndent int32 = -1
         var runsOn string? = nil
+        var uses string? = nil
+        var targetInput string? = nil
+        var condition string? = nil
+        var withIndent int32 = -1
 
         var inStrategy = false
         var strategyIndent int32 = -1
@@ -346,7 +382,7 @@ public shared class WorkflowMatrixValidator {
 
         let targets = List[WorkflowMatrixTarget]()
         let unsupportedMatrixKeys = List[string]()
-        let expectedContainerExpr = "$" + "{{ matrix.container_image }}"
+        let expectedContainerExpr = "$" + "{{ ${targetExpr}.container_image }}"
 
         for rawLine in lines {
             let trimmed = rawLine.Trim()
@@ -506,6 +542,25 @@ public shared class WorkflowMatrixValidator {
             }
 
             if !inStrategy {
+                if withIndent >= 0 && indent > withIndent {
+                    if yamlLine.StartsWith("target:", StringComparison.Ordinal) {
+                        targetInput = Unquote(yamlLine.Substring(7))
+                    }
+                    continue
+                }
+                withIndent = -1
+                if yamlLine == "with:" {
+                    withIndent = indent
+                    continue
+                }
+                if yamlLine.StartsWith("uses:", StringComparison.Ordinal) {
+                    uses = Unquote(yamlLine.Substring(5))
+                    continue
+                }
+                if yamlLine.StartsWith("if:", StringComparison.Ordinal) {
+                    condition = Unquote(yamlLine.Substring(3))
+                    continue
+                }
                 if yamlLine.StartsWith("runs-on:", StringComparison.Ordinal) && runsOn == nil {
                     runsOn = Unquote(yamlLine.Substring(8))
                     continue
@@ -655,6 +710,9 @@ public shared class WorkflowMatrixValidator {
         return ParsedWorkflowJob(
             foundJob,
             runsOn,
+            uses,
+            targetInput,
+            condition,
             targets.ToArray(),
             unsupportedMatrixKeys.ToArray(),
             dockerInvocations.ToArray()

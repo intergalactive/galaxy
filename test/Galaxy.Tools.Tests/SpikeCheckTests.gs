@@ -370,6 +370,9 @@ public class SpikeCheckTests {
         let spikeErrors = WorkflowMatrixValidator.ValidateFile(spikePath, runners)
         Assert.True(spikeErrors.Length == 0, string.Join("\n", spikeErrors))
 
+        let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "bench.yml"), runners)
+        Assert.True(benchErrors.Length == 0, string.Join("\n", benchErrors))
+
         let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
         let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
         Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
@@ -380,21 +383,16 @@ public class SpikeCheckTests {
         Assert.Contains(runsOnErrors, e -> e.Contains("runs-on", StringComparison.Ordinal) && e.Contains("ubuntu-24.04", StringComparison.Ordinal))
 
         let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
-        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, "drifted-spike.yml", runners)
+        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, spikePath, runners)
         Assert.Contains(containerErrors, e -> e.Contains("alpine:3.20", StringComparison.Ordinal))
 
-        // Hardcoding docker run image while leaving CONTAINER_IMAGE env binding intact must fail on both workflows.
+        // A fixed docker image must fail even with a valid CONTAINER_IMAGE binding.
         let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
         let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
-        let spikeContent = File.ReadAllText(spikePath).Replace("\r\n", "\n")
 
         let hardcodedCiDocker = ciContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
         let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedCiDocker, "hardcoded-docker-ci.yml", runners)
         Assert.Contains(hardcodedCiErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
-
-        let hardcodedSpikeDocker = spikeContent.Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
-        let hardcodedSpikeErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedSpikeDocker, "hardcoded-docker-spike.yml", runners)
-        Assert.Contains(hardcodedSpikeErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Extra matrix axis under strategy.matrix (anything other than 'include') must fail.
         let extraAxisCi = ciContent.Replace("      matrix:\n        include:", "      matrix:\n        flavor: [a, b]\n        include:")
@@ -429,7 +427,7 @@ public class SpikeCheckTests {
         let matrixContainerExpr = "$" + "{{ matrix.container_image }}"
         let jobEnvWithStepOverride = ciContent
             .Replace(
-                "    runs-on: $matrixRunnerExpr",
+                "    runs-on: $matrixRunnerExpr\n    env:",
                 "    runs-on: $matrixRunnerExpr\n    env:\n      CONTAINER_IMAGE: $matrixContainerExpr"
             )
             .Replace(
@@ -548,6 +546,37 @@ public class SpikeCheckTests {
         )
         let dashRunValidErrors = WorkflowMatrixValidator.ValidateYaml(dashRunStepValidYaml, "dash-run-valid-ci.yml", runners)
         Assert.True(dashRunValidErrors.Length == 0, string.Join("\n", dashRunValidErrors))
+    }
+
+    @Fact
+    public func SpikeMatrixValidatorFollowsTheTargetRowThroughTheRunnerGateAndDockerStep() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let workflows = Path.Combine(root, ".github", "workflows")
+        let caller = File.ReadAllText(Path.Combine(workflows, "spike.yml"))
+        let target = File.ReadAllText(Path.Combine(workflows, "spike-target.yml"))
+        using let temp = TestTempDirectory("spike-workflows")
+        let callerPath = temp.ChildPath("spike.yml")
+        let targetPath = temp.ChildPath("spike-target.yml")
+
+        File.WriteAllText(callerPath, caller)
+        let missing = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(missing, e -> e.Contains("missing called workflow", StringComparison.Ordinal))
+
+        File.WriteAllText(targetPath, target)
+        let wrongRow = WorkflowMatrixValidator.ValidateYaml(caller.Replace("toJSON(matrix)", "toJSON(inputs)"), callerPath, runners)
+        Assert.Contains(wrongRow, e -> e.Contains("toJSON(matrix)", StringComparison.Ordinal))
+
+        let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
+        let drifted = target
+            .Replace("inputs.enabled", "true")
+            .Replace("fromJSON(inputs.target).runner }}", "'ubuntu-24.04' }}")
+            .Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
+        File.WriteAllText(targetPath, drifted)
+        let errors = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(errors, e -> e.Contains("inputs.enabled", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("runs-on", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
     }
 
     @Fact
@@ -895,6 +924,78 @@ public class SpikeCheckTests {
         Assert.Contains(wrongSpikeErrors, e -> e.Contains("expected 'S3'", StringComparison.Ordinal))
     }
 
+    @Theory
+    @InlineData("S3", "unix", "linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 osx-x64 osx-arm64", "win-x64")
+    @InlineData("S4", "windows", "win-x64 win-arm64", "osx-arm64")
+    public async func CliRequiresExactlyScopedResultsAndMatchingVerdictCoverage(
+        spikeId string, osScope string, expectedRids string, excludedRid string
+    ) Task {
+        using let temp = TestTempDirectory("spike-scope")
+        let runnersPath = Path.Combine(RepoPaths.FindRepoRoot(), "ci", "runners.md")
+        let spikesDir = temp.ChildPath("spikes")
+        let spikeDir = Path.Combine(spikesDir, "$spikeId-fixture")
+        let _ = Directory.CreateDirectory(spikeDir)
+        let verdictPath = Path.Combine(spikeDir, "VERDICT.md")
+        let rids = expectedRids.Split(' ')
+        let included = HashSet[string](rids, StringComparer.Ordinal)
+        let files = List[string]()
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--repo-root", temp.Path, "--runners-file", runnersPath,
+            "--require-complete-spike", spikeId, "--os-scope", osScope
+        })
+
+        var verdict = "# $spikeId: Scope\n\n| RID | Verdict | CI Run |\n| --- | --- | --- |\n"
+        for rid in SpikeCheckConstants.RequiredRids {
+            let path = temp.ChildPath("$rid.json")
+            File.WriteAllText(path,
+                "{\"spikeId\":\"$spikeId\",\"rid\":\"$rid\",\"runnerMode\":\"native\"," +
+                "\"status\":\"pass\",\"runUrl\":\"$SampleCiRun\",\"commit\":\"abc123\"," +
+                "\"timestampUtc\":\"2026-12-17T01:00:00Z\",\"metrics\":{}}")
+            if included.Contains(rid) {
+                files.Add(path)
+                opts.Arguments.AddRange([]string{"--check-result", path})
+                verdict += "| $rid | pass-with-workaround | $SampleCiRun |\n"
+            } else {
+                verdict += "| $rid | not-run | — |\n"
+            }
+        }
+        File.WriteAllText(verdictPath, verdict)
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+
+        let first = rids[0]
+        File.Delete(verdictPath)
+        let firstPath = files[0]
+        let validJson = File.ReadAllText(firstPath)
+        File.WriteAllText(firstPath, validJson.Replace("\"pass\"", "\"not-run\""))
+        let incomplete = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(incomplete.Errors, e -> e.Contains("Missing VERDICT.md", StringComparison.Ordinal))
+        Assert.Contains(incomplete.Errors, e -> e.Contains("cannot record 'not-run'", StringComparison.Ordinal))
+
+        let badVerdict = verdict
+            .Replace("| $first | pass-with-workaround | $SampleCiRun |", "| $first | not-run | — |")
+            .Replace("| $excludedRid | not-run | — |", "| $excludedRid | pass | $SampleCiRun |")
+        File.WriteAllText(verdictPath, badVerdict)
+        files[0] = temp.ChildPath("$excludedRid.json")
+        let report = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(report.Errors, e -> e.Contains("Missing spike result", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("unexpected spike result", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record 'not-run'", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record pass", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+    }
+
+    @Fact
+    public async func CliRejectsMultilineOsScope() Task {
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--require-complete-spike", "S3", "--os-scope", "unix\n"
+        })
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.Equal(2, result.ExitCode)
+        Assert.Contains("--os-scope", result.StderrUtf8, StringComparison.Ordinal)
+    }
+
     @Fact
     public async func CliValidatesFixtureDirectoryAndJsonResultEndToEnd() Task {
         using let temp = TestTempDirectory("spikecheck-cli")
@@ -962,5 +1063,100 @@ public class SpikeCheckTests {
                "| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-arm64` | `not-run` | — | Cross-build target. |\n"
+    }
+
+    private func BuildS7Verdict() string {
+        return BuildBaseVerdict("S7", "not-run") +
+            "\n## Build form\n\n" +
+            "- **AOT binary size:** 18 MiB including S8–S10 assets\n" +
+            "- **R2R binary size:** 72 MiB including S8, S9 and S10 assets\n" +
+            "- **Start:** AOT 18 ms, R2R 55 ms\n" +
+            "- **RSS:** AOT 25 MiB, R2R 49 MiB\n" +
+            "- **Warnings:** none\n" +
+            "- **ICU:** System ICU required\n" +
+            "- **Asset layout:** Adjacent assets directory\n" +
+            "- **S1 AOT verdict:** pass\n" +
+            "- **S2 AOT verdict:** pass\n" +
+            "- **S11 AOT verdict:** pass-with-workaround\n" +
+            "- **S8 AOT verdict:** pass\n" +
+            "- **S9 AOT verdict:** pass\n" +
+            "- **S10 AOT verdict:** pass\n" +
+            "- **Recommended Form:** `aot`\n"
+    }
+
+    private func ValidateS7(markdown string) []string {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        return VerdictValidator.ValidateMarkdown(markdown, "spikes/S7-build-form/VERDICT.md", "S7-build-form", runners)
+    }
+
+    @Fact
+    public func S7_AcceptsEitherRecommendedFormWithoutCAbiVerdict() {
+        let verdict = BuildS7Verdict()
+        Assert.Empty(ValidateS7(verdict))
+        Assert.Empty(ValidateS7(verdict.Replace("`aot`", "`r2r`")))
+    }
+
+    @Theory
+    @InlineData("S1", "pass")
+    @InlineData("S2", "pass")
+    @InlineData("S11", "pass-with-workaround")
+    @InlineData("S8", "pass")
+    @InlineData("S9", "pass")
+    @InlineData("S10", "pass")
+    public func S7_FailedAotVerdictRequiresOwnerDecisionAndBlockedPhases(id string, previous string) {
+        let field = "$id AOT verdict:**"
+        let failed = BuildS7Verdict().Replace("$field $previous", "$field `FAIL`")
+        let errors = ValidateS7(failed)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+        Assert.Empty(ValidateS7(failed + "- **Owner Decision:** Use R2R until AOT works.\n- **Blocked Phases:** P09\n"))
+    }
+
+    @Theory
+    @InlineData("AOT")
+    @InlineData("R2R")
+    public func S7_FormSummaryCannotShadowOrReplaceBinarySize(form string) {
+        let verdict = BuildS7Verdict()
+        let label = "- **$form binary size:**"
+        let summary = "- **$form:** summary"
+        Assert.Empty(ValidateS7(verdict.Replace(label, "$summary\n$label")))
+
+        let errors = ValidateS7(verdict.Replace(label, summary))
+        Assert.Contains(errors, e -> e.Contains("$form binary size", StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("AOT binary size")
+    @InlineData("R2R binary size")
+    @InlineData("Start")
+    @InlineData("RSS")
+    @InlineData("Warnings")
+    @InlineData("ICU")
+    @InlineData("Asset layout")
+    @InlineData("S1 AOT verdict")
+    @InlineData("S2 AOT verdict")
+    @InlineData("S11 AOT verdict")
+    @InlineData("S8 AOT verdict")
+    @InlineData("S9 AOT verdict")
+    @InlineData("S10 AOT verdict")
+    @InlineData("Recommended Form")
+    public func S7_RejectsEachMissingField(field string) {
+        let markdown = BuildS7Verdict().Replace("- **$field:**", "- **Removed:**")
+        let errors = ValidateS7(markdown + "\n```\n$field: pass\n```\n")
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("S8–S10", "S8 and S10", "S9")
+    @InlineData("S8, S9 and S10", "S9 and S10", "S8")
+    @InlineData("18 MiB", "TBD", "aot binary size")
+    @InlineData("AOT 18 ms, R2R 55 ms", "waiting on S11", "start")
+    @InlineData("AOT 25 MiB, R2R 49 MiB", "R2R TBD", "RSS")
+    @InlineData("Warnings:** none", "Warnings:** TBD", "warnings")
+    @InlineData("S1 AOT verdict:** pass", "S1 AOT verdict:** see S11", "S1 AOT verdict")
+    @InlineData("`aot`", "jit", "Recommended Form")
+    public func S7_RejectsIncompleteOrInvalidValues(original string, replacement string, field string) {
+        let errors = ValidateS7(BuildS7Verdict().Replace(original, replacement))
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
     }
 }

@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Spike.S4.ConPtyJob</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+
+  <!-- Direct -t:IlcCompile otherwise omits Galaxy.Base from ILC's references,
+       silently replacing the taskkill probe with a throwing stub. -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <IlcCompileDependsOn>Compile;ComputeResolvedFilesToPublishList;$(IlcCompileDependsOn)</IlcCompileDependsOn>
+  </PropertyGroup>
+</Project>

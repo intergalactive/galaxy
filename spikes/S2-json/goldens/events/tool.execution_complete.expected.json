@@ -1,0 +1,1 @@
+{"id":"evt-004","timestamp":"2026-12-17T00:00:03Z","parentId":"evt-003","type":"tool.execution_complete","data":{"toolCallId":"call-42","success":true,"result":{"content":"Build succeeded.","detailedContent":"0 Warning(s), 0 Error(s)"}},"ephemeral":true}

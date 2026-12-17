@@ -1,0 +1,1 @@
+{"id":"evt-003","timestamp":"2026-12-17T00:00:02Z","parentId":"evt-002","type":"assistant.message","data":{"messageId":"msg-100","content":"Running log viewer.","toolRequests":[{"toolCallId":"call-42","name":"view","arguments":{"path":"logs/build.txt","lines":[1,50]}}]},"agentId":"agent-main"}

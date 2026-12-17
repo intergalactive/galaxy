@@ -1,0 +1,29 @@
+name: Spike S2 - gsgen polymorphic JSON in NativeAOT RPC
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S2-json/**"
+      - ".github/workflows/spike-s2.yml"
+      - ".github/workflows/spike.yml"
+      - "src/Galaxy.Base/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/S2-json/**"
+      - ".github/workflows/spike-s2.yml"
+      - ".github/workflows/spike.yml"
+      - "src/Galaxy.Base/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s2:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S2
+      project_path: spikes/S2-json/Spike.S2.Tests/Spike.S2.Tests.gsproj
+      run_mode: test

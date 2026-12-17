@@ -1,0 +1,408 @@
+name: Spike S5 — OS Keychain Round-Trip and No-Fallback
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "spikes/S5-keychain/**"
+      - "src/Galaxy.Base/Time/**"
+      - "test/Galaxy.Testing.Common/**"
+      - "tools/Galaxy.SpikeCheck/**"
+      - "ci/runners.md"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-s5.yml"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  MSBUILDDISABLENODEREUSE: "1"
+  SPIKE_ID: "S5"
+  PROJECT_PATH: "spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj"
+
+jobs:
+  # Authoritative keyring-provisioned 8-RID matrix emitting validated spike result JSON artifacts:
+  # - Linux glibc (ubuntu-24.04 / ubuntu-24.04-arm): dbus-x11 + gnome-keyring + libsecret-1-0 + libsecret-tools + libglib2.0-bin
+  # - Linux musl (alpine:3.21 x64 / arm64): dbus + gnome-keyring + libsecret (provides libsecret-1.so.0 + secret-tool) + glib
+  # - macOS (macos-15-intel / macos-15): temporary unlocked keychain created and restored by Spike.S5.Tests
+  # - Windows (windows-2025 / windows-11-arm): native Windows Credential Manager (advapi32.dll)
+  spike:
+    name: S5 / ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os_family: linux
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-arm64
+            os_family: linux
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-musl-x64
+            os_family: linux-musl
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: linux-musl-arm64
+            os_family: linux-musl
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: osx-x64
+            os_family: macos
+            runner: macos-15-intel
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: osx-arm64
+            os_family: macos
+            runner: macos-15
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-x64
+            os_family: windows
+            runner: windows-2025
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-arm64
+            os_family: windows
+            runner: windows-11-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        if: ${{ !matrix.alpine }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Install Linux glibc NativeAOT and Secret Service keyring prerequisites
+        if: ${{ matrix.os_family == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            zlib1g-dev \
+            dbus-x11 \
+            gnome-keyring \
+            libsecret-1-0 \
+            libsecret-tools \
+            libglib2.0-bin
+
+      - name: Run S5 provisioned spike tests and emit JSON result (Unix)
+        if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          OS_FAMILY: ${{ matrix.os_family }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          COMMIT_SHA: ${{ github.sha }}
+          GALAXY_S5_REQUIRE_KEYRING_DAEMON: "1"
+          GALAXY_S5_REQUIRE_SECRET_TOOL: ${{ matrix.os_family == 'linux' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/spike-results artifacts/spike-trx
+          start_sec="$(date -u +%s)"
+          status="not-run"
+          exit_code=0
+          executed_tests=0
+
+          if [ "$RUNNER_MODE" = "native" ]; then
+            trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
+            rm -f "$trx_file"
+            set +e
+            dotnet test "$PROJECT_PATH" -c Release \
+              --results-directory artifacts/spike-trx \
+              --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+              --logger "console;verbosity=normal" \
+              --nologo
+            exit_code=$?
+            set -e
+            if [ -f "$trx_file" ]; then
+              executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
+              executed_tests="${executed_tests:-0}"
+            fi
+            if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
+              echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
+              exit_code=1
+            fi
+            if [ "$exit_code" -eq 0 ]; then
+              status="pass"
+            else
+              status="fail"
+            fi
+          else
+            dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
+            status="not-run"
+          fi
+
+          end_sec="$(date -u +%s)"
+          elapsed_sec="$((end_sec - start_sec))"
+          ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
+
+          cat > "$result_file" <<EOF
+          {
+            "spikeId": "${SPIKE_ID}",
+            "rid": "${TARGET_RID}",
+            "runnerMode": "${RUNNER_MODE}",
+            "status": "${status}",
+            "runUrl": "${RUN_URL}",
+            "commit": "${COMMIT_SHA}",
+            "timestampUtc": "${ts_utc}",
+            "metrics": {
+              "elapsedSeconds": ${elapsed_sec},
+              "exitCode": ${exit_code},
+              "executedTests": ${executed_tests}
+            }
+          }
+          EOF
+
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --runners-file ci/runners.md \
+            --check-result "$result_file"
+
+          if [ "$exit_code" -ne 0 ]; then
+            exit "$exit_code"
+          fi
+
+      - name: Run S5 provisioned spike tests and emit JSON result (Alpine musl container)
+        if: ${{ matrix.alpine }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          docker run -i --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e CI=true \
+            -e GITHUB_ACTIONS=true \
+            -e GITHUB_SHA="$COMMIT_SHA" \
+            -e GITHUB_RUN_ID="${{ github.run_id }}" \
+            -e SPIKE_ID="$SPIKE_ID" \
+            -e PROJECT_PATH="$PROJECT_PATH" \
+            -e TARGET_RID="$TARGET_RID" \
+            -e RUNNER_MODE="$RUNNER_MODE" \
+            -e RUN_URL="$RUN_URL" \
+            -e COMMIT_SHA="$COMMIT_SHA" \
+            -e HOST_UID="$HOST_UID" \
+            -e HOST_GID="$HOST_GID" \
+            -e GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 \
+            -e GALAXY_S5_REQUIRE_SECRET_TOOL=1 \
+            "$CONTAINER_IMAGE" sh -eux <<'CONTAINER_EOF'
+          apk add --no-cache \
+            bash curl git clang lld build-base zlib-dev openssl-dev \
+            icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib \
+            dbus gnome-keyring libsecret glib
+          dbus-uuidgen --ensure
+          curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+          export DOTNET_ROOT=/usr/local/dotnet
+          export PATH="/usr/local/dotnet:$PATH"
+          mkdir -p artifacts/spike-results artifacts/spike-trx
+          start_sec="$(date -u +%s)"
+          status="not-run"
+          exit_code=0
+          executed_tests=0
+
+          if [ "$RUNNER_MODE" = "native" ]; then
+            trx_file="artifacts/spike-trx/spike-${SPIKE_ID}-${TARGET_RID}.trx"
+            rm -f "$trx_file"
+            set +e
+            dotnet test "$PROJECT_PATH" -c Release \
+              --results-directory artifacts/spike-trx \
+              --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
+              --logger "console;verbosity=normal" \
+              --nologo
+            exit_code=$?
+            set -e
+            if [ -f "$trx_file" ]; then
+              executed_tests="$(sed -n 's/.*<Counters[^>]* executed="\([0-9]*\)".*/\1/p' "$trx_file" | head -n 1)"
+              executed_tests="${executed_tests:-0}"
+            fi
+            if [ "$exit_code" -eq 0 ] && [ "$executed_tests" -le 0 ]; then
+              echo "ERROR: Spike test run executed 0 tests; refusing to record pass." >&2
+              exit_code=1
+            fi
+            if [ "$exit_code" -eq 0 ]; then
+              status="pass"
+            else
+              status="fail"
+            fi
+          else
+            dotnet build "$PROJECT_PATH" -c Release -r "$TARGET_RID" --nologo
+            status="not-run"
+          fi
+
+          end_sec="$(date -u +%s)"
+          elapsed_sec="$((end_sec - start_sec))"
+          ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          result_file="artifacts/spike-results/spike-${SPIKE_ID}-${TARGET_RID}.json"
+
+          cat > "$result_file" <<EOF
+          {
+            "spikeId": "${SPIKE_ID}",
+            "rid": "${TARGET_RID}",
+            "runnerMode": "${RUNNER_MODE}",
+            "status": "${status}",
+            "runUrl": "${RUN_URL}",
+            "commit": "${COMMIT_SHA}",
+            "timestampUtc": "${ts_utc}",
+            "metrics": {
+              "elapsedSeconds": ${elapsed_sec},
+              "exitCode": ${exit_code},
+              "executedTests": ${executed_tests}
+            }
+          }
+          EOF
+
+          rc=0
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
+            --runners-file ci/runners.md \
+            --check-result "$result_file" || rc=$?
+          chown -R "$HOST_UID:$HOST_GID" artifacts 2>/dev/null || true
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          exit "$exit_code"
+          CONTAINER_EOF
+
+      - name: Run S5 provisioned spike tests and emit JSON result (Windows)
+        if: ${{ matrix.os_family == 'windows' }}
+        shell: pwsh
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          RUNNER_MODE: ${{ matrix.runner_mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "artifacts\spike-results" | Out-Null
+          New-Item -ItemType Directory -Force -Path "artifacts\spike-trx" | Out-Null
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $status = "not-run"
+          $exitCode = 0
+          $executedTests = 0
+
+          if ($env:RUNNER_MODE -eq "native") {
+              $trxName = "spike-$($env:SPIKE_ID)-$($env:TARGET_RID).trx"
+              $trxFile = Join-Path "artifacts\spike-trx" $trxName
+              if (Test-Path $trxFile) { Remove-Item -Force $trxFile }
+              dotnet test $env:PROJECT_PATH -c Release `
+                  --results-directory "artifacts\spike-trx" `
+                  --logger "trx;LogFileName=$trxName" `
+                  --logger "console;verbosity=normal" `
+                  --nologo
+              $exitCode = $LASTEXITCODE
+              if (Test-Path $trxFile) {
+                  [xml]$trxXml = Get-Content -Path $trxFile
+                  $executedAttr = $trxXml.TestRun.ResultSummary.Counters.executed
+                  if ($executedAttr) { $executedTests = [int]$executedAttr }
+              }
+              if ($exitCode -eq 0 -and $executedTests -le 0) {
+                  [Console]::Error.WriteLine("ERROR: Spike test run executed 0 tests; refusing to record pass.")
+                  $exitCode = 1
+              }
+              $status = if ($exitCode -eq 0) { "pass" } else { "fail" }
+          } else {
+              dotnet build $env:PROJECT_PATH -c Release -r $env:TARGET_RID --nologo
+              if ($LASTEXITCODE -ne 0) { throw "Cross-build failed with exit code $LASTEXITCODE" }
+              $status = "not-run"
+          }
+
+          $sw.Stop()
+          $resultFile = "artifacts\spike-results\spike-$($env:SPIKE_ID)-$($env:TARGET_RID).json"
+          $payload = [ordered]@{
+              spikeId      = $env:SPIKE_ID
+              rid          = $env:TARGET_RID
+              runnerMode   = $env:RUNNER_MODE
+              status       = $status
+              runUrl       = $env:RUN_URL
+              commit       = $env:COMMIT_SHA
+              timestampUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              metrics      = [ordered]@{
+                  elapsedSeconds = [int][Math]::Round($sw.Elapsed.TotalSeconds)
+                  exitCode       = $exitCode
+                  executedTests  = $executedTests
+              }
+          }
+          $payload | ConvertTo-Json -Depth 5 | Set-Content -Path $resultFile -Encoding utf8
+
+          dotnet run --project tools\Galaxy.SpikeCheck\Galaxy.SpikeCheck.gsproj -c Release -- `
+              --runners-file ci\runners.md `
+              --check-result $resultFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Upload spike JSON result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-S5-${{ matrix.rid }}
+          path: artifacts/spike-results/spike-S5-${{ matrix.rid }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  validate-verdicts:
+    name: validate-verdicts
+    needs: [spike]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Download spike JSON results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: spike-S5-*
+          path: spike-results
+
+      - name: Validate spike results and verdicts with galaxy-spikecheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d spike-results ]; then
+            echo "ERROR: spike-results directory was not created." >&2
+            exit 1
+          fi
+          discovered="$(find spike-results -type f -name '*.json' | LC_ALL=C sort)"
+          args=(--repo-root . --require-complete-spike S5 --check-workflow .github/workflows/spike-s5.yml)
+          while IFS= read -r file; do
+            if [ -n "$file" ]; then
+              args+=(--check-result "$file")
+            fi
+          done <<< "$discovered"
+          dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- "${args[@]}"

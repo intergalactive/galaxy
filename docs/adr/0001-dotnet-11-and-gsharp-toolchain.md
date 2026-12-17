@@ -60,11 +60,12 @@ first commit so reflection-based patterns never take root.
      (`illink`), both emitting exact `.gs` file and line locations and failing
      builds under warnings-as-errors.
 
-5. **Third-Party Attribution Without Premature OSS Licensing:**
+5. **Third-Party Attribution and Root Licensing:**
    - Keep `NOTICE` at the repository root containing the verbatim MIT license
      notice from `github.com/microsoft/copilot-sdk`.
-   - Omit any root `LICENSE` file while the repository remains private prior to
-     release.
+   - Omit any root `LICENSE` file while the repository remained private; on
+     `2026-12-17`, when the repository became public, added root `LICENSE`
+     under the MIT License (`Copyright (c) 2026 intergalactive`).
 
 ## Alternatives Considered
 

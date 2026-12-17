@@ -524,7 +524,7 @@ public shared class SpikeS3AcceptanceChecks {
         clock.Advance(TimeSpan.FromSeconds(5))
         let result = await teardown.WaitAsync(TimeSpan.FromSeconds(10))
         let repeated = await retry.WaitAsync(TimeSpan.FromSeconds(10))
-        if (!result.ForcedKillSent && !repeated.ForcedKillSent) ||
+        if (result.GracefulExit && repeated.GracefulExit) ||
             File.ReadAllLines(Path.Combine(workingDir, "gap-term")).Length != 1 {
             throw InvalidOperationException("Fallback did not limit group TERM to one attempt and force cleanup after grace.")
         }
@@ -669,6 +669,67 @@ public shared class SpikeS3AcceptanceChecks {
                     Thread.Sleep(20)
                 }
             }
+        }
+    }
+
+    public func VerifySnapshotCompleteness() {
+        let owned = ProcessSnapshotEntry(42, 2, 42, 42, "50")
+        let read Func[int32, (ProcessReadState, ProcessSnapshotEntry?)] = (pid int32) -> if pid == 42 {
+            (ProcessReadState.Present, owned)
+        } else if pid == 43 {
+            (ProcessReadState.Disappeared, nil)
+        } else {
+            (ProcessReadState.Failed, nil)
+        }
+        let churn = ProcessTreeScanner.CollectSnapshot([]int32{42, 43}, read)
+        let partial = ProcessTreeScanner.CollectSnapshot([]int32{44, 42, 43}, read)
+        if !churn.Complete || partial.Complete || partial.Entries.Length != 1 || partial.Entries[0].Pid != owned.Pid {
+            throw InvalidOperationException("The scan did not distinguish disappearance from a failed read while retaining verified entries.")
+        }
+    }
+
+    public async func VerifyUnconfirmedTeardownKeepsReservationAsync(workingDir string) Task {
+        let clock = ManualTimeProvider()
+        var incomplete = false
+        let options = UnixPtyOptions("/bin/sh", workingDir)
+        options.TimeProvider = clock
+        options.Arguments.Add("-c")
+        options.Arguments.Add("trap '' TERM; echo ROOT_READY; read stop; exit 37")
+        options.SimulateQueuedForceRequest = () -> clock.Advance(TimeSpan.FromSeconds(2))
+        options.SimulateIncompleteScan = () -> incomplete
+        using let session = UnixPtySession.Start(options)
+        let _ = await session.WaitForOutputAsync("ROOT_READY", TimeSpan.FromSeconds(5))
+        try {
+            let _ = await session.TeardownAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(5))
+            throw InvalidOperationException("A queued request was treated as a confirmed root exit.")
+        } catch (ex TimeoutException) {
+            if !ex.Message.Contains("was queued, but delivery was not confirmed", StringComparison.Ordinal) {
+                rethrow
+            }
+        }
+        if session.HasExited || session.ExitReportCount != 0 {
+            throw InvalidOperationException("The timeout published a synthetic root exit.")
+        }
+
+        session.WriteToMaster(Encoding.UTF8.GetBytes("stop\n"))
+        let status = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        incomplete = true
+        try {
+            let _ = await session.TeardownAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(5))
+            throw InvalidOperationException("An incomplete scan was treated as a confirmed drain.")
+        } catch (ex PtyCleanupException) {
+            if !Object.ReferenceEquals(status, ex.ExitStatus) || ex.SurvivingDescendants.Length != 0 {
+                rethrow
+            }
+        }
+        if status.ExitCode != 37 || session.ExitReportCount != 1 || !ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+            throw InvalidOperationException("Unconfirmed cleanup changed the observed status or released the root.")
+        }
+        incomplete = false
+        let retry = await session.TeardownAsync(TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5))
+        if !retry.GracefulExit || !Object.ReferenceEquals(status, retry.ExitStatus) ||
+            ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+            throw InvalidOperationException("Confirmed cleanup did not release the reserved root and preserve its exit status.")
         }
     }
 
@@ -1485,6 +1546,11 @@ func Main(args []string) int32 {
             case "--verify-single-sigterm" {
                 SpikeS3AcceptanceChecks.VerifySingleSigtermAsync(workDir).GetAwaiter().GetResult()
                 Console.WriteLine("PASS:single-sigterm")
+                return 0
+            }
+            case "--verify-unconfirmed-teardown" {
+                SpikeS3AcceptanceChecks.VerifyUnconfirmedTeardownKeepsReservationAsync(workDir).GetAwaiter().GetResult()
+                Console.WriteLine("PASS:unconfirmed-teardown")
                 return 0
             }
             case "--verify-escaped-descendant" {

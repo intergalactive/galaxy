@@ -482,6 +482,24 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         }
     }
 
+    @Fact
+    public func ProcessSnapshotRetainsVerifiedEntriesButDoesNotConfirmPartialReads() {
+        SpikeS3AcceptanceChecks.VerifySnapshotCompleteness()
+    }
+
+    @OsFact(TestOs.Unix, "The teardown reservation is Unix-only.")
+    public async func Jit_UnconfirmedTeardownKeepsReservationAndActualStatus() Task {
+        using let temp = TestTempDirectory("s3-jit-unconfirmed-teardown")
+        await SpikeS3AcceptanceChecks.VerifyUnconfirmedTeardownKeepsReservationAsync(temp.Path)
+    }
+
+    @OsFact(TestOs.Unix, "The teardown reservation is Unix-only.")
+    public async func Aot_UnconfirmedTeardownKeepsReservationAndActualStatus() Task {
+        using let temp = TestTempDirectory("s3-aot-unconfirmed-teardown")
+        let result = await aotFixture.RunAotCommandAsync("--verify-unconfirmed-teardown", temp.Path)
+        Assert.Contains("PASS:unconfirmed-teardown", result.StdoutUtf8, StringComparison.Ordinal)
+    }
+
     @OsFact(TestOs.Unix, "Unix process identity verification requires Linux or macOS.")
     public func ProcessTreeScanner_RejectsMismatchedStartTimeIdentity() {
         let selfPid = Environment.ProcessId

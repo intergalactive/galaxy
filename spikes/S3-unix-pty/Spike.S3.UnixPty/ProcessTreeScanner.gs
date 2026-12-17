@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Linq
 import System.Runtime.InteropServices
 
 public data class DescendantEntry(
@@ -20,12 +21,20 @@ public data class ProcessSnapshotEntry(
     StartTimeToken string
 )
 
+internal enum ProcessReadState {
+    Present,
+    Disappeared,
+    Failed
+}
+
+internal data class ProcessSnapshot(Entries []ProcessSnapshotEntry, Complete bool)
+
 public shared class ProcessTreeScanner {
     // Captures descendants of rootPid ordered deepest-first (bottom-up), excluding rootPid.
     // On Linux: reads ONLY /proc/<pid>/stat (never /proc/<pid>/cmdline).
     // On macOS: queries XNU libproc (proc_listpids + PROC_PIDTBSDINFO) with microsecond start-time identity.
     public func CaptureDescendantsDeepestFirst(rootPid int32) []DescendantEntry {
-        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, nil, Array.Empty[DescendantEntry]())
+        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, nil, Array.Empty[DescendantEntry](), out _)
     }
 
     // Captures descendants reachable from rootPid as well as any surviving members of processGroupId
@@ -37,26 +46,38 @@ public shared class ProcessTreeScanner {
         sessionId int32?,
         sessionStart string?,
         tracked []DescendantEntry,
+        out complete bool,
         adoptionRootPid int32 = -1,
         isRootStillBound Func[bool]? = nil
     ) []DescendantEntry {
-        return CaptureVerifiedDescendants(
+        let snapshot = ReadProcessSnapshot()
+        var verified = true
+        let descendants = CaptureVerifiedDescendants(
             rootPid, processGroupId, sessionId, sessionStart, tracked,
-            () -> ReadProcessSnapshot(),
-            (entry DescendantEntry) ->
-                MatchesCapturedIdentity(entry) && (entry.Pid != rootPid || isRootStillBound == nil || isRootStillBound()),
+            () -> snapshot.Entries,
+            (entry DescendantEntry) -> {
+                let matches = MatchesCapturedIdentity(entry) &&
+                    (entry.Pid != rootPid || isRootStillBound == nil || isRootStillBound())
+                // Losing a parent with edges invalidates this view of the subtree.
+                verified = verified && matches
+                return matches
+            },
             adoptionRootPid
         )
+        let expectedLinuxRoot = OperatingSystem.IsLinux() && rootPid > 1 && adoptionRootPid > 1
+        complete = snapshot.Complete && verified &&
+            (!expectedLinuxRoot || snapshot.Entries.Any(e -> e.Pid == rootPid))
+        return descendants
     }
 
-    private func ReadProcessSnapshot() []ProcessSnapshotEntry {
+    private func ReadProcessSnapshot() ProcessSnapshot {
         if OperatingSystem.IsLinux() {
             return ReadProcessSnapshotLinux()
         }
         if OperatingSystem.IsMacOS() {
             return ReadProcessSnapshotMacOS()
         }
-        return Array.Empty[ProcessSnapshotEntry]()
+        return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
     }
 
     public func FormatDarwinStartTimeToken(startSec uint64, startUsec uint64) string {
@@ -179,6 +200,17 @@ public shared class ProcessTreeScanner {
         out sid int32,
         out startTime string
     ) bool {
+        return ReadLinuxProcStat(pid, out state, out ppid, out pgrp, out sid, out startTime) == ProcessReadState.Present
+    }
+
+    private func ReadLinuxProcStat(
+        pid int32,
+        out state char,
+        out ppid int32,
+        out pgrp int32,
+        out sid int32,
+        out startTime string
+    ) ProcessReadState {
         state = '?'
         ppid = -1
         pgrp = -1
@@ -186,74 +218,116 @@ public shared class ProcessTreeScanner {
         startTime = ""
         let statPath = "/proc/$pid/stat"
         try {
-            if !File.Exists(statPath) {
-                return false
-            }
             let content = File.ReadAllText(statPath)
             let lastParen = content.LastIndexOf(')')
             if lastParen < 0 || lastParen + 2 >= content.Length {
-                return false
+                return ProcessReadState.Failed
             }
             let tail = content.Substring(lastParen + 2)
             let parts = tail.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             // After ') ': [0]=state(field 3), [1]=ppid(field 4), [2]=pgrp(field 5), [3]=session(field 6), ..., [19]=starttime(field 22).
             if parts.Length < 20 || parts[0].Length == 0 {
-                return false
+                return ProcessReadState.Failed
             }
             state = parts[0][0]
             if !int32.TryParse(parts[1], out ppid) {
-                return false
+                return ProcessReadState.Failed
             }
             if !int32.TryParse(parts[2], out pgrp) {
-                return false
+                return ProcessReadState.Failed
             }
             if !int32.TryParse(parts[3], out sid) {
-                return false
+                return ProcessReadState.Failed
             }
             startTime = parts[19]
-            return startTime.Length > 0
-        } catch (Exception) {
-            return false
+            return if uint64.TryParse(startTime, out _) { ProcessReadState.Present } else { ProcessReadState.Failed }
+        } catch (FileNotFoundException) {
+            return ProcessReadState.Disappeared
+        } catch (DirectoryNotFoundException) {
+            return ProcessReadState.Disappeared
+        } catch (IOException) {
+            return ProcessReadState.Failed
+        } catch (UnauthorizedAccessException) {
+            return ProcessReadState.Failed
         }
     }
 
-    private func ReadProcessSnapshotLinux() []ProcessSnapshotEntry {
+    internal func CollectSnapshot(
+        pids IEnumerable[int32],
+        read Func[int32, (ProcessReadState, ProcessSnapshotEntry?)]
+    ) ProcessSnapshot {
         let entries = List[ProcessSnapshotEntry]()
+        var complete = true
         try {
-            for entry in Directory.EnumerateDirectories("/proc") {
-                let name = Path.GetFileName(entry)
-                if !int32.TryParse(name, out let pid) || pid <= 1 {
+            for pid in pids {
+                if pid <= 1 {
                     continue
                 }
-                if TryReadLinuxProcStatFull(pid, out _, out let ppid, out let pgrp, out let sid, out let startTime) {
-                    entries.Add(ProcessSnapshotEntry(pid, ppid, pgrp, sid, startTime))
+                let (state, entry) = read(pid)
+                if let present = entry {
+                    entries.Add(present)
+                }
+                if state == ProcessReadState.Failed || (state == ProcessReadState.Present && entry == nil) {
+                    complete = false
                 }
             }
-        } catch (Exception) { }
-        return entries.ToArray()
+        } catch (IOException) {
+            complete = false
+        } catch (UnauthorizedAccessException) {
+            complete = false
+        }
+        return ProcessSnapshot(entries.ToArray(), complete)
     }
 
-    private func ReadProcessSnapshotMacOS() []ProcessSnapshotEntry {
-        let entries = List[ProcessSnapshotEntry]()
-        let pids = UnixPtyNative.ListDarwinPids(0, 0)
-        for pid in pids {
-            if pid <= 1 {
-                continue
-            }
-            if UnixPtyNative.TryGetDarwinProcInfo(
-                pid,
-                out let ppid,
-                out let pgid,
-                out let sid,
-                out _,
-                out let startSec,
-                out let startUsec
-            ) {
-                let token = FormatDarwinStartTimeToken(startSec, startUsec)
-                entries.Add(ProcessSnapshotEntry(pid, ppid, pgid, sid, token))
+    private func ReadProcessSnapshotLinux() ProcessSnapshot {
+        try {
+            return CollectSnapshot(
+                Directory.EnumerateDirectories("/proc").Select((path string) ->
+                    if int32.TryParse(Path.GetFileName(path), out let pid) { pid } else { -1 }),
+                (pid int32) -> ReadSnapshotEntry(pid, out _)
+            )
+        } catch (IOException) {
+            return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
+        } catch (UnauthorizedAccessException) {
+            return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
+        }
+    }
+
+    private func ReadProcessSnapshotMacOS() ProcessSnapshot {
+        if !UnixPtyNative.TryListDarwinPids(0, 0, out let pids) || !pids.Contains(Environment.ProcessId) {
+            return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
+        }
+        return CollectSnapshot(pids, (pid int32) -> ReadSnapshotEntry(pid, out _))
+    }
+
+    private func ReadSnapshotEntry(pid int32, out zombie bool) (ProcessReadState, ProcessSnapshotEntry?) {
+        zombie = false
+        if OperatingSystem.IsLinux() {
+            let result = ReadLinuxProcStat(pid, out let state, out let parent, out let group, out let sid, out let start)
+            zombie = state == 'Z'
+            return (result, if result == ProcessReadState.Present { ProcessSnapshotEntry(pid, parent, group, sid, start) } else { nil })
+        }
+        let error = S3PtyShimNative.DarwinProcInfo(
+            pid, out let ppid, out let pgid, out let sid, out let dead, out let sec, out let usec
+        )
+        if error != 0 {
+            return (if error == UnixPtyNative.Esrch || error == UnixPtyNative.ENoEnt {
+                ProcessReadState.Disappeared
+            } else { ProcessReadState.Failed }, nil)
+        }
+        zombie = dead != 0
+        return (ProcessReadState.Present, ProcessSnapshotEntry(pid, ppid, pgid, sid, FormatDarwinStartTimeToken(sec, usec)))
+    }
+
+    internal func CanConfirmNoLiveDescendants(descendants []DescendantEntry) bool {
+        for entry in descendants {
+            let (state, observed) = ReadSnapshotEntry(entry.Pid, out let zombie)
+            if state == ProcessReadState.Failed ||
+                (observed != nil && observed.StartTimeToken == entry.StartTimeToken && !zombie) {
+                return false
             }
         }
-        return entries.ToArray()
+        return true
     }
 
     private func StartedNoEarlierThan(child string, parent string) bool {

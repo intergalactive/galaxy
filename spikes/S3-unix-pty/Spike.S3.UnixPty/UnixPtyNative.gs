@@ -42,6 +42,7 @@ public shared class UnixPtyNative {
     public const SigTerm int32 = 15
 
     public const Esrch int32 = 3
+    internal const ENoEnt int32 = 2
     public const EIntr int32 = 4
     public const EIo int32 = 5
     public const EChild int32 = 10
@@ -340,11 +341,6 @@ public shared class UnixPtyNative {
     }
 
     public const DarwinPgrpOnly int32 = 2
-
-    public func ListDarwinPids(mode int32, filterId int32) []int32 {
-        let _ = TryListDarwinPids(mode, filterId, out let pids)
-        return pids
-    }
 
     internal func TryListDarwinPids(mode int32, filterId int32, out pids []int32) bool {
         pids = Array.Empty[int32]()

@@ -482,13 +482,18 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     }
     struct proc_bsdinfo bsd;
     memset(&bsd, 0, sizeof(bsd));
+    errno = 0;
     int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
     if (bytes < (int)sizeof(bsd)) {
-        return -1;
+        return bytes <= 0 && errno != 0 ? errno : EIO;
     }
     *out_ppid = (int32_t)bsd.pbi_ppid;
     *out_pgid = (int32_t)bsd.pbi_pgid;
     pid_t sid = getsid((pid_t)pid);
+    /* A zombie has no live subtree to discover through its session membership. */
+    if (sid < 0 && bsd.pbi_status != 5U) {
+        return errno != 0 ? errno : EIO;
+    }
     *out_sid = sid >= 0 ? (int32_t)sid : -1;
     /* SZOMB == 5 in XNU <sys/proc.h>. */
     *out_is_zombie = (bsd.pbi_status == 5U) ? 1 : 0;

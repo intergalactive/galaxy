@@ -265,12 +265,14 @@ S3_EXPORT int32_t s3_pty_spawn(
         if (master_fd >= 0 && master_fd != errpipe[1]) {
             close(master_fd);
         }
-        if (setsid() < 0) {
+        /* Give both modes a dedicated group. A stdio-only root must not be a
+         * session leader: a later tty open by the program can implicitly
+         * acquire the terminal and trigger XNU's revoke-all on root exit. */
+        if ((acquire_controlling_terminal ? setsid() : setpgid(0, 0)) < 0) {
             write_err_and_exit(errpipe[1], errno);
         }
 
-        /* Reuse the parent's already-open slave for stdio-only sessions. No
-         * slave open by the session leader means no implicit tty acquisition. */
+        /* Stdio-only sessions reuse the parent's already-open slave. */
         int sfd = keepalive_slave_fd;
         if (acquire_controlling_terminal) {
             close(keepalive_slave_fd);

@@ -2,7 +2,6 @@ package Galaxy.Base.Concurrency
 
 import System
 import System.Collections.Generic
-import System.Collections.Immutable
 import System.Threading
 import System.Threading.Tasks
 
@@ -13,20 +12,6 @@ import System.Threading.Tasks
 // - Caller cancellation is armed BEFORE starting synchronous factory execution so cancelling
 //   the sole caller during factory startup cancels the shared invocation token immediately.
 public class SingleFlightCache[TKey, TValue] {
-    private struct CacheKey {
-        internal let Value TKey
-
-        internal init(value TKey) {
-            ArgumentNullException.ThrowIfNull(value, "key")
-            Value = value
-        }
-    }
-
-    private class CacheKeyComparer(comparer IEqualityComparer[TKey]) : IEqualityComparer[CacheKey] {
-        public func Equals(left CacheKey, right CacheKey) bool -> comparer.Equals(left.Value, right.Value)
-        public func GetHashCode(key CacheKey) int32 -> comparer.GetHashCode(key.Value)
-    }
-
     private class Flight {
         internal let Key TKey
         internal let Hash int32
@@ -53,40 +38,37 @@ public class SingleFlightCache[TKey, TValue] {
 
     private let gate object = Object()
     private let comparer IEqualityComparer[TKey]
-    private var ready ImmutableDictionary[CacheKey, TValue]
+    private let ready Dictionary[TKey, TValue]
     // Completion and cancellation remove a flight by identity, even if its key comparer throws.
     private let inFlight Dictionary[int32, List[Flight]] = Dictionary[int32, List[Flight]]()
-    private var flightVersion int64 = 0L
 
     public init() {
         comparer = EqualityComparer[TKey].Default
-        ready = ImmutableDictionary[CacheKey, TValue].Empty.WithComparers(CacheKeyComparer(comparer))
+        ready = Dictionary[TKey, TValue](comparer)
     }
 
     public init(comparer IEqualityComparer[TKey]?) {
         this.comparer = comparer ?? EqualityComparer[TKey].Default
-        ready = ImmutableDictionary[CacheKey, TValue].Empty.WithComparers(CacheKeyComparer(this.comparer))
+        ready = Dictionary[TKey, TValue](this.comparer)
     }
 
-    public prop CachedCount int32 -> Volatile.Read(in ready).Count
+    public prop CachedCount int32 {
+        get {
+            lock gate {
+                return ready.Count
+            }
+        }
+    }
 
-    public func TryGetCached(key TKey, out value TValue) bool ->
-        Volatile.Read(in ready).TryGetValue(CacheKey(key), out value)
+    public func TryGetCached(key TKey, out value TValue) bool {
+        lock gate {
+            return ready.TryGetValue(key, out value)
+        }
+    }
 
     public func Invalidate(key TKey) bool {
-        let cacheKey = CacheKey(key)
-        for {
-            let snapshot = Volatile.Read(in ready)
-            let updated = snapshot.Remove(cacheKey)
-            if Object.ReferenceEquals(snapshot, updated) {
-                return false
-            }
-            lock gate {
-                if Object.ReferenceEquals(ready, snapshot) {
-                    Volatile.Write(ref ready, updated)
-                    return true
-                }
-            }
+        lock gate {
+            return ready.Remove(key)
         }
     }
 
@@ -115,49 +97,26 @@ public class SingleFlightCache[TKey, TValue] {
             return Task.FromCanceled[TValue](cancellationToken)
         }
 
-        let cacheKey = CacheKey(key)
         var entry Flight
         var isOwner = false
 
-        var keyHash int32? = nil
-        for {
-            let snapshot = Volatile.Read(in ready)
-            if snapshot.TryGetValue(cacheKey, out let cached) {
+        lock gate {
+            if ready.TryGetValue(key, out let cached) {
                 return Task.FromResult(cached)
             }
-            let hash = keyHash ?? comparer.GetHashCode(key)
-            keyHash = hash
-            var version int64
-            var candidates []Flight
-            lock gate {
-                if !Object.ReferenceEquals(ready, snapshot) {
-                    continue
+            let hash = comparer.GetHashCode(key)
+            if let existing = FindFlightLocked(key, hash) {
+                existing.WaiterCount += 1
+                entry = existing
+            } else {
+                let created = Flight(key, hash)
+                if !inFlight.TryGetValue(hash, out var bucket) {
+                    bucket = List[Flight]()
+                    inFlight.Add(hash, bucket)
                 }
-                version = flightVersion
-                candidates = if inFlight.TryGetValue(hash, out let bucket) { bucket.ToArray() } else { Array.Empty[Flight]() }
-            }
-            let existing = FindFlight(key, candidates)
-            lock gate {
-                // Comparers are user code; commit the lookup only if neither
-                // the ready index nor the flight set changed during comparison.
-                if flightVersion != version || !Object.ReferenceEquals(ready, snapshot) {
-                    continue
-                }
-                if existing != nil {
-                    existing.WaiterCount += 1
-                    entry = existing
-                } else {
-                    let created = Flight(key, hash)
-                    if !inFlight.TryGetValue(hash, out var bucket) {
-                        bucket = List[Flight]()
-                        inFlight.Add(hash, bucket)
-                    }
-                    bucket.Add(created)
-                    flightVersion += 1L
-                    entry = created
-                    isOwner = true
-                }
-                break
+                bucket.Add(created)
+                entry = created
+                isOwner = true
             }
         }
 
@@ -182,10 +141,12 @@ public class SingleFlightCache[TKey, TValue] {
         return AwaitFlightAsync(entry, waiterState, cancelReg, cancellationToken)
     }
 
-    private func FindFlight(key TKey, candidates []Flight) Flight? {
-        for entry in candidates {
-            if comparer.Equals(entry.Key, key) {
-                return entry
+    private func FindFlightLocked(key TKey, hash int32) Flight? {
+        if inFlight.TryGetValue(hash, out let bucket) {
+            for entry in bucket {
+                if comparer.Equals(entry.Key, key) {
+                    return entry
+                }
             }
         }
         return nil
@@ -193,38 +154,12 @@ public class SingleFlightCache[TKey, TValue] {
 
     private func RemoveFlightLocked(entry Flight) bool {
         if inFlight.TryGetValue(entry.Hash, out let bucket) && bucket.Remove(entry) {
-            flightVersion += 1L
             if bucket.Count == 0 {
                 let _ = inFlight.Remove(entry.Hash)
             }
             return true
         }
         return false
-    }
-
-    private func FinishFlight(entry Flight, succeeded bool, result TValue) bool {
-        for {
-            let snapshot = Volatile.Read(in ready)
-            var publish = false
-            lock gate {
-                publish = succeeded && !entry.CancelStarted
-            }
-            let updated = if publish { snapshot.SetItem(CacheKey(entry.Key), result) } else { snapshot }
-            lock gate {
-                if publish && !entry.CancelStarted && !Object.ReferenceEquals(snapshot, ready) {
-                    continue
-                }
-                if RemoveFlightLocked(entry) && publish && !entry.CancelStarted {
-                    Volatile.Write(ref ready, updated)
-                }
-                entry.FlightDone = true
-                if entry.CancelDone && !entry.CtsDisposed {
-                    entry.CtsDisposed = true
-                    return true
-                }
-                return false
-            }
-        }
     }
 
     private func ObserveRunner(entry Flight) {
@@ -266,11 +201,22 @@ public class SingleFlightCache[TKey, TValue] {
 
         var disposeCts = false
         try {
-            disposeCts = FinishFlight(entry, succeeded, result)
+            lock gate {
+                try {
+                    if RemoveFlightLocked(entry) && succeeded && !entry.CancelStarted {
+                        ready[entry.Key] = result
+                    }
+                } finally {
+                    entry.FlightDone = true
+                    if entry.CancelDone && !entry.CtsDisposed {
+                        entry.CtsDisposed = true
+                        disposeCts = true
+                    }
+                }
+            }
         } catch (ex Exception) {
             succeeded = false
             fault = ex
-            disposeCts = FinishFlight(entry, false, result)
         }
 
         // Complete the shared TaskCompletionSource strictly outside the internal lock.

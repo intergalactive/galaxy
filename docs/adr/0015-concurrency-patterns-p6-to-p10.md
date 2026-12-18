@@ -58,13 +58,13 @@ Place the P6–P10 primitives in
    Deduplicate concurrent in-flight invocations per key so all concurrent
    callers await one shared execution and observe its result or fault. Faults
    are shared by the concurrent flight and are not placed in the ready-result
-   cache, allowing subsequent callers to retry cleanly. Key comparers run on
-   snapshots outside the monitor; publication revalidates the snapshot before
-   writing. Successful results are stored in the ready-result cache so later
-   callers return immediately without re-invoking the factory. Caller
-   cancellation registrations are installed
-   before starting synchronous factory execution so cancelling the sole caller
-   during startup cancels the shared invocation token immediately; cancelling
+   cache, allowing subsequent callers to retry cleanly. Key comparisons are
+   serialized under the cache monitor; factories and waiter completion run
+   outside it. Successful results are stored in the ready-result cache so
+   later callers return immediately without re-invoking the factory. Caller
+   cancellation registrations are installed before starting synchronous
+   factory execution, so cancelling the sole caller during startup cancels
+   the shared invocation token immediately. Cancelling
    one waiter while others remain preserves the shared flight, and the shared
    `CancellationTokenSource` is disposed only after both the flight runner and
    any asynchronous cancellation complete. A publication failure is shared by

@@ -15,7 +15,7 @@ internal shared class LayeringRules {
             return Tier.Leaf
         }
         return switch normalized {
-            case "galaxy.base" or "galaxy.contracts": Tier.Base
+            case "galaxy.base" or "galaxy.base.strings" or "galaxy.contracts": Tier.Base
             case "galaxy.runtime.core": Tier.Core
             case "galaxy.runtime": Tier.Assembly
             case "galaxy-runtime": Tier.Host

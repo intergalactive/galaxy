@@ -13,8 +13,10 @@ verifier and without access to a separate specification at build time.
 
 ## Decision
 
-1. [Galaxy.Base.Strings](../../src/Galaxy.Base/Strings/InterfaceStrings.gs)
-   owns active messages. Other products format by ID and typed slots. A
+1. [Galaxy.Base.Strings](../../src/Galaxy.Base.Strings/InterfaceStrings.gs)
+   owns active messages. [ADR-0023](0023-dotnet-sdk-options-validation-and-errors.md)
+   puts it in a standalone assembly for SDK consumers. Other products format
+   by ID and typed slots. A
    whole alias resolves to the same resource; a line alias selects a single
    line and its slots. Ordered alternatives remain independently selectable.
    The index assigns each bare `<name>` spelling exactly one intent per entry:
@@ -43,8 +45,8 @@ verifier and without access to a separate specification at build time.
    active or in [pending-ids.txt](../../strings/pending-ids.txt), never
    both. Withdrawn IDs belong to neither and cannot be reused.
 3. [Literal lint](../../tools/Galaxy.StringCatalog/CatalogChecks.gs) reads
-   the `#US` user-string heap of each compiled solution product except
-   `Galaxy.Base` using the [metadata reader](0005-layering-exposure-and-seam-registry.md).
+   the `#US` user-string heap of each compiled solution product except the
+   catalog owner, `Galaxy.Base.Strings`, using the [metadata reader](0005-layering-exposure-and-seam-registry.md).
    Reject exact catalog literals, including pending wording. Contract
    examples and editorial identifiers are not messages. Review exceptions
    in [literal-lint-allowlist.txt](../../strings/literal-lint-allowlist.txt)

@@ -8,6 +8,9 @@ on:
       - ".github/workflows/spike.yml"
       - "ci/runners.md"
       - "tools/Galaxy.SpikeCheck/**"
+      - "global.json"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
   push:
     branches: [main]
     paths:

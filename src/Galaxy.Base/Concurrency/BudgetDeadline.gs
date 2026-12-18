@@ -7,10 +7,15 @@ internal class BudgetDeadline(
     clock TimeProvider, startTimestamp int64, budget TimeSpan,
     expire Action, inclusiveBoundary bool = false
 ) : IDisposable {
+    private class Delivery(context ExecutionContext?) {
+        internal let Context ExecutionContext? = context
+    }
+
     private var timer ITimer? = nil
     private let minimumRetry TimeSpan = TimeSpan.FromMilliseconds(1)
     private let maximumDue TimeSpan = TimeSpan.FromMilliseconds(4294967294L)
-    private var deliveryState int32 = 0 // 0: idle, 1: processing or arming, 2: delivery queued
+    private let activeDelivery Delivery = Delivery(nil)
+    private var deliveryState Delivery? = nil // nil: idle; marker: active; otherwise a queued callback
     private var lastRemaining TimeSpan = TimeSpan.Zero
     private var lastDue TimeSpan = TimeSpan.Zero
     private var backoff TimeSpan = TimeSpan.Zero
@@ -28,7 +33,7 @@ internal class BudgetDeadline(
                 let due = if inclusiveBoundary && remaining < TimeSpan.MaxValue {
                     remaining + TimeSpan.FromTicks(1)
                 } else { remaining }
-                Volatile.Write(ref deliveryState, 1)
+                Volatile.Write(ref deliveryState, activeDelivery)
                 try {
                     Change(active, due, remaining)
                 } finally {
@@ -43,25 +48,34 @@ internal class BudgetDeadline(
     private func OnTimer() {
         for {
             let state = Volatile.Read(in deliveryState)
-            if state == 2 {
-                return
-            }
-            if Interlocked.CompareExchange(ref deliveryState, state + 1, state) == state {
-                if state == 0 {
+            if state == nil {
+                if Interlocked.CompareExchange(ref deliveryState, activeDelivery, nil) == nil {
                     ProcessDelivery(false)
+                    return
                 }
+            } else if !Object.ReferenceEquals(state, activeDelivery) {
+                return
+            } else if Object.ReferenceEquals(
+                Interlocked.CompareExchange(ref deliveryState, Delivery(ExecutionContext.Capture()), activeDelivery),
+                activeDelivery
+            ) {
                 return
             }
         }
     }
 
     // Leave at most one delivery queued while Change is active. Hand it off
-    // only after Change returns, without draining a retry loop on this stack.
+    // after Change returns, using the callback's context, not the armer's.
     private func FinishDelivery() {
-        if Interlocked.CompareExchange(ref deliveryState, 0, 1) == 2 {
+        let state = Interlocked.CompareExchange(ref deliveryState, nil, activeDelivery)
+        if state != nil && !Object.ReferenceEquals(state, activeDelivery) {
             let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
-                Volatile.Write(ref deliveryState, 1)
-                ProcessDelivery(true)
+                Volatile.Write(ref deliveryState, activeDelivery)
+                if let context = state.Context {
+                    ExecutionContext.Run(context, (_) -> ProcessDelivery(true), nil)
+                } else {
+                    ProcessDelivery(true)
+                }
             }, nil)
         }
     }

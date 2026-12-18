@@ -70,10 +70,10 @@ public class ReplayNormalizationState {
         SessionDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.SessionDirectory, options.WindowsPathFlavor)
     }
 
-    internal func TransformUserTexts(transform Func[string, string], markRemovalOnChange bool) {
+    internal func TransformUserTexts(transform Func[string, string], markRemovalOnChange bool, joinPlainParts bool = false) {
         for item in Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
-                TransformUserMessageTexts(msg, transform, markRemovalOnChange)
+                TransformUserMessageTexts(msg, transform, markRemovalOnChange, joinPlainParts: joinPlainParts)
             }
         }
     }
@@ -104,10 +104,12 @@ public class ReplayNormalizationState {
     }
 
     internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool,
-                                           discoverJson Action[JsonNode?]? = nil) {
+                                           discoverJson Action[JsonNode?]? = nil, joinPlainParts bool = false) {
         if UserParts.TryGetValue(msg, out let parts) {
-            if TransformUserParts(parts, transform, discoverJson) {
-                SetUserText(msg, string.Join("\n", parts.Select(p -> p.Text)), markRemovalOnChange)
+            let segments = if joinPlainParts { JoinPlainUserParts(parts) } else { parts }
+            if TransformUserParts(segments, transform, discoverJson) {
+                UserParts[msg] = segments
+                SetUserText(msg, string.Join("\n", segments.Select(p -> p.Text)), markRemovalOnChange)
             }
             return
         }
@@ -126,10 +128,35 @@ public class ReplayNormalizationState {
         }
     }
 
+    private func JoinPlainUserParts(parts List[UserPartState]) List[UserPartState] {
+        let segments = List[UserPartState]()
+        let plain = List[string]()
+        for part in parts {
+            let isImage = part.IsImage || IsImageLine(part.Text)
+            if isImage || ReplayJson.IsJsonContainer(part.Text) {
+                FlushPlainUserParts(plain, segments)
+                segments.Add(UserPartState(part.Text, isImage))
+            } else {
+                plain.Add(part.Text)
+            }
+        }
+        FlushPlainUserParts(plain, segments)
+        return segments
+    }
+
+    private func FlushPlainUserParts(plain List[string], segments List[UserPartState]) {
+        if plain.Count > 0 {
+            segments.Add(UserPartState(string.Join("\n", plain), false))
+            plain.Clear()
+        }
+    }
+
     private func RecoverUserParts(text string) List[UserPartState]? {
         let blocks = ReplayJson.SplitUserContentBlocks(text)
-        return blocks?.Select(block -> UserPartState(block, block.TrimEnd('\r', ' ', '\t') == ReplayPlaceholders.Image)).ToList()
+        return blocks?.Select(block -> UserPartState(block, IsImageLine(block))).ToList()
     }
+
+    private func IsImageLine(text string) bool -> text.TrimEnd('\r', ' ', '\t') == ReplayPlaceholders.Image
 
     private func TransformUserParts(parts List[UserPartState], transform Func[string, string], discoverJson Action[JsonNode?]?) bool {
         var changed = false

@@ -463,13 +463,13 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
 
     private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
     private let frontmatter Regex = Regex(
-        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?\\r?\\n---(?:\\r?\\n)?",
+        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n",
         RegexOptions.CultureInvariant
     )
 
     public func Apply(state ReplayNormalizationState) {
         state.TransformUserTexts(text -> skillBlock.Replace(text, m ->
-            frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false)
+            frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false, joinPlainParts: true)
     }
 }
 
@@ -494,7 +494,7 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
             lines.Sort((a, b) -> StringComparer.Ordinal.Compare(a.Replace('\\', '/'), b.Replace('\\', '/')))
             let joined = string.Join("\n", lines)
             return if hadTrailingNewline { header + joined + "\n" } else { header + joined }
-        })), false)
+        })), false, joinPlainParts: true)
     }
 }
 
@@ -578,8 +578,8 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     }
 
     private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
-        state.TransformUserMessageTexts(msg, text -> NormalizeMcpBlocks(state, text), false,
-            node -> DiscoverMcpAliases(state, node))
+        let discover Action[JsonNode?] = node -> DiscoverMcpAliases(state, node)
+        state.TransformUserMessageTexts(msg, text -> NormalizeMcpBlocks(state, text), false, discover, true)
     }
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {

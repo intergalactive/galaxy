@@ -176,6 +176,10 @@ internal class BackgroundAgentStartSentenceRule : IReplayNormalizationRule {
         }
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
+                let (tool, rawTool) = state.ResolveToolNames(msg)
+                if tool != "task" && rawTool != "task" {
+                    continue
+                }
                 let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
                 let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
                 state.TransformMessageTextParts(msg, text -> {
@@ -234,6 +238,14 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
     public func Apply(state ReplayNormalizationState) {
         let sessionPattern = state.SessionDirectoryPattern
         let canonicalSession = state.CanonicalSessionDirectory
+        let aliasedSession = ReplayJson.ReplaceDirectoryInText(canonicalSession, state.WorkingDirectoryPattern,
+            state.CanonicalWorkingDirectory, ReplayPlaceholders.Workdir, state.WindowsWorkingDirectory)
+        let aliasedPattern = if aliasedSession == canonicalSession ||
+            !aliasedSession.StartsWith(ReplayPlaceholders.Workdir, StringComparison.Ordinal) { nil } else {
+            let tail = Regex.Escape(aliasedSession.Substring(ReplayPlaceholders.Workdir.Length))
+            Regex("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:<-])" + Regex.Escape(ReplayPlaceholders.Workdir) +
+                (if state.WindowsSessionDirectory { "(?i:$tail)" } else { tail }), RegexOptions.CultureInvariant)
+        }
         state.TransformToolTexts(nil, text -> {
             if !text.Contains("<cleared_tool_result", StringComparison.Ordinal) {
                 return text
@@ -242,6 +254,9 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 var inner = block.Value
                 if sessionPattern != nil {
                     inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, canonicalSession, "/session-state", state.WindowsSessionDirectory)
+                }
+                if aliasedPattern != nil {
+                    inner = ReplayJson.ReplaceDirectoryInText(inner, aliasedPattern, aliasedSession, "/session-state", false)
                 }
                 return NormalizeClearedPathsLinear(inner)
             })
@@ -368,7 +383,7 @@ internal shared class ReadAgentStatusHeader {
     private let statusFields Regex = Regex(
         "\\A(?<identity>agent_id: (?<id>[^,]+), agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
-        "(?:, model: [^,\\s]+)?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
+        "(?:, model: [^,\\s\"']+)?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
         "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
         RegexOptions.CultureInvariant
@@ -397,7 +412,7 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     public prop Name string -> "read-agent-canonical-status"
     public prop Order int32 -> 47
 
-    private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\]\\r?\\n?", RegexOptions.CultureInvariant)
+    private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\](?:\\r?\\n|\\z)", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
         state.TransformToolTexts("read_agent", text -> NormalizeReadAgentOutput(text))

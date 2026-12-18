@@ -434,9 +434,9 @@ internal shared class ReplayJson {
         let windows = IsWindowsDirectory(directory, windowsPathFlavor)
         let builder = StringBuilder()
         if canonical.StartsWith("//", StringComparison.Ordinal) {
-            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:-])")
+            let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:-])")
         } else if canonical.StartsWith('/') {
-            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\-])")
+            let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\-])")
         } else {
             let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "\\\\/:])")
         }

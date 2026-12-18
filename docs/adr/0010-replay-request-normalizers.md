@@ -70,8 +70,11 @@ reflection.
      explicit recording metadata; otherwise it is Unix. The unqualified
      “case-insensitive” in 19 §3 needs clarification. At a `/` workdir,
      canonical spill and cleared-result paths and protocol closing tags are
-     not treated as absolute input paths. For catalog-shaped spill notices,
-     use the complete `Saved to:` path slot, including spaces.
+     not treated as absolute input paths. Cleared-result notices recognize a
+     configured session directory whether or not its workdir prefix is
+     already aliased. For catalog-shaped spill notices, use the complete
+     `Saved to:` path slot, including spaces. Tool arguments are traversed
+     through nested arrays while keeping free text and named path fields distinct.
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Undecodable string tokens remain
      unchanged. Apply memory protection after identifying JSON boundaries:
@@ -85,8 +88,10 @@ reflection.
      Set `decodeJsonStringValues: true` to opt in to decoded value callbacks.
      Tool filters can match the pre-alias tool name.
      Background-agent aliases are discovered across a result before rewriting
-     it. For recognized read-agent status results, discover text IDs only
-     from the status header and normalize counters outside quoted intent text.
+     it. Truncate background-start sentences only in task results. For
+     recognized read-agent status results, discover text IDs only from the
+     status header, normalize counters outside quoted intent text, and remove
+     only standalone turn separator lines.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
@@ -96,7 +101,9 @@ reflection.
      carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
      embedded JSON) and array order. Successful envelopes allocate aliases
-     only from their retained payload. Aliases only change identity attributes and
+     only from their retained payload. Scan skill blocks across adjacent user
+     text parts without crossing memory, image, or structured JSON boundaries.
+     Aliases only change identity attributes and
      MCP URIs under the declared skill root on that server, not other resources
      or instructions.
      Compaction recognition checks the start of the joined user message, and

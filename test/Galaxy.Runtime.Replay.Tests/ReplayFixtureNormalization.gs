@@ -34,6 +34,9 @@ internal shared class ReplayRequestComparer {
     internal func Compare(expected NormalizedReplayRequest, actual NormalizedReplayRequest) ReplayComparisonResult ->
         Galaxy.Runtime.Replay.ReplayRequestComparer.Compare(expected, actual)
 
-    internal func CompareRaw(expectedJson string, actualJson string, options ReplayNormalizationOptions? = nil) ReplayComparisonResult ->
-        Compare(ReplayRequestNormalizer.NormalizeJson(expectedJson, options), ReplayRequestNormalizer.NormalizeJson(actualJson, options))
+    internal func CompareRaw(expectedJson string, actualJson string, options ReplayNormalizationOptions? = nil) ReplayComparisonResult {
+        let _ = ReplayRequestNormalizer.NormalizeJson(expectedJson, options)
+        let _ = ReplayRequestNormalizer.NormalizeJson(actualJson, options)
+        return Galaxy.Runtime.Replay.ReplayRequestComparer.CompareRaw(expectedJson, actualJson, options)
+    }
 }

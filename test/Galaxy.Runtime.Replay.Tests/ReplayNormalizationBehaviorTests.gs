@@ -9,6 +9,119 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
+    public func FrontmatterClosingFenceMustOccupyAWholeLine() {
+        let prefix = "<skill-context>\nBase directory for this skill: /skill\n\n---\n"
+        let a = UserTextFixture(prefix + "name: alpha\n---not a fence\n</skill-context>")
+        let b = UserTextFixture(prefix + "name: beta\n---not a fence\n</skill-context>")
+        Assert.False(ReplayRequestComparer.CompareRaw(a, b).IsEqual)
+        Assert.Contains("---not a fence", ReplayRequestNormalizer.NormalizeJson(a).Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ReadAgentPreservesCounterLikeTextInsideTheQuotedIntent() {
+        let header = "agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
+        let a = header + ", current_intent: \"check, elapsed: 88s, total_turns: 99, model: alpha\""
+        let b = a.Replace("alpha", "beta", StringComparison.Ordinal)
+        let expected = NormalizeReadAgentFixture(a, "", false)
+        Assert.False(ReplayRequestComparer.Compare(expected, NormalizeReadAgentFixture(b, "", false)).IsEqual)
+        Assert.Contains(", elapsed: 0s, total_turns: 0, current_intent: \"check, elapsed: 88s, total_turns: 99, model: alpha\"",
+            expected.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ReadAgentOnlyStripsStandaloneTurnSeparators() {
+        let header = "agent_id: ext-1, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        let expected = NormalizeReadAgentFixture(header, "[Turn 0]\r\n[Turn 1]inspect this", false)
+        Assert.Contains("\n\n[Turn 1]inspect this", expected.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.Compare(expected, NormalizeReadAgentFixture(header, "inspect this", false)).IsEqual)
+    }
+
+    @Fact
+    public func OnlyTaskOriginResultsDiscardRecognizedStartSentenceTails() {
+        let start = AgentResultText("raw-first", true)
+        let text = JsonNode.Parse(start)!!.GetValue[string]()
+        for tool in []string{"task", "view"} {
+            let a = AgentStartFixture(tool, text + " Detail A.")
+            let b = AgentStartFixture(tool, text + " Detail B.")
+            Assert.Equal(tool == "task", ReplayRequestComparer.CompareRaw(a, b).IsEqual)
+        }
+    }
+
+    private func AgentStartFixture(tool string, text string) string ->
+        "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"start\",\"type\":\"function\"," +
+        "\"function\":{\"name\":\"$tool\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"start\"," +
+        "\"content\":${JsonValue.Create(text).ToJsonString()}}]}"
+
+    @Fact
+    public func PublicCompareRawPreservesNestedWorkdirTailsAndUsesOptionsOnBothSides() {
+        let opts = ReplayNormalizationOptions(workingDirectory: "/repo")
+        let raw = UserTextFixture("Read /repo/repo/App.gs")
+        let canonical = UserTextFixture("Read ${ReplayPlaceholders.Workdir}/repo/App.gs")
+        Assert.True(ReplayRequestComparer.CompareRaw(raw, canonical, opts).IsEqual)
+        Assert.True(ReplayRequestComparer.CompareRaw(canonical, raw, opts).IsEqual)
+        let normalized = ReplayRequestNormalizer.NormalizeJson(raw, opts)
+        Assert.Equal("Read ${ReplayPlaceholders.Workdir}/repo/App.gs", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    private func UserTextFixture(text string) string ->
+        "{\"messages\":[{\"role\":\"user\",\"content\":${JsonValue.Create(text).ToJsonString()}}]}"
+
+    @Fact
+    public func SplitSkillContextMatchesScalarAndKeepsStructuredBoundaries() {
+        let opening = HashlessMcpBlock("srv").Split(">Instructions", StringSplitOptions.None)[0] + ">"
+        let body = "Base directory for this skill: /skill\n---\nname: local\n---\nAdditional skill files:\n- z.md\n- a.md"
+        let closing = "</skill-context>"
+        let parts = JsonArray(JsonValue.Create(opening), JsonValue.Create(body), JsonValue.Create(closing))
+        let request = "{\"messages\":[{\"role\":\"user\",\"content\":${parts.ToJsonString()}}]}"
+        let scalar = UserTextFixture(opening + "\n" + body + "\n" + closing)
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+        Assert.True(ReplayRequestComparer.Compare(normalized, ReplayRequestNormalizer.NormalizeJson(scalar)).IsEqual)
+        let result = normalized.Messages[0]!!["content"]!!.GetValue[string]()
+        Assert.Contains("server-id=\"mcp-server-0\"", result)
+        Assert.Contains("Additional skill files:\n- a.md\n- z.md", result)
+        Assert.DoesNotContain("name: local", result)
+
+        let image = JsonNode.Parse("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}")
+        for boundary in []JsonNode?{image, JsonValue.Create("[image]"), JsonValue.Create("{\"value\":\"structured\"}")} {
+            let structured = JsonArray(JsonValue.Create(opening), boundary, JsonValue.Create(closing))
+            let bounded = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":${structured.ToJsonString()}}]}")
+            Assert.Contains("server-id=\"srv\"", bounded.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+        let memory = JsonArray(JsonValue.Create("<memories>"), JsonValue.Create(opening), JsonValue.Create(body),
+            JsonValue.Create(closing), JsonValue.Create("</memories>"))
+        let protectedResult = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":${memory.ToJsonString()}}]}")
+        Assert.Equal("<memories>\n$opening\n$body\n$closing\n</memories>", protectedResult.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ClearedPathsUseConfiguredSessionBelowWorkdirBeforeAndAfterAliasing() {
+        let raw = ClearedPathFixture("/repo/runs/run-42")
+        let aliased = ClearedPathFixture("${ReplayPlaceholders.Workdir}/runs/run-42")
+        let options = ReplayNormalizationOptions(workingDirectory: "/repo", sessionDirectory: "/repo/runs/run-42")
+        let expected = ReplayRequestNormalizer.NormalizeJson(raw, options)
+        Assert.Contains("/session-state/cleared-results/001-view.txt", expected.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.True(ReplayRequestComparer.CompareRaw(raw, aliased, options).IsEqual)
+        let other = ReplayRequestNormalizer.NormalizeJson(ClearedPathFixture("/other/run-99"),
+            ReplayNormalizationOptions(workingDirectory: "/elsewhere", sessionDirectory: "/other/run-99"))
+        Assert.True(ReplayRequestComparer.Compare(expected, other).IsEqual)
+    }
+
+    private func ClearedPathFixture(session string) string ->
+        "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonValue.Create("<cleared_tool_result>Saved at $session/cleared-results/001-view.txt</cleared_tool_result>").ToJsonString()}}]}"
+
+    @Fact
+    public func ToolArgumentRulesTraverseNestedArraysWithoutConfusingCommandsWithPathFields() {
+        let args = "{\"commands\":[[\"cat /repo/a.gs\"]],\"groups\":[[{\"path\":\"/repo/b.gs\",\"paths\":[[\"/repo/c.gs\"]]}]]}"
+        let request = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"x\",\"type\":\"function\"," +
+            "\"function\":{\"name\":\"view\",\"arguments\":${JsonValue.Create(args).ToJsonString()}}}]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request, ReplayNormalizationOptions(workingDirectory: "/repo"))
+        let actual = JsonNode.Parse(normalized.Messages[0]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]())!!
+        Assert.Equal("cat ${ReplayPlaceholders.Workdir}/a.gs", actual["commands"]!![0]!![0]!!.GetValue[string]())
+        Assert.Equal("${ReplayPlaceholders.Workdir}/b.gs", actual["groups"]!![0]!![0]!!["path"]!!.GetValue[string]())
+        Assert.Equal("${ReplayPlaceholders.Workdir}/c.gs", actual["groups"]!![0]!![0]!!["paths"]!![0]!![0]!!.GetValue[string]())
+    }
+
+    @Fact
     public func UnixAbsolutePathsProtectPunctuationAndUnicodeWithoutCollapsingRelativePaths() {
         let text = "Read /repo/a+name\\b.gs, /repo/a+name/b.gs, /資料/App.gs and 資料/App.gs"
         let encoded = JsonValue.Create(text).ToJsonString()

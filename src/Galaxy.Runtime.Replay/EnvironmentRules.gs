@@ -76,19 +76,27 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
                     changed = true
                 }
             } else if current is JsonArray nestedArr {
-                for idx in 0 ... nestedArr.Count {
-                    if ReplayJson.TryGetString(nestedArr[idx], out let elem) {
-                        let updated = normalizeText(elem)
-                        if updated != elem {
-                            nestedArr[idx] = JsonValue.Create(updated)
-                            changed = true
-                        }
-                    } else if nestedArr[idx] is JsonObject elemObj {
-                        if NormalizeNonPathArgs(elemObj, normalizeText) {
-                            changed = true
-                        }
-                    }
+                changed = NormalizeNonPathArray(nestedArr, normalizeText) || changed
+            }
+        }
+
+        return changed
+    }
+
+    private func NormalizeNonPathArray(arr JsonArray, normalizeText Func[string, string]) bool {
+        var changed = false
+        for idx in 0 ... arr.Count {
+            let item = arr[idx]
+            if ReplayJson.TryGetString(item, out let elem) {
+                let updated = normalizeText(elem)
+                if updated != elem {
+                    arr[idx] = JsonValue.Create(updated)
+                    changed = true
                 }
+            } else if item is JsonObject obj {
+                changed = NormalizeNonPathArgs(obj, normalizeText) || changed
+            } else if item is JsonArray nested {
+                changed = NormalizeNonPathArray(nested, normalizeText) || changed
             }
         }
         return changed
@@ -301,14 +309,14 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                             DiscoverReadAgentIds(state, msg, register)
                         } else {
                             state.TransformMessageTextParts(msg, text -> {
-                                RegisterIdsFromText(text, register)
+                                RegisterIdsFromText(text, register, isTask)
                                 return text
                             })
                         }
                     }
                     state.TransformMessageTextParts(msg, text -> {
                         // S4.04 consumes the raw ID itself; do not make it resolve an alias as a raw ID.
-                        if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
+                        if isTask && CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
                             let _ = state.MapBackgroundAgentId(startId, configuredName)
                             return text
                         }
@@ -337,7 +345,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
             }
         } else {
             for text in otherText {
-                RegisterIdsFromText(text, register)
+                RegisterIdsFromText(text, register, false)
             }
         }
     }
@@ -376,8 +384,8 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
         }
     }
 
-    private func RegisterIdsFromText(text string, register Action[string]) {
-        if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
+    private func RegisterIdsFromText(text string, register Action[string], isTask bool) {
+        if isTask && CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
             register(startId)
             return
         }
@@ -494,8 +502,17 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
             m.Groups[1].Value + normalizePath(m.Groups[2].Value))
     }
 
-    private func NormalizePathProperties(obj JsonObject, normalizePath Func[string, string]) bool {
+    private func NormalizePathProperties(node JsonNode?, normalizePath Func[string, string]) bool {
         var changed = false
+        if node is JsonArray arr {
+            for item in arr {
+                changed = NormalizePathProperties(item, normalizePath) || changed
+            }
+            return changed
+        }
+        if !(node is JsonObject obj) {
+            return false
+        }
         let keys = List[string]()
         for pair in obj {
             keys.Add(pair.Key)
@@ -510,28 +527,29 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
                         changed = true
                     }
                 } else if current is JsonArray pathArray {
-                    for idx in 0 ... pathArray.Count {
-                        if ReplayJson.TryGetString(pathArray[idx], out let elem) {
-                            let updated = normalizePath(elem)
-                            if updated != elem {
-                                pathArray[idx] = JsonValue.Create(updated)
-                                changed = true
-                            }
-                        }
-                    }
+                    changed = NormalizePathArray(pathArray, normalizePath) || changed
                 }
-            } else if current is JsonObject nestedObj {
-                if NormalizePathProperties(nestedObj, normalizePath) {
+            } else {
+                changed = NormalizePathProperties(current, normalizePath) || changed
+            }
+        }
+        return changed
+    }
+
+    private func NormalizePathArray(arr JsonArray, normalizePath Func[string, string]) bool {
+        var changed = false
+        for idx in 0 ... arr.Count {
+            let item = arr[idx]
+            if ReplayJson.TryGetString(item, out let path) {
+                let updated = normalizePath(path)
+                if updated != path {
+                    arr[idx] = JsonValue.Create(updated)
                     changed = true
                 }
-            } else if current is JsonArray nestedArr {
-                for idx in 0 ... nestedArr.Count {
-                    if nestedArr[idx] is JsonObject elemObj {
-                        if NormalizePathProperties(elemObj, normalizePath) {
-                            changed = true
-                        }
-                    }
-                }
+            } else if item is JsonArray nested {
+                changed = NormalizePathArray(nested, normalizePath) || changed
+            } else {
+                changed = NormalizePathProperties(item, normalizePath) || changed
             }
         }
         return changed

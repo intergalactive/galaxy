@@ -489,6 +489,10 @@ public class RuleCoverageAndGoldenTests {
         let missingOne = cases.Where(c -> c.RuleId != "S4.13").ToArray()
         let error = Assert.Throws[InvalidOperationException](() -> AssertFullCoverage(rules, missingOne))
         Assert.Contains("S4.13", error.Message, StringComparison.Ordinal)
+
+        let reordered = cases.Skip(1).Take(1).Concat(cases.Take(1)).Concat(cases.Skip(2)).ToArray()
+        let orderError = Assert.Throws[InvalidOperationException](() -> AssertFullCoverage(rules, reordered))
+        Assert.Contains("rule order", orderError.Message, StringComparison.Ordinal)
     }
 
     @Theory
@@ -502,9 +506,12 @@ public class RuleCoverageAndGoldenTests {
             testCase.Headers,
             testCase.Endpoint
         )
-        let expectedNormalized = BuildExpectedFromRaw(testCase.ExpectedAfterJson)
+        let expectedNormalized = BuildExpectedFromRaw(testCase.ExpectedAfterJson, actual.Mappings)
         let comparison = ReplayRequestComparer.Compare(expectedNormalized, actual)
         Assert.True(comparison.IsEqual, "[$ruleId: $label]\n${comparison.FormatReport()}\nActual JSON: ${actual.ToJson()}")
+        if ruleId == "S1.02" {
+            Assert.Equal(ReplayJson.WriteCompact(expectedNormalized.ResponseFormat), ReplayJson.WriteCompact(actual.ResponseFormat))
+        }
     }
 
     @Fact
@@ -530,23 +537,12 @@ public class RuleCoverageAndGoldenTests {
         }
     }
 
-    private func BuildExpectedFromRaw(expectedJson string) NormalizedReplayRequest {
-        // Parse expected JSON as a literal post-normalization golden snapshot without transforming its content.
-        let obj = JsonNode.Parse(expectedJson)
-        if obj is JsonObject root {
-            let holder = JsonObject()
-            if root.TryGetPropertyValue("response_format", out let rf) {
-                holder["response_format"] = rf?.DeepClone()
-            }
-            let normalized = ReplayRequestNormalizer.Normalize(ReplayRequestInput(holder))
-            if root.TryGetPropertyValue("messages", out let msgs) && msgs is JsonArray arr {
-                for item in arr {
-                    normalized.Messages.Add(item?.DeepClone())
-                }
-            }
-            return normalized
+    private func BuildExpectedFromRaw(expectedJson string, mappings ReplayNormalizationMappings) NormalizedReplayRequest {
+        if JsonNode.Parse(expectedJson) is JsonObject root && root["messages"] is JsonArray messages {
+            let hasResponseFormat = root.TryGetPropertyValue("response_format", out let rf)
+            return NormalizedReplayRequest(messages, rf, hasResponseFormat, mappings)
         }
-        throw InvalidOperationException("Expected golden must be a JSON object.")
+        throw InvalidOperationException("Expected golden must be a JSON object with messages.")
     }
 
     private func AssertFullCoverage(rules IReadOnlyList[IReplayNormalizationRule], goldenCases []RuleGoldenCase) {
@@ -560,6 +556,10 @@ public class RuleCoverageAndGoldenTests {
         let missing = rules.Where(r -> !covered.Contains(r.Id)).Select(r -> "${r.Id} (${r.Name})").ToArray()
         if missing.Length > 0 {
             throw InvalidOperationException("Missing before/after golden pairs for rules: ${string.Join(", ", missing)}")
+        }
+        let expectedOrder = goldenCases.Select(c -> c.RuleId).Distinct(StringComparer.Ordinal)
+        if !rules.Select(r -> r.Id).SequenceEqual(expectedOrder, StringComparer.Ordinal) {
+            throw InvalidOperationException("Registered rule order differs from the golden rows.")
         }
     }
 }

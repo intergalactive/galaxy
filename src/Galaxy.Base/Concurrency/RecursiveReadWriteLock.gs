@@ -691,7 +691,7 @@ public class RecursiveReadWriteLock {
                     unlockWaiters.RemoveLocked(waiter)
                     eligible = WithdrawClaimLocked(claim)
                 }
-                LockWaitRegistration.Resolve(waiter, canceled)
+                LockWaitRegistration.Resolve(waiter, canceled || cancellationToken.IsCancellationRequested)
                 WaiterList.SignalAll(eligible)
             },
             () -> RemoveWaiter(waiter))
@@ -1144,7 +1144,7 @@ public class OrderedMutex {
                     unlockWaiters.RemoveLocked(waiter)
                     let _ = pendingLocks.RemoveLocked(claim)
                 }
-                LockWaitRegistration.Resolve(waiter, canceled)
+                LockWaitRegistration.Resolve(waiter, canceled || cancellationToken.IsCancellationRequested)
             },
             () -> RemoveWaiter(waiter))
     }

@@ -572,7 +572,7 @@ public class BoundedTeardownTests {
 
     private class InlineDeadlineClock(budget TimeSpan) : TimeProvider {
         internal let Inner ManualTimeProvider = ManualTimeProvider()
-        internal var Rearmed bool = false
+        internal let Rearmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         private var firedInline bool = false
 
         public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
@@ -580,10 +580,11 @@ public class BoundedTeardownTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = Inner.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period)
-            let handle = TimerOnChange(timer, (_ TimeSpan) -> {
+            let handle = TimerOnChange(timer, (due TimeSpan) -> {
                 if firedInline {
-                    Rearmed = true
-                    return true
+                    let _ = timer.Change(due, Timeout.InfiniteTimeSpan)
+                    Rearmed.SetResult()
+                    return false
                 }
                 firedInline = true
                 Inner.Advance(budget)
@@ -604,7 +605,7 @@ public class BoundedTeardownTests {
         let task = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let drain = BoundedTeardown.DrainAsync("inline dispatch", budget, clock, task.Task)
         try {
-            Assert.True(clock.Rearmed)
+            await clock.Rearmed.Task.WaitAsync(TimeSpan.FromSeconds(10))
             Assert.False(drain.IsCompleted)
             clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
             let report = await drain.WaitAsync(TimeSpan.FromSeconds(10))

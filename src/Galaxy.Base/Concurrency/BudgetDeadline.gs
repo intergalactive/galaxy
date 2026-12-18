@@ -8,11 +8,12 @@ internal class BudgetDeadline(
     expire Action, inclusiveBoundary bool = false
 ) : IDisposable {
     private var timer ITimer? = nil
-    private let maxBackoff TimeSpan = TimeSpan.FromSeconds(1)
-    private var work int32 = 0
+    private let minimumRetry TimeSpan = TimeSpan.FromMilliseconds(1)
+    private let maximumDue TimeSpan = TimeSpan.FromMilliseconds(4294967294L)
+    private var deliveryState int32 = 0 // 0: idle, 1: processing or arming, 2: delivery queued
     private var lastRemaining TimeSpan = TimeSpan.Zero
     private var lastDue TimeSpan = TimeSpan.Zero
-    private var usingSystemTimer bool = false
+    private var backoff TimeSpan = TimeSpan.Zero
 
     // Arm once, before exposing the wait to disposal. Publish before Change:
     // an injected provider can deliver a timer callback inline.
@@ -27,9 +28,12 @@ internal class BudgetDeadline(
                 let due = if inclusiveBoundary && remaining < TimeSpan.MaxValue {
                     remaining + TimeSpan.FromTicks(1)
                 } else { remaining }
-                let _ = Interlocked.Increment(ref work)
-                Change(active, due, remaining)
-                DrainQueuedDeliveries()
+                Volatile.Write(ref deliveryState, 1)
+                try {
+                    Change(active, due, remaining)
+                } finally {
+                    FinishDelivery()
+                }
                 return
             }
         }
@@ -37,53 +41,58 @@ internal class BudgetDeadline(
     }
 
     private func OnTimer() {
-        if Interlocked.Increment(ref work) == 1 {
-            ProcessDelivery()
-            DrainQueuedDeliveries()
-        }
-    }
-
-    // A callback delivered inside Change only queues work for the current
-    // armer, so rearming never nests even for a zero-delay timer.
-    private func DrainQueuedDeliveries() {
-        while Interlocked.Decrement(ref work) != 0 {
-            ProcessDelivery()
-        }
-    }
-
-    private func ProcessDelivery() {
-        if let active = Volatile.Read(in timer) {
-            let remaining = budget - clock.GetElapsedTime(startTimestamp)
-            if remaining > TimeSpan.Zero || (inclusiveBoundary && remaining == TimeSpan.Zero) {
-                var minimum = TimeSpan.FromMilliseconds(1)
-                var target = active
-                if remaining == lastRemaining {
-                    if lastDue >= maxBackoff {
-                        minimum = maxBackoff
-                        if !usingSystemTimer {
-                            // The injected scheduler still rounds to zero. Use a
-                            // system wakeup, but keep measuring the original clock.
-                            let fallback = TimeProvider.System.CreateTimer((_) -> OnTimer(), nil,
-                                Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
-                            if !Object.ReferenceEquals(Interlocked.CompareExchange(ref timer, fallback, active), active) {
-                                fallback.Dispose()
-                                return
-                            }
-                            target = fallback
-                            usingSystemTimer = true
-                            active.Dispose()
-                        }
-                    } else {
-                        let doubled = lastDue + lastDue
-                        if doubled > minimum {
-                            minimum = if doubled < maxBackoff { doubled } else { maxBackoff }
-                        }
-                    }
-                }
-                Change(target, if remaining < minimum { minimum } else { remaining }, remaining)
-            } else if Volatile.Read(in timer) != nil {
-                expire()
+        for {
+            let state = Volatile.Read(in deliveryState)
+            if state == 2 {
+                return
             }
+            if Interlocked.CompareExchange(ref deliveryState, state + 1, state) == state {
+                if state == 0 {
+                    ProcessDelivery(false)
+                }
+                return
+            }
+        }
+    }
+
+    // Leave at most one delivery queued while Change is active. Hand it off
+    // only after Change returns, without draining a retry loop on this stack.
+    private func FinishDelivery() {
+        if Interlocked.CompareExchange(ref deliveryState, 0, 1) == 2 {
+            let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
+                Volatile.Write(ref deliveryState, 1)
+                ProcessDelivery(true)
+            }, nil)
+        }
+    }
+
+    private func ProcessDelivery(queuedDuringArm bool) {
+        try {
+            if let active = Volatile.Read(in timer) {
+                let remaining = budget - clock.GetElapsedTime(startTimestamp)
+                if remaining > TimeSpan.Zero || (inclusiveBoundary && remaining == TimeSpan.Zero) {
+                    let waitThreshold = if lastDue < minimumRetry { lastDue } else { minimumRetry }
+                    let waited = !queuedDuringArm && lastRemaining - remaining >= waitThreshold
+                    if waited || backoff == TimeSpan.Zero {
+                        backoff = minimumRetry
+                    } else {
+                        let doubled = backoff + backoff
+                        backoff = if doubled < maximumDue { doubled } else { maximumDue }
+                    }
+                    // If the entire remaining budget already produced an
+                    // immediate delivery, round up to a representable wakeup.
+                    // That changes scheduling, never the deadline comparison.
+                    let limit = if remaining < minimumRetry { minimumRetry } else { remaining }
+                    let due = if backoff <= limit || (!waited && lastDue >= limit) {
+                        backoff
+                    } else { limit }
+                    Change(active, due, remaining)
+                } else if Volatile.Read(in timer) != nil {
+                    expire()
+                }
+            }
+        } finally {
+            FinishDelivery()
         }
     }
 

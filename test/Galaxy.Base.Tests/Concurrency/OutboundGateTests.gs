@@ -499,13 +499,28 @@ public class OutboundGateTests {
     }
 
     @Theory
-    @InlineData(true, false)
-    @InlineData(false, false)
-    @InlineData(false, true)
-    public async func EarlyQuantizedTimerDoesNotTimeOutClose(drainBeforeDeadline bool, roundsToZero bool) Task {
-        let clock = QuantizedTimerClock(if roundsToZero { 10L } else { 1L })
+    @InlineData(true, 1L, false)
+    @InlineData(false, 1L, false)
+    @InlineData(false, 10L, false)
+    @InlineData(false, 2000L, false)
+    @InlineData(false, 1000L, true)
+    public async func EarlyQuantizedTimerDoesNotTimeOutClose(drainBeforeDeadline bool, quantumMilliseconds int64, cancelWhileTicking bool) Task {
+        let clock = QuantizedTimerClock(quantumMilliseconds, cancelWhileTicking)
         let gate = OutboundGate(clock)
+        using let cancel = CancellationTokenSource()
         let watchdog = TimeSpan.FromSeconds(10)
+        using let armReturned = ManualResetEventSlim(false)
+        var retryAtCancellation = TimeSpan.Zero
+        if cancelWhileTicking {
+            clock.OnRead = (read int32) -> {
+                if read == 12 {
+                    if armReturned.Wait(watchdog) {
+                        retryAtCancellation = clock.LastRequested
+                        cancel.Cancel()
+                    }
+                }
+            }
+        }
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let release = ManualResetEventSlim(false)
         let exited = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -521,8 +536,19 @@ public class OutboundGateTests {
         try {
             await entered.Task.WaitAsync(watchdog)
             let started = clock.GetTimestamp()
-            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(if roundsToZero { 0.5 } else { 2.5 }))
+            let roundsToZero = quantumMilliseconds > 1L
+            let budget = if cancelWhileTicking { 100.0 } else if roundsToZero { 0.5 } else { 2.5 }
+            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(budget), cancel.Token)
+            armReturned.Set()
+            if cancelWhileTicking {
+                let ex = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> close.WaitAsync(watchdog))
+                Assert.Equal(cancel.Token, ex.CancellationToken)
+                Assert.True(retryAtCancellation > TimeSpan.FromMilliseconds(1))
+                Assert.Equal(0, gate.PendingWaiterCount)
+                return
+            }
             if roundsToZero {
+                await clock.PositiveArm.Task.WaitAsync(watchdog)
                 Assert.True(clock.Deliveries > 1)
                 Assert.Equal(started, clock.GetTimestamp())
             } else {
@@ -533,7 +559,7 @@ public class OutboundGateTests {
             if drainBeforeDeadline {
                 release.Set()
             } else {
-                clock.Inner.Advance(TimeSpan.FromMilliseconds(if roundsToZero { 10 } else { 1 }))
+                clock.Inner.Advance(TimeSpan.FromMilliseconds(quantumMilliseconds))
             }
             let result = await close.WaitAsync(watchdog)
             Assert.Equal(if drainBeforeDeadline { OutboundCloseOutcome.Quiesced } else { OutboundCloseOutcome.TimedOut },

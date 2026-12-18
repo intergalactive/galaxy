@@ -60,10 +60,20 @@ public class OutboundGate {
     private class CloseWaiter : WaiterNode {
         internal let StartTimestamp int64
         internal let Budget TimeSpan
+        internal let Token CancellationToken
 
-        internal init(startTimestamp int64, budget TimeSpan) {
+        internal init(startTimestamp int64, budget TimeSpan, token CancellationToken) {
             StartTimestamp = startTimestamp
             Budget = budget
+            Token = token
+        }
+
+        internal func ResolveTimeout() {
+            if Token.IsCancellationRequested {
+                let _ = TryCancel()
+            } else {
+                let _ = TryTimeout()
+            }
         }
     }
 
@@ -226,7 +236,7 @@ public class OutboundGate {
 
         let tid = Environment.CurrentManagedThreadId
         let startTimestamp = timeProvider.GetTimestamp()
-        var waiter WaiterNode
+        var waiter CloseWaiter
 
         lock gate {
             if tombstoned {
@@ -246,7 +256,7 @@ public class OutboundGate {
             if cancellationToken.IsCancellationRequested {
                 return Task.FromCanceled[OutboundCloseResult](cancellationToken)
             }
-            waiter = CloseWaiter(startTimestamp, budget)
+            waiter = CloseWaiter(startTimestamp, budget, cancellationToken)
             closeWaiters.EnqueueLocked(waiter)
         }
 
@@ -254,7 +264,7 @@ public class OutboundGate {
     }
 
     private async func AwaitQuiescenceAsync(
-        waiter WaiterNode,
+        waiter CloseWaiter,
         budget TimeSpan,
         startTimestamp int64,
         cancellationToken CancellationToken
@@ -263,8 +273,6 @@ public class OutboundGate {
         var cancelReg = default(CancellationTokenRegistration)
 
         try {
-            deadline.Arm()
-
             if cancellationToken.CanBeCanceled {
                 cancelReg = cancellationToken.Register(() -> {
                     if TryUnlinkWaiter(waiter) {
@@ -273,6 +281,9 @@ public class OutboundGate {
                 })
             }
 
+            if !cancellationToken.IsCancellationRequested {
+                deadline.Arm()
+            }
             let outcome = await waiter.Completion.Task.ConfigureAwait(false)
             if outcome == WaitOutcome.Canceled {
                 throw OperationCanceledException(cancellationToken)
@@ -301,9 +312,9 @@ public class OutboundGate {
         }
     }
 
-    private func TimeoutWaiter(waiter WaiterNode) {
+    private func TimeoutWaiter(waiter CloseWaiter) {
         if TryUnlinkWaiter(waiter) {
-            let _ = waiter.TryTimeout()
+            waiter.ResolveTimeout()
         }
     }
 
@@ -353,7 +364,7 @@ public class OutboundGate {
             node.Next = nil
             if node is CloseWaiter waiter {
                 if timeProvider.GetElapsedTime(waiter.StartTimestamp, drainedTimestamp) >= waiter.Budget {
-                    let _ = waiter.TryTimeout()
+                    waiter.ResolveTimeout()
                 } else {
                     let _ = waiter.TrySignal()
                 }

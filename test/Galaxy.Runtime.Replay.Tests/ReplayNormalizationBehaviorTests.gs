@@ -349,6 +349,33 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func McpAliasesFollowTheEnvelopeUnwrapPositions() {
+        let metadata = JsonValue.Create(HashlessMcpBlock("metadata-server")).ToJsonString()
+        let result = JsonValue.Create(HashlessMcpBlock("result-server")).ToJsonString()
+        let envelope = "{\"resultType\":\"success\",\"textResultForLlm\":$result,\"metadata\":$metadata}"
+        let encodedEnvelope = JsonValue.Create(envelope).ToJsonString()
+        let textParts = "[{\"type\":\"text\",\"text\":$encodedEnvelope}]"
+        let aborted = JsonValue.Create(InterfaceStrings.Format(StringKeys.S05_033)).ToJsonString()
+        let guarded = "{\"resultType\":\"success\",\"textResultForLlm\":$aborted,\"metadata\":$metadata}"
+        for encoded in []bool{false, true} {
+            for content in []string{"{\"data\":$envelope}", "{\"data\":$encodedEnvelope}", "[$envelope]"} {
+                let normalized = NormalizeMcpFixture(content, encoded)
+                let renamed = content.Replace("metadata-server", "other-server", StringComparison.Ordinal)
+                Assert.True(ReplayRequestComparer.Compare(normalized, NormalizeMcpFixture(renamed, encoded)).IsEqual)
+                Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["metadata-server"])
+                Assert.Equal("mcp-server-1", normalized.Mappings.McpServerIds["result-server"])
+            }
+            Assert.Equal("mcp-server-0", NormalizeMcpFixture(guarded, encoded).Mappings.McpServerIds["metadata-server"])
+        }
+        let nativePart = NormalizeMcpFixture(textParts, false)
+        Assert.False(nativePart.Mappings.McpServerIds.ContainsKey("metadata-server"))
+        Assert.Equal("mcp-server-0", nativePart.Mappings.McpServerIds["result-server"])
+        let encodedPart = NormalizeMcpFixture(textParts, true)
+        Assert.Equal("mcp-server-0", encodedPart.Mappings.McpServerIds["metadata-server"])
+        Assert.Equal("mcp-server-1", encodedPart.Mappings.McpServerIds["result-server"])
+    }
+
+    @Fact
     public func HashedMcpRootWithoutTrailingSlashAliasesTheRootAndItsChild() {
         let block = "<skill-context source=\"mcp\" name=\"docs:guide-1234abcd\" server-id=\"srv\" " +
             "root-uri=\"mcp://srv/work/guide-1234abcd\" uri=\"mcp://srv/work/guide-1234abcd/SKILL.md\">Instructions</skill-context>"

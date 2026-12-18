@@ -111,8 +111,9 @@ reflection.
    - MCP skill aliases are allocated in ordinal object-key order (including
      embedded JSON) and array order. Both native and JSON-text tool results
      skip image, file, and tool-reference objects and visit only the `text`
-     field in text parts. Successful envelopes allocate aliases
-     only from their retained payload. Notice-only messages that will be
+     field in text parts. Where S2.18 unwraps a success envelope, only its
+     payload allocates aliases; retained envelopes keep their other fields
+     eligible. Notice-only messages that will be
      dropped do not split parallel tool runs for alias allocation.
      Scan skill blocks across adjacent user
      text parts without crossing memory, image, or structured JSON boundaries.

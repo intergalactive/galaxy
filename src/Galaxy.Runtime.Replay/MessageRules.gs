@@ -498,6 +498,13 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
     }
 }
 
+internal enum McpToolResultPosition {
+    Content,
+    Part,
+    EnvelopeCandidate,
+    Retained
+}
+
 internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     public prop Id string -> "S2.16"
     public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
@@ -591,19 +598,23 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
         let content = msg["content"]
-        let (updated, _) = NormalizeMcpResult(state, content)
+        let (updated, _) = NormalizeMcpResult(state, content, McpToolResultPosition.Content)
         if !object.ReferenceEquals(content, updated) {
             msg["content"] = updated
         }
     }
 
     private func NormalizeMcpResult(state ReplayNormalizationState, node JsonNode?,
-                                    recognizeEnvelope bool = true) (JsonNode?, bool) {
+                                    position McpToolResultPosition) (JsonNode?, bool) {
         var changed = false
+        let canUnwrap = position == McpToolResultPosition.Content || position == McpToolResultPosition.EnvelopeCandidate
         if node is JsonArray arr {
+            let itemPosition = if position == McpToolResultPosition.Content {
+                McpToolResultPosition.Part
+            } else { McpToolResultPosition.Retained }
             for idx in 0 ... arr.Count {
                 let prior = arr[idx]
-                let (updated, itemChanged) = NormalizeMcpResult(state, prior)
+                let (updated, itemChanged) = NormalizeMcpResult(state, prior, itemPosition)
                 if !object.ReferenceEquals(prior, updated) {
                     arr[idx] = updated
                 }
@@ -614,14 +625,18 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
                 return (node, false)
             }
-            let envelope = kind != "text" && recognizeEnvelope && ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
-                obj.ContainsKey("textResultForLlm")
-            let keys = if kind == "text" { []string{"text"} } else if envelope { []string{"textResultForLlm"} } else {
+            let envelope = canUnwrap && ToolJsonEnvelope.TryGetPayload(obj, out _)
+            let keys = if envelope { []string{"textResultForLlm"} } else if kind == "text" { []string{"text"} } else {
                 obj.Select(pair -> pair.Key).OrderBy(key -> key, StringComparer.Ordinal).ToArray()
             }
             for key in keys {
                 let prior = obj[key]
-                let (updated, fieldChanged) = NormalizeMcpResult(state, prior, !envelope)
+                // S2.18 parses envelope strings only at the root and in native top-level text parts.
+                let fieldPosition = if position == McpToolResultPosition.Part && kind == "text" &&
+                    ReplayJson.TryGetString(prior, out _) {
+                    McpToolResultPosition.EnvelopeCandidate
+                } else { McpToolResultPosition.Retained }
+                let (updated, fieldChanged) = NormalizeMcpResult(state, prior, fieldPosition)
                 if !object.ReferenceEquals(prior, updated) {
                     obj[key] = updated
                 }
@@ -629,7 +644,10 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             }
         } else if ReplayJson.TryGetString(node, out let text) {
             if ReplayJson.TryParseJsonContainer(text, out let parsed) {
-                let (_, payloadChanged) = NormalizeMcpResult(state, parsed, recognizeEnvelope)
+                let parsedPosition = if canUnwrap {
+                    McpToolResultPosition.EnvelopeCandidate
+                } else { McpToolResultPosition.Retained }
+                let (_, payloadChanged) = NormalizeMcpResult(state, parsed, parsedPosition)
                 return if payloadChanged {
                     (JsonValue.Create(ReplayJson.WriteCompact(parsed)), true)
                 } else { (node, false) }
@@ -815,6 +833,18 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
     }
 }
 
+internal shared class ToolJsonEnvelope {
+    internal func TryGetPayload(obj JsonObject, out payload JsonNode?) bool {
+        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
+           obj.TryGetPropertyValue("textResultForLlm", out payload) {
+            // An envelope around interruption text is not a whole-result interruption.
+            return !ReplayJson.TryGetString(payload, out let text) || !CatalogRecognizers.IsInterruption(text)
+        }
+        payload = nil
+        return false
+    }
+}
+
 internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
     public prop Id string -> "S2.18"
     public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
@@ -866,14 +896,8 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
     }
 
     private func TryUnwrapSuccessEnvelope(obj JsonObject, out value string) bool {
-        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
-           obj.TryGetPropertyValue("textResultForLlm", out let inner) {
+        if ToolJsonEnvelope.TryGetPayload(obj, out let inner) {
             if ReplayJson.TryGetString(inner, out let innerText) {
-                // An envelope around interruption text is not a whole-result interruption.
-                if CatalogRecognizers.IsInterruption(innerText) {
-                    value = ""
-                    return false
-                }
                 value = if ReplayJson.TryParseJsonContainer(innerText, out let parsed) { ReplayJson.WriteSortedCompact(parsed) } else { innerText }
                 return true
             }

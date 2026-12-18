@@ -1,4 +1,4 @@
-# ADR-0005: macOS PTY cleanup confirmation
+# ADR-0033: macOS PTY cleanup confirmation
 
 - **Status:** Proposed
 - **Date:** 2026-12-17
@@ -62,3 +62,7 @@ can block cleanup even after the root exits; the owner may retry once that
 job stops. Native macOS x64 and Arm64 evidence is still required: exercise
 ordinary owned processes, including reparenting, a job in another group,
 and an injected incomplete observation with reservation retention.
+
+## Open Questions
+
+- How can macOS confirm a full tree drain? Tracked in #40.

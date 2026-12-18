@@ -53,14 +53,15 @@ internal shared class P00ExitValidator {
                 errors.Add("$id p00-exit.json must be next to its VERDICT.md.")
                 continue
             }
-            let verdict = VerdictValidator.ParseAndValidateFile(verdictFiles[0], runners)
+            let recordedBlocks = HashSet[string](StringComparer.Ordinal)
+            let verdict = VerdictValidator.ParseP00ExitFile(verdictFiles[0], runners, recordedBlocks)
             if verdict.Errors.Length > 0 {
                 errors.AddRange(verdict.Errors)
                 continue
             }
             // P00 requires S3 on Unix, S4 on Windows, and every other spike on all targets.
             let osScope = if id == "S3" { "unix" } else if id == "S4" { "windows" } else { "all" }
-            P00ExitJson.ValidateFile(exitFiles[0], id, osScope, runners, planIds, verdict.Rows, errors)
+            P00ExitJson.ValidateFile(exitFiles[0], id, osScope, runners, planIds, verdict.Rows, recordedBlocks, errors)
         }
 
         return SpikeCheckReport(runnersFile, count, 0, errors.ToArray())

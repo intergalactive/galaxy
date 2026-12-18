@@ -1081,7 +1081,15 @@ public class SpikeCheckTests {
     @InlineData("missing-file", "Expected exactly one S3 p00-exit.json, found 0")
     @InlineData("duplicate-file", "Expected exactly one S3 p00-exit.json, found 2")
     @InlineData("table-mismatch", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("commented-table", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("fenced-table", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("duplicate-table", "multiple visible target verdict tables")
+    @InlineData("hidden-only-table", "missing target verdicts table")
     @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
+    @InlineData("block-mismatch", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-continuation", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("hidden-blocks", "")
+    @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
     @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
     @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
     @InlineData("later-only", "")
@@ -1112,7 +1120,14 @@ public class SpikeCheckTests {
             if id == "S3" && scenario == "missing-file" {
                 continue
             }
-            File.WriteAllText(Path.Combine(dir, "p00-exit.json"), if id == "S3" { ChangeP00ExitJson(json, scenario) } else { json })
+            let sidecar = if id == "S3" {
+                ChangeP00ExitJson(json, scenario)
+            } else if id == "S4" && scenario == "unicode" {
+                ChangeP00ExitJson(json, "unknown-key")
+            } else {
+                json
+            }
+            File.WriteAllText(Path.Combine(dir, "p00-exit.json"), sidecar)
             if id == "S3" && scenario == "duplicate-file" {
                 let extraDir = temp.ChildPath("spikes/S3-extra")
                 let _ = Directory.CreateDirectory(extraDir)
@@ -1131,6 +1146,10 @@ public class SpikeCheckTests {
         } else {
             Assert.Equal(1, result.ExitCode)
             Assert.Contains(expectedError, result.StderrUtf8, StringComparison.Ordinal)
+            if scenario == "unicode" {
+                Assert.Contains("S3-fixture/p00-exit.json:".Replace('/', Path.DirectorySeparatorChar), result.StderrUtf8, StringComparison.Ordinal)
+                Assert.Contains("Unknown key 'extra'", result.StderrUtf8, StringComparison.Ordinal)
+            }
         }
     }
 
@@ -1138,7 +1157,16 @@ public class SpikeCheckTests {
         var verdict = if id == "S7" { BuildS7Verdict() } else { BuildBaseVerdict(id, "not-run") }
         if id == "S1" {
             verdict = ChangePassingRow(verdict, "linux-x64", "pass-with-workaround")
-            if scenario == "table-mismatch" {
+            if scenario == "commented-table" {
+                verdict = "<div><!--\n$verdict\n--></div>\n\n" + ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "fenced-table" {
+                verdict = "- ````markdown\n  ```markdown\n$verdict\n  ```\n  ````\n\n" +
+                    ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "duplicate-table" {
+                verdict += "\n$verdict"
+            } else if scenario == "hidden-only-table" {
+                verdict = "# S1: Fixture\n\n<!--\n$verdict\n-->\n"
+            } else if scenario == "table-mismatch" {
                 verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
             } else if scenario == "missing-row" {
                 verdict = verdict.Replace("| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n", "")
@@ -1149,9 +1177,21 @@ public class SpikeCheckTests {
                 verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
             } else if scenario == "missing-file" {
                 verdict += "\n```p00-exit\n$json\n```\n"
+            } else if scenario == "hidden-blocks" {
+                verdict += "\n<div><!--\n- **Blocked Phases:** P00.03\n--></div>\n\n```markdown\nBlocked Phases: P00.04\n```\n"
             } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
+                let blocked = switch scenario {
+                    case "p00-slice": "P22.10, P00.06"
+                    case "p00-phase": "P00"
+                    case "later-only": "P03.100, P22.10"
+                    case "p27": "P27, P27.122"
+                    case "unknown-slice": "P99.99"
+                    case "block-mismatch": "<!-- P22.10 --> _P00.03_"
+                    case "block-continuation": "P22.10\nmacOS: _P00.03_"
+                    default: "P22.10"
+                }
                 verdict = ChangePassingRow(verdict, "osx-arm64", "fail") +
-                    "\n- **Owner Decision:** Retain the current workaround for later work.\n- **Blocked Phases:** P22.10\n"
+                    "\n- **Owner Decision:** Retain the current workaround for later work.\n- **Blocked Phases:** $blocked\n"
             }
         } else if id == "S4" {
             for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
@@ -1189,6 +1229,8 @@ public class SpikeCheckTests {
             case "p27": failed.Replace("[]", "[\"P27\",\"P27.122\"]")
             case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
             case "open": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
+            case "unicode": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"\\uD800\"")
+            case "block-mismatch" or "block-continuation": failed.Replace("[]", "[\"P22.10\"]")
             case "in-scope-not-run": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
             case "excluded-pass": json.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
             case "unexplained-failure": failed

@@ -13,8 +13,9 @@ failure blocks P00. Markdown prose has no unambiguous schema for that decision.
 
 Each S1–S11 directory must contain exactly one `p00-exit.json` beside its
 `VERDICT.md`, with the strict JSON shape in the [spike template](../../spikes/README.md).
-The preflight reads acceptance and deferred blockers only from JSON. It uses
-the existing verdict table parser to cross-check every target against JSON.
+The preflight reads acceptance from JSON. It strips HTML comments and fenced
+code before using the existing parser to require one visible target table.
+It cross-checks every target and the set of recorded blocked IDs against JSON.
 It normalizes a documented workaround to `pass` and `not-run` to `excluded`
 only for targets excluded by the runner record or fixed spike OS scope.
 Neither verdict file can narrow that scope. Regular spike validation remains

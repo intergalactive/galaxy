@@ -20,7 +20,8 @@ sample result:
 ```
 
 Use the spike ID from the directory name and include all eight target keys.
-Every JSON status must match the corresponding verdict table row. Use `pass`
+Each verdict must have one visible target table; tables in HTML comments and
+code fences do not count. Every JSON status must match its table row. Use `pass`
 for `pass` or `pass-with-workaround` in the table, and `fail` for a failed
 target. A `not-run` table row corresponds to `excluded` or `not-run` in JSON
 only when excluded by the fixed scope or the runner record. S3 covers Unix,
@@ -28,8 +29,9 @@ S4 covers Windows, and the other spikes cover all targets. Neither verdict
 file may narrow the scope.
 
 Keep `p00Acceptance` at `open` until the spike's P00 acceptance is complete.
-Use `blocks` for the phase and slice IDs this verdict blocks, or `[]` if
-none. For exit, every failed target needs a recorded later-phase deferral:
+Use `blocks` for the same set of phase and slice IDs recorded in the visible
+`Blocked Phases` or `Blocked Slices` field of the verdict, or `[]` if none.
+For exit, every failed target needs a recorded later-phase deferral:
 the `blocks` list must be nonempty and contain only known later IDs. `P00`
 and its slices always block exit. Use strict JSON with no extra or repeated
 keys. See [ADR 0036](../docs/adr/0036-structured-p00-exit-verdicts.md).

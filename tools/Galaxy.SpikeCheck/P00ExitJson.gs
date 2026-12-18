@@ -14,6 +14,7 @@ internal shared class P00ExitJson {
         runners RunnerRecord,
         planIds HashSet[string],
         verdictRows []VerdictTargetRow,
+        recordedBlocks HashSet[string],
         errors List[string]
     ) {
         try {
@@ -70,8 +71,15 @@ internal shared class P00ExitJson {
             if anyFail && blocks.Count == 0 {
                 errors.Add("$path: a failed target requires 'blocks' to name at least one later phase or slice.")
             }
+            if !blocks.SetEquals(recordedBlocks) {
+                let expected = string.Join(", ", recordedBlocks.OrderBy(id -> id, StringComparer.Ordinal))
+                let actual = string.Join(", ", blocks.OrderBy(id -> id, StringComparer.Ordinal))
+                errors.Add("$path: 'blocks' [$actual] disagrees with VERDICT.md blocked IDs [$expected].")
+            }
         } catch (ex JsonException) {
             errors.Add("$path: malformed p00-exit JSON: ${ex.Message}")
+        } catch (ex InvalidOperationException) {
+            errors.Add("$path: could not decode p00-exit JSON: ${ex.Message}")
         } catch (ex FormatException) {
             errors.Add("$path: ${ex.Message}")
         }

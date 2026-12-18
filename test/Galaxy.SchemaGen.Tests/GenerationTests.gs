@@ -20,6 +20,8 @@ public class GenerationTests {
         schema.Api["$$defs"] = JsonNode.Parse(
             "{\"Absent\":{\"oneOf\":[{\"const\":\"only-one-arm\"},{\"type\":\"null\"}]}," +
             "\"Single\":{\"const\":\"fixed\"},\"Empty\":{\"enum\":[\"\"]}," +
+            "\"StringArray\":{\"const\":\"fixed\",\"type\":[\"string\"]}," +
+            "\"StringAndInteger\":{\"const\":\"fixed\",\"type\":[\"integer\",\"string\"]}," +
             "\"Agree\":{\"enum\":[\"fixed\"],\"allOf\":[{\"$$ref\":\"#/$$defs/Single\"}]}," +
             "\"Conflict\":{\"$$ref\":\"#/$$defs/Single\",\"enum\":[\"other\"]}," +
             "\"LocalConflict\":{\"const\":\"fixed\",\"enum\":[null]}," +
@@ -31,6 +33,9 @@ public class GenerationTests {
             "\"NestedChoice\":{\"$$ref\":\"#/$$defs/Absent\",\"const\":\"only-one-arm\"}," +
             "\"ObjectHints\":{\"const\":\"fixed\",\"properties\":{\"label\":{\"type\":\"string\"}}}," +
             "\"Negation\":{\"const\":\"fixed\",\"not\":{\"const\":\"other\"}}," +
+            "\"RecursiveTarget\":{\"$$id\":\"recursive-target\",\"$$recursiveAnchor\":true,\"const\":\"other\"}," +
+            "\"DualRef\":{\"const\":\"fixed\",\"$$ref\":\"#/$$defs/Single\",\"$$recursiveRef\":\"#/$$defs/RecursiveTarget\"}," +
+            "\"DualRefBare\":{\"$$ref\":\"#/$$defs/Single\",\"$$recursiveRef\":\"#/$$defs/RecursiveTarget\"}," +
             "\"Cycle\":{\"const\":\"fixed\",\"$$ref\":\"#/$$defs/Cycle\"}}"
         )
         schema.Save()
@@ -41,6 +46,8 @@ public class GenerationTests {
             ("Absent", StringLiteralState.Absent, nil, true),
             ("Single", StringLiteralState.Literal, "fixed", false),
             ("Empty", StringLiteralState.Literal, "", false),
+            ("StringArray", StringLiteralState.Literal, "fixed", false),
+            ("StringAndInteger", StringLiteralState.Literal, "fixed", false),
             ("Agree", StringLiteralState.Literal, "fixed", false),
             ("Conflict", StringLiteralState.Conflict, nil, false),
             ("LocalConflict", StringLiteralState.Conflict, nil, false),
@@ -50,7 +57,9 @@ public class GenerationTests {
             ("Integer", StringLiteralState.Unsupported, nil, false),
             ("NestedChoice", StringLiteralState.Unsupported, nil, false),
             ("ObjectHints", StringLiteralState.Unsupported, nil, false),
-            ("Negation", StringLiteralState.Unsupported, nil, false)
+            ("Negation", StringLiteralState.Unsupported, nil, false),
+            ("DualRef", StringLiteralState.Unsupported, nil, false),
+            ("DualRefBare", StringLiteralState.Unsupported, nil, false)
         } {
             let site = definitions.GetProperty(name)
             let result = ResolveStringLiteral(input.References, site, nil)
@@ -60,6 +69,40 @@ public class GenerationTests {
         }
         let cycle = Assert.Throws[InvalidDataException](() -> ResolveStringLiteral(input.References, definitions.GetProperty("Cycle"), nil))
         Assert.Contains("Cyclic schema alias", cycle.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{\"oneOf\":[{\"type\":\"object\",\"required\":[\"file\"],\"properties\":{\"file\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"}}},{\"type\":\"object\",\"required\":[\"url\"],\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"}}}]}")
+    @InlineData("{\"properties\":{\"label\":{\"type\":\"string\"}},\"oneOf\":[{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"}}},{\"type\":\"null\"}]}")
+    public func OrdinaryKindFieldsDoNotCreateTaggedUnions(choice string) {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse("{\"Choice\":$choice}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public partial class Choice {", types, StringComparison.Ordinal)
+        Assert.DoesNotContain("UnknownChoice", types, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func KindDiscriminatorKeepsScopedEnclosingDeclarations(throughAllOf bool) {
+        using let schema = SchemaFixture()
+        let reference = "{\"$$ref\":\"#/$$defs/Base\"}"
+        let shared = "\"properties\":{\"kind\":{\"$$ref\":\"#/$$defs/Tag\"}}"
+        let enclosing = if throughAllOf { "\"allOf\":[$reference,{$shared}]" }
+                        else { "\"$$ref\":\"#/$$defs/Base\",$shared" }
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Choice\":{\"$$id\":\"choice-scope\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
+            "\"Base\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"yes\"}}}," +
+            "{\"properties\":{\"kind\":{\"const\":\"no\"}}}]}},$enclosing}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Contains("api.schema.json#/$$defs/Choice/$$defs/Base/oneOf/1: conflicting discriminator 'kind' (see #43)", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     @Theory

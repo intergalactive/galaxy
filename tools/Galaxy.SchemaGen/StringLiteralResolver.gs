@@ -6,7 +6,7 @@ import System.Text.Json
 
 internal enum StringLiteralState { Absent, Literal, Conflict, Unsupported }
 
-internal data class StringLiteralResolution(State StringLiteralState, Value string?)
+internal data class StringLiteralResolution(State StringLiteralState, Value string?, HasStringCandidate bool)
 
 func ResolveStringLiteral(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) StringLiteralResolution {
     return IntersectStringLiterals(references, [](JsonElement, JsonElement?){(node, inheritedAnchor)})
@@ -22,6 +22,8 @@ func IntersectStringLiterals(
     var literal = default(JsonElement)
     var conflict = false
     var unsupported = false
+    var hasStringCandidate = false
+    var dualReference = false
     while pending.TryPop(out let site) {
         var schema = site.Item1
         var inherited = site.Item2
@@ -35,6 +37,9 @@ func IntersectStringLiterals(
             if !expanded.Add((schema, anchor)) {
                 break
             }
+            dualReference = dualReference ||
+                (Field(schema, "$$ref").ValueKind != JsonValueKind.Undefined &&
+                 Field(schema, "$$recursiveRef").ValueKind != JsonValueKind.Undefined)
             unsupported = !SupportedLiteralConstraints(schema) || unsupported
             let constant = Field(schema, "const")
             let values = Field(schema, "enum")
@@ -43,6 +48,7 @@ func IntersectStringLiterals(
             } else { default(JsonElement) }
             for constraint in []JsonElement{constant, singleton} {
                 if constraint.ValueKind != JsonValueKind.Undefined {
+                    hasStringCandidate = hasStringCandidate || constraint.ValueKind == JsonValueKind.String
                     if literal.ValueKind == JsonValueKind.Undefined {
                         literal = constraint
                     } else if !JsonElement.DeepEquals(literal, constraint) {
@@ -63,17 +69,20 @@ func IntersectStringLiterals(
             inherited = anchor
         }
     }
+    if dualReference {
+        return StringLiteralResolution(StringLiteralState.Unsupported, nil, hasStringCandidate)
+    }
     if conflict {
-        return StringLiteralResolution(StringLiteralState.Conflict, nil)
+        return StringLiteralResolution(StringLiteralState.Conflict, nil, hasStringCandidate)
     }
     // Schema forms without a string candidate use ordinary DTO inference.
     // A discriminator, unlike an ordinary field, must establish a candidate.
-    if unsupported && (requireLiteral || literal.ValueKind == JsonValueKind.String) {
-        return StringLiteralResolution(StringLiteralState.Unsupported, nil)
+    if unsupported && (requireLiteral || hasStringCandidate) {
+        return StringLiteralResolution(StringLiteralState.Unsupported, nil, hasStringCandidate)
     }
     return if literal.ValueKind == JsonValueKind.String {
-        StringLiteralResolution(StringLiteralState.Literal, literal.GetString())
-    } else { StringLiteralResolution(StringLiteralState.Absent, nil) }
+        StringLiteralResolution(StringLiteralState.Literal, literal.GetString(), true)
+    } else { StringLiteralResolution(StringLiteralState.Absent, nil, false) }
 }
 
 func SupportedLiteralConstraints(schema JsonElement) bool {
@@ -103,11 +112,15 @@ func AcceptsStringLiteralType(type JsonElement) bool {
     if type.ValueKind == JsonValueKind.String {
         return type.GetString() == "string"
     }
-    if type.ValueKind != JsonValueKind.Array || type.GetArrayLength() != 2 ||
-       type[0].ValueKind != JsonValueKind.String || type[1].ValueKind != JsonValueKind.String {
+    if type.ValueKind != JsonValueKind.Array {
         return false
     }
-    let first = type[0].GetString()
-    let second = type[1].GetString()
-    return (first == "string" && second == "null") || (first == "null" && second == "string")
+    let names = HashSet[string]()
+    for item in type.EnumerateArray() {
+        let name = if item.ValueKind == JsonValueKind.String { item.GetString() ?? "" } else { "" }
+        if !(name is "string" or "null" or "boolean" or "object" or "array" or "number" or "integer") || !names.Add(name) {
+            return false
+        }
+    }
+    return names.Contains("string")
 }

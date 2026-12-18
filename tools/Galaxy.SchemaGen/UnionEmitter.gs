@@ -31,7 +31,7 @@ internal partial class WireEmitter {
             if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
                 continue
             }
-            if let cases = KindCases(schema, anchor) {
+            if let cases = KindCases(schema, anchor, site, inheritedAnchor) {
                 if found != nil {
                     throw InvalidDataException("Multiple kind-discriminated oneOf groups in the same unconditional schema.")
                 }
@@ -54,7 +54,9 @@ internal partial class WireEmitter {
         return found
     }
 
-    private func KindCases(schema JsonElement, anchor JsonElement?) SortedDictionary[string, JsonElement]? {
+    private func KindCases(
+        schema JsonElement, anchor JsonElement?, enclosing JsonElement, enclosingAnchor JsonElement?
+    ) SortedDictionary[string, JsonElement]? {
         let alternatives = Field(schema, "oneOf")
         if alternatives.ValueKind != JsonValueKind.Array {
             return nil
@@ -63,11 +65,12 @@ internal partial class WireEmitter {
         for branch in alternatives.EnumerateArray() {
             branches.Add(ObjectShape(references, branch, anchor, unconditionalOnly: true))
         }
-        // Ordinary oneOf schemas without branch-local kind declarations are not tagged unions.
-        if !branches.Any(shape -> shape.Declarations.ContainsKey("kind")) {
+        // A kind member alone is not evidence that the author intended a tagged union.
+        if !branches.Any(shape -> IntersectStringLiterals(references, DiscriminatorSites("kind", shape)).HasStringCandidate) {
             return nil
         }
-        let common = ObjectShape(references, schema, anchor, unconditionalOnly: true)
+        // The entire enclosing intersection applies to each branch, including sibling allOf members.
+        let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for i in 0 ... branches.Count {
             let path = "${references.PathOf(schema)}/oneOf/$i"
@@ -445,14 +448,7 @@ internal partial class WireEmitter {
 internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
 
 func Discriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string, path string) string {
-    let sites = List[(JsonElement, JsonElement?)]()
-    for shape in []ObjectShape{common, branch} {
-        if shape.Declarations.TryGetValue(name, out let declarations) {
-            for (field, _, anchor) in declarations {
-                sites.Add((field, anchor))
-            }
-        }
-    }
+    let sites = DiscriminatorSites(name, common).Concat(DiscriminatorSites(name, branch))
     let result = IntersectStringLiterals(references, sites, requireLiteral: true)
     if let tag = result.Value {
         if tag != "" {
@@ -465,6 +461,13 @@ func Discriminator(references ApiReferences, common ObjectShape, branch ObjectSh
         default: "ambiguous"
     }
     throw InvalidDataException("$path: $reason discriminator '$name' (see #43); expected one supported nonempty string literal.")
+}
+
+func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement, JsonElement?)] {
+    if shape.Declarations.TryGetValue(name, out let declarations) {
+        return declarations.Select(declaration -> (declaration.Item1, declaration.Item3))
+    }
+    return Enumerable.Empty[(JsonElement, JsonElement?)]()
 }
 
 func AddCase(cases SortedDictionary[string, JsonElement], tag string, node JsonElement) {

@@ -249,7 +249,7 @@ public class YamlNodeReader {
             if afterMarker < markerLine.Raw.Length && markerLine.Raw[afterMarker] != '#' {
                 // Inline root node on the '---' line (e.g. `--- "scalar"` or `--- !tag value`).
                 lineIndex += 1
-                rootNode = ParseInlineOrNestedValue(markerLine, afterMarker, -1, 0, false)
+                rootNode = ParseInlineOrNestedValue(markerLine, afterMarker, -1, 0, false, true)
             } else {
                 lineIndex += 1
                 SkipBlankAndComments()
@@ -782,7 +782,8 @@ public class YamlNodeReader {
         startCol int32,
         parentIndent int32,
         depth int32,
-        allowIndentlessSequence bool
+        allowIndentlessSequence bool,
+        onDocumentStartLine bool = false
     ) YamlNodeDto {
         EnsureDepth(depth, line.Number)
         let props = ParseNodeProperties(line.Raw, startCol, line.Number)
@@ -806,6 +807,11 @@ public class YamlNodeReader {
             empty.Value = ""
             empty.IsNull = true
             return ApplyProperties(empty, props.Anchor, props.Tag)
+        }
+
+        if onDocumentStartLine &&
+           (IsSequenceDashAt(line.Raw, pos) || TrySplitMappingEntry(line.Raw, pos, line.Number, false).Found) {
+            throw YamlParseException("Block mappings and sequences on the document start line are not supported.", line.Number)
         }
 
         return ParseInlineValueAfterProperties(line, pos, parentIndent, depth, props.Anchor, props.Tag)

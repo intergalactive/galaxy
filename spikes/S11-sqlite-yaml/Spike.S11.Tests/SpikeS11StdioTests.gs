@@ -2206,6 +2206,60 @@ public class SpikeS11StdioTests {
     @Theory
     @InlineData(S11RuntimeMode.Jit)
     @InlineData(S11RuntimeMode.NativeAot)
+    public async func YamlDocumentStart_RejectsInlineBlockCollectionsAndPreservesSupportedNodes(mode S11RuntimeMode) Task {
+        using let session = S11ProcessSession.Start(fixture.GetReleaseInvocation(mode), fixture.RepoRoot, Array.Empty[string](), nil)
+        var reqId = 1
+        let rejected = [](string, int32){
+            ("--- key: !custom value\n", 1),
+            ("# header\n--- \"key\": &a value\n", 2),
+            ("--- : value\n", 1),
+            ("--- - !custom item\n", 1),
+            ("--- &a - item\n", 1),
+            ("--- ? key\n", 1)
+        }
+        for entry in rejected {
+            let (yaml, expectedLine) = entry
+            let reply = await session.SendRpcRequestAsync(reqId, "yaml.parse", BuildJsonObject(("yaml", yaml)), defaultTimeout)
+            reqId += 1
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+            Assert.False(doc.RootElement.TryGetProperty("result", out _), "Unsupported inline block node must be rejected: '$yaml'")
+            let err = doc.RootElement.GetProperty("error")
+            Assert.Equal(JsonRpcServer.YamlParseErrorCode, err.GetProperty("code").GetInt32())
+            Assert.Equal(expectedLine, err.GetProperty("data").GetProperty("line").GetInt32())
+        }
+
+        let supported = [](string, string, string, string, string){
+            ("--- !custom x\n", "scalar", "tags", "tag", "!custom"),
+            ("--- &a x\n", "scalar", "anchors", "anchor", "a"),
+            ("--- *a\n", "alias", "aliases", "alias", "a"),
+            ("--- [a]\n", "sequence", "", "", ""),
+            ("--- {a: b}\n", "mapping", "", "", ""),
+            ("--- {a: !custom b}\n", "mapping", "tags", "tag", "!custom"),
+            ("--- \"a: b\"\n", "scalar", "", "", ""),
+            ("---\na: !custom b\n", "mapping", "tags", "tag", "!custom")
+        }
+        for entry in supported {
+            let (yaml, kind, features, featureKind, featureName) = entry
+            let reply = await session.SendRpcRequestAsync(reqId, "yaml.parse", BuildJsonObject(("yaml", yaml)), defaultTimeout)
+            reqId += 1
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+            let res = doc.RootElement.GetProperty("result")
+            Assert.Equal(kind, res.GetProperty("root").GetProperty("kind").GetString())
+            Assert.Equal(features != "", res.GetProperty("hasDisallowedFeatures").GetBoolean())
+            if features != "" {
+                let detected = res.GetProperty(features)
+                Assert.Equal(1, detected.GetArrayLength())
+                AssertFeature(detected[0], featureKind, featureName, if yaml.StartsWith("---\n", StringComparison.Ordinal) { 2 } else { 1 })
+            }
+        }
+
+        let exitSummary = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exitSummary.ExitCode)
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
     public async func YamlAdversarialRegressions_DeepNestingFlowPairsFencesEscapesAndWhitespace(
         mode S11RuntimeMode
     ) Task {

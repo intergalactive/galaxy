@@ -10,12 +10,14 @@ internal class TimedSqliteBatch {
     private let handle sqlite3
     private let pending PendingDbQuery
     private let onLockWait Action?
+    private let onNativeStep Action?
     private var lockWait TimeSpan
 
-    public init(handle sqlite3, pending PendingDbQuery, onLockWait Action?) {
+    public init(handle sqlite3, pending PendingDbQuery, onLockWait Action?, onNativeStep Action?) {
         this.handle = handle
         this.pending = pending
         this.onLockWait = onLockWait
+        this.onNativeStep = onNativeStep
     }
 
     public func Prepare(sql ReadOnlySpan[uint8], out bytesConsumed int32) sqlite3_stmt {
@@ -37,6 +39,7 @@ internal class TimedSqliteBatch {
     public func Step(stmt sqlite3_stmt) int32 {
         while true {
             CheckCancellation()
+            onNativeStep?.Invoke()
             let rc = raw.sqlite3_step(stmt)
             if rc == raw.SQLITE_ROW || rc == raw.SQLITE_DONE {
                 return rc
@@ -72,7 +75,6 @@ internal class TimedSqliteBatch {
         onLockWait?.Invoke()
         let _ = pending.WaitCancellationToken.WaitHandle.WaitOne(delayMs)
         lockWait += Stopwatch.GetElapsedTime(start)
-        CheckCancellation()
         return lockWait < budget
     }
 

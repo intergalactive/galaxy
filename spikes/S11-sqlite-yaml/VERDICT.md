@@ -36,19 +36,23 @@ A deadline starts at query admission. A query with a positive `timeoutMs` owns
 its SQLite `BUSY` retry loop. It waits in cancellable intervals up to 25 ms and
 checks cancellation before every prepare and step. The five-second budget
 counts lock waits per statement, not successful execution. `sqlite3_interrupt`
-still handles active VM work. The native 5 s busy timeout is restored before
-the connection is handed to another operation. See
+still handles active VM work. A native progress handler checks cancellation at
+a 1,000-instruction interval, and a commit hook covers short writes that could
+finish before the first poll. Both hooks are removed and the native 5 s busy
+timeout is restored before the connection is handed to another operation. See
 [ADR-0035](../../docs/adr/0035-s11-sqlite-lock-wait-cancellation.md).
 
 The Linux x64 regressions run JIT and NativeAOT against a second connection
 holding a write lock in WAL mode. After observing a lock wait, they advance
 the injected clock and require a cancellation reply within three seconds,
 whether the other writer keeps or releases the lock. A retry-boundary test
-forces cancellation and lock release between `BUSY` and the next step. The
-cancelled write inserts no row, and the connection remains usable. A separate
-batch verifies that a successful statement taking over five seconds does not
-consume the next statement's lock-wait budget. The full local Linux x64 suite
-passed 70/70 tests with no trim/AOT diagnostics.
+forces cancellation and lock release after `BUSY` and counts native step
+calls. Statement-entry tests force the deadline after the managed check and
+disable the interrupt signal to verify both native callbacks. The cancelled
+writes insert no rows, and the connection remains usable. A separate batch
+verifies that a successful statement taking over five seconds does not consume
+the next statement's lock-wait budget. The full local Linux x64 suite passed
+74/74 tests, with no trim/AOT diagnostics.
 
 This is not a bound on native I/O, rollback, disposal, or RPC delivery in
 general. #42 tracks the allowed deadline overshoot and which phases the

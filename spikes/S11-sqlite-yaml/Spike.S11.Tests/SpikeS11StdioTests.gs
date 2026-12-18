@@ -4,6 +4,7 @@ import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import Microsoft.Data.Sqlite
 import Spike.S11.SqliteYaml
+import SQLitePCL
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -507,6 +508,7 @@ public class SpikeS11StdioTests {
         Assert.Equal(7L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
         let exit = await session.WaitForCleanExitAsync(defaultTimeout)
         Assert.Equal(0, exit.ExitCode)
+        Assert.DoesNotContain("TEST_HOOK_QUERY_RETRIED_AFTER_CANCELLATION=2", exit.StderrText)
     }
 
     @Fact
@@ -527,20 +529,87 @@ public class SpikeS11StdioTests {
         let pending = host.BeginQuery(
             "INSERT INTO writes VALUES (1);", parameters, 60_000L, clock, CancellationToken.None
         )
+        var nativeSteps = 0
         let err = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
             let _ = await host.ExecuteQueryToJsonUtf8Async(pending, 1024, nil, () -> {
                 // Force the exact interleave: BUSY, deadline, unlock, then a potential next step.
+                Assert.Equal(1, nativeSteps)
                 clock.Advance(TimeSpan.FromSeconds(61))
                 writeLock.Rollback()
-            })
+            }, () -> { nativeSteps += 1 })
         })
         Assert.True(err.Interrupted)
+        Assert.Equal(1, nativeSteps)
         let probe = host.BeginQuery(
             "SELECT count(*) FROM writes;", parameters, 0L, clock, CancellationToken.None
         )
         let reply = await host.ExecuteQueryToJsonUtf8Async(probe, 1024, nil)
         using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
         Assert.Equal(0L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit, false)
+    @InlineData(S11RuntimeMode.NativeAot, false)
+    @InlineData(S11RuntimeMode.Jit, true)
+    @InlineData(S11RuntimeMode.NativeAot, true)
+    public async func ClockDrivenInterrupt_DeadlineAtNativeWriteEntry_DoesNotCommit(
+        mode S11RuntimeMode, longWrite bool
+    ) Task {
+        using let dbTemp = TestTempDirectory("s11-native-write-entry")
+        let dbPath = dbTemp.ChildPath("native-write-entry.db")
+        let clock = ManualTimeProvider()
+        using let session = S11ProcessSession.Start(
+            fixture.GetClockHookInvocation(mode), fixture.RepoRoot, []string{"--db", dbPath}, clock, true
+        )
+        Assert.True(session.ClockServer!!.WaitForClientConnected(defaultTimeout), "No clock handshake on $mode.")
+        let setup = await session.SendRpcRequestAsync(
+            1, "db.exec", BuildJsonObject(("sql", "CREATE TABLE writes (value INTEGER);")), defaultTimeout
+        )
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](setup))
+            Assert.True(doc.RootElement.TryGetProperty("result", out _), doc.RootElement.GetRawText())
+        }
+
+        let recursive = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000) "
+        let sql = if longWrite {
+            recursive + "INSERT INTO writes SELECT n FROM seq;"
+        } else {
+            "INSERT INTO writes VALUES (1);"
+        }
+        await session.WriteRpcRequestAsync(
+            2, "db.query", "{\"sql\":\"$sql\",\"timeoutMs\":1000}", defaultTimeout
+        )
+        let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_NATIVE_STEP=2", defaultTimeout)
+        // The child has passed the managed check but has not entered sqlite3_step.
+        clock.Advance(TimeSpan.FromSeconds(2))
+        let reply = await session.ReadNextFrameAsync(defaultTimeout)
+        Assert.NotNull(reply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(2, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.TryGetProperty("error", out let error), doc.RootElement.GetRawText())
+            Assert.Equal(JsonRpcServer.SqliteInterruptedCode, error.GetProperty("code").GetInt32())
+            let data = error.GetProperty("data")
+            let expected = if longWrite { raw.SQLITE_INTERRUPT } else { raw.SQLITE_CONSTRAINT_COMMITHOOK }
+            Assert.Equal(expected, data.GetProperty("sqliteExtendedErrorCode").GetInt32())
+        }
+
+        let probe = await session.SendRpcRequestAsync(
+            3, "db.query", BuildJsonObject(("sql", "SELECT count(*) FROM writes;")), defaultTimeout
+        )
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](probe))
+            Assert.Equal(0L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+        }
+        // The same connection must run enough VM instructions to poll, and then commit.
+        let followUp = await session.SendRpcRequestAsync(
+            4, "db.exec", BuildJsonObject(("sql", recursive + "INSERT INTO writes SELECT n FROM seq;")), defaultTimeout
+        )
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](followUp))
+        Assert.True(doc.RootElement.TryGetProperty("result", out _), doc.RootElement.GetRawText())
+        let exit = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exit.ExitCode)
     }
 
     @Theory

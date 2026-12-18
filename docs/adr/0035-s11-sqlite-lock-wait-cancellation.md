@@ -27,16 +27,25 @@ cancellation immediately before every prepare and step, including re-entry
 after a wait. Only resume a live VM; never reset or replay a statement.
 `LOCKED` and `BUSY_SNAPSHOT` are returned without retrying.
 
+Install SQLitePCLRaw's [progress handler](https://sqlite.org/c3ref/progress_handler.html)
+with a 1,000-instruction interval for timed batches. Its callback polls
+cancellation without calling back into SQLite. A deadline can fire after the
+managed check but before the first step, which can clear an interrupt sent to
+an idle connection. A [commit hook](https://sqlite.org/c3ref/commit_hook.html)
+also vetoes commits after cancellation so a short write cannot slip through
+before the first progress poll. These checks do not undo a commit that
+already completed.
+
 The five-second busy budget is per statement and counts only time spent
 waiting, including waits during prepare and step. Successful work in a batch
 does not spend this budget. The query's admission deadline is independent
 and can end a wait earlier. This applies the five-second setting to lock
 contention rather than elapsed statement execution.
 
-Finalize statements before disarming the interrupt guard, reapply the 5 s
-native timeout while holding the gate, then perform any rollback and release
-the gate. Disposal still cancels before waiting for the gate and never closes
-a handle to force cancellation.
+Finalize statements before disarming the interrupt guard. Remove both
+callbacks and reapply the 5 s native timeout while holding the gate, then
+perform any rollback and release the gate. Disposal still cancels before
+waiting for the gate and never closes a handle to force cancellation.
 
 ## Alternatives considered
 
@@ -48,15 +57,19 @@ a handle to force cancellation.
 - **Short native waits with a provider timeout override:** Does not prevent
   an additional step after cancellation during the provider's retry sleep.
   The provider's cumulative elapsed time also starves later statements.
-- **Interrupt alone:** Retain it for VM execution; it cannot replace busy-wait
-  slicing or the provider retry check.
+- **Interrupt alone:** Retain it for VM execution; an interrupt sent to an idle
+  connection is not a substitute for checking cancellation inside the VM.
 - **WAL alone:** WAL reduces reader/writer blocking but still allows only one
   writer at a time.
 
 ## Consequences
 
 The contention regressions cover keeping the competing lock held and releasing
-it after cancellation. A separate regression releases the competing lock
+it after cancellation. A retry-boundary regression counts native steps so an
+interrupt on an already-running VM cannot conceal an unwanted extra step.
+The statement-entry regressions suppress the interrupt signal, then verify the
+progress and commit hooks prevent a long and a short write from committing.
+A separate regression releases the competing lock
 after a successful statement took more than five seconds and verifies that the
 later writer still succeeds. The three-second cancellation test threshold is
 not a real-time guarantee. Already-admitted native work remains cooperative;

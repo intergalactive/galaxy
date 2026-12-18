@@ -266,7 +266,8 @@ public class S11ProcessSession : IDisposable {
             invocation S11ExeInvocation,
             workingDirectory string,
             extraArgs []string,
-            clock ManualTimeProvider?
+            clock ManualTimeProvider?,
+            pauseAtNativeStep bool = false
         ) S11ProcessSession {
             let psi = ProcessStartInfo()
             psi.FileName = invocation.FileName
@@ -288,6 +289,9 @@ public class S11ProcessSession : IDisposable {
             if let manualClock = clock {
                 clockServer = ClockHookServer(manualClock)
                 psi.Environment[RuntimeClock.HookEnvironmentVariable] = clockServer.EndpointSpec
+                if pauseAtNativeStep {
+                    psi.Environment[JsonRpcServer.NativeStepPauseEnvironmentVariable] = "1"
+                }
             }
 
             try {

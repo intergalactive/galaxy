@@ -31,12 +31,14 @@ public class JsonRpcServer : IDisposable {
     public const DefaultMaxPendingDbOperations int32 = 32
     public const DefaultMaxOutboundQueuedBytes int32 = 32 * 1024 * 1024
     private const MaxPendingReplies int32 = 256
+    internal const NativeStepPauseEnvironmentVariable string = "GALAXY_S11_TEST_PAUSE_AT_NATIVE_STEP"
 
     private let input Stream
     private let output Stream
     private let clock TimeProvider
     private let dbHost SqliteDatabaseHost
     private let emitClockHookMarkers bool
+    private let pauseAtNativeStep bool
     private let maxOutboundBodyBytes int32
     private let maxAdmittedIdBytes int32
     private let maxPendingDbOperations int32
@@ -75,6 +77,8 @@ public class JsonRpcServer : IDisposable {
         this.clock = clock
         this.dbHost = dbHost
         this.emitClockHookMarkers = emitClockHookMarkers
+        pauseAtNativeStep = emitClockHookMarkers &&
+            Environment.GetEnvironmentVariable(NativeStepPauseEnvironmentVariable) == "1"
         this.maxOutboundBodyBytes = maxOutboundBodyBytes
         this.maxAdmittedIdBytes = maxOutboundBodyBytes - BoundedErrorEnvelopeOverheadBytes
         this.maxPendingDbOperations = maxPendingDbOperations
@@ -731,12 +735,12 @@ public class JsonRpcServer : IDisposable {
                     } else {
                         nil
                     }
+                    var sawLockWait = false
                     let onLockWait Action? = if emitClockHookMarkers && item.TimeoutMs > 0L {
                         let markerId = reqId ?? "notification"
-                        var emitted = false
                         () -> {
-                            if !emitted {
-                                emitted = true
+                            if !sawLockWait {
+                                sawLockWait = true
                                 Console.Error.WriteLine("TEST_HOOK_QUERY_LOCK_WAIT=$markerId")
                                 Console.Error.Flush()
                             }
@@ -754,8 +758,21 @@ public class JsonRpcServer : IDisposable {
                         item.EnforceGeneration
                     )
                     item.PendingQuery = pendingQuery
+                    let onNativeStep Action? = if emitClockHookMarkers && item.TimeoutMs > 0L {
+                        let markerId = reqId ?? "notification"
+                        () -> {
+                            if pauseAtNativeStep {
+                                PauseUntilCancellationAtNativeStep(pendingQuery, markerId)
+                            } else if sawLockWait && pendingQuery.StopRequested {
+                                Console.Error.WriteLine("TEST_HOOK_QUERY_RETRIED_AFTER_CANCELLATION=$markerId")
+                                Console.Error.Flush()
+                            }
+                        }
+                    } else {
+                        nil
+                    }
                     let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(
-                        pendingQuery, item.MaxResultBytes, onStart, onLockWait
+                        pendingQuery, item.MaxResultBytes, onStart, onLockWait, onNativeStep
                     )
                     if let id = reqId {
                         reply = BuildRawResultPayload(id, queryBytes)
@@ -828,6 +845,18 @@ public class JsonRpcServer : IDisposable {
             }
         } finally {
             dbQueue.ReleaseSlot(isOpen)
+        }
+    }
+
+    private func PauseUntilCancellationAtNativeStep(pending PendingDbQuery, markerId string) {
+        // Isolate the native callbacks from the interrupt signal and its periodic nudge.
+        if !pending.TryBindHandle(nil) {
+            return
+        }
+        Console.Error.WriteLine("TEST_HOOK_QUERY_NATIVE_STEP=$markerId")
+        Console.Error.Flush()
+        if !pending.WaitCancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(15)) {
+            throw TimeoutException("Test clock did not cancel the query at native step entry.")
         }
     }
 

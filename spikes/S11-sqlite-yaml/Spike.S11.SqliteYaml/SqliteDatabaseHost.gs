@@ -76,6 +76,8 @@ public class PendingDbQuery : IDisposable {
     public prop ExpectedGeneration int64
     internal var EnforceExpectedGeneration bool
     internal prop WaitCancellationToken CancellationToken -> waitCts.Token
+    internal prop StopRequested bool ->
+        Volatile.Read(in timedOut) || Volatile.Read(in aborted) || waitCts.IsCancellationRequested
 
     public init(
         sql string,
@@ -166,9 +168,9 @@ public class PendingDbQuery : IDisposable {
                 return
             }
             if isTimeout {
-                timedOut = true
+                Volatile.Write(ref timedOut, true)
             } else if !timedOut {
-                aborted = true
+                Volatile.Write(ref aborted, true)
             }
             if let h = activeHandle {
                 try {
@@ -224,6 +226,7 @@ public class SqliteDatabaseHost : IDisposable {
     public const SqliteInterruptCode int32 = 9
     public const DefaultCommandTimeoutSeconds int32 = 5
     private const DefaultBusyWaitMs int32 = 5000
+    private const ProgressInstructions int32 = 1000
 
     private let dbGate SemaphoreSlim = SemaphoreSlim(1, 1)
     private let hostCts CancellationTokenSource = CancellationTokenSource()
@@ -441,11 +444,21 @@ public class SqliteDatabaseHost : IDisposable {
     // Phase 2: awaits the cancelable serialized DB gate (failing promptly on timeout or shutdown
     // without disturbing an active query), enforces connection generation fencing, consumes every
     // result set, and enforces the streaming JSON output byte budget incrementally.
-    public async func ExecuteQueryToJsonUtf8Async(
+    public func ExecuteQueryToJsonUtf8Async(
         pending PendingDbQuery,
         maxResultJsonBytes int32,
         onExecutionStarting Action?,
         onLockWait Action? = nil
+    ) Task[[]uint8] {
+        return ExecuteQueryToJsonUtf8Async(pending, maxResultJsonBytes, onExecutionStarting, onLockWait, nil)
+    }
+
+    internal async func ExecuteQueryToJsonUtf8Async(
+        pending PendingDbQuery,
+        maxResultJsonBytes int32,
+        onExecutionStarting Action?,
+        onLockWait Action?,
+        onNativeStep Action?
     ) Task[[]uint8] {
         var gateHeld = false
         try {
@@ -491,8 +504,11 @@ public class SqliteDatabaseHost : IDisposable {
             try {
                 try {
                     if timed {
+                        raw.sqlite3_progress_handler(handle, ProgressInstructions, PollCancellation, pending)
+                        // A short write can reach COMMIT before its first progress callback.
+                        raw.sqlite3_commit_hook(handle, PollCancellation, pending)
                         onExecutionStarting?.Invoke()
-                        return ExecuteTimedBatch(handle, pending, maxResultJsonBytes, onLockWait)
+                        return ExecuteTimedBatch(handle, pending, maxResultJsonBytes, onLockWait, onNativeStep)
                     }
                     using let cmd = conn.CreateCommand()
                     cmd.CommandText = pending.Sql
@@ -547,6 +563,8 @@ public class SqliteDatabaseHost : IDisposable {
                     // Guarantee no interrupt signal can ever fire during rollback or touch the next query.
                     pending.MarkFinished()
                     if timed {
+                        raw.sqlite3_commit_hook(handle, nil, nil)
+                        raw.sqlite3_progress_handler(handle, 0, nil, nil)
                         let _ = raw.sqlite3_busy_timeout(handle, DefaultBusyWaitMs)
                     }
                 }
@@ -587,9 +605,9 @@ public class SqliteDatabaseHost : IDisposable {
     }
 
     private func ExecuteTimedBatch(
-        handle sqlite3, pending PendingDbQuery, maxResultJsonBytes int32, onLockWait Action?
+        handle sqlite3, pending PendingDbQuery, maxResultJsonBytes int32, onLockWait Action?, onNativeStep Action?
     ) []uint8 {
-        let batch = TimedSqliteBatch(handle, pending, onLockWait)
+        let batch = TimedSqliteBatch(handle, pending, onLockWait, onNativeStep)
         // SQLite, not a string splitter, parses the next statement and returns the UTF-8 tail.
         let sql = Encoding.UTF8.GetBytes(pending.Sql + "\u0000")
         var offset = 0
@@ -1054,6 +1072,10 @@ public class SqliteDatabaseHost : IDisposable {
     }
 
     shared {
+        private func PollCancellation(state object) int32 {
+            return if cast[PendingDbQuery](state).StopRequested { 1 } else { 0 }
+        }
+
         public func ParseParameters(paramsObj JsonElement) []DbParameterBinding {
             if !paramsObj.TryGetProperty("parameters", out let paramProp) ||
                paramProp.ValueKind == JsonValueKind.Null {

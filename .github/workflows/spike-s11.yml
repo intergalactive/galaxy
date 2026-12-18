@@ -1,0 +1,29 @@
+name: Spike S11 - SQLite and YAML in NativeAOT RPC
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S11-sqlite-yaml/**"
+      - ".github/workflows/spike-s11.yml"
+      - ".github/workflows/spike.yml"
+      - "src/Galaxy.Base/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/S11-sqlite-yaml/**"
+      - ".github/workflows/spike-s11.yml"
+      - ".github/workflows/spike.yml"
+      - "src/Galaxy.Base/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s11:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S11
+      project_path: spikes/S11-sqlite-yaml/Spike.S11.Tests/Spike.S11.Tests.gsproj
+      run_mode: test

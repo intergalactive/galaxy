@@ -224,6 +224,9 @@ Place the P6–P10 primitives in
   records five exact `DiscardedTask` false positives. Each key names one
   method overload and one async state-machine site. No blocking-wait,
   polling-loop, or lock-across-await rule is suppressed for P6–P10.
+  The existing `OwnedTaskScope` shutdown-race exemptions still cover only
+  the two exact `WhenAny` sites: both completion tasks are independently
+  owned and cannot fault, and the winner is explicitly awaited.
 
 | Site | Why the task is not discarded |
 |---|---|

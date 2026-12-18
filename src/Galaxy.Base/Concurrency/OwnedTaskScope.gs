@@ -644,7 +644,8 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         )
 
         let timeoutTask = timeoutTcs.Task
-        let _ = await Task.WhenAny(shutdownCompletion, timeoutTask).ConfigureAwait(false)
+        let completed = await Task.WhenAny(shutdownCompletion, timeoutTask).ConfigureAwait(false)
+        await completed.ConfigureAwait(false)
         if Interlocked.CompareExchange(ref decision, 2, 0) == 1 {
             if !timeoutTask.IsCompleted {
                 onBudgetDecisionContended?.Invoke()
@@ -652,7 +653,6 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             }
             throw TimeoutException("OwnedTaskScope shutdown timed out after $budget while $ActiveTaskCount task(s) remained active.")
         }
-        await shutdownCompletion.ConfigureAwait(false)
     }
 
     private func ArmShutdownTimer(callback TimerCallback, budget TimeSpan, shouldCancel bool) ITimer {

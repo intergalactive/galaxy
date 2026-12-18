@@ -462,7 +462,6 @@ public shared class ProcessTreeScanner {
         let expanded = HashSet[(int32, string)]()
         let candidates = HashSet[int32]()
         let scopeCandidates = HashSet[int32](pending)
-        let replaced = HashSet[int32]()
         let parentCandidates = Dictionary[int32, List[DescendantEntry]]()
         let queue = Queue[int32]()
         let enqueue = (pid int32) -> {
@@ -488,6 +487,7 @@ public shared class ProcessTreeScanner {
         while queue.Count > 0 {
             let pid = queue.Dequeue()
             let _ = candidates.Remove(pid)
+            let freshReport = pid != rootPid && (scopeCandidates.Contains(pid) || parentCandidates.ContainsKey(pid))
             let (state, entry, zombie) = read(pid)
             if state == ProcessReadState.Disappeared {
                 let _ = evidence.Remove(pid)
@@ -497,29 +497,29 @@ public shared class ProcessTreeScanner {
                 continue
             }
             if state != ProcessReadState.Present || entry == nil || string.IsNullOrEmpty(entry.StartTimeToken) {
-                if pid != rootPid && (scopeCandidates.Contains(pid) || parentCandidates.ContainsKey(pid)) &&
-                    !evidence.ContainsKey(pid) && !tracked.Any(e -> e.Pid == pid) && !replaced.Contains(pid) {
+                if freshReport {
                     let _ = unresolved.TryAdd(pid, nil)
                 }
                 complete = false
                 continue
             }
             observeIdentity?.Invoke(pid, entry.StartTimeToken)
-            if unresolved.TryGetValue(pid, out let pendingToken) && pendingToken != nil &&
-                pendingToken != entry.StartTimeToken {
+            let hadPending = unresolved.TryGetValue(pid, out let pendingToken)
+            let matchesPending = hadPending && pendingToken == entry.StartTimeToken
+            if hadPending && (!matchesPending || zombie) {
                 let _ = unresolved.Remove(pid)
-                let _ = replaced.Add(pid)
             }
             var source = DarwinMembershipSource.None
-            if evidence.TryGetValue(pid, out let previous) {
-                if previous.StartTimeToken == entry.StartTimeToken {
-                    source = previous.Source
-                } else {
-                    let _ = replaced.Add(pid)
-                }
+            if evidence.TryGetValue(pid, out let previous) && previous.StartTimeToken == entry.StartTimeToken {
+                source = previous.Source
             }
-            if tracked.Any(e -> e.Pid == pid && e.StartTimeToken != entry.StartTimeToken) {
-                let _ = replaced.Add(pid)
+            let isTracked = tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken)
+            // A later read can resolve a tokenless report, but cannot attribute
+            // its occupant without a new report or an independently bound identity.
+            if pid != rootPid && !freshReport && !matchesPending && source == DarwinMembershipSource.None && !isTracked {
+                let _ = evidence.Remove(pid)
+                let _ = entries.Remove(pid)
+                continue
             }
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
             var observedSid = entry.SessionId
@@ -548,7 +548,9 @@ public shared class ProcessTreeScanner {
                             source = source | DarwinMembershipSource.ParentQuery
                             break
                         }
-                        complete = false
+                        if !zombie {
+                            complete = false
+                        }
                     }
                 }
             }
@@ -560,17 +562,11 @@ public shared class ProcessTreeScanner {
             } else {
                 let _ = evidence.Remove(pid)
             }
-            let known = pid == rootPid || retain ||
-                tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken)
+            let known = pid == rootPid || retain || isTracked
             if !known {
                 let _ = entries.Remove(pid)
-                if scopeCandidates.Contains(pid) || queriedParent {
-                    complete = false
-                    // A fresh numeric hit could still refer to the replaced identity.
-                    if !replaced.Contains(pid) {
-                        unresolved[pid] = entry.StartTimeToken
-                    }
-                } else if unresolved.ContainsKey(pid) {
+                // Retiring a prior identity does not resolve a new kernel report.
+                if freshReport && !zombie {
                     unresolved[pid] = entry.StartTimeToken
                 }
                 continue

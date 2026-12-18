@@ -766,9 +766,7 @@ public class UnixPtySession : IDisposable {
         var empty = true
         for pid in members {
             if pid > 1 && pid != rootPid {
-                if !darwinMembership.ContainsKey(pid) {
-                    let _ = darwinPending.TryAdd(pid, nil)
-                }
+                let _ = darwinPending.TryAdd(pid, nil)
                 empty = false
             }
         }

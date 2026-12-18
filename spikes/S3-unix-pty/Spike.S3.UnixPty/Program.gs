@@ -816,7 +816,7 @@ public shared class SpikeS3AcceptanceChecks {
                         return (ProcessReadState.Disappeared, nil, false)
                     }
                     return (ProcessReadState.Present, ProcessSnapshotEntry(
-                        20, 1, 20, 20, if step == 4 { "40" } else { "20" }), step == 3)
+                        20, 1, 20, 20, if step == 4 { "40" } else { "20" }), false)
                 }, (parent DescendantEntry) -> (true, if step == 0 && parent.Pid == 10 {
                     []int32{20}
                 } else { Array.Empty[int32]() }), nil, nil, unresolved)
@@ -911,27 +911,89 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
-    public func VerifyDarwinPendingPidDoesNotOwnReplacement() {
+    public func VerifyDarwinFreshReportSurvivesIdentityReplacement() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
         let unresolved = Dictionary[int32, string?]()
         let noChildren = (_ DescendantEntry) -> (true, Array.Empty[int32]())
-        for step in 0 ... 3 {
+        for step in 0 ... 6 {
+            var probed = false
             let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
                 if pid == 10 {
                     return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
                 }
-                if step == 2 {
+                probed = true
+                if step == 2 || step == 5 {
                     return (ProcessReadState.Failed, nil, false)
+                }
+                if step == 4 {
+                    return (ProcessReadState.Disappeared, nil, false)
                 }
                 return (ProcessReadState.Present, ProcessSnapshotEntry(
                     20, 1, if step == 0 { 10 } else { 20 },
                     if step == 0 { 10 } else { 20 }, if step == 0 { "20" } else { "40" }), false)
             }, noChildren, if step < 2 { []int32{20} } else { Array.Empty[int32]() }, nil, unresolved)
             let expectedActive = if step == 0 { 1 } else { 0 }
-            if complete != (step != 1) || tracker.Active().Length != expectedActive ||
-                evidence.Count != expectedActive || tracker.History().Length != 1 || unresolved.Count != 0 {
-                throw InvalidOperationException("A repeated PID-only hit must not bind an unrelated replacement on scan $step.")
+            let expectedPending = step >= 1 && step <= 3
+            if complete == expectedPending || tracker.Active().Length != expectedActive ||
+                evidence.Count != expectedActive || tracker.History().Length != 1 ||
+                unresolved.ContainsKey(20) != expectedPending || (expectedPending && unresolved[20] != "40") ||
+                probed != (step != 5) {
+                throw InvalidOperationException("Retirement must not discard a fresh kernel report or authorize a replacement on scan $step.")
+            }
+        }
+    }
+
+    public func VerifyDarwinPendingTokenRequiresFreshReport() {
+        for reportedAgain in []bool{false, true} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            for step in 0 ... 3 {
+                var probed = false
+                let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                    if pid == 10 {
+                        return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+                    }
+                    probed = true
+                    if step == 0 {
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    if step == 2 {
+                        return (ProcessReadState.Disappeared, nil, false)
+                    }
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, 20, "40"), false)
+                }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+                if step == 0 || (step == 1 && reportedAgain) { []int32{20} } else { Array.Empty[int32]() },
+                nil, unresolved)
+                let expectedPending = step == 0 || (step == 1 && reportedAgain)
+                let expectedToken string? = if step == 0 { nil } else { "40" }
+                if complete == expectedPending || tracker.History().Length != 0 || evidence.Count != 0 ||
+                    unresolved.ContainsKey(20) != expectedPending ||
+                    (expectedPending && unresolved[20] != expectedToken) || probed != (step < 2 || reportedAgain) {
+                    throw InvalidOperationException("An unreadable report must not bind a later token without a fresh report on scan $step.")
+                }
+            }
+        }
+    }
+
+    public func VerifyDarwinPendingZombieDoesNotBlock() {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let unresolved = Dictionary[int32, string?]()
+        for step in 0 ... 3 {
+            var probed = false
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                if pid == 10 {
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+                }
+                probed = true
+                return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, 20, "20"), step != 0)
+            }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+            if step == 0 { []int32{20} } else { Array.Empty[int32]() }, nil, unresolved)
+            if complete != (step != 0) || unresolved.ContainsKey(20) != (step == 0) ||
+                tracker.History().Length != 0 || evidence.Count != 0 || probed != (step < 2) {
+                throw InvalidOperationException("A full BSD zombie observation must resolve pending liveness on scan $step.")
             }
         }
     }

@@ -37,11 +37,16 @@ candidate. A root exit status is not a cleanup result.
     tokens use wall-clock time and do not establish creation order.
   - **Pending observations:** a trusted kernel group, session or verified
     parent query reported the PID, but current metadata did not corroborate
-    ownership. Keep the PID and the start token if readable. Pending entries
-    authorize no signals and block confirmation on every scan, even if later
-    membership queries omit them. Resolve only on full BSD `ESRCH`, a different
-    start token, or corroboration. A repeated PID-only hit cannot replace a
-    bound identity. An unverified parent query makes only that scan unconfirmed.
+    ownership. Keep the PID and bind a readable start token only in a scan
+    with a fresh membership report. Retiring an old identity does not discard
+    a fresh report for the same PID. Pending entries authorize no signals.
+    A bound pending entry blocks even when later queries omit it; full BSD
+    `ESRCH`, a different token, verified zombie state, or corroboration
+    resolves it. For a tokenless entry, any readable token resolves the old
+    report; without a new report or independent identity evidence, the
+    occupant is not attributed to the PTY. The independent reserved-group
+    emptiness check still applies to zombies. An unverified parent query
+    makes only that scan unconfirmed.
   - **Capture history:** retain confirmed identities for reporting after
     retirement; history neither authorizes signaling nor blocks confirmation.
     Confirmed identities retire on full BSD `ESRCH` or a different start token.
@@ -87,3 +92,8 @@ and an injected incomplete observation with reservation retention.
 ## Open Questions
 
 - How can macOS confirm a full tree drain? Tracked in #40.
+- Accepted limit of this scoped confirmation: if identity was unreadable at
+  discovery and the PID is reused before the next readable BSD result, a
+  tokenless report cannot distinguish the original process from a replacement.
+  Without a fresh report we do not block on the readable occupant, even if
+  it is the original process and has since escaped the observed scope.

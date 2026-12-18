@@ -505,8 +505,18 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
-    public func ProcessTreeScanner_DarwinPendingPidDoesNotOwnReplacement() {
-        SpikeS3AcceptanceChecks.VerifyDarwinPendingPidDoesNotOwnReplacement()
+    public func ProcessTreeScanner_DarwinFreshReportSurvivesIdentityReplacement() {
+        SpikeS3AcceptanceChecks.VerifyDarwinFreshReportSurvivesIdentityReplacement()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinPendingTokenRequiresFreshReport() {
+        SpikeS3AcceptanceChecks.VerifyDarwinPendingTokenRequiresFreshReport()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinPendingZombieDoesNotBlock() {
+        SpikeS3AcceptanceChecks.VerifyDarwinPendingZombieDoesNotBlock()
     }
 
     @Fact

@@ -76,9 +76,10 @@ whole-record `RawElement` (`JsonElement`):
   inherit its opaque members. `WithDataNode` explicitly replaces the entire
   payload. Edits, builder rebuilds, and parent repairs retain the original
   envelope's admission identity (not its UUID), so the admitting writer can
-  resolve the occurrence. Payload replacements on admitted events must pass
-  the writer's object and payload checks. The writer rechecks every admitted
-  envelope before persistence, including mutable originals and copies.
+  resolve the occurrence. Before applying persistence rules, the writer
+  rejects changes to the admitted type, ID, agent ID, timestamp, or ephemeral
+  flag. Payload edits and parent repair remain allowed; the writer rechecks
+  the object and payload before persisting either originals or copies.
 
 ### 3. NativeAOT-safe per-type record checks and unified integer parsing
 

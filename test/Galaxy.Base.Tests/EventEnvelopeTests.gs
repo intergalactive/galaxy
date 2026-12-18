@@ -85,7 +85,7 @@ public class EventEnvelopeTests {
         Assert.Equal(root.Id, idle.ParentId)
         Assert.Null(writer.PrepareForPersistence(idle))
         idle.Ephemeral = false
-        Assert.Null(writer.PrepareForPersistence(idle))
+        let _ = Assert.Throws[InvalidOperationException](() -> writer.PrepareForPersistence(idle))
         let transient = writer.Create("session.info", Json("{\"infoType\":\"notification\",\"message\":\"ok\"}"), nil, true)
         Assert.Equal(root.Id, transient.ParentId)
         let receipt = writer.Create("session.usage_record", data)
@@ -250,6 +250,33 @@ public class EventEnvelopeTests {
         candidate.Envelope.Data = data
         Assert.Same(original.Envelope, writer.PrepareForPersistence(original.Envelope))
         Assert.Equal(original.Envelope.Id, writer.PrepareForPersistence(next)!!.ParentId)
+    }
+
+    @Theory
+    @InlineData("ephemeral")
+    @InlineData("id")
+    @InlineData("type")
+    @InlineData("agentId")
+    @InlineData("timestamp")
+    public func PrepareForPersistenceRejectsChangesToAdmittedMetadata(field string) {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let emitted = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"), Id, nil)
+        let original = emitted.Envelope
+        let admitted = emitted.TransformDataObject(obj -> { obj["message"] = "after" }).Envelope
+        let next = writer.Create("user.message", Json("{}"))
+        switch field {
+            case "ephemeral" { original.Ephemeral = true }
+            case "id" { original.Id = "00000000-0000-4000-8000-000000000001" }
+            case "type" { original.Type = "assistant.reasoning" }
+            case "agentId" { original.AgentId = "other" }
+            case "timestamp" { original.Timestamp = "2026-12-18T00:00:00.000Z" }
+        }
+
+        let error = Assert.Throws[InvalidOperationException](() -> writer.PrepareForPersistence(original))
+        Assert.Contains("metadata after admission", error.Message, StringComparison.Ordinal)
+        let persisted = writer.PrepareForPersistence(admitted)!!
+        Assert.Equal("after", persisted.Data.GetProperty("message").GetString())
+        Assert.Equal(persisted.Id, writer.PrepareForPersistence(next)!!.ParentId)
     }
 
     @Theory

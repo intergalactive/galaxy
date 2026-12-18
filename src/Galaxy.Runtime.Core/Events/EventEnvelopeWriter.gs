@@ -79,7 +79,7 @@ public class EventEnvelopeWriter {
     }
 
     private func Admit(envelope SessionEventEnvelope) {
-        let occurrence = EventOccurrence(envelope.Id, latest)
+        let occurrence = EventOccurrence(envelope, latest)
         emissions.Add(envelope, occurrence)
         envelope.persistenceOrigin = envelope
         if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
@@ -90,21 +90,23 @@ public class EventEnvelopeWriter {
     // Null means no disk record. Resolve the parent occurrence, not its UUID:
     // a transformed copy retains its origin, but a reused UUID does not.
     public func PrepareForPersistence(event SessionEventEnvelope) SessionEventEnvelope? {
-        if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
         let origin = event.persistenceOrigin ?? event
-        if !emissions.TryGetValue(origin, out let occurrence) { return event }
+        let occurrence EventOccurrence? = if emissions.TryGetValue(origin, out let admitted) { admitted } else { nil }
+        occurrence?.RequireAdmissionMetadata(event)
+        if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
+        if occurrence == nil { return event }
         // Both admitted originals and copies expose mutable properties.
         ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))
             if let prepared = occurrence.PreparedPrompt {
-                if prepared.Item1 != digest || prepared.Item2 != event.AgentId {
+                if prepared != digest {
                     throw InvalidOperationException("Cannot change a prompt after preparing its occurrence for persistence.")
                 }
             } else {
-                // The raw bytes cover role and name; AgentId completes the dedup slot.
-                occurrence.PreparedPrompt = (digest, event.AgentId)
+                // The raw bytes cover role and name; admission freezes AgentId.
+                occurrence.PreparedPrompt = digest
                 if omissionCount < LinkLimit &&
                    TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
                     let slot = Tuple.Create(event.AgentId, role, name)
@@ -117,8 +119,6 @@ public class EventEnvelopeWriter {
                     }
                 }
             }
-        } else if occurrence.PreparedPrompt != nil {
-            throw InvalidOperationException("Cannot change a prompt after preparing its occurrence for persistence.")
         }
         if occurrence.Omitted { return nil }
         if parent == event.ParentId { return event }
@@ -154,11 +154,28 @@ public class EventEnvelopeWriter {
         internal let Link EventParentLink
         internal let Parent EventParentLink?
         internal var Omitted bool = false
-        internal var PreparedPrompt (string, string?)? = nil
+        internal var PreparedPrompt string? = nil
+        private let id string
+        private let tag string
+        private let agentId string?
+        private let timestamp string
+        private let ephemeral bool?
 
-        internal init(id string, parent EventParentLink?) {
+        internal init(envelope SessionEventEnvelope, parent EventParentLink?) {
+            id = envelope.Id
+            tag = envelope.Type
+            agentId = envelope.AgentId
+            timestamp = envelope.Timestamp
+            ephemeral = envelope.Ephemeral
             Link = EventParentLink(id)
             Parent = parent
+        }
+
+        internal func RequireAdmissionMetadata(event SessionEventEnvelope) {
+            if event.Id != id || event.Type != tag || event.AgentId != agentId ||
+               event.Timestamp != timestamp || event.Ephemeral != ephemeral {
+                throw InvalidOperationException("Cannot change event metadata after admission.")
+            }
         }
     }
 }

@@ -69,8 +69,8 @@ internal class UnixTree : IDisposable {
     }
 
     private func Discover(parent int32, queue Queue[int32]) {
-        let before = if parent == Environment.ProcessId { nil } else { ReadLinuxIdentity(parent) }
-        if parent != Environment.ProcessId && (before == nil || !members[parent].Identity.SameProcess(before)) {
+        let before = if parent == Environment.ProcessId { nil } else { ReadTrackedLinuxParent(parent, members, ReadLinuxIdentity) }
+        if parent != Environment.ProcessId && before == nil {
             return
         }
         for pid in LinuxChildren(parent) {
@@ -231,6 +231,18 @@ internal class UnixTree : IDisposable {
     }
 
     shared {
+        internal func ReadTrackedLinuxParent(pid int32, tracked IReadOnlyDictionary[int32, UnixMember],
+                                             read Func[int32, UnixIdentity?]) UnixIdentity? {
+            if tracked.TryGetValue(pid, out let member) {
+                if let current = read(pid) {
+                    if current.Live && member.Identity.SameProcess(current) {
+                        return current
+                    }
+                }
+            }
+            return nil
+        }
+
         internal func Start(argv List[string], env List[string], cwd string,
                             input int32, output int32, error int32) UnixTree {
             if OperatingSystem.IsLinux() {

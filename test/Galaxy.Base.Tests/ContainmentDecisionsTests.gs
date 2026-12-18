@@ -27,6 +27,20 @@ public class ContainmentDecisionsTests {
     }
 
     @Fact
+    public func LinuxDiscoverySkipsAQueuedChildRemovedByTheStaleSweep() {
+        let tracked = Dictionary[int32, UnixMember]()
+        let child = UnixIdentity(42, 0, 5, 10, 10, true)
+        using let member = UnixMember(child, -1)
+        tracked.Add(10, member)
+        Assert.Same(child, UnixTree.ReadTrackedLinuxParent(10, tracked, _ -> child))
+
+        // The queue retains the PID after the sweep, and procfs still has its zombie.
+        Assert.True(tracked.Remove(10))
+        let zombie = UnixIdentity(42, 0, 5, 10, 10, false)
+        Assert.Null(UnixTree.ReadTrackedLinuxParent(10, tracked, _ -> zombie))
+    }
+
+    @Fact
     public func DeniedPidFdSignalsContinueAndOnlyFallBackForVerifiedDirectChildren() {
         let owned = Dictionary[int32, UnixMember]()
         for pid in []int32{10, 11, 12, 13} {

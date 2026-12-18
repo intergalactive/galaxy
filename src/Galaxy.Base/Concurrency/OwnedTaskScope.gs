@@ -103,7 +103,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private let spawnScheduler TaskScheduler? = nil
     private let beforeFrameInstall Action? = nil
     private let beforeTimeoutPublication Action? = nil
-    private let beforeBudgetDecision Action? = nil
+    private let onBudgetDecisionContended Action? = nil
     private let gate object = Object()
     private let faults Queue[Exception] = Queue[Exception]()
     private var totalFaultCount int64 = 0L
@@ -142,13 +142,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         maxRetainedFaults = DefaultMaxRetainedFaults
     }
 
-    internal init(timeProvider TimeProvider, beforeTimeoutPublication Action, beforeBudgetDecision Action) {
+    internal init(timeProvider TimeProvider, beforeTimeoutPublication Action, onBudgetDecisionContended Action) {
         this.timeProvider = timeProvider
         scopeCts = CancellationTokenSource()
         scopeToken = scopeCts.Token
         maxRetainedFaults = DefaultMaxRetainedFaults
         this.beforeTimeoutPublication = beforeTimeoutPublication
-        this.beforeBudgetDecision = beforeBudgetDecision
+        this.onBudgetDecisionContended = onBudgetDecisionContended
     }
 
     public init(parentToken CancellationToken) {
@@ -644,15 +644,31 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
         let timeoutTask = timeoutTcs.Task
         let completed = await Task.WhenAny(shutdownCompletion, timeoutTask).ConfigureAwait(false)
-        beforeBudgetDecision?.Invoke()
-        var expired = false
-        lock decisionGate {
-            expired = timedOut
-        }
+        let expired = ReadTimeoutDecision(decisionGate, ref timedOut)
         if expired || Object.ReferenceEquals(completed, timeoutTask) {
             throw TimeoutException("OwnedTaskScope shutdown timed out after $budget while $ActiveTaskCount task(s) remained active.")
         }
         await shutdownCompletion.ConfigureAwait(false)
+    }
+
+    private func ReadTimeoutDecision(decisionGate object, ref timedOut bool) bool {
+        var taken = false
+        try {
+            if let onContended = onBudgetDecisionContended {
+                Monitor.TryEnter(decisionGate, ref taken)
+                if !taken {
+                    onContended.Invoke()
+                }
+            }
+            if !taken {
+                Monitor.Enter(decisionGate, ref taken)
+            }
+            return timedOut
+        } finally {
+            if taken {
+                Monitor.Exit(decisionGate)
+            }
+        }
     }
 
     private func ArmShutdownTimer(callback TimerCallback, budget TimeSpan, shouldCancel bool) ITimer {

@@ -345,14 +345,14 @@ public class OwnedTaskScopeTests {
     public async func ShutdownAsync_DecisionCannotOvertakeInFlightTimeoutPublication() Task {
         let clock = ManualTimeProvider()
         let timeoutEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let deciding = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let decisionContended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let publish = ManualResetEventSlim(false)
         await using let taskScope = OwnedTaskScope(clock, () -> {
             let _ = timeoutEntered.TrySetResult()
             Assert.True(publish.Wait(TimeSpan.FromSeconds(5)))
         }, () -> {
-            let _ = deciding.TrySetResult()
+            let _ = decisionContended.TrySetResult()
         })
         let _ = taskScope.Spawn((_) -> allowExit.Task)
         let budget = TimeSpan.FromSeconds(1)
@@ -362,17 +362,14 @@ public class OwnedTaskScopeTests {
         try {
             await timeoutEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
             let _ = allowExit.TrySetResult()
-            await deciding.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            let first = await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromMilliseconds(150)))
-            Assert.NotSame(shutdown, first)
+            await decisionContended.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(shutdown.IsCompleted)
         } finally {
             let _ = allowExit.TrySetResult()
             publish.Set()
             await advance.WaitAsync(TimeSpan.FromSeconds(5))
         }
-        let _ = await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(5)))
-        Assert.True(shutdown.IsCompleted)
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown).WaitAsync(TimeSpan.FromSeconds(5))
     }
 
     @Fact

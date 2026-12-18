@@ -341,10 +341,7 @@ public class RecursiveReadWriteLock {
         lock gate {
             ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
-            violation = DetectOrderViolation(owner, true)
-            if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireReadForOwnerLocked(owner)
-            }
+            acquired = TryGrantReadLocked(owner, nil, out violation)
         }
 
         LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
@@ -366,10 +363,7 @@ public class RecursiveReadWriteLock {
         lock gate {
             ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
-            violation = DetectOrderViolation(owner, false)
-            if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
-            }
+            acquired = TryGrantWriteLocked(owner, operationName, nil, out violation)
         }
 
         LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
@@ -415,16 +409,9 @@ public class RecursiveReadWriteLock {
             }
             ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
-            violation = DetectOrderViolation(owner, true)
-            if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireReadForOwnerLocked(owner)
-                if acquired == nil {
-                    if timeout == TimeSpan.Zero {
-                        timeoutError = CreateTimeoutExceptionLocked("read", timeout)
-                    } else {
-                        pendingLocks.AddLocked(claim)
-                    }
-                }
+            acquired = TryGrantReadLocked(owner, if timeout == TimeSpan.Zero { nil } else { claim }, out violation)
+            if acquired == nil && timeout == TimeSpan.Zero && (violation == nil || !orderChecker.ThrowsOnViolation) {
+                timeoutError = CreateTimeoutExceptionLocked("read", timeout)
             }
         }
 
@@ -480,16 +467,9 @@ public class RecursiveReadWriteLock {
             }
             ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
-            violation = DetectOrderViolation(owner, false)
-            if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
-                if acquired == nil {
-                    if timeout == TimeSpan.Zero {
-                        timeoutError = CreateTimeoutExceptionLocked("write", timeout)
-                    } else {
-                        pendingLocks.AddLocked(claim)
-                    }
-                }
+            acquired = TryGrantWriteLocked(owner, operationName, if timeout == TimeSpan.Zero { nil } else { claim }, out violation)
+            if acquired == nil && timeout == TimeSpan.Zero && (violation == nil || !orderChecker.ThrowsOnViolation) {
+                timeoutError = CreateTimeoutExceptionLocked("write", timeout)
             }
         }
 
@@ -533,16 +513,11 @@ public class RecursiveReadWriteLock {
 
                         if timeoutError == nil {
                             ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
-                            violation = DetectOrderViolation(owner, true)
-                            if violation == nil || !orderChecker.ThrowsOnViolation {
-                                acquired = TryAcquireReadForOwnerLocked(owner)
-                                if acquired != nil {
-                                    let _ = pendingLocks.RemoveLocked(claim)
-                                } else {
-                                    let node = WaiterNode()
-                                    unlockWaiters.EnqueueLocked(node)
-                                    waiter = node
-                                }
+                            acquired = TryGrantReadLocked(owner, claim, out violation)
+                            if acquired == nil && (violation == nil || !orderChecker.ThrowsOnViolation) {
+                                let node = WaiterNode()
+                                unlockWaiters.EnqueueLocked(node)
+                                waiter = node
                             }
                         }
                     }
@@ -609,16 +584,11 @@ public class RecursiveReadWriteLock {
 
                         if timeoutError == nil {
                             ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
-                            violation = DetectOrderViolation(owner, false)
-                            if violation == nil || !orderChecker.ThrowsOnViolation {
-                                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
-                                if acquired != nil {
-                                    let _ = pendingLocks.RemoveLocked(claim)
-                                } else {
-                                    let node = WaiterNode()
-                                    unlockWaiters.EnqueueLocked(node)
-                                    waiter = node
-                                }
+                            acquired = TryGrantWriteLocked(owner, operationName, claim, out violation)
+                            if acquired == nil && (violation == nil || !orderChecker.ThrowsOnViolation) {
+                                let node = WaiterNode()
+                                unlockWaiters.EnqueueLocked(node)
+                                waiter = node
                             }
                         }
                     }
@@ -729,6 +699,33 @@ public class RecursiveReadWriteLock {
         }
         // Complete unlock notification waiters strictly outside the internal lock.
         WaiterList.SignalAll(detached)
+    }
+
+    // Called under the primitive monitor. Never take a primitive monitor from RankGate.
+    private func TryGrantReadLocked(owner LockOwner, claim PendingLockClaim?, out violation LockOrderViolation?) ReadLockGuard? {
+        lock owner.RankGate {
+            owner.ThrowIfAcquisitionPending(claim)
+            violation = DetectOrderViolation(owner, true)
+            if violation != nil && orderChecker.ThrowsOnViolation {
+                return nil
+            }
+            let acquired = TryAcquireReadForOwnerLocked(owner)
+            pendingLocks.RecordAttemptLocked(claim, acquired != nil)
+            return acquired
+        }
+    }
+
+    private func TryGrantWriteLocked(owner LockOwner, operationName string?, claim PendingLockClaim?, out violation LockOrderViolation?) WriteLockGuard? {
+        lock owner.RankGate {
+            owner.ThrowIfAcquisitionPending(claim)
+            violation = DetectOrderViolation(owner, false)
+            if violation != nil && orderChecker.ThrowsOnViolation {
+                return nil
+            }
+            let acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
+            pendingLocks.RecordAttemptLocked(claim, acquired != nil)
+            return acquired
+        }
     }
 
     private func TryAcquireReadForOwnerLocked(owner LockOwner) ReadLockGuard? {
@@ -939,6 +936,26 @@ public class OrderedMutex {
 
     public func TryAcquire() MutexLockGuard? -> TryAcquire(nil)
 
+    private func TryGrantLocked(owner LockOwner, claim PendingLockClaim?, out violation LockOrderViolation?) MutexLockGuard? {
+        lock owner.RankGate {
+            owner.ThrowIfAcquisitionPending(claim)
+            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
+            if violation != nil && orderChecker.ThrowsOnViolation {
+                return nil
+            }
+            if held {
+                pendingLocks.RecordAttemptLocked(claim, false)
+                return nil
+            }
+            owner.Retain()
+            held = true
+            ownerId = owner.Id
+            let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
+            pendingLocks.RecordAttemptLocked(claim, true)
+            return MutexLockGuard(this, owner, orderGuard)
+        }
+    }
+
     public func TryAcquire(notification UnlockNotification?) MutexLockGuard? {
         using let attempt = LockOwnerContext.BeginAttempt(LockMode.Mutex)
         let owner = attempt.Owner
@@ -950,14 +967,7 @@ public class OrderedMutex {
                 throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
             }
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
-            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
-            if (violation == nil || !orderChecker.ThrowsOnViolation) && !held {
-                owner.Retain()
-                held = true
-                ownerId = owner.Id
-                let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
-                acquired = MutexLockGuard(this, owner, orderGuard)
-            }
+            acquired = TryGrantLocked(owner, nil, out violation)
         }
 
         LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
@@ -1006,18 +1016,7 @@ public class OrderedMutex {
                 throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
             }
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
-            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
-            if violation == nil || !orderChecker.ThrowsOnViolation {
-                if !held {
-                    owner.Retain()
-                    held = true
-                    ownerId = owner.Id
-                    let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
-                    acquired = MutexLockGuard(this, owner, orderGuard)
-                } else if timeout != TimeSpan.Zero {
-                    pendingLocks.AddLocked(claim)
-                }
-            }
+            acquired = TryGrantLocked(owner, if timeout == TimeSpan.Zero { nil } else { claim }, out violation)
         }
 
         if claim.Transferred {
@@ -1061,20 +1060,11 @@ public class OrderedMutex {
                             if held && ownerId == owner.Id {
                                 throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
                             }
-                            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
-                            if violation == nil || !orderChecker.ThrowsOnViolation {
-                                if !held {
-                                    owner.Retain()
-                                    held = true
-                                    ownerId = owner.Id
-                                    let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
-                                    acquired = MutexLockGuard(this, owner, orderGuard)
-                                    let _ = pendingLocks.RemoveLocked(claim)
-                                } else {
-                                    let node = WaiterNode()
-                                    unlockWaiters.EnqueueLocked(node)
-                                    waiter = node
-                                }
+                            acquired = TryGrantLocked(owner, claim, out violation)
+                            if acquired == nil && (violation == nil || !orderChecker.ThrowsOnViolation) {
+                                let node = WaiterNode()
+                                unlockWaiters.EnqueueLocked(node)
+                                waiter = node
                             }
                         }
                     }

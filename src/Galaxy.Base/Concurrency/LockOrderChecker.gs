@@ -280,13 +280,21 @@ public class LockOrderChecker {
         }
         using let attempt = LockOwnerContext.BeginAttempt(if isRead { LockMode.Read } else { LockMode.Write })
         let owner = attempt.Owner
-        let violation = DetectViolation(owner, rank, lockInstance, lockName, isRead)
-        ReportViolation(violation)
-        owner.Retain()
-        let stack = stacks.GetValue(owner, (_) -> HeldLocks())
-        let entry = HeldEntry(rank, lockInstance, lockName, isRead)
-        stack.Push(entry)
-        return LockOrderGuard(stack, entry, owner)
+        var violation LockOrderViolation? = nil
+        var acquired IDisposable? = nil
+        lock owner.RankGate {
+            owner.ThrowIfAcquisitionPending(nil)
+            violation = DetectViolation(owner, rank, lockInstance, lockName, isRead)
+            if violation == nil || !throwOnViolation {
+                owner.Retain()
+                let stack = stacks.GetValue(owner, (_) -> HeldLocks())
+                let entry = HeldEntry(rank, lockInstance, lockName, isRead)
+                stack.Push(entry)
+                acquired = LockOrderGuard(stack, entry, owner)
+            }
+        }
+        LockAcquisition.ReportOrRelease(this, violation, acquired)
+        return acquired!!
     }
 
     internal func TrackAcquired(

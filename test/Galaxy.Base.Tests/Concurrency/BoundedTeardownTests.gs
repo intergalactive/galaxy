@@ -519,6 +519,7 @@ public class BoundedTeardownTests {
         private let delta TimeSpan
         private var reads int32 = 0
         internal var InitialDueTime TimeSpan? = nil
+        internal var OnAdvance Action? = nil
 
         internal init(inner ManualTimeProvider, triggerCount int32, delta TimeSpan) {
             this.inner = inner
@@ -535,13 +536,82 @@ public class BoundedTeardownTests {
         public override func GetTimestamp() int64 {
             if Interlocked.Increment(ref reads) == triggerCount {
                 inner.Advance(delta)
+                OnAdvance?.Invoke()
             }
             return inner.GetTimestamp()
         }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            InitialDueTime = dueTime
-            return inner.CreateTimer(callback, state, dueTime, period)
+            return TimerOnChange(inner.CreateTimer(callback, state, dueTime, period), (due TimeSpan) -> {
+                InitialDueTime = due
+                return true
+            })
+        }
+    }
+
+    private class TimerOnChange(inner ITimer, change Func[TimeSpan, bool]) : ITimer {
+        public func Change(dueTime TimeSpan, period TimeSpan) bool ->
+            if change(dueTime) { inner.Change(dueTime, period) } else { true }
+
+        public func Dispose() { inner.Dispose() }
+
+        public func DisposeAsync() ValueTask -> inner.DisposeAsync()
+    }
+
+    @Fact
+    public async func PrestartedTaskCompletingAtDeadlineDuringArmingIsOnTime() Task {
+        let budget = TimeSpan.FromSeconds(1)
+        let task = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = AdvanceOnNthTimestampTimeProvider(ManualTimeProvider(), 2, budget)
+        clock.OnAdvance = () -> task.SetResult()
+        let report = await BoundedTeardown.DrainAsync("prestarted", budget, clock, task.Task)
+            .WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.True(report.Succeeded)
+        Assert.Equal(budget, Assert.Single(report.CompletedSteps).Elapsed)
+    }
+
+    private class InlineDeadlineClock(budget TimeSpan) : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal var Rearmed bool = false
+        private var firedInline bool = false
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period)
+            let handle = TimerOnChange(timer, (_ TimeSpan) -> {
+                if firedInline {
+                    Rearmed = true
+                    return true
+                }
+                firedInline = true
+                Inner.Advance(budget)
+                callback(state)
+                return false
+            })
+            if dueTime != Timeout.InfiniteTimeSpan {
+                let _ = handle.Change(dueTime, period)
+            }
+            return handle
+        }
+    }
+
+    @Fact
+    public async func InlineTimerDeliveryAtTheDeadlineRearmsAndTimesOut() Task {
+        let budget = TimeSpan.FromSeconds(1)
+        let clock = InlineDeadlineClock(budget)
+        let task = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let drain = BoundedTeardown.DrainAsync("inline dispatch", budget, clock, task.Task)
+        try {
+            Assert.True(clock.Rearmed)
+            Assert.False(drain.IsCompleted)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            let report = await drain.WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.True(report.TimedOut)
+            Assert.Equal(TeardownStepStatus.TimedOut, Assert.Single(report.IncompleteSteps).Status)
+        } finally {
+            task.TrySetResult()
         }
     }
 
@@ -580,10 +650,10 @@ public class BoundedTeardownTests {
         // Reproduce delayed continuation scheduling: the budget timer fires AFTER the step
         // wins StepCompleted and BEFORE ExecuteStepsAsync disposes the timer and constructs the report.
         // Timestamp reads in ExecuteStepsAsync/RunStepObservedAsync:
-        // The seventh timestamp read builds the report, after the worker's deadline
+        // The eighth timestamp read builds the report, after the worker's deadline
         // check and completion claim but while the budget timer is still armed.
         let baseClock = ManualTimeProvider()
-        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 7, TimeSpan.FromSeconds(4))
+        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 8, TimeSpan.FromSeconds(4))
         let expectedFault = InvalidOperationException("disk full")
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

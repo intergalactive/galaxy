@@ -88,7 +88,10 @@ Place the P6–P10 primitives in
      transferring ownership to that thread's flow. Actual synchronous locks
      (such as `Monitor` and `ReaderWriterLockSlim`) remain barred across awaits.
      Acquisitions of different locks share the scoped owner, so rank
-     checks apply across held guards. A queued acquisition records its owner
+     checks apply across held guards. The rank check and grant record are
+     atomic for that owner, including queued retries. Reports run outside
+     both the primitive monitor and the owner's rank monitor.
+     A queued acquisition records its owner
      and mode on that lock. Until it is granted, canceled, or timed out, any
      second acquisition by that owner on the same lock throws
      `LockRecursionException` before enqueueing, including try-acquire probes
@@ -96,6 +99,11 @@ Place the P6–P10 primitives in
      read recursion starts only after the first read guard is granted. This
      prevents same-flow acquisitions from waiting behind one another when
      writers have priority.
+     While any acquisition is pending, the owner also rejects entry to a
+     different lock with `InvalidOperationException`, even if it is free and
+     higher-ranked. Otherwise the owner could hold the higher lock while
+     waiting for another flow that needs it before releasing the lower lock.
+     Await the pending acquisition first or use an independent owner.
      `OwnedTaskScope.Spawn` and `DedicatedThreadFactory` clear inherited lock
      scopes but preserve other execution-context values. Independent workers
      enter their own scope before acquiring. For raw `Task.Run`, suppress
@@ -145,8 +153,10 @@ Place the P6–P10 primitives in
    `TimeSpan` budget and an injected `TimeProvider`. `DrainAsync` and
    `DrainStepsAsync` arm the deadline timer using the budget remaining
    since the original start, before dispatching delegates on dedicated
-   background threads. If the remaining budget is exhausted before arming,
-   cancel immediately without creating a timer or starting any delegate.
+   background threads. Create and publish a disarmed timer before arming
+   it so even inline delivery can rearm it. Do not start new delegates once
+   the budget is exhausted; prestarted tasks instead go directly to
+   observation and remain eligible at the inclusive boundary.
    A shared executor caps concurrent startup
    at four threads by default; callers can share a separately configured executor.
    A slot is released when the delegate returns or throws, not when the drain

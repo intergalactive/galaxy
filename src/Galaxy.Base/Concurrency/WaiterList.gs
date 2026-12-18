@@ -123,6 +123,15 @@ internal class LockOwner {
     }
 
     internal let Id int64
+    internal let RankGate object = Object()
+    // Guarded by RankGate; a flow cannot start another acquisition while waiting.
+    internal var Pending PendingLockClaim? = nil
+
+    internal func ThrowIfAcquisitionPending(current PendingLockClaim?) {
+        if Pending != nil && !Object.ReferenceEquals(Pending, current) {
+            throw InvalidOperationException("Cannot acquire another lock while this logical flow has an unresolved acquisition. Await it first or use an independent lock owner.")
+        }
+    }
     // Both queued acquisitions and granted guards retain the identity; -1 is closed.
     private var acquisitions int32 = 0
 
@@ -205,20 +214,31 @@ internal class PendingLockClaims {
         }
     }
 
-    internal func AddLocked(claim PendingLockClaim) {
-        claims.Add(claim.OwnerId, claim)
-        claim.Transferred = true
-        if claim.Mode == LockMode.Write {
-            writers += 1
+    // Called with both the primitive monitor and the owner's rank monitor held.
+    internal func RecordAttemptLocked(claim PendingLockClaim?, granted bool) {
+        if let attempt = claim {
+            if granted {
+                let _ = RemoveLocked(attempt)
+            } else if !attempt.Transferred {
+                claims.Add(attempt.OwnerId, attempt)
+                attempt.Owner.Pending = attempt
+                attempt.Transferred = true
+                if attempt.Mode == LockMode.Write {
+                    writers += 1
+                }
+            }
         }
     }
 
     internal func RemoveLocked(claim PendingLockClaim) bool {
         // A canceled acquisition's continuation may run after a new claim is registered.
         if claims.TryGetValue(claim.OwnerId, out let current) && Object.ReferenceEquals(current, claim) {
-            let _ = claims.Remove(claim.OwnerId)
-            if claim.Mode == LockMode.Write {
-                writers -= 1
+            lock claim.Owner.RankGate {
+                let _ = claims.Remove(claim.OwnerId)
+                claim.Owner.Pending = nil
+                if claim.Mode == LockMode.Write {
+                    writers -= 1
+                }
             }
             return true
         }

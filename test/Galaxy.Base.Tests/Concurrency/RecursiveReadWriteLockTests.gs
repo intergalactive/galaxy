@@ -727,6 +727,42 @@ public class RecursiveReadWriteLockTests {
     }
 
     @Fact
+    public async func ParallelBranchesOfOneOwnerSerializeEqualRankGrants() Task {
+        using let ownerScope = LockOwnerScope.Enter()
+        let checker = LockOrderChecker(true)
+        let first = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "first")
+        let second = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "second")
+        let owner = typeof(LockOwnerScope).GetProperty("Owner", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(ownerScope)!!
+        let rankGate = owner.GetType().GetField("RankGate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(owner)!!
+        let secondGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(second)!!
+        let watchdog = TimeSpan.FromSeconds(10)
+        var winningGuard WriteLockGuard? = nil
+        var competing Task[LockOrderViolationException]? = nil
+        try {
+            lock rankGate {
+                competing = Task.Run[LockOrderViolationException](() -> Assert.Throws[LockOrderViolationException](() -> {
+                    using let unexpected = second.TryAcquireWrite()
+                }))
+                // Pin the competing branch between taking the primitive monitor and rank validation.
+                Assert.True(SpinWait.SpinUntil(() -> {
+                    if !Monitor.TryEnter(secondGate) {
+                        return true
+                    }
+                    Monitor.Exit(secondGate)
+                    return false
+                }, watchdog))
+                winningGuard = first.TryAcquireWrite()!!
+            }
+            let violation = (await competing!!.WaitAsync(watchdog)).Violation
+            Assert.Equal("first", violation.HeldLockName)
+            Assert.Equal("second", violation.RequestedLockName)
+            Assert.False(second.IsWriteLockHeld)
+        } finally {
+            winningGuard?.Dispose()
+        }
+    }
+
+    @Fact
     public async func FlowOwnershipRecursionAndRankSurviveAThreadHop() Task {
         let clock = ManualTimeProvider()
         let checker = LockOrderChecker(true)
@@ -1013,8 +1049,8 @@ public class RecursiveReadWriteLockTests {
             using let ownerScope = LockOwnerScope.Enter()
             let pendingRead = sessionLock.AcquireReadAsync()
             // A failed probe must not replace the ambient owner of the suspended acquisition.
-            Assert.Null(probeLock.TryAcquireRead())
-            Assert.Null(probeLock.TryAcquireWrite("probe"))
+            let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireRead())
+            let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireWrite("probe"))
             using let readGuard = await pendingRead
             // Must resume and own the read guard ON the captured SynchronizationContext thread.
             Assert.Equal(uiContext.ThreadId, Environment.CurrentManagedThreadId)
@@ -1061,39 +1097,50 @@ public class RecursiveReadWriteLockTests {
         let lower = OrderedMutex.CreateEventInterestMutex(clock, checker)
         using let holderScope = LockOwnerScope.Enter()
         using let heldFirst = first.TryAcquireRead()!!
-        using let heldSecond = second.TryAcquireRead()!!
         using let single = SingleThreadSyncContext("p9-two-locks-same-flow")
+        using let cancel = CancellationTokenSource()
+        let watchdog = TimeSpan.FromSeconds(10)
         let queued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let checkedFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let result = single.RunAsync[bool](async () -> {
             using let ownerScope = LockOwnerScope.Enter()
-            let firstPending = first.AcquireWriteAsync("first")
-            let secondPending = second.AcquireWriteAsync("second")
-            queued.SetResult()
+            let firstPending = first.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "first", cancel.Token)
+            try {
+                // SessionLock is free, but granting it would let this flow block the
+                // RegistryMap holder while this flow is itself waiting for RegistryMap.
+                let overlap = Assert.Throws[InvalidOperationException](() -> second.TryAcquireWrite("overlap"))
+                Assert.Contains("unresolved acquisition", overlap.Message, StringComparison.Ordinal)
+                let _ = Assert.Throws[InvalidOperationException](() -> second.AcquireWriteAsync("overlap"))
+            } finally {
+                queued.SetResult()
+            }
 
-            using let firstGuard = await firstPending
+            using let firstGuard = await firstPending.WaitAsync(watchdog)
             Assert.True(first.IsWriteLockHeldByCurrentFlow)
             let _ = Assert.Throws[LockRecursionException](() -> first.AcquireWriteAsync("nested"))
             let order = Assert.Throws[LockOrderViolationException](() -> lower.TryAcquire())
             Assert.Equal(LockRank.RegistryMap, order.Violation.HeldRank)
+            let secondPending = second.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "second", cancel.Token)
             checkedFirst.SetResult()
-
-            using let secondGuard = await secondPending
+            using let secondGuard = await secondPending.WaitAsync(watchdog)
             Assert.True(first.IsWriteLockHeldByCurrentFlow)
             Assert.True(second.IsWriteLockHeldByCurrentFlow)
             return true
         })
         try {
-            await queued.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await queued.Task.WaitAsync(watchdog)
             Assert.Equal(1, first.WaitingWriterCount)
-            Assert.Equal(1, second.WaitingWriterCount)
+            Assert.Equal(0, second.WaitingWriterCount)
+            using let heldSecond = second.TryAcquireWrite("RegistryMap holder")!!
             heldFirst.Dispose()
-            let _ = await Task.WhenAny(checkedFirst.Task, result).WaitAsync(TimeSpan.FromSeconds(10))
+            let _ = await Task.WhenAny(checkedFirst.Task, result).WaitAsync(watchdog)
+            Assert.Equal(1, second.WaitingWriterCount)
+            heldSecond.Dispose()
+            Assert.True(await result.WaitAsync(watchdog))
         } finally {
             heldFirst.Dispose()
-            heldSecond.Dispose()
+            cancel.Cancel()
         }
-        Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
     }
 
     @Fact

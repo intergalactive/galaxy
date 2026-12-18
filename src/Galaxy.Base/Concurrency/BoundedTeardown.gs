@@ -299,13 +299,19 @@ public shared class BoundedTeardown {
         private let gate object = Object()
         private var timer ITimer? = nil
 
-        internal func Arm() {
+        internal func Arm(allowBoundary bool = false) {
             lock gate {
-                let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
-                if remaining > TimeSpan.Zero {
-                    let due = if remaining == TimeSpan.MaxValue { remaining } else { remaining + TimeSpan.FromTicks(1) }
-                    timer = state.TimeProvider.CreateTimer((_) -> OnTimer(), nil, due, Timeout.InfiniteTimeSpan)
-                    return
+                let beforeCreation = budget - state.TimeProvider.GetElapsedTime(operationStart)
+                if beforeCreation > TimeSpan.Zero || (allowBoundary && beforeCreation == TimeSpan.Zero) {
+                    let active = state.TimeProvider.CreateTimer((_) -> OnTimer(), nil,
+                        Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
+                    timer = active
+                    let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
+                    if remaining > TimeSpan.Zero || (allowBoundary && remaining == TimeSpan.Zero) {
+                        let due = if remaining == TimeSpan.MaxValue { remaining } else { remaining + TimeSpan.FromTicks(1) }
+                        let _ = active.Change(due, Timeout.InfiniteTimeSpan)
+                        return
+                    }
                 }
             }
             state.TriggerCancellation(true)
@@ -390,10 +396,7 @@ public shared class BoundedTeardown {
             onOverBudget?.Invoke(report)
             return Task.FromResult(report)
         }
-        let steps = []TeardownStep{TeardownStep(operationName, (_ CancellationToken) -> drainTask)}
-        // The already-running task may fault even if the budget expires before its worker starts.
-        ObserveFault(drainTask)
-        return ExecuteStepsAsync(operationName, budget, timeProvider, steps, onOverBudget, cancellationToken, nil)
+        return ObservePrestartedAsync(operationName, budget, timeProvider, drainTask, onOverBudget, cancellationToken)
     }
 
     private func ObserveFault(task Task) {
@@ -532,6 +535,77 @@ public shared class BoundedTeardown {
         )
     }
 
+    private async func ObservePrestartedAsync(
+        operationName string,
+        budget TimeSpan,
+        timeProvider TimeProvider,
+        task Task,
+        onOverBudget Action[BoundedTeardownReport]?,
+        cancellationToken CancellationToken
+    ) Task[BoundedTeardownReport] {
+        let started = timeProvider.GetTimestamp()
+        let state = BudgetState(timeProvider)
+        let execution = StepExecution(started)
+        let _ = state.RegisterCurrentStep(execution)
+        let deadline = BudgetDeadline(state, started, budget)
+        var registration = default(CancellationTokenRegistration)
+        try {
+            try {
+                registration = cancellationToken.Register(() -> state.TriggerCancellation(false))
+                deadline.Arm(true)
+            } finally {
+                StartObservingPrestartedTask(task, state, execution, started, budget)
+            }
+            let decision = await execution.DecisionTcs.Task.ConfigureAwait(false)
+            if decision == StepCanceled {
+                throw OperationCanceledException(cancellationToken)
+            }
+            let timedOut = decision == StepTimedOut
+            let fault = execution.Fault
+            let status = if timedOut { TeardownStepStatus.TimedOut } else if fault == nil {
+                TeardownStepStatus.Completed
+            } else { TeardownStepStatus.Faulted }
+            let step = TeardownStepReport(operationName, status, execution.Elapsed, fault)
+            let report = BoundedTeardownReport(operationName, budget, timeProvider.GetElapsedTime(started), timedOut,
+                Array.AsReadOnly(if status == TeardownStepStatus.Completed { []TeardownStepReport{step} } else { Array.Empty[TeardownStepReport]() }),
+                Array.AsReadOnly(if timedOut { []TeardownStepReport{step} } else { Array.Empty[TeardownStepReport]() }),
+                Array.AsReadOnly(if status == TeardownStepStatus.Faulted { []TeardownStepReport{step} } else { Array.Empty[TeardownStepReport]() }))
+            if timedOut {
+                onOverBudget?.Invoke(report)
+            }
+            return report
+        } finally {
+            deadline.Dispose()
+            registration.Dispose()
+            state.OnOrchestratorFinished()
+        }
+    }
+
+    private func StartObservingPrestartedTask(task Task, state BudgetState, step StepExecution, started int64, budget TimeSpan) {
+        step.Runner = ObservePrestartedWorkerAsync(task, state, step, started, budget)
+    }
+
+    private async func ObservePrestartedWorkerAsync(task Task, state BudgetState, step StepExecution, started int64, budget TimeSpan) Task {
+        var fault Exception? = nil
+        try {
+            await task.ConfigureAwait(false)
+        } catch (ex Exception) {
+            fault = ex
+        } finally {
+            FinishObservation(state, step, started, budget, fault)
+        }
+    }
+
+    private func FinishObservation(state BudgetState, step StepExecution, started int64, budget TimeSpan, fault Exception?) {
+        try {
+            state.ObserveCompletion(step, started, budget, fault)
+        } catch (ex Exception) {
+            let _ = step.TryClaimCompletion(TimeSpan.Zero, ex)
+        } finally {
+            state.OnStepFinished()
+        }
+    }
+
     private async func ExecuteStepsAsync(
         operationName string,
         budget TimeSpan,
@@ -539,7 +613,7 @@ public shared class BoundedTeardown {
         steps IReadOnlyList[TeardownStep],
         onOverBudget Action[BoundedTeardownReport]?,
         cancellationToken CancellationToken,
-        startupExecutor TeardownStartupExecutor?
+        startupExecutor TeardownStartupExecutor
     ) Task[BoundedTeardownReport] {
         let startTimestamp = timeProvider.GetTimestamp()
         let completed = List[TeardownStepReport]()
@@ -640,13 +714,8 @@ public shared class BoundedTeardown {
         execution StepExecution,
         startTimestamp int64,
         budget TimeSpan,
-        startupExecutor TeardownStartupExecutor?
+        startupExecutor TeardownStartupExecutor
     ) {
-        if startupExecutor == nil {
-            // The prestarted Task overload only forwards an existing task.
-            execution.Runner = RunStepObservedAsync(step.Work, state, execution, startTimestamp, budget, nil)
-            return
-        }
         let slot = startupExecutor.TryReserve()
         if slot == nil {
             if execution.TryClaimStop(StepNotStarted) {
@@ -690,13 +759,9 @@ public shared class BoundedTeardown {
             observed = true
             stepFault = ex
         } finally {
-            try {
-                if observed {
-                    state.ObserveCompletion(execution, operationStartTimestamp, budget, stepFault)
-                }
-            } catch (ex Exception) {
-                let _ = execution.TryClaimCompletion(TimeSpan.Zero, ex)
-            } finally {
+            if observed {
+                FinishObservation(state, execution, operationStartTimestamp, budget, stepFault)
+            } else {
                 state.OnStepFinished()
             }
         }

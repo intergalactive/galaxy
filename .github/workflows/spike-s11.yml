@@ -1,20 +1,34 @@
-name: Spike S11 - SQLite and YAML in NativeAOT RPC
+name: Spikes S11 and S7 - SQLite/YAML and build forms
 
 on:
   pull_request:
     paths:
       - "spikes/S11-sqlite-yaml/**"
+      - "spikes/S7-build-form/measure.py"
+      - "bench/Galaxy.Bench/**"
       - ".github/workflows/spike-s11.yml"
       - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
       - "src/Galaxy.Base/**"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "version.props"
   push:
     branches:
       - main
     paths:
       - "spikes/S11-sqlite-yaml/**"
+      - "spikes/S7-build-form/measure.py"
+      - "bench/Galaxy.Bench/**"
       - ".github/workflows/spike-s11.yml"
       - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
       - "src/Galaxy.Base/**"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "version.props"
   workflow_dispatch:
 
 permissions:
@@ -27,3 +41,4 @@ jobs:
       spike_id: S11
       project_path: spikes/S11-sqlite-yaml/Spike.S11.Tests/Spike.S11.Tests.gsproj
       run_mode: test
+      benchmark_s11: true

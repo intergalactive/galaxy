@@ -22,6 +22,9 @@ on:
       test_filter:
         required: true
         type: string
+      benchmark_s11:
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,6 +46,8 @@ jobs:
       PROJECT_PATH: ${{ inputs.project_path }}
       RUN_MODE: ${{ inputs.run_mode }}
       TEST_FILTER: ${{ inputs.test_filter }}
+      BENCHMARK_S11: ${{ inputs.benchmark_s11 }}
+      TARGET_LABEL: ${{ fromJSON(inputs.target).runner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
       COMMIT_SHA: ${{ github.sha }}
     steps:
@@ -81,6 +86,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/spike-results artifacts/spike-trx
+          if [[ "$BENCHMARK_S11" == "true" ]]; then
+            export S11_RELEASE_AOT_EVIDENCE="$PWD/artifacts/s7-aot"
+          fi
           start_sec="$(date -u +%s)"
           status="not-run"
           exit_code=0
@@ -159,6 +167,13 @@ jobs:
             exit "$exit_code"
           fi
 
+      - name: Benchmark S11 Release publishes (Unix)
+        if: ${{ inputs.benchmark_s11 && !fromJSON(inputs.target).alpine && fromJSON(inputs.target).os_family != 'windows' && fromJSON(inputs.target).runner_mode == 'native' }}
+        shell: bash
+        run: |
+          python3 spikes/S7-build-form/measure.py --rid "$TARGET_RID" --runner-label "$TARGET_LABEL" \
+            --reuse-aot artifacts/s7-aot --output artifacts/s7
+
       - name: Run spike and emit JSON result (Alpine musl container)
         if: ${{ fromJSON(inputs.target).alpine }}
         shell: bash
@@ -179,6 +194,8 @@ jobs:
             -e RUN_MODE="$RUN_MODE" \
             -e TEST_FILTER="$TEST_FILTER" \
             -e TARGET_RID="$TARGET_RID" \
+            -e TARGET_LABEL="$TARGET_LABEL" \
+            -e BENCHMARK_S11="$BENCHMARK_S11" \
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_URL="$RUN_URL" \
             -e COMMIT_SHA="$COMMIT_SHA" \
@@ -190,6 +207,10 @@ jobs:
           export DOTNET_ROOT=/usr/local/dotnet
           export PATH="/usr/local/dotnet:$PATH"
           mkdir -p artifacts/spike-results artifacts/spike-trx
+          if [ "$BENCHMARK_S11" = "true" ]; then
+            apk add --no-cache python3
+            export S11_RELEASE_AOT_EVIDENCE="$PWD/artifacts/s7-aot"
+          fi
           start_sec="$(date -u +%s)"
           status="not-run"
           exit_code=0
@@ -264,6 +285,10 @@ jobs:
           dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
             --runners-file ci/runners.md \
             --check-result "$result_file" || rc=$?
+          if [ "$BENCHMARK_S11" = "true" ] && [ "$status" = "pass" ] && [ "$rc" -eq 0 ]; then
+            python3 spikes/S7-build-form/measure.py --rid "$TARGET_RID" --runner-label "$TARGET_LABEL" \
+              --reuse-aot artifacts/s7-aot --output artifacts/s7 || rc=$?
+          fi
           chown -R "$HOST_UID:$HOST_GID" artifacts 2>/dev/null || true
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           exit "$exit_code"
@@ -276,6 +301,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path "artifacts\spike-results" | Out-Null
           New-Item -ItemType Directory -Force -Path "artifacts\spike-trx" | Out-Null
+          if ($env:BENCHMARK_S11 -eq "true") {
+              $env:S11_RELEASE_AOT_EVIDENCE = Join-Path $PWD "artifacts\s7-aot"
+          }
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $status = "not-run"
           $exitCode = 0
@@ -344,6 +372,24 @@ jobs:
               --check-result $resultFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Benchmark S11 Release publishes (Windows)
+        if: ${{ inputs.benchmark_s11 && fromJSON(inputs.target).os_family == 'windows' && fromJSON(inputs.target).runner_mode == 'native' }}
+        shell: pwsh
+        run: |
+          python spikes/S7-build-form/measure.py --rid $env:TARGET_RID --runner-label $env:TARGET_LABEL `
+            --reuse-aot artifacts/s7-aot --output artifacts/s7
+
+      - name: Upload S7 benchmark evidence
+        if: ${{ !cancelled() && inputs.benchmark_s11 && fromJSON(inputs.target).runner_mode == 'native' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: s7-build-form-${{ env.TARGET_RID }}
+          path: |
+            artifacts/s7/*.json
+            artifacts/s7/*.log
+            artifacts/s7/SHA256SUMS
+          retention-days: 14
 
       - name: Upload spike JSON result
         if: ${{ always() }}

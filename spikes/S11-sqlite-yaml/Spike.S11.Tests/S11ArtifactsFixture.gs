@@ -155,7 +155,16 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         configuration string,
         enableClockHooks bool
     ) Task[string] {
-        let outDir = Path.Combine(artifactsDir, "out")
+        // Let S7 benchmark the exact same Release publish that the tests exercise.
+        let evidenceDir = if configuration == "Release" && !enableClockHooks {
+            Environment.GetEnvironmentVariable("S11_RELEASE_AOT_EVIDENCE")
+        } else { nil }
+        let outDir = if evidenceDir != nil {
+            Directory.CreateDirectory(evidenceDir)
+            Path.Combine(evidenceDir, "aot")
+        } else {
+            Path.Combine(artifactsDir, "out")
+        }
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.WorkingDirectory = RepoRoot
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
@@ -180,6 +189,9 @@ public class S11ArtifactsFixture : IAsyncLifetime {
 
         let result = await ChildProcessRunner.RunAsync(options)
         let combined = result.StdoutUtf8 + "\n" + result.StderrUtf8
+        if let evidence = evidenceDir {
+            File.WriteAllText(Path.Combine(evidence, "aot-publish.log"), combined)
+        }
         Assert.True(
             result.ExitCode == 0,
             "NativeAOT publish ($configuration, TrimMode=full, rid=$CurrentRid, hooks=$enableClockHooks) failed (exit ${result.ExitCode}):\n$combined"

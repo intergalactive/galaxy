@@ -30,6 +30,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
 | [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
+| [0011](0011-schema-compat-and-golden-gates.md) | Schema Compatibility and Generated-Code Golden Gates | Accepted | 2026-12-17 |
 | [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |

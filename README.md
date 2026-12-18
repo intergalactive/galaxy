@@ -45,16 +45,20 @@ inspect a standalone bundle from the repository root:
 ```bash
 dotnet run --project tools/Galaxy.SchemaGen -- lint --schema-dir schema
 dotnet run --project tools/Galaxy.SchemaGen -- bundle --schema-dir schema --runtime-version 0.1.0 --out-dir artifacts/contract
-dotnet run --project tools/Galaxy.SchemaGen -- generate
+dotnet run --project tools/Galaxy.SchemaGen -- compat --base-git origin/main
+dotnet run --project tools/Galaxy.SchemaGen -- golden --update
+dotnet run --project tools/Galaxy.SchemaGen -- golden --check
 dotnet run --project tools/Galaxy.SchemaGen -- generate --schema-dir test/Fixtures/GeneratedContracts/schema --out-dir artifacts/example
 ```
 
-`generate` defaults to `schema/` and writes inspectable G# to the ignored
-`src/Galaxy.Contracts/Generated/` directory. `Galaxy.Contracts` builds the
+`golden --update` regenerates the committed G# goldens in
+`src/Galaxy.Contracts/Generated/` and removes stale generated files.
+`Galaxy.Contracts` builds the
 bundle and its own isolated copy of these sources automatically. Do not edit
 generated files. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md)
-for schema lint and digest rules and [ADR-0007](docs/adr/0007-generated-contracts.md)
-for wire types, SDK generation and the experimental diagnostic limitation.
+for schema lint and digest rules, [ADR-0007](docs/adr/0007-generated-contracts.md)
+for wire types and SDK generation, and
+[ADR-0011](docs/adr/0011-schema-compat-and-golden-gates.md) for the gates.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).

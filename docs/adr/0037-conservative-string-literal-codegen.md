@@ -43,6 +43,11 @@ uses the three draft 2019-09 schema documents: titles and descriptions,
 no references, compositions, or representation overrides. Its type arrays
 are `["string","null"]` and `["string","number","null"]`.
 
+The [compatibility gate](0011-schema-compat-and-golden-gates.md) also uses
+three schema annotations with no effect on generated types or serialized
+wire keys: boolean `deprecated`, `x-deprecated-since` in `yyyy-MM-dd` form,
+and nonblank `x-replaced-by`. They do not enable new schema compositions.
+
 The generator accepts production's schema keywords, not the broader set
 that the emitters know how to consume. A schema using `properties` or
 `required` must itself declare object as its sole non-null type; an

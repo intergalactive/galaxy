@@ -12,7 +12,7 @@
     },
     "FixtureRecord": {
       "type": ["object", "null"],
-      "required": ["sequence", "status", "data"],
+      "required": ["sequence", "data"],
       "properties": {
         "sequence": { "type": "integer" },
         "status": { "type": ["string", "null"] },

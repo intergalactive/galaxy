@@ -5,7 +5,7 @@
   the measured stdio workload. This is report-only, not a P00 exit decision.
 - **Recommended Form:** aot
 - **Owner Decision:** Open before P09: confirm the build form and choose the
-  package names, feeds/channels and platform asset layout (Q-42). P12
+  package names, feeds/channels and platform asset layout. P12
   bundling and P25 packaging follow that decision.
 
 Recommend NativeAOT. On every tested RID it shipped a smaller S8–S11

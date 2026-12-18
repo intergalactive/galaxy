@@ -80,8 +80,8 @@ Place the P6–P10 primitives in
      Nested scopes reuse the active owner and restore the enclosing scope on
      disposal. Disposing the outer scope throws and leaves it active while
      any guard or pending acquisition still belongs to it. A nested scope
-     likewise cannot close while an acquisition authorized by it or one of its
-     descendants is pending. Once a scope closes, captured execution contexts
+     likewise cannot close while an acquisition attempt authorized by it or one of its
+     descendants is in progress, even before it queues. Once a scope closes, captured execution contexts
      cannot acquire through that frame or enter a nested scope under it.
      Synchronous try-acquire calls use the scoped owner when present and
      otherwise keep their thread-affine ownership. Enter the outer scope
@@ -120,6 +120,10 @@ Place the P6–P10 primitives in
      per-waiter nodes (`WaiterList`) for both bounded waits and
      missed-wakeup-free unlock notifications (`SubscribeUnlock`), completing
      waiters strictly outside internal monitors.
+     Use `using` for an unlock subscription and pass it to the corresponding
+     try-acquire overload to unlink it immediately on success. On failure the
+     subscription stays usable; dispose abandoned subscriptions to unlink and
+     cancel pending notification waits.
    - `LockOrderChecker` enforces a strictly increasing `LockRank` hierarchy
      (`ManagedSettingsCommitGate < EventInterestMutex < RegistryMap <
      SessionLock < WorkspaceLock < PerPathFileLock`), checking wait-free

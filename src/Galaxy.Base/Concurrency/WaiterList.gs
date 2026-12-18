@@ -166,15 +166,23 @@ internal enum LockMode {
 }
 
 internal class PendingLockClaim(frame LockOwnerScope, mode LockMode) : IDisposable {
+    internal prop Owner LockOwner -> frame.Owner
     internal let OwnerId int64 = frame.Owner.Id
     internal let Mode LockMode = mode
     internal var Registration IDisposable? = nil
+    internal var Transferred bool = false
+
+    internal func ReleaseUnlessTransferred() {
+        if !Transferred {
+            frame.ReleaseAttempt()
+        }
+    }
 
     public func Dispose() {
         try {
             ClearRegistration()
         } finally {
-            frame.ReleasePending()
+            frame.ReleaseAttempt()
         }
     }
 
@@ -201,19 +209,12 @@ internal class PendingLockClaims {
         }
     }
 
-    internal func AddLocked(frame LockOwnerScope, mode LockMode) PendingLockClaim {
-        let claim = PendingLockClaim(frame, mode)
-        frame.RetainPending()
-        try {
-            claims.Add(claim.OwnerId, claim)
-        } catch (ex Exception) {
-            frame.ReleasePending()
-            throw ex
-        }
-        if mode == LockMode.Write {
+    internal func AddLocked(claim PendingLockClaim) {
+        claims.Add(claim.OwnerId, claim)
+        claim.Transferred = true
+        if claim.Mode == LockMode.Write {
             writers += 1
         }
-        return claim
     }
 
     internal func RemoveLocked(claim PendingLockClaim) bool {
@@ -230,7 +231,7 @@ internal class PendingLockClaims {
 }
 
 /// Establishes a logical lock owner before calling async acquisition helpers.
-/// A scope cannot close while it authorizes pending acquisitions; the outer scope also rejects live guards.
+/// A scope cannot close during an acquisition it authorizes; the outer scope also rejects live guards.
 public class LockOwnerScope : IDisposable {
     shared {
         private let ambient AsyncLocal[LockOwnerScope?] = AsyncLocal[LockOwnerScope?]()
@@ -248,7 +249,7 @@ public class LockOwnerScope : IDisposable {
                 }
                 var cursor LockOwnerScope? = frame
                 while cursor != nil {
-                    if Volatile.Read(in cursor.pendingClaims) < 0 {
+                    if Volatile.Read(in cursor.attempts) < 0 {
                         throw InvalidOperationException("The captured LockOwnerScope has been disposed.")
                     }
                     cursor = cursor.previous
@@ -268,8 +269,8 @@ public class LockOwnerScope : IDisposable {
 
     private let owner LockOwner
     private let previous LockOwnerScope?
-    // Counts this frame's and descendant claims; -1 is closed.
-    private var pendingClaims int32 = 0
+    // Counts this frame's and descendant attempts, including queued claims; -1 is closed.
+    private var attempts int32 = 0
     internal prop Owner LockOwner -> owner
 
     private init(owner LockOwner, previous LockOwnerScope?) {
@@ -277,7 +278,7 @@ public class LockOwnerScope : IDisposable {
         this.previous = previous
     }
 
-    internal func RetainPending() {
+    internal func RetainAttempt() {
         // Keep the owner live until every frame reference is released.
         owner.Retain()
         var cursor LockOwnerScope? = this
@@ -291,18 +292,18 @@ public class LockOwnerScope : IDisposable {
         }
     }
 
-    internal func ReleasePending() {
+    internal func ReleaseAttempt() {
         ReleaseFramesBefore(nil)
         owner.Release()
     }
 
     private func TryRetainFrame() bool {
         for {
-            let count = Volatile.Read(in pendingClaims)
+            let count = Volatile.Read(in attempts)
             if count < 0 {
                 return false
             }
-            if Interlocked.CompareExchange(ref pendingClaims, count + 1, count) == count {
+            if Interlocked.CompareExchange(ref attempts, count + 1, count) == count {
                 return true
             }
         }
@@ -314,7 +315,7 @@ public class LockOwnerScope : IDisposable {
             if Object.ReferenceEquals(current, stop) {
                 return
             }
-            let _ = Interlocked.Decrement(ref current.pendingClaims)
+            let _ = Interlocked.Decrement(ref current.attempts)
             cursor = current.previous
         }
     }
@@ -323,9 +324,9 @@ public class LockOwnerScope : IDisposable {
         if Object.ReferenceEquals(ambient.Value, this) {
             if previous == nil {
                 owner.Close()
-                let _ = Interlocked.Exchange(ref pendingClaims, -1)
-            } else if Interlocked.CompareExchange(ref pendingClaims, -1, 0) > 0 {
-                throw InvalidOperationException("Cannot dispose the nested LockOwnerScope while its acquisitions are pending.")
+                let _ = Interlocked.Exchange(ref attempts, -1)
+            } else if Interlocked.CompareExchange(ref attempts, -1, 0) > 0 {
+                throw InvalidOperationException("Cannot dispose the nested LockOwnerScope while its acquisitions are in progress.")
             }
             ambient.Value = previous
             return
@@ -355,11 +356,25 @@ internal shared class LockOwnerContext {
         }
     }
 
-    internal func RequireScope() LockOwnerScope {
+    internal func BeginAttempt(mode LockMode) PendingLockClaim {
         if let frame = LockOwnerScope.CurrentFrame {
-            return frame
+            return ClaimFrame(frame, mode)
         }
+
         throw InvalidOperationException("Async lock acquisition requires a caller-owned LockOwnerScope. Call LockOwnerScope.Enter() before acquiring or calling a helper that acquires.")
+    }
+
+    internal func RetainScopedAttempt(mode LockMode) PendingLockClaim? {
+        if let frame = LockOwnerScope.CurrentFrame {
+            return ClaimFrame(frame, mode)
+        }
+        return nil
+    }
+
+    private func ClaimFrame(frame LockOwnerScope, mode LockMode) PendingLockClaim {
+        let claim = PendingLockClaim(frame, mode)
+        frame.RetainAttempt()
+        return claim
     }
 
     internal func CreateRootOwner() LockOwner {

@@ -291,6 +291,7 @@ public class LockOrderChecker {
         if !IsEnabled {
             return NoOpDisposable.Instance
         }
+        using let attempt = LockOwnerContext.RetainScopedAttempt(if isRead { LockMode.Read } else { LockMode.Write })
         let owner = LockOwnerContext.GetOrCreateForAcquire()
         let tid = Environment.CurrentManagedThreadId
         let violation = DetectViolation(owner.Id, tid, rank, lockInstance, lockName, isRead)

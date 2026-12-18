@@ -188,7 +188,7 @@ public class RecursiveReadWriteLockTests {
         holder1Ready.Wait()
 
         // Waiter signs up for unlock notification BEFORE attempting to acquire.
-        let notification = rwLock.SubscribeUnlock()
+        using let notification = rwLock.SubscribeUnlock()
         Assert.False(notification.IsNotified)
 
         // Unlock lands in the window between sign-up and attempt, and another writer grabs the lock.
@@ -196,12 +196,12 @@ public class RecursiveReadWriteLockTests {
         holder2Ready.Wait()
 
         // Waiter's attempt now sees holder-2 and returns nil, but its pre-subscribed notification MUST already be woken!
-        Assert.Null(rwLock.TryAcquireRead())
+        Assert.Null(rwLock.TryAcquireRead(notification))
         Assert.True(notification.IsNotified)
         await notification.WaitAsync(CancellationToken.None)
 
         // A new subscription waits cleanly until holder-2 releases.
-        let nextNotification = rwLock.SubscribeUnlock()
+        using let nextNotification = rwLock.SubscribeUnlock()
         Assert.False(nextNotification.IsNotified)
         releaseHolder2.Set()
         holderThread.Join()
@@ -242,7 +242,26 @@ public class RecursiveReadWriteLockTests {
     }
 
     private async func AwaitUnlockNotificationAsync(notification UnlockNotification) Task {
+        using let subscription = notification
         await notification.WaitAsync()
+    }
+
+    @Fact
+    public async func SuccessfulNestedProbesAndAbandonedNotificationsLeaveNoWaiters() Task {
+        let rw = RecursiveReadWriteLock()
+        using let held = rw.TryAcquireRead()!!
+        for i in 0 ... 100 {
+            using let subscription = rw.SubscribeUnlock()
+            using let nested = rw.TryAcquireRead(subscription)!!
+            Assert.Equal(0, rw.PendingWaiterCount)
+        }
+        Assert.Equal(1, rw.TotalReadCount)
+        using let abandoned = rw.SubscribeUnlock()
+        let pending = abandoned.WaitAsync()
+        abandoned.Dispose()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
+            pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(0, rw.PendingWaiterCount)
     }
 
     @Fact
@@ -850,25 +869,38 @@ public class RecursiveReadWriteLockTests {
         }
     }
 
-    @Fact
-    public async func AcquisitionThatLosesRaceWithOuterDisposalDoesNotMutateTheLock() Task {
+    @Theory
+    @InlineData(false, "write")
+    @InlineData(true, "read")
+    @InlineData(true, "write")
+    @InlineData(true, "mutex")
+    public async func ScopeDisposalRejectsAnInProgressUncontendedAcquisition(nested bool, mode string) Task {
         using let release = ManualResetEventSlim(false)
         let clock = PauseBeforeLockMutationClock(release)
         let rw = RecursiveReadWriteLock("close-race", clock, Timeout.InfiniteTimeSpan)
+        let mutex = OrderedMutex.CreateEventInterestMutex(clock)
         using let outer = LockOwnerScope.Enter()
-        let started = Task.Run[InvalidOperationException](() ->
-            Assert.Throws[InvalidOperationException](() -> rw.AcquireWriteAsync()))
+        using let inner = if nested { LockOwnerScope.Enter() } else { nil }
+        let target = inner ?? outer
+        let started = Task.Run[bool](async () -> {
+            if mode == "mutex" {
+                using let acquired = await mutex.AcquireAsync()
+            } else {
+                using let acquired = await StartReadOrWrite(rw, mode == "read", CancellationToken.None)
+            }
+            return true
+        })
         try {
             await clock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10))
-            outer.Dispose()
+            let _ = Assert.Throws[InvalidOperationException](() -> target.Dispose())
         } finally {
             release.Set()
         }
-        let _ = await started.WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.True(await started.WaitAsync(TimeSpan.FromSeconds(10)))
+        target.Dispose()
         Assert.False(rw.IsWriteLockHeld)
+        Assert.False(mutex.IsHeld)
         Assert.Equal(0, rw.PendingWaiterCount)
-        using let fresh = LockOwnerScope.Enter()
-        using let acquired = await rw.AcquireWriteAsync()
     }
 
     @Fact

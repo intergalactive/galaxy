@@ -1,6 +1,7 @@
 package Galaxy.Base.Concurrency
 
 import System
+import System.Collections.Generic
 import System.Threading
 import System.Threading.Tasks
 
@@ -141,36 +142,75 @@ internal class LockOwner {
     }
 }
 
-internal shared class LockOwnerContext {
-    internal class PendingAcquire : IDisposable {
-        private let owner LockOwner
-        internal var Registration IDisposable? = nil
+internal enum LockMode {
+    Read,
+    Write,
+    Mutex
+}
 
-        internal init(owner LockOwner) {
-            this.owner = owner
-            owner.Retain()
-        }
+internal class PendingLockClaim(owner LockOwner, mode LockMode) : IDisposable {
+    internal let OwnerId int64 = owner.Id
+    internal let Mode LockMode = mode
+    internal var Registration IDisposable? = nil
 
-        public func Dispose() {
-            try {
-                ClearRegistration()
-            } finally {
-                owner.Release()
-            }
-        }
-
-        internal func ClearRegistration() {
-            let registration = Registration
-            Registration = nil
-            registration?.Dispose()
+    public func Dispose() {
+        try {
+            ClearRegistration()
+        } finally {
+            owner.Release()
         }
     }
 
+    internal func ClearRegistration() {
+        let registration = Registration
+        Registration = nil
+        registration?.Dispose()
+    }
+}
+
+// Each primitive owns one table and accesses it only under its monitor.
+internal class PendingLockClaims {
+    private let claims Dictionary[int64, PendingLockClaim] = Dictionary[int64, PendingLockClaim]()
+    private var writers int32 = 0
+
+    internal prop WriterCount int32 -> writers
+
+    internal func ThrowIfPendingLocked(ownerId int64, lockName string, requestedMode LockMode) {
+        if claims.TryGetValue(ownerId, out let pending) {
+            let pendingMode = pending.Mode
+            throw LockRecursionException(
+                "Cannot acquire $requestedMode on '$lockName' while the same logical flow has a pending $pendingMode acquisition."
+            )
+        }
+    }
+
+    internal func AddLocked(owner LockOwner, mode LockMode) PendingLockClaim {
+        let claim = PendingLockClaim(owner, mode)
+        claims.Add(owner.Id, claim)
+        owner.Retain()
+        if mode == LockMode.Write {
+            writers += 1
+        }
+        return claim
+    }
+
+    internal func RemoveLocked(claim PendingLockClaim) bool {
+        // A canceled acquisition's continuation may run after a new claim is registered.
+        if claims.TryGetValue(claim.OwnerId, out let current) && Object.ReferenceEquals(current, claim) {
+            let _ = claims.Remove(claim.OwnerId)
+            if claim.Mode == LockMode.Write {
+                writers -= 1
+            }
+            return true
+        }
+        return false
+    }
+}
+
+internal shared class LockOwnerContext {
     private let current AsyncLocal[LockOwner?] = AsyncLocal[LockOwner?]()
 
     internal prop Current LockOwner? -> current.Value
-
-    internal func TrackPending(owner LockOwner) PendingAcquire -> PendingAcquire(owner)
 
     // Must be called from a non-async entry point so assigning a fresh LockOwner
     // persists in the caller's ExecutionContext after any subsequent await.

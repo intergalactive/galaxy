@@ -73,10 +73,16 @@ Place the P6–P10 primitives in
      `IDisposable` guards. Non-`async` entry points establish the caller's
      `AsyncLocal` `LockOwner` and contended awaits preserve the caller's
      `SynchronizationContext`/`TaskScheduler`. A flow keeps one owner while
-     any acquisition is pending or held, including across failed probes.
-     Acquisitions of different locks share that owner, so rank checks apply
-     across held guards. A second async write on the same lock in that flow
-     throws `LockRecursionException` even while the first write is queued.
+     any acquisition is pending or held, including across failed probes of
+     other locks. Acquisitions of different locks share that owner, so rank
+     checks apply across held guards. A queued acquisition records its owner
+     and mode on that lock. Until it is granted, canceled, or timed out, any
+     second acquisition by that owner on the same lock throws
+     `LockRecursionException` before enqueueing, including try-acquire probes
+     and mutex entry. A second read also rejects while the first is pending:
+     read recursion starts only after the first read guard is granted. This
+     prevents same-flow acquisitions from waiting behind one another when
+     writers have priority.
      Work that needs independent ownership must start in a separate execution
      context without inheriting the caller's owner. For example, suppress
      `ExecutionContext` flow around `Task.Run` and restore it before awaiting;
@@ -91,10 +97,11 @@ Place the P6–P10 primitives in
      on both initial entry and every retry wakeup, use `TimeProvider` timers
      (defaulting to 30 s for `CreateSessionLock`), and recompute the remaining
      budget from the original start immediately before arming each timer.
-     The queued writer's cancellation and deadline are armed before calling a
-     report-only order reporter. Cancellation and expiry withdraw the writer
-     claim before its continuation resumes, even if the reporter is blocked,
-     and notify eligible readers outside the monitor.
+     Queued acquisitions arm cancellation and their deadline before calling a
+     report-only order reporter. Cancellation and expiry withdraw the pending
+     claim before its continuation resumes, even if the reporter is blocked.
+     Withdrawing the last queued writer notifies eligible readers outside the
+     monitor.
      Waits use O(1) unlinkable
      per-waiter nodes (`WaiterList`) for both bounded waits and
      missed-wakeup-free unlock notifications (`SubscribeUnlock`), completing

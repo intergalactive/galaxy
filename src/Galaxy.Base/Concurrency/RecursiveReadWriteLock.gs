@@ -190,11 +190,6 @@ public class WriteLockGuard : IDisposable, IAsyncDisposable {
 //   ownership, uses zero-leak unlinkable per-waiter nodes, and invokes LockOrderChecker violation
 //   callbacks strictly outside the internal monitor.
 public class RecursiveReadWriteLock {
-    private class WriterClaim(ownerId int64) {
-        internal let OwnerId int64 = ownerId
-        internal var Registered bool = true
-    }
-
     shared {
         public func CreateSessionLock(
             timeProvider TimeProvider? = nil,
@@ -236,7 +231,7 @@ public class RecursiveReadWriteLock {
     private var writerOwnerId int64 = 0L
     private var writerThreadId int32 = 0
     private var writerOperation string? = nil
-    private let waitingWriters HashSet[int64] = HashSet[int64]()
+    private let pendingLocks PendingLockClaims = PendingLockClaims()
 
     public init() {
         lockName = "rw-lock"
@@ -312,7 +307,7 @@ public class RecursiveReadWriteLock {
     public prop WaitingWriterCount int32 {
         get {
             lock gate {
-                return waitingWriters.Count
+                return pendingLocks.WriterCount
             }
         }
     }
@@ -349,6 +344,7 @@ public class RecursiveReadWriteLock {
 
         lock gate {
             ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
             violation = DetectOrderViolation(owner.Id, tid, true)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 acquired = TryAcquireReadForOwnerLocked(owner, tid)
@@ -367,6 +363,7 @@ public class RecursiveReadWriteLock {
 
         lock gate {
             ThrowIfAnyHeldByOwnerLocked(owner.Id, tid, "write")
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
             violation = DetectOrderViolation(owner.Id, tid, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
@@ -395,8 +392,8 @@ public class RecursiveReadWriteLock {
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired ReadLockGuard? = nil
-        var zeroTimedOut = false
         var timeoutError TimeoutException? = nil
+        var claim PendingLockClaim? = nil
 
         lock gate {
             if cancellationToken.IsCancellationRequested {
@@ -406,24 +403,28 @@ public class RecursiveReadWriteLock {
                 throw CreateTimeoutExceptionLocked("read", timeout)
             }
             ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
             violation = DetectOrderViolation(owner.Id, tid, true)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 acquired = TryAcquireReadForOwnerLocked(owner, tid)
-                if acquired == nil && timeout == TimeSpan.Zero {
-                    zeroTimedOut = true
-                    timeoutError = CreateTimeoutExceptionLocked("read", timeout)
+                if acquired == nil {
+                    if timeout == TimeSpan.Zero {
+                        timeoutError = CreateTimeoutExceptionLocked("read", timeout)
+                    } else {
+                        claim = pendingLocks.AddLocked(owner, LockMode.Read)
+                    }
                 }
             }
         }
 
+        if let pending = claim {
+            return WaitForReadAsync(owner, timeout, startTimestamp, cancellationToken, pending)
+        }
         LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
         if let lockGuard = acquired {
             return Task.FromResult(lockGuard)
         }
-        if zeroTimedOut {
-            throw timeoutError!!
-        }
-        return WaitForReadAsync(owner, timeout, startTimestamp, cancellationToken)
+        throw timeoutError!!
     }
 
     public func AcquireWriteAsync(operationName string? = nil) Task[WriteLockGuard] ->
@@ -448,10 +449,8 @@ public class RecursiveReadWriteLock {
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired WriteLockGuard? = nil
-        var zeroTimedOut = false
         var timeoutError TimeoutException? = nil
-        var claim WriterClaim? = nil
-        var pending LockOwnerContext.PendingAcquire? = nil
+        var claim PendingLockClaim? = nil
 
         lock gate {
             if cancellationToken.IsCancellationRequested {
@@ -461,33 +460,28 @@ public class RecursiveReadWriteLock {
                 throw CreateTimeoutExceptionLocked("write", timeout)
             }
             ThrowIfAnyHeldByOwnerLocked(owner.Id, tid, "write")
-            ThrowIfWritePendingLocked(owner.Id)
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
             violation = DetectOrderViolation(owner.Id, tid, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
                 if acquired == nil {
                     if timeout == TimeSpan.Zero {
-                        zeroTimedOut = true
                         timeoutError = CreateTimeoutExceptionLocked("write", timeout)
                     } else {
-                        pending = LockOwnerContext.TrackPending(owner)
-                        claim = WriterClaim(owner.Id)
-                        let _ = waitingWriters.Add(owner.Id)
+                        claim = pendingLocks.AddLocked(owner, LockMode.Write)
                     }
                 }
             }
         }
 
-        if acquired != nil || zeroTimedOut || orderChecker.ThrowsOnViolation {
-            LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
-            if let lockGuard = acquired {
-                return Task.FromResult(lockGuard)
-            }
-            if zeroTimedOut {
-                throw timeoutError!!
-            }
+        if let pending = claim {
+            return WaitForWriteAsync(owner, timeout, startTimestamp, operationName, cancellationToken, pending)
         }
-        return WaitForWriteAsync(owner, timeout, startTimestamp, operationName, cancellationToken, claim!!, pending!!)
+        LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
+        if let lockGuard = acquired {
+            return Task.FromResult(lockGuard)
+        }
+        throw timeoutError!!
     }
 
     // Intentionally does NOT use ConfigureAwait(false) so ownership is always acquired
@@ -496,66 +490,73 @@ public class RecursiveReadWriteLock {
         owner LockOwner,
         timeout TimeSpan,
         startTimestamp int64,
-        cancellationToken CancellationToken
+        cancellationToken CancellationToken,
+        claim PendingLockClaim
     ) Task[ReadLockGuard] {
-        using let pending = LockOwnerContext.TrackPending(owner)
-        for {
-            var violation LockOrderViolation? = nil
-            var acquired ReadLockGuard? = nil
-            var timeoutError TimeoutException? = nil
-            var canceled = false
-            var waiter WaiterNode? = nil
+        try {
+            for {
+                var violation LockOrderViolation? = nil
+                var acquired ReadLockGuard? = nil
+                var timeoutError TimeoutException? = nil
+                var canceled = false
+                var waiter WaiterNode? = nil
 
-            lock gate {
-                if cancellationToken.IsCancellationRequested {
-                    canceled = true
-                } else {
-                    if timeout != Timeout.InfiniteTimeSpan {
-                        let elapsed = timeProvider.GetElapsedTime(startTimestamp)
-                        if elapsed >= timeout {
-                            timeoutError = CreateTimeoutExceptionLocked("read", timeout)
+                lock gate {
+                    if cancellationToken.IsCancellationRequested {
+                        canceled = true
+                    } else {
+                        if timeout != Timeout.InfiniteTimeSpan {
+                            let elapsed = timeProvider.GetElapsedTime(startTimestamp)
+                            if elapsed >= timeout {
+                                timeoutError = CreateTimeoutExceptionLocked("read", timeout)
+                            }
                         }
-                    }
 
-                    if timeoutError == nil {
-                        let tid = Environment.CurrentManagedThreadId
-                        ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
-                        violation = DetectOrderViolation(owner.Id, tid, true)
-                        if violation == nil || !orderChecker.ThrowsOnViolation {
-                            acquired = TryAcquireReadForOwnerLocked(owner, tid)
-                            if acquired == nil {
-                                let node = WaiterNode()
-                                unlockWaiters.EnqueueLocked(node)
-                                waiter = node
+                        if timeoutError == nil {
+                            let tid = Environment.CurrentManagedThreadId
+                            ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
+                            violation = DetectOrderViolation(owner.Id, tid, true)
+                            if violation == nil || !orderChecker.ThrowsOnViolation {
+                                acquired = TryAcquireReadForOwnerLocked(owner, tid)
+                                if acquired != nil {
+                                    let _ = pendingLocks.RemoveLocked(claim)
+                                } else {
+                                    let node = WaiterNode()
+                                    unlockWaiters.EnqueueLocked(node)
+                                    waiter = node
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if canceled {
-                throw OperationCanceledException(cancellationToken)
-            }
-            if let ex = timeoutError {
-                throw ex
-            }
-            ReportOrUnlink(violation, acquired, waiter)
-            if let lockGuard = acquired {
-                return lockGuard
-            }
+                if canceled {
+                    throw OperationCanceledException(cancellationToken)
+                }
+                if let ex = timeoutError {
+                    throw ex
+                }
+                if let node = waiter {
+                    claim.Registration = RegisterWait(node, timeout, startTimestamp, cancellationToken, claim)
+                }
+                LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
+                if let lockGuard = acquired {
+                    return lockGuard
+                }
 
-            let node = waiter!!
-            pending.Registration = RegisterWait(node, timeout, startTimestamp, cancellationToken, nil)
-            let outcome = await node.Completion.Task
-            pending.ClearRegistration()
-            if outcome == WaitOutcome.Canceled {
-                throw OperationCanceledException(cancellationToken)
-            }
-            if outcome == WaitOutcome.TimedOut {
-                lock gate {
-                    throw CreateTimeoutExceptionLocked("read", timeout)
+                let outcome = await waiter!!.Completion.Task
+                claim.ClearRegistration()
+                if outcome == WaitOutcome.Canceled {
+                    throw OperationCanceledException(cancellationToken)
+                }
+                if outcome == WaitOutcome.TimedOut {
+                    lock gate {
+                        throw CreateTimeoutExceptionLocked("read", timeout)
+                    }
                 }
             }
+        } finally {
+            FinishClaim(claim)
         }
     }
 
@@ -567,8 +568,7 @@ public class RecursiveReadWriteLock {
         startTimestamp int64,
         operationName string?,
         cancellationToken CancellationToken,
-        claim WriterClaim,
-        pending LockOwnerContext.PendingAcquire
+        claim PendingLockClaim
     ) Task[WriteLockGuard] {
         try {
             for {
@@ -596,7 +596,7 @@ public class RecursiveReadWriteLock {
                             if violation == nil || !orderChecker.ThrowsOnViolation {
                                 acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
                                 if acquired != nil {
-                                    let _ = WithdrawWriterLocked(claim)
+                                    let _ = pendingLocks.RemoveLocked(claim)
                                 } else {
                                     let node = WaiterNode()
                                     unlockWaiters.EnqueueLocked(node)
@@ -615,14 +615,14 @@ public class RecursiveReadWriteLock {
                 }
                 if let node = waiter {
                     // Reporters may block or reenter. Arm withdrawal before invoking one.
-                    pending.Registration = RegisterWait(node, timeout, startTimestamp, cancellationToken, claim)
+                    claim.Registration = RegisterWait(node, timeout, startTimestamp, cancellationToken, claim)
                 }
                 LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
                 if let lockGuard = acquired {
                     return lockGuard
                 }
                 let outcome = await waiter!!.Completion.Task
-                pending.ClearRegistration()
+                claim.ClearRegistration()
                 if outcome == WaitOutcome.Canceled {
                     throw OperationCanceledException(cancellationToken)
                 }
@@ -633,45 +633,40 @@ public class RecursiveReadWriteLock {
                 }
             }
         } finally {
-            FinishWriter(claim, pending)
+            FinishClaim(claim)
         }
     }
 
-    private func FinishWriter(claim WriterClaim, pending IDisposable) {
+    private func FinishClaim(claim PendingLockClaim) {
         var detached WaiterNode? = nil
         lock gate {
-            detached = WithdrawWriterLocked(claim)
+            detached = WithdrawClaimLocked(claim)
         }
         try {
-            pending.Dispose()
+            claim.Dispose()
         } finally {
             WaiterList.SignalAll(detached)
         }
     }
 
-    private func WithdrawWriterLocked(claim WriterClaim) WaiterNode? {
-        if claim.Registered {
-            claim.Registered = false
-            let _ = waitingWriters.Remove(claim.OwnerId)
-            if waitingWriters.Count == 0 && !writerHeld {
-                return unlockWaiters.DetachAllLocked()
-            }
+    private func WithdrawClaimLocked(claim PendingLockClaim) WaiterNode? {
+        if pendingLocks.RemoveLocked(claim) && claim.Mode == LockMode.Write &&
+            pendingLocks.WriterCount == 0 && !writerHeld {
+            return unlockWaiters.DetachAllLocked()
         }
         return nil
     }
 
     private func RegisterWait(
         waiter WaiterNode, timeout TimeSpan, startTimestamp int64,
-        cancellationToken CancellationToken, writer WriterClaim?
+        cancellationToken CancellationToken, claim PendingLockClaim
     ) IDisposable {
         return LockWaitRegistration(timeProvider, startTimestamp, timeout, cancellationToken,
             (canceled bool) -> {
                 var eligible WaiterNode? = nil
                 lock gate {
                     unlockWaiters.RemoveLocked(waiter)
-                    if let claim = writer {
-                        eligible = WithdrawWriterLocked(claim)
-                    }
+                    eligible = WithdrawClaimLocked(claim)
                 }
                 LockWaitRegistration.Resolve(waiter, canceled)
                 WaiterList.SignalAll(eligible)
@@ -682,17 +677,6 @@ public class RecursiveReadWriteLock {
     private func RemoveWaiter(node WaiterNode) {
         lock gate {
             unlockWaiters.RemoveLocked(node)
-        }
-    }
-
-    private func ReportOrUnlink(violation LockOrderViolation?, acquired IDisposable?, waiter WaiterNode?) {
-        try {
-            LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
-        } catch (ex Exception) {
-            if let node = waiter {
-                RemoveWaiter(node)
-            }
-            ExceptionDispatchInfo.Throw(ex)
         }
     }
 
@@ -738,7 +722,7 @@ public class RecursiveReadWriteLock {
         let key = (owner.Id, tid)
         let existingDepth = GetReadDepthLocked(owner.Id, tid)
         // Recursive reads by the same owner/thread proceed immediately even when a writer is queued.
-        if existingDepth == 0 && waitingWriters.Count > 0 {
+        if existingDepth == 0 && pendingLocks.WriterCount > 0 {
             return nil
         }
         readDepths[key] = existingDepth + 1
@@ -789,14 +773,6 @@ public class RecursiveReadWriteLock {
         }
     }
 
-    private func ThrowIfWritePendingLocked(ownerId int64) {
-        if waitingWriters.Contains(ownerId) {
-            throw LockRecursionException(
-                "Cannot acquire write lock on '$lockName' while the same logical flow has a pending write."
-            )
-        }
-    }
-
     private func DetectOrderViolation(ownerId int64, tid int32, isRead bool) LockOrderViolation? {
         if let lockRank = rank {
             return orderChecker.DetectViolation(ownerId, tid, lockRank, this, lockName, isRead)
@@ -819,7 +795,7 @@ public class RecursiveReadWriteLock {
                 "write lock held"
             }
         } else {
-            let writerCount = waitingWriters.Count
+            let writerCount = pendingLocks.WriterCount
             "active readers=$totalReadDepth, waiting writers=$writerCount"
         }
         return TimeoutException("Timed out acquiring $mode lock '$lockName' after $timeout ($holder).")
@@ -897,6 +873,7 @@ public class OrderedMutex {
     private let gate object = Object()
     private let unlockWaiters WaiterList = WaiterList()
     private var held bool = false
+    private let pendingLocks PendingLockClaims = PendingLockClaims()
     private var ownerId int64 = 0L
     private var ownerThreadId int32 = 0
 
@@ -956,6 +933,7 @@ public class OrderedMutex {
             if held && ownerId == owner.Id && ownerThreadId == tid {
                 throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
             }
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
             violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
             if (violation == nil || !orderChecker.ThrowsOnViolation) && !held {
                 held = true
@@ -991,7 +969,7 @@ public class OrderedMutex {
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired MutexLockGuard? = nil
-        var zeroTimedOut = false
+        var claim PendingLockClaim? = nil
 
         lock gate {
             if cancellationToken.IsCancellationRequested {
@@ -1003,6 +981,7 @@ public class OrderedMutex {
             if held && ownerId == owner.Id && ownerThreadId == tid {
                 throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
             }
+            pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
             violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 if !held {
@@ -1012,20 +991,20 @@ public class OrderedMutex {
                     owner.Retain()
                     let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
                     acquired = MutexLockGuard(this, owner, orderGuard)
-                } else if timeout == TimeSpan.Zero {
-                    zeroTimedOut = true
+                } else if timeout != TimeSpan.Zero {
+                    claim = pendingLocks.AddLocked(owner, LockMode.Mutex)
                 }
             }
         }
 
+        if let pending = claim {
+            return WaitForAcquireAsync(owner, timeout, startTimestamp, cancellationToken, pending)
+        }
         LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
         if let lockGuard = acquired {
             return Task.FromResult(lockGuard)
         }
-        if zeroTimedOut {
-            throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
-        }
-        return WaitForAcquireAsync(owner, timeout, startTimestamp, cancellationToken)
+        throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
     }
 
     // Intentionally preserves captured SynchronizationContext / TaskScheduler.
@@ -1033,85 +1012,101 @@ public class OrderedMutex {
         owner LockOwner,
         timeout TimeSpan,
         startTimestamp int64,
-        cancellationToken CancellationToken
+        cancellationToken CancellationToken,
+        claim PendingLockClaim
     ) Task[MutexLockGuard] {
-        using let pending = LockOwnerContext.TrackPending(owner)
-        for {
-            var violation LockOrderViolation? = nil
-            var acquired MutexLockGuard? = nil
-            var timedOut = false
-            var canceled = false
-            var waiter WaiterNode? = nil
+        try {
+            for {
+                var violation LockOrderViolation? = nil
+                var acquired MutexLockGuard? = nil
+                var timedOut = false
+                var canceled = false
+                var waiter WaiterNode? = nil
 
-            lock gate {
-                if cancellationToken.IsCancellationRequested {
-                    canceled = true
-                } else {
-                    if timeout != Timeout.InfiniteTimeSpan {
-                        let elapsed = timeProvider.GetElapsedTime(startTimestamp)
-                        if elapsed >= timeout {
-                            timedOut = true
+                lock gate {
+                    if cancellationToken.IsCancellationRequested {
+                        canceled = true
+                    } else {
+                        if timeout != Timeout.InfiniteTimeSpan {
+                            let elapsed = timeProvider.GetElapsedTime(startTimestamp)
+                            if elapsed >= timeout {
+                                timedOut = true
+                            }
                         }
-                    }
 
-                    if !timedOut {
-                        let tid = Environment.CurrentManagedThreadId
-                        if held && ownerId == owner.Id && ownerThreadId == tid {
-                            throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
-                        }
-                        violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
-                        if violation == nil || !orderChecker.ThrowsOnViolation {
-                            if !held {
-                                held = true
-                                ownerId = owner.Id
-                                ownerThreadId = tid
-                                owner.Retain()
-                                let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
-                                acquired = MutexLockGuard(this, owner, orderGuard)
-                            } else {
-                                let node = WaiterNode()
-                                unlockWaiters.EnqueueLocked(node)
-                                waiter = node
+                        if !timedOut {
+                            let tid = Environment.CurrentManagedThreadId
+                            if held && ownerId == owner.Id && ownerThreadId == tid {
+                                throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
+                            }
+                            violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
+                            if violation == nil || !orderChecker.ThrowsOnViolation {
+                                if !held {
+                                    held = true
+                                    ownerId = owner.Id
+                                    ownerThreadId = tid
+                                    owner.Retain()
+                                    let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
+                                    acquired = MutexLockGuard(this, owner, orderGuard)
+                                    let _ = pendingLocks.RemoveLocked(claim)
+                                } else {
+                                    let node = WaiterNode()
+                                    unlockWaiters.EnqueueLocked(node)
+                                    waiter = node
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if canceled {
-                throw OperationCanceledException(cancellationToken)
-            }
-            if timedOut {
-                throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
-            }
-            try {
-                LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
-            } catch (ex Exception) {
-                if let node = waiter {
-                    RemoveWaiter(node)
+                if canceled {
+                    throw OperationCanceledException(cancellationToken)
                 }
-                ExceptionDispatchInfo.Throw(ex)
-            }
-            if let lockGuard = acquired {
-                return lockGuard
-            }
+                if timedOut {
+                    throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
+                }
+                if let node = waiter {
+                    claim.Registration = RegisterWait(node, timeout, startTimestamp, cancellationToken, claim)
+                }
+                LockAcquisition.ReportOrRelease(orderChecker, violation, acquired)
+                if let lockGuard = acquired {
+                    return lockGuard
+                }
 
-            let node = waiter!!
-            pending.Registration = LockWaitRegistration(timeProvider, startTimestamp, timeout, cancellationToken,
-                (canceled bool) -> {
-                    RemoveWaiter(node)
-                    LockWaitRegistration.Resolve(node, canceled)
-                },
-                () -> RemoveWaiter(node))
-            let outcome = await node.Completion.Task
-            pending.ClearRegistration()
-            if outcome == WaitOutcome.Canceled {
-                throw OperationCanceledException(cancellationToken)
+                let outcome = await waiter!!.Completion.Task
+                claim.ClearRegistration()
+                if outcome == WaitOutcome.Canceled {
+                    throw OperationCanceledException(cancellationToken)
+                }
+                if outcome == WaitOutcome.TimedOut {
+                    throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
+                }
             }
-            if outcome == WaitOutcome.TimedOut {
-                throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
-            }
+        } finally {
+            FinishClaim(claim)
         }
+    }
+
+    private func FinishClaim(claim PendingLockClaim) {
+        lock gate {
+            let _ = pendingLocks.RemoveLocked(claim)
+        }
+        claim.Dispose()
+    }
+
+    private func RegisterWait(
+        waiter WaiterNode, timeout TimeSpan, startTimestamp int64,
+        cancellationToken CancellationToken, claim PendingLockClaim
+    ) IDisposable {
+        return LockWaitRegistration(timeProvider, startTimestamp, timeout, cancellationToken,
+            (canceled bool) -> {
+                lock gate {
+                    unlockWaiters.RemoveLocked(waiter)
+                    let _ = pendingLocks.RemoveLocked(claim)
+                }
+                LockWaitRegistration.Resolve(waiter, canceled)
+            },
+            () -> RemoveWaiter(waiter))
     }
 
     private func RemoveWaiter(node WaiterNode) {

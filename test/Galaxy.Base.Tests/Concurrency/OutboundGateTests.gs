@@ -499,10 +499,11 @@ public class OutboundGateTests {
     }
 
     @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public async func EarlyQuantizedTimerDoesNotTimeOutClose(drainBeforeDeadline bool) Task {
-        let clock = QuantizedTimerClock()
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(false, true)
+    public async func EarlyQuantizedTimerDoesNotTimeOutClose(drainBeforeDeadline bool, roundsToZero bool) Task {
+        let clock = QuantizedTimerClock(if roundsToZero { 10L } else { 1L })
         let gate = OutboundGate(clock)
         let watchdog = TimeSpan.FromSeconds(10)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -519,14 +520,20 @@ public class OutboundGateTests {
         dispatch.Start()
         try {
             await entered.Task.WaitAsync(watchdog)
-            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(2.5))
-            clock.Inner.Advance(TimeSpan.FromMilliseconds(2))
-            Assert.Equal(1, clock.Deliveries)
+            let started = clock.GetTimestamp()
+            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(if roundsToZero { 0.5 } else { 2.5 }))
+            if roundsToZero {
+                Assert.True(clock.Deliveries > 1)
+                Assert.Equal(started, clock.GetTimestamp())
+            } else {
+                clock.Inner.Advance(TimeSpan.FromMilliseconds(2))
+                Assert.Equal(1, clock.Deliveries)
+            }
             Assert.Equal(1, gate.PendingWaiterCount)
             if drainBeforeDeadline {
                 release.Set()
             } else {
-                clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+                clock.Inner.Advance(TimeSpan.FromMilliseconds(if roundsToZero { 10 } else { 1 }))
             }
             let result = await close.WaitAsync(watchdog)
             Assert.Equal(if drainBeforeDeadline { OutboundCloseOutcome.Quiesced } else { OutboundCloseOutcome.TimedOut },

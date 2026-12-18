@@ -42,6 +42,8 @@ Place the P6–P10 primitives in
    against their individual deadlines outside the lock with
    `TaskCreationOptions.RunContinuationsAsynchronously`.
    A timer delivered before its deadline is rearmed, not treated as expiry.
+   Inline deliveries are processed after arming returns, with backoff if the
+   clock has not advanced.
 2. **Set-once / first writer wins (`SetOnce[T]`).** Implement an atomic
    lock-free cell via `Interlocked.CompareExchange` and `Volatile.Read` over a
    private immutable box reference. Boxing into a private cell supports value

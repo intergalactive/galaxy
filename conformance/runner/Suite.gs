@@ -11,28 +11,7 @@ import System.Text.Encodings.Web
 import System.Text.Json
 import System.Text.RegularExpressions
 
-public shared class SuiteJson {
-    // The framing scenarios can contain 1,000 nested payload levels plus the harness envelope.
-    public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: 1100, AllowDuplicateProperties: false})
-        // Escaped strings are normally decoded lazily, including unpaired surrogates.
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: 1100})
-            value.WriteTo(writer)
-        }
-        return value
-    }
-
-    public func Read(path string) JsonElement {
-        try {
-            return Parse(UTF8Encoding(false, true).GetString(File.ReadAllBytes(path)))
-        } catch (e JsonException) {
-            throw InvalidDataException("$path: ${e.Message}", e)
-        }
-    }
-
-    public func Text(value JsonElement, field string) string -> value.GetProperty(field).GetString()!!
-
+internal shared class ScenarioJson {
     internal func ObservationMilliseconds(limit JsonElement) int32 {
         if !ExactJsonNumber.TryGetNonNegativeInt32(limit, out let ms) {
             throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
@@ -88,7 +67,7 @@ public shared class SuiteJson {
         }
         writer.WriteEndObject()
         writer.Flush()
-        return Parse(Encoding.UTF8.GetString(buffer.ToArray()))
+        return SuiteJson.Parse(Encoding.UTF8.GetString(buffer.ToArray()))
     }
 
     private func WriteObservationStep(writer Utf8JsonWriter, step JsonElement, ms int32) {
@@ -205,7 +184,7 @@ public class ConformanceSuite {
 
     private func Validate(schema JsonSchema, file string, scenario bool = false) JsonElement {
         let value = SuiteJson.Read(file)
-        let input = if scenario { SuiteJson.WithCanonicalObservationDeadlines(value, file) } else { value }
+        let input = if scenario { ScenarioJson.WithCanonicalObservationDeadlines(value, file) } else { value }
         let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
         if !result.IsValid {
             let messages = List[string]()

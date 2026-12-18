@@ -123,7 +123,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     public prop Limitation string? -> child.Limitation
 
     public func SendAsync(step JsonElement, token CancellationToken, out sendPoint int64) Task {
-        let line = Encoding.UTF8.GetBytes(step.GetRawText() + "\n")
+        let line = NdjsonCodec.EncodeLine(writer -> step.WriteTo(writer))
         var write Task
         lock observationGate {
             sendSequence++
@@ -196,8 +196,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     private func PumpOutputAsync(token CancellationToken) Task {
-        let reader = StreamReader(child.StandardOutput, UTF8Encoding(false, true),
-                                  detectEncodingFromByteOrderMarks: false, leaveOpen: true)
+        let reader = NdjsonCodec.OpenReader(child.StandardOutput, leaveOpen: true)
         return FinishPumpAsync(PumpLinesAsync(reader, token), reader, token)
     }
 
@@ -223,7 +222,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     private async func PumpLinesAsync(reader StreamReader, token CancellationToken) Task {
         var parsing = true
-        while let line = await reader.ReadLineAsync(token).ConfigureAwait(false) {
+        while let line = await NdjsonCodec.ReadLineAsync(reader, token).ConfigureAwait(false) {
             if parsing {
                 try {
                     EnqueueObservation(ParseObservation(line))

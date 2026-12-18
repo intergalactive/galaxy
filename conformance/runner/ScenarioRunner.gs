@@ -368,7 +368,7 @@ internal class Execution {
 
     private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        let ms = if args.TryGetProperty("withinMs", out let limit) { SuiteJson.ObservationMilliseconds(limit) } else { 5000 }
+        let ms = if args.TryGetProperty("withinMs", out let limit) { ScenarioJson.ObservationMilliseconds(limit) } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
         let expected = args.GetProperty("expect")
@@ -542,12 +542,11 @@ internal class Execution {
 
     private func CheckError(item JsonElement) {
         let kind = DriverText(item, "errorKind")
-        switch kind {
-            case "optionsError" or "startupFailed" or "protocolMismatch" or "rpcError" or
-                 "cancelled" or "timeout" or "aborted" or "runtimeRestarted" or "recoveryFailed" or
-                 "disconnected" or "featureUnavailable" or "structuredOutput" { }
-            case "other" { throw InvalidDataException("unmatchable errorKind 'other'") }
-            default { throw InvalidDataException("unknown errorKind") }
+        if kind == "other" {
+            throw InvalidDataException("unmatchable errorKind 'other'")
+        }
+        if !ErrorKinds.IsMatchable(kind) {
+            throw InvalidDataException("unknown errorKind")
         }
         let _ = DriverText(item, "message")
         if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null &&

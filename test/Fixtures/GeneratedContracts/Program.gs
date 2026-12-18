@@ -20,7 +20,8 @@ func Check(ok bool, what string) {
 
 func CheckLiteralDefaults() {
     let wire = JsonSerializer.Serialize(LiteralDefaults(), RpcJsonContext.Default.LiteralDefaults)
-    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"tag\":\"fixed\",\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
+    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"nullableTag\":\"fixed\",\"tag\":\"fixed\"," +
+                  "\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
           "required literal reference defaults: $wire")
 }
 

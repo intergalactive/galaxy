@@ -61,7 +61,7 @@ internal partial class WireEmitter {
         }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for branch in alternatives.EnumerateArray() {
-            let kind = Discriminator(references, branch, "kind", anchor)
+            let kind = Discriminator(references, branch, "kind", anchor).Value ?? ""
             if kind == "" {
                 return nil
             }
@@ -124,7 +124,11 @@ internal partial class WireEmitter {
             let alternatives = Field(candidate, "oneOf")
             if alternatives.ValueKind == JsonValueKind.Array {
                 for branch in alternatives.EnumerateArray() {
-                    let tag = Discriminator(references, branch, "type")
+                    let discriminator = Discriminator(references, branch, "type")
+                    if discriminator.State == StringLiteralState.Conflict {
+                        continue
+                    }
+                    let tag = discriminator.Value ?? ""
                     let branchShape = ObjectShape(references, branch)
                     if tag == "" || !branchShape.Fields.TryGetValue("data", out let data) {
                         throw InvalidDataException("Session event branches require type.const and data.")
@@ -434,12 +438,12 @@ internal partial class WireEmitter {
 
 internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
 
-func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
+func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) StringLiteralResolution {
     let shape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
     if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
-        return ResolveStringLiteral(references, field, shape.Anchors.GetValueOrDefault(name)) ?? ""
+        return ResolveStringLiteral(references, field, shape.Anchors.GetValueOrDefault(name))
     }
-    return ""
+    return StringLiteralResolution(StringLiteralState.Absent, nil)
 }
 
 func StringLiteralOrNone(schema JsonElement) string? {

@@ -37,6 +37,8 @@
       "$ref": "#/$defs/Text",
       "const": "session.pair"
     },
+    "FuturePairTag": { "const": "session.pair.v2" },
+    "ContradictedPairTag": { "$ref": "#/definitions/FuturePairTag", "enum": ["session.pair"] },
     "SessionEvent": {
       "properties": { "data": { "additionalProperties": true } },
       "oneOf": [
@@ -122,6 +124,7 @@
     { "properties": { "type": { "const": "session.note" }, "data": {
       "type": ["object", "null"], "properties": { "reason": { "type": "string" }, "ambient": { "type": "string" } }
     } } },
+    { "properties": { "type": { "$ref": "#/definitions/ContradictedPairTag" }, "data": { "type": "string" } } },
     {
       "properties": { "type": { "$ref": "#/definitions/SessionPairTag" }, "data": { "$ref": "#/definitions/SessionPairData" } },
       "allOf": [{ "properties": { "data": {

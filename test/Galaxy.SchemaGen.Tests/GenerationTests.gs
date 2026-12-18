@@ -14,6 +14,43 @@ import Xunit
 public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
 
+    @Fact
+    public func StringLiteralResolutionIntersectsUnconditionalConstraints() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Absent\":{\"oneOf\":[{\"const\":\"only-one-arm\"},{\"type\":\"null\"}]}," +
+            "\"Single\":{\"const\":\"fixed\"},\"Empty\":{\"enum\":[\"\"]}," +
+            "\"Agree\":{\"enum\":[\"fixed\"],\"allOf\":[{\"$$ref\":\"#/$$defs/Single\"}]}," +
+            "\"Conflict\":{\"$$ref\":\"#/$$defs/Single\",\"enum\":[\"other\"]}," +
+            "\"LocalConflict\":{\"const\":\"fixed\",\"enum\":[null]}," +
+            "\"AllOfConflict\":{\"allOf\":[{\"$$ref\":\"#/$$defs/Single\"},{\"const\":\"other\"}]}," +
+            "\"NullableExcluded\":{\"$$ref\":\"#/$$defs/Absent\",\"const\":\"only-one-arm\"}," +
+            "\"Cycle\":{\"const\":\"fixed\",\"$$ref\":\"#/$$defs/Cycle\"}}"
+        )
+        schema.Save()
+        let input = SchemaInputs(schema.Dir, false, true)
+        Assert.Empty(input.Errors)
+        let definitions = input.Documents["api.schema.json"].GetProperty("$$defs")
+        for (name, state, value, allowsNull) in [](string, StringLiteralState, string?, bool){
+            ("Absent", StringLiteralState.Absent, nil, true),
+            ("Single", StringLiteralState.Literal, "fixed", false),
+            ("Empty", StringLiteralState.Literal, "", false),
+            ("Agree", StringLiteralState.Literal, "fixed", false),
+            ("Conflict", StringLiteralState.Conflict, nil, false),
+            ("LocalConflict", StringLiteralState.Conflict, nil, false),
+            ("AllOfConflict", StringLiteralState.Conflict, nil, false),
+            ("NullableExcluded", StringLiteralState.Literal, "only-one-arm", false)
+        } {
+            let site = definitions.GetProperty(name)
+            let result = ResolveStringLiteral(input.References, site, nil)
+            Assert.Equal(state, result.State)
+            Assert.Equal(value, result.Value)
+            Assert.Equal(allowsNull, AllowsNull(input.References, site, nil))
+        }
+        let cycle = Assert.Throws[InvalidDataException](() -> ResolveStringLiteral(input.References, definitions.GetProperty("Cycle"), nil))
+        Assert.Contains("Cyclic schema alias", cycle.Message, StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

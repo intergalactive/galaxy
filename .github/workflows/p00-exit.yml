@@ -14,8 +14,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Require NOTICE and one verdict per spike
-        run: bash ci/check-p00-inventory.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - name: Verify P00 verdict inventory, target coverage, and blockers
+        run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- --p00-exit --repo-root .
 
   ci:
     needs: evidence

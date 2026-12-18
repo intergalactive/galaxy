@@ -1048,6 +1048,70 @@ public class SpikeCheckTests {
         Assert.Contains("cross-build-only", failRes.StderrUtf8, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("S3", "fail", "P00.06 macOS acceptance", "", "Blocked Phases includes P00")
+    @InlineData("S3", "fail", "`P07.22`, `P18`", "", "")
+    @InlineData("S3", "fail", "P07.22 and unresolved acceptance", "", "listing only later phase or slice IDs")
+    @InlineData("S3", "pass", "", "open", "P00 acceptance is unresolved")
+    @InlineData("S3", "not-run", "", "", "native 'osx-arm64' in OS scope 'unix'")
+    @InlineData("S1", "not-run", "", "", "native 'osx-arm64' in OS scope 'all'")
+    @InlineData("S3", "pass", "", "", "")
+    public async func P00Exit_EnforcesAcceptanceAndScope(
+        spikeId string,
+        macVerdict string,
+        blocked string,
+        acceptance string,
+        expectedError string
+    ) Task {
+        using let temp = TestTempDirectory("p00-exit")
+        let _ = Directory.CreateDirectory(temp.ChildPath("ci"))
+        File.WriteAllText(temp.ChildPath("ci/runners.md"), FixtureRunnersMarkdown)
+        File.WriteAllText(temp.ChildPath("NOTICE"), "fixture notice")
+
+        for n in 1 ... 12 {
+            let id = "S$n"
+            let dir = temp.ChildPath("spikes/$id-fixture")
+            let _ = Directory.CreateDirectory(dir)
+            var verdict = if id == "S7" { BuildS7Verdict() } else { BuildBaseVerdict(id, "not-run") }
+            if id == "S3" {
+                verdict = ChangeFixturePass(verdict, "win-x64", "not-run")
+            } else if id == "S4" {
+                for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
+                    verdict = ChangeFixturePass(verdict, rid, "not-run")
+                }
+            }
+            if id == spikeId {
+                verdict = ChangeFixturePass(verdict, "osx-arm64", macVerdict)
+                if blocked != "" {
+                    verdict += "\n- **Owner Decision:** Retain current support until the listed work is complete.\n" +
+                               "- **Blocked Phases:** $blocked\n"
+                }
+                if acceptance != "" {
+                    verdict += "\n- **P00 Acceptance:** $acceptance\n"
+                }
+            }
+            File.WriteAllText(Path.Combine(dir, "VERDICT.md"), verdict)
+        }
+
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        for arg in []string{typeof(SpikeCheckRunner).Assembly.Location, "--p00-exit", "--repo-root", temp.Path} {
+            opts.Arguments.Add(arg)
+        }
+        let result = await ChildProcessRunner.RunAsync(opts)
+        if expectedError == "" {
+            Assert.True(result.ExitCode == 0, result.StderrUtf8)
+            Assert.Contains("verdicts=11", result.StdoutUtf8, StringComparison.Ordinal)
+        } else {
+            Assert.Equal(1, result.ExitCode)
+            Assert.Contains(expectedError, result.StderrUtf8, StringComparison.Ordinal)
+        }
+    }
+
+    private func ChangeFixturePass(markdown string, rid string, verdict string) string {
+        let ci = if verdict == "not-run" { "—" } else { SampleCiRun }
+        return markdown.Replace("| `$rid` | `pass` | $SampleCiRun |", "| `$rid` | `$verdict` | $ci |")
+    }
+
     private func BuildBaseVerdict(spikeId string, linuxArm64Verdict string) string {
         let armCi = if linuxArm64Verdict == "not-run" { "—" } else { SampleCiRun }
         return "# $spikeId: Fixture Verdict\n\n" +

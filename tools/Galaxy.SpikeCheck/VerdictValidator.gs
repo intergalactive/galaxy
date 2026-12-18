@@ -33,6 +33,10 @@ public shared class VerdictValidator {
     }
 
     public func ParseAndValidateFile(verdictPath string, runners RunnerRecord) ParsedVerdict {
+        return ParseAndValidateFile(verdictPath, runners, false)
+    }
+
+    internal func ParseAndValidateFile(verdictPath string, runners RunnerRecord, p00Exit bool) ParsedVerdict {
         if !File.Exists(verdictPath) {
             return ParsedVerdict(
                 Array.Empty[VerdictTargetRow](),
@@ -41,7 +45,7 @@ public shared class VerdictValidator {
         }
         let content = File.ReadAllText(verdictPath)
         let dirName = Path.GetFileName(Path.GetDirectoryName(verdictPath) ?? "")
-        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners)
+        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners, p00Exit)
     }
 
     public func ValidateMarkdown(
@@ -58,6 +62,16 @@ public shared class VerdictValidator {
         sourceName string,
         parentDirName string,
         runners RunnerRecord
+    ) ParsedVerdict {
+        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners, false)
+    }
+
+    private func ParseAndValidateMarkdown(
+        markdown string,
+        sourceName string,
+        parentDirName string,
+        runners RunnerRecord,
+        p00Exit bool
     ) ParsedVerdict {
         let errors = List[string]()
         let parsedRows = List[VerdictTargetRow]()
@@ -196,6 +210,7 @@ public shared class VerdictValidator {
             anyFail = anyFail || anyAotFail
         }
 
+        let blockedPhases = ExtractFieldOrSectionValue(lines, fencedMask, []string{"blocked phases", "blocked phase", "blocked slices"})
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
         if anyFail {
             let ownerDecision = ExtractFieldOrSectionValue(lines, fencedMask, []string{"owner decision"})
@@ -203,7 +218,6 @@ public shared class VerdictValidator {
                 errors.Add("$sourceName: fail verdict must record a non-empty Owner Decision.")
             }
 
-            let blockedPhases = ExtractFieldOrSectionValue(lines, fencedMask, []string{"blocked phases", "blocked phase", "blocked slices"})
             if blockedPhases == nil ||
                SpikeCheckConstants.IsPlaceholder(blockedPhases) ||
                !SpikeCheckConstants.ContainsPhaseOrSliceId(blockedPhases) {
@@ -211,7 +225,29 @@ public shared class VerdictValidator {
             }
         }
 
+        if p00Exit {
+            let acceptance = ExtractFieldOrSectionValue(lines, fencedMask, []string{"p00 acceptance", "acceptance", "acceptance status"})
+            if acceptance != nil &&
+               !Regex.IsMatch(SpikeCheckConstants.CleanCell(acceptance), "\\A(?:closed|pass)\\z", RegexOptions.IgnoreCase) {
+                errors.Add("$sourceName: P00 acceptance is unresolved: '$acceptance'.")
+            }
+            if blockedPhases != nil && Regex.IsMatch(blockedPhases, "\\bP00\\b", RegexOptions.IgnoreCase) {
+                errors.Add("$sourceName: Blocked Phases includes P00: '$blockedPhases'.")
+            } else if anyFail && (blockedPhases == nil || !OnlyLaterPhases(blockedPhases)) {
+                errors.Add("$sourceName: failed verdict requires a recorded Owner Decision and Blocked Phases listing only later phase or slice IDs.")
+            }
+        }
+
         return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
+    }
+
+    private func OnlyLaterPhases(value string) bool {
+        let ids = value.Replace("`", "").Replace("*", "").Trim()
+        return Regex.IsMatch(
+            ids,
+            "\\AP(?:0[1-9]|[1-9][0-9])(?:\\.[0-9]{2})?(?:\\s*[,;]\\s*P(?:0[1-9]|[1-9][0-9])(?:\\.[0-9]{2})?)*\\z",
+            RegexOptions.IgnoreCase
+        )
     }
 
     private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) bool {

@@ -108,8 +108,14 @@ fences in `spikes/S7-build-form/VERDICT.md`:
 
 The S7 decision remains pending S11 measurements.
 
-The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) checks the
-verdict inventory, then runs the full CI matrix and this smoke benchmark
-matrix on the same `main` commit. It is manual-only and is not configured as
-a required check. It does not collect S7 measurements or verify that linked
-upstream issues are fixed; confirm those separately before recording exit.
+The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
+`galaxy-spikecheck --p00-exit` before the full CI and smoke benchmark matrices
+on the same `main` commit. Every native target in scope must have run (S3:
+Unix, S4: Windows, all others: all targets). `not-run` is allowed only outside
+the scope or on a cross-build-only target. Record open acceptance as `P00
+Acceptance: open`. A failed verdict needs an `Owner Decision` and `Blocked
+Phases` listing only later phase or slice IDs (e.g. `P07.22, P18`).
+
+The draft is manual-only and is not configured as a required check. It does
+not collect S7 measurements or verify that linked upstream issues are fixed;
+confirm those separately before recording exit.

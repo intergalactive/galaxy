@@ -101,8 +101,9 @@ topology, and mechanically validate spike verdicts and result artifacts.
      - Every `spikes/*/VERDICT.md` records all 8 `<rid>`s with verdicts in
        `{pass, pass-with-workaround, fail, not-run}`.
      - Every non-`not-run` row cites a valid GitHub Actions CI run URL.
-     - Every G# gap cites both an upstream `DavidObando/gsharp` issue reference
-       and a first waiting slice (`Pnn.mm`).
+     - Every G# gap cites an upstream `DavidObando/gsharp` issue reference
+       and records the first waiting slice (`Pnn.mm`). In a G# gaps table,
+       use `None` when no planned slice requires the fix.
      - Spikes `S3`, `S4`, and `S5` never record `pass` or
        `pass-with-workaround` on any `cross-build-only` target.
      - Every `fail` verdict names both an Owner Decision and Blocked Phases.

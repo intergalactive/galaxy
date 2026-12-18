@@ -26,11 +26,34 @@
       ]
     },
     "SessionEvent": {
-      "properties": { "data": { "type": "object", "additionalProperties": true } },
+      "properties": { "data": { "additionalProperties": true } },
       "oneOf": [
         { "properties": { "type": { "const": "session.closed" }, "data": { "$ref": "#/definitions/ClosedEventPayload" } } },
         { "properties": { "type": { "const": "session.open" }, "data": {
           "type": "object", "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } }
+        } } },
+        { "properties": { "type": { "const": "session.openNullable" }, "data": {
+          "anyOf": [
+            { "$ref": "#/definitions/OpenEventPayload" },
+            { "type": "null", "additionalProperties": false }
+          ]
+        } } },
+        { "properties": { "type": { "const": "session.closedNullable" }, "data": {
+          "anyOf": [
+            { "$ref": "#/definitions/ClosedEventPayload" },
+            { "type": "null", "additionalProperties": true }
+          ]
+        } } },
+        { "properties": { "type": { "const": "session.equivalentOpen" }, "data": {
+          "anyOf": [
+            { "$ref": "#/definitions/OpenEventPayload" },
+            { "type": "object", "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } } }
+          ]
+        } } },
+        { "properties": { "type": { "const": "session.enclosingClosed" }, "data": {
+          "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } },
+          "additionalProperties": false,
+          "anyOf": [{ "$ref": "#/definitions/OpenEventPayload" }, { "type": "null" }]
         } } }
       ]
     },
@@ -39,6 +62,10 @@
       "required": ["count"],
       "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } },
       "additionalProperties": false
+    },
+    "OpenEventPayload": {
+      "type": "object",
+      "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } }
     },
     "MessageData": {
       "type": "object",

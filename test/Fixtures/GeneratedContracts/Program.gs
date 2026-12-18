@@ -284,18 +284,6 @@ func CheckUnions() {
           summary.Data.GetProperty("ambient").GetString() == "common" && summary.Data.GetProperty("detail").GetInt32() == 7 &&
           JsonSerializer.Serialize(summary, context.SessionEvent) == summaryWire,
           "known variant preserves common envelope data alongside its case fields")
-    let closedWire = prefix + "\"type\":\"session.closed\",\"data\":{\"count\":8,\"ambient\":\"common\"}}"
-    let closed = cast[SessionClosedEvent](JsonSerializer.Deserialize(closedWire, context.SessionEvent))
-    let closedData ClosedEventPayload = closed.Data
-    Check(closed.Type == "session.closed" && closed.Envelope.Type == closed.Type &&
-          closedData.Count == 8 && closedData.Ambient == "common" &&
-          JsonSerializer.Serialize(closed, context.SessionEvent) == closedWire,
-          "closed case keeps its authored DTO under open common data")
-    let openWire = prefix + "\"type\":\"session.open\",\"data\":{\"count\":8,\"extra\":\"kept\"}}"
-    let openEvent = cast[SessionOpenEvent](JsonSerializer.Deserialize(openWire, context.SessionEvent))
-    Check(openEvent.Type == "session.open" && openEvent.Data.GetProperty("extra").GetString() == "kept" &&
-          JsonSerializer.Serialize(openEvent, context.SessionEvent) == openWire,
-          "open case keeps valid extras its typed DTO would discard")
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
     let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")
@@ -341,6 +329,45 @@ func CheckUnions() {
         Check(restored is DecisionDeny && cast[DecisionDeny](restored).Data.Reason == "no", "variant controls written tag")
         Check(payload.Kind == tag, "serializing discriminator must not mutate payload")
     }
+}
+
+func CheckEventObjectClosure() {
+    let info = SessionEventsJsonContext.Default.SessionEvent
+    let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
+    let closedData = "{\"count\":8,\"ambient\":\"common\"}"
+    let closedWire = prefix + "\"type\":\"session.closed\",\"data\":$closedData}"
+    let closed = cast[SessionClosedEvent](JsonSerializer.Deserialize(closedWire, info))
+    let authored ClosedEventPayload = closed.Data
+    Check(authored.Count == 8 && authored.Ambient == "common" &&
+          JsonSerializer.Serialize(closed, info) == closedWire, "closed case keeps its authored DTO")
+    let nullableWire = prefix + "\"type\":\"session.closedNullable\",\"data\":$closedData}"
+    let nullable = cast[SessionClosedNullableEvent](JsonSerializer.Deserialize(nullableWire, info))
+    Check(nullable.Data!!.Count == 8 && JsonSerializer.Serialize(nullable, info) == nullableWire,
+          "closed object remains typed alongside null")
+    let enclosingWire = prefix + "\"type\":\"session.enclosingClosed\",\"data\":$closedData}"
+    let enclosing = cast[SessionEnclosingClosedEvent](JsonSerializer.Deserialize(enclosingWire, info))
+    Check(enclosing.Data!!.Count == 8 && JsonSerializer.Serialize(enclosing, info) == enclosingWire,
+          "enclosing closure restricts a referenced open object arm")
+    let extraData = "{\"count\":8,\"extra\":\"kept\"}"
+    for tag in []string{"session.open", "session.openNullable", "session.equivalentOpen"} {
+        let wire = prefix + "\"type\":\"$tag\",\"data\":$extraData}"
+        let value = JsonSerializer.Deserialize(wire, info)
+        let raw = switch value {
+            case item is SessionOpenEvent: item.Data
+            case item is SessionOpenNullableEvent: item.Data
+            case item is SessionEquivalentOpenEvent: item.Data
+            default: throw InvalidOperationException("Expected a known open event.")
+        }
+        Check(value.Type == tag && raw.GetProperty("extra").GetString() == "kept" &&
+              JsonSerializer.Serialize(value, info) == wire, "open object retains valid extra keys")
+    }
+    let nullOpen = prefix + "\"type\":\"session.openNullable\",\"data\":null}"
+    let openValue = cast[SessionOpenNullableEvent](JsonSerializer.Deserialize(nullOpen, info))
+    let nullClosed = prefix + "\"type\":\"session.closedNullable\",\"data\":null}"
+    let closedValue = cast[SessionClosedNullableEvent](JsonSerializer.Deserialize(nullClosed, info))
+    Check(openValue.Data.ValueKind == JsonValueKind.Null && closedValue.Data == nil &&
+          JsonSerializer.Serialize(openValue, info) == nullOpen && JsonSerializer.Serialize(closedValue, info) == nullClosed,
+          "raw and typed nullable event payloads retain wire null")
 }
 
 func CheckReferenceSiteUnions() {
@@ -715,6 +742,7 @@ func Main() {
     CheckDecimalAliases()
     CheckRecursiveShapes()
     CheckUnions()
+    CheckEventObjectClosure()
     CheckReferenceSiteUnions()
     CheckTables()
     CheckCancellationDirections()

@@ -3,6 +3,7 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Text.Json
 
 internal partial class WireEmitter {
@@ -131,8 +132,10 @@ internal partial class WireEmitter {
         if !common.Declarations.TryGetValue("data", out let declarations) {
             return false
         }
-        let payload = ObjectShape(references, data, anchor)
-        let closesExtras = !payload.ConflictingAdditional && payload.Additional.ValueKind == JsonValueKind.False
+        let (branch, branchAnchor, projection) = ValueBranch(references, data, anchor)
+        let payload = if projection == nil { ObjectShape(references, branch, branchAnchor) }
+                      else { ObjectShape(references, data, anchor, nullableChoice: projection) }
+        let closesExtras = ExcludesExtraObjectKeys(data, anchor, HashSet[(JsonElement, JsonElement?)]())
         for (declared, _, declaredAnchor) in declarations {
             if common.EquivalentField(declared, declaredAnchor, data, anchor) {
                 continue
@@ -155,6 +158,55 @@ internal partial class WireEmitter {
             }
         }
         return false
+    }
+
+    // Prove that no object arm can supply extra keys. An unsupported or cyclic
+    // arm is not evidence of closure; this does not validate the schema.
+    private func ExcludesExtraObjectKeys(
+        schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
+    ) bool {
+        if schema.ValueKind == JsonValueKind.False {
+            return true
+        }
+        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        let position = (schema, anchor)
+        if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
+            return false
+        }
+        try {
+            let type = Field(schema, "type")
+            if NonObjectType(type) || (type.ValueKind == JsonValueKind.Array && type.EnumerateArray().All(NonObjectType)) {
+                return true
+            }
+            if Field(schema, "additionalProperties").ValueKind == JsonValueKind.False &&
+               Field(schema, "patternProperties").ValueKind == JsonValueKind.Undefined {
+                return true
+            }
+            let reference = ReferenceKeyword(schema)
+            if reference != "" && ExcludesExtraObjectKeys(Target(references, schema, reference, anchor), anchor, active) {
+                return true
+            }
+            for keyword in []string{"allOf", "anyOf", "oneOf"} {
+                let parts = Field(schema, keyword)
+                if parts.ValueKind != JsonValueKind.Array {
+                    continue
+                }
+                if keyword == "allOf" && parts.EnumerateArray().Any(part -> ExcludesExtraObjectKeys(part, anchor, active)) {
+                    return true
+                }
+                if keyword != "allOf" && parts.EnumerateArray().All(part -> ExcludesExtraObjectKeys(part, anchor, active)) {
+                    return true
+                }
+            }
+            return false
+        } finally {
+            let _ = active.Remove(position)
+        }
+    }
+
+    private func NonObjectType(type JsonElement) bool {
+        return type.ValueKind == JsonValueKind.String &&
+               type.GetString() is "null" or "array" or "string" or "integer" or "number" or "boolean"
     }
 
     private func Union(

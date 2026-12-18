@@ -79,7 +79,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   field. Known variants use typed payloads unless conflicting `data`
   declarations or common envelope fields would be lost. In that case the
   same known variant exposes `JsonElement` directly. Open common data does not
-  force a raw payload for a case that forbids extra keys. Unknown variants retain the
+  force a raw payload if every applicable object arm forbids extra keys.
+  Non-object arms do not close objects; enclosing constraints and scoped
+  references can prove closure. Unknown variants retain the
   discriminator and clone the opaque `data` (events) or whole object (flat decisions).
   Envelope-local alternatives do not change the event envelope's string tag
   or its raw `data` slot.

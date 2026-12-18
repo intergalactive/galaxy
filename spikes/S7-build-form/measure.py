@@ -59,9 +59,16 @@ def verify_aot_manifest(publish_root, executable, commit, rid):
     for field, expected in {"commit": commit, "rid": rid, "form": "aot"}.items():
         if manifest.get(field) != expected:
             raise ValueError(f"NativeAOT publish manifest {field} does not match this run")
-    with executable.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if manifest.get("executableSha256") != digest:
+    recorded = manifest.get("files")
+    if not isinstance(recorded, list) or any(
+        not isinstance(file, dict) or not isinstance(file.get("path"), str) for file in recorded
+    ):
+        raise ValueError("Invalid NativeAOT publish manifest: expected a file inventory")
+    current = inventory(executable.parent, include_debug=True)
+    if sorted(recorded, key=lambda file: file["path"]) != sorted(current, key=lambda file: file["path"]):
+        raise ValueError("NativeAOT publish manifest file inventory does not match the publish directory")
+    executable_entry = next((file for file in current if file["path"] == executable.name), None)
+    if executable_entry is None or manifest.get("executableSha256") != executable_entry["sha256"]:
         raise ValueError("NativeAOT publish manifest executableSha256 does not match the executable")
     return content
 

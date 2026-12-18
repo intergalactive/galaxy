@@ -22,8 +22,9 @@ matrix and a second NativeAOT publish. The existing S8–S10 workflow artifacts
 contain result JSON, not reusable packages. S7 imports their build inputs and
 does not run their test suites. The two forms share the pinned tree-sitter
 source archives and QuickJS's native build, which produces both link forms.
-The S11 fixture records the commit, RID, form and executable SHA-256 after
-publishing. S7 checks all four before reusing that executable.
+The S11 fixture records the commit, RID, form and the relative path, byte count
+and SHA-256 of every published file. S7 verifies the entire directory before
+reusing it, including debug files that do not count toward deployment size.
 
 [Galaxy.Bench](../../bench/README.md) supports `Content-Length` frames in
 addition to lines, so it can time the actual executable without a proxy or a

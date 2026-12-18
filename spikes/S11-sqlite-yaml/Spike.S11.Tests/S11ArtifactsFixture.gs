@@ -237,15 +237,32 @@ public class S11ArtifactsFixture : IAsyncLifetime {
     }
 
     private func WriteAotManifest(path string, commit string, executable string) {
-        using let binary = File.OpenRead(executable)
-        let hash = Convert.ToHexStringLower(SHA256.HashData(binary))
+        let publishDir = Path.GetDirectoryName(executable)!!
+        let files = Directory.GetFiles(publishDir, "*", SearchOption.AllDirectories)
+        Array.Sort(files, StringComparer.Ordinal)
+        var executableHash string? = nil
         using let output = File.Create(path)
         using let writer = Utf8JsonWriter(output)
         writer.WriteStartObject()
         writer.WriteString("commit", commit)
         writer.WriteString("rid", CurrentRid)
         writer.WriteString("form", "aot")
-        writer.WriteString("executableSha256", hash)
+        writer.WriteStartArray("files")
+        for file in files {
+            using let stream = File.OpenRead(file)
+            let hash = Convert.ToHexStringLower(SHA256.HashData(stream))
+            writer.WriteStartObject()
+            writer.WriteString("path", Path.GetRelativePath(publishDir, file).Replace(Path.DirectorySeparatorChar, '/'))
+            writer.WriteNumber("bytes", stream.Length)
+            writer.WriteString("sha256", hash)
+            writer.WriteEndObject()
+            if file == executable {
+                executableHash = hash
+            }
+        }
+        writer.WriteEndArray()
+        Assert.NotNull(executableHash)
+        writer.WriteString("executableSha256", executableHash)
         writer.WriteEndObject()
     }
 

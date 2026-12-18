@@ -30,12 +30,12 @@ def expected_assets(rid, form):
     return LICENSES | {"Spike.S7.Combined" + exe, *([sqlite] if form == "aot" else [s8, s9])}
 
 
-def inventory(directory):
+def inventory(directory, *, include_debug=False):
     files = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
-        if (path.suffix.lower() in {".pdb", ".dbg"}
-                or any(part.endswith(".dSYM") for part in relative.parts)):
+        if not include_debug and (path.suffix.lower() in {".pdb", ".dbg"}
+                                  or any(part.endswith(".dSYM") for part in relative.parts)):
             continue
         if path.is_file():
             with path.open("rb") as stream:

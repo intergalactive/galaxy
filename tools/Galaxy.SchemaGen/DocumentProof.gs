@@ -218,14 +218,14 @@ internal class DocumentProof {
         }
         let wasRequired = StringSet(Field(before, "required")) ?? HashSet[string](StringComparer.Ordinal)
         let nowRequired = StringSet(Field(after, "required")) ?? HashSet[string](StringComparer.Ordinal)
-        let extra = Field(before, "additionalProperties").ValueKind
+        let extra = Field(before, "additionalProperties")
         let candidateExtra = Field(after, "additionalProperties")
         for key in ChangedKeys(left, right) {
             let l = Field(left, key)
             let r = Field(right, key)
             let here = Path(path, key)
             if l.ValueKind == JsonValueKind.Undefined && IsSchema(r) &&
-               !nowRequired.Contains(key) && (extra is JsonValueKind.Undefined or JsonValueKind.True) {
+               !nowRequired.Contains(key) && (extra.ValueKind is JsonValueKind.Undefined or JsonValueKind.True) {
                 continue
             }
             let experimental = IsExperimental(l, r, inherited)
@@ -238,7 +238,10 @@ internal class DocumentProof {
                         here, experimental && !baseUses.HasStableUse(l))
                 }
             } else if l.ValueKind == JsonValueKind.Undefined {
-                Reject("unproven-change", here, experimental)
+                // Explicit properties take precedence over additionalProperties.
+                // Pattern-bearing objects are opaque and check both whole nodes.
+                Reject("unproven-change", here, experimental && !candUses.HasStableUse(r) &&
+                    !baseUses.HasStableUse(extra) && !candUses.HasStableUse(candidateExtra))
             } else {
                 CompareSchema(l, r, here, inherited, direction)
             }

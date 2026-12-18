@@ -302,6 +302,32 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData(false, false, "stable", "stable", false)
+    @InlineData(false, true, "stable", "experimental", false)
+    @InlineData(false, true, "experimental", "stable", false)
+    @InlineData(false, true, "experimental", "experimental", true)
+    @InlineData(true, true, "stable", "experimental", false)
+    @InlineData(true, true, "experimental", "stable", false)
+    @InlineData(true, true, "experimental", "experimental", true)
+    public func NamedPropertyCannotWaiveBreakingStableExtraOrPatternUses(
+        pattern bool, referenced bool, oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let (oldRule, oldDefs) = ExperimentalParent(oldStability, referenced)
+        let (newRule, newDefs) = ExperimentalParent(newStability, referenced)
+        let before = ExtraRuleObject(pattern, oldRule, "")
+        let after = ExtraRuleObject(pattern, newRule,
+            "\"record\":{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        pair.Change("api.schema.json", Api("", before, oldDefs), Api("", after, newDefs))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let path = if pattern { "/server/ping/result/properties" } else { "/server/ping/result/properties/record" }
+        let finding = Assert.Single(report.Findings.Where(f -> f.Path == path))
+        Assert.Equal("unproven-change", finding.Kind)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
     @InlineData("stable", "experimental", false)
     @InlineData("experimental", "stable", false)
     @InlineData("experimental", "experimental", true)
@@ -394,6 +420,12 @@ public class CompatTests {
         Assert.Empty(report.Errors)
         Assert.Equal("api.schema.json", Assert.Single(report.WaivedFindings).File)
         Assert.Equal("session-events.schema.json", Assert.Single(report.BlockingFindings).File)
+    }
+
+    private func ExtraRuleObject(pattern bool, rule string, properties string) string {
+        let extra = if pattern { "\"patternProperties\":{\"^record$\":$rule}" }
+                    else { "\"additionalProperties\":$rule" }
+        return "{\"type\":\"object\",\"x-stability\":\"experimental\",$extra,\"properties\":{$properties}}"
     }
 
     private func ExperimentalParent(childStability string, referenced bool) (string, string) {

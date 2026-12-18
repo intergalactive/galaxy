@@ -69,9 +69,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Map rules and named declarations follow the same choice boundaries.
   Equivalent declarations stay typed. An applicable map rule in the same arm
   or an enclosing constraint can preserve the type when its value schema
-  exactly matches the named declaration. An `allOf` sibling with
-  `additionalProperties: true` does not relax that constraint. A key exempted
-  by named or pattern properties does not inherit the map rule.
+  exactly matches the named declaration. Omission and `additionalProperties: true`
+  are both open at the object-arm boundary. Neither relaxes a constraint from
+  an `allOf` sibling. A key exempted by named or pattern properties does not
+  inherit the map rule.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,

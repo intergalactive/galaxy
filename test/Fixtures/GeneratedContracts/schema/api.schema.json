@@ -392,7 +392,33 @@
           "additionalProperties": false },
         { "allOf": [
           { "$ref": "#/definitions/EquivalentMap" },
-          { "type": "object", "additionalProperties": true }
+          { "type": "object", "additionalProperties": true },
+          { "type": "object" }
+        ] }
+      ]
+    },
+    "NamedOrImplicitOpen": {
+      "anyOf": [
+        { "$ref": "#/definitions/NamedFieldChoice" },
+        { "type": "object" }
+      ]
+    },
+    "NamedOrExplicitOpen": {
+      "anyOf": [
+        { "$ref": "#/definitions/NamedFieldChoice" },
+        { "type": "object", "additionalProperties": true }
+      ]
+    },
+    "NamedOrClosedChoice": {
+      "type": "object",
+      "anyOf": [
+        { "$ref": "#/definitions/NamedFieldChoice" },
+        { "anyOf": [
+          { "allOf": [
+            { "type": "object", "additionalProperties": false },
+            { "type": "object" }
+          ] },
+          { "type": "null", "additionalProperties": true }
         ] }
       ]
     },

@@ -277,7 +277,17 @@ func CheckNamedAndMapAlternatives() {
     let conjoinedValue int64? = conjoined.Value
     Check(conjoinedValue == 7 && conjoined.AdditionalProperties["other"].GetInt32() == 8 &&
           JsonSerializer.Serialize(conjoined, rpc.NamedOrConjoinedIntegerMap) == equivalentWire,
-          "additionalProperties true in an allOf does not widen an applicable integer map")
+          "permissive allOf fragments do not widen an applicable integer map")
+    let implicitOpen = JsonSerializer.Deserialize(mapWire, rpc.NamedOrImplicitOpen)
+    Check(implicitOpen.Value.GetString() == "sample" && JsonSerializer.Serialize(implicitOpen, rpc.NamedOrImplicitOpen) == mapWire,
+          "omitting additionalProperties on a whole arm accepts the mapped string")
+    let explicitOpen = JsonSerializer.Deserialize(mapWire, rpc.NamedOrExplicitOpen)
+    Check(explicitOpen.Value.GetString() == "sample" && JsonSerializer.Serialize(explicitOpen, rpc.NamedOrExplicitOpen) == mapWire,
+          "explicit and implicit open arms preserve the same named string")
+    let closed = JsonSerializer.Deserialize(integerWire, rpc.NamedOrClosedChoice)
+    let closedValue int64? = closed.Value
+    Check(closedValue == 7 && JsonSerializer.Serialize(closed, rpc.NamedOrClosedChoice) == integerWire,
+          "omitted rules and non-object branches do not open a closed object arm")
 }
 
 func CheckComposedKindUnion() {

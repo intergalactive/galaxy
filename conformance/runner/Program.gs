@@ -1,16 +1,21 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
 import System.IO
+import System.Threading
+import System.Threading.Tasks
 
-func Main(args []string) int32 {
+async func Main(args []string) Task[int32] {
+    if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        return await ProcessContainment.RunSupervisorAsync(args[1])
+    }
     if args.Length == 0 || (args[0] != "validate" && args[0] != "run" && args[0] != "selftest") {
         return Usage()
     }
-    let command = args[0]
-    let run = command == "run"
-    let selftest = command == "selftest"
+    let run = args[0] == "run"
+    let selftest = args[0] == "selftest"
     let options = Dictionary[string, string](StringComparer.Ordinal)
     var i = 1
     while i < args.Length {
@@ -19,7 +24,7 @@ func Main(args []string) int32 {
         if options.ContainsKey(key) {
             return Usage()
         }
-        if (!selftest && key == "--strict-coverage") || (command == "validate" && key == "--write-coverage") {
+        if (!selftest && key == "--strict-coverage") || (args[0] == "validate" && key == "--write-coverage") {
             options.Add(key, "")
         } else if (key == "--root" ||
                    (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" || key == "--tier")) ||
@@ -31,48 +36,95 @@ func Main(args []string) int32 {
             return Usage()
         }
     }
-    try {
-        let root = options.GetValueOrDefault("--root", "conformance")
-        if selftest {
-            if !options.TryGetValue("--driver", out let driver) ||
-               !options.TryGetValue("--peer", out let peerPath) ||
-               !options.TryGetValue("--junit", out let report) {
-                return Usage()
-            }
-            let scenarioPath = options.GetValueOrDefault("--scenario", Path.Combine(root, "selftest", "scenarios"))
-            let schemaBundle = options.GetValueOrDefault("--schema-bundle", Path.Combine(root, "selftest", "schema", "bundle.json"))
-            let scenarios = ConformanceSuite.LoadStandaloneScenarios(root, scenarioPath)
-            let peerOpts = PeerLaunchOptions(peerPath, schemaBundle)
-            return RunSelfTest(scenarios, driver, report, peerOpts).GetAwaiter().GetResult()
+    if args[0] == "validate" {
+        return if LoadSuite(options) == nil { 1 } else { 0 }
+    }
+    if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--junit", out let report) {
+        return Usage()
+    }
+    let supervisor = ResolveSupervisor(Environment.ProcessPath)
+    if supervisor == nil {
+        Console.Error.WriteLine("Cannot start the containment supervisor: the current runner executable could not be resolved.")
+        return 1
+    }
+    if selftest {
+        if !options.TryGetValue("--peer", out let peerPath) {
+            return Usage()
         }
+        let root = options.GetValueOrDefault("--root", "conformance")
+        let scenarioPath = options.GetValueOrDefault("--scenario", Path.Combine(root, "selftest", "scenarios"))
+        let bundle = options.GetValueOrDefault("--schema-bundle", Path.Combine(root, "selftest", "schema", "bundle.json"))
+        return await RunWithCancellationAsync(token -> RunSelfTest(scenarioPath, root, driver, supervisor, report,
+            PeerLaunchOptions(peerPath, bundle), token))
+    }
+    let suite = LoadSuite(options)
+    if suite == nil {
+        return 1
+    }
+    if !options.TryGetValue("--sdk", out let sdk) || !suite.Skips.ContainsKey(sdk) {
+        return Usage()
+    }
+    let tier = options.GetValueOrDefault("--tier")
+    if tier != nil && tier != "wire" && tier != "runtime" {
+        return Usage()
+    }
+    let peer = if options.TryGetValue("--peer", out let path) { PeerLaunchOptions(path, nil) } else { nil }
+    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token))
+}
 
-        let suite = ConformanceSuite(root)
+func ResolveSupervisor(executable string?) ContainmentLaunch? {
+    if executable == nil {
+        return nil
+    }
+    let hostName = if OperatingSystem.IsWindows() { "dotnet.exe" } else { "dotnet" }
+    let comparison = if OperatingSystem.IsWindows() { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+    if string.Equals(Path.GetFileName(executable), hostName, comparison) {
+        return ContainmentLaunch(executable, []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
+    }
+    return ContainmentLaunch(executable)
+}
+
+func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {
+    try {
+        let suite = ConformanceSuite(options.GetValueOrDefault("--root", "conformance"))
         let strict = options.ContainsKey("--strict-coverage")
         suite.CheckCoverage(options.ContainsKey("--write-coverage"), strict)
         Console.WriteLine("Validated ${suite.Scenarios.Count} scenario(s); coverage.json verified.")
         if suite.Missing.Count > 0 {
             Console.WriteLine("Uncovered required sections (report only): " + string.Join(", ", suite.Missing))
         }
-        if run {
-            if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--sdk", out let sdk) ||
-               !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
-                return Usage()
+        return suite
+    } catch (e Exception) {
+        Console.Error.WriteLine(e.Message)
+        return nil
+    }
+}
+
+async func RunWithCancellationAsync(run Func[CancellationToken, Task[int32]]) Task[int32] {
+    let stop = CancellationTokenSource()
+    let gate = Object()
+    var finished = false
+    let cancel = ConsoleCancelEventHandler((sender, e) -> {
+        e.Cancel = true
+        lock gate {
+            if !finished {
+                stop.Cancel()
             }
-            var tierFilter string? = nil
-            if options.TryGetValue("--tier", out let tier) {
-                if tier != "wire" && tier != "runtime" {
-                    return Usage()
-                }
-                tierFilter = tier
-            }
-            let peerOpts PeerLaunchOptions? = if options.TryGetValue("--peer", out let peerPath) {
-                PeerLaunchOptions(peerPath, nil)
-            } else {
-                nil
-            }
-            return RunSuite(suite, driver, sdk, report, peerOpts, tierFilter).GetAwaiter().GetResult()
         }
-        return 0
+    })
+    Console.CancelKeyPress += cancel
+    let result = await ReportExitAsync(run(stop.Token))
+    Console.CancelKeyPress -= cancel
+    lock gate {
+        finished = true
+        stop.Dispose()
+    }
+    return result
+}
+
+async func ReportExitAsync(run Task[int32]) Task[int32] {
+    try {
+        return await run
     } catch (e Exception) {
         Console.Error.WriteLine(e.Message)
         return 1

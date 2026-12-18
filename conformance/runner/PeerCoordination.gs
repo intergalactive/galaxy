@@ -61,7 +61,7 @@ public class PeerRunSession : IDisposable {
         }
     }
 
-    public init(options PeerLaunchOptions, scenario JsonElement, dataDirectory string, peerDirectory string?) {
+    public init(options PeerLaunchOptions, scenario JsonElement, dataDirectory string, peerDirectory string? = nil) {
         PeerPath = options.PeerPath
 
         let incarnations = ExtractIncarnationsStatic(scenario, out let requiresLaunch)

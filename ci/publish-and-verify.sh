@@ -35,8 +35,6 @@ fi
 
 echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | VersionPrefix: $VERSION_PREFIX | Version: $EFFECTIVE_VERSION | Commit: $COMMIT_SHA | CI Run: $CI_RUN_ID"
 
-mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
-
 if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Building Galaxy.slnx (Release)"
   dotnet build Galaxy.slnx -c Release \
@@ -45,12 +43,16 @@ if [ "$RUNNER_MODE" = "native" ]; then
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     --nologo
 
+  echo "==> Verifying the interface string catalog and compiled test map"
+  dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
+
   echo "==> Running dotnet test Galaxy.slnx (Release)"
   rm -rf test/*/TestResults
   set +e
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
-  dotnet test Galaxy.slnx -c Release --no-build \
+  dotnet test Galaxy.slnx -c Release --no-build -m:1 \
+    --blame-hang-timeout 10m --blame-hang-dump-type none \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
   test_rc=$?
@@ -65,16 +67,30 @@ if [ "$RUNNER_MODE" = "native" ]; then
       trx_count=$((trx_count + 1))
     fi
   done
+  if [ "$test_rc" -ne 0 ]; then
+    for results in test/*/TestResults; do
+      [ -d "$results" ] || continue
+      proj_name="$(basename "$(dirname "$results")")"
+      while IFS= read -r -d '' sequence; do
+        cp "$sequence" "artifacts/trx/${TARGET_RID}/${proj_name}-$(basename "$sequence")"
+      done < <(find "$results" -type f -name 'Sequence_*.xml' -print0)
+    done
+    echo "ERROR: dotnet test failed with exit code $test_rc (available diagnostics staged)." >&2
+    exit "$test_rc"
+  fi
   if [ "$trx_count" -eq 0 ]; then
     echo "ERROR: No TRX files were produced on native leg $TARGET_RID." >&2
     exit 1
   fi
   echo "==> Collected $trx_count TRX file(s) into artifacts/trx/${TARGET_RID}"
-  if [ "$test_rc" -ne 0 ]; then
-    echo "ERROR: dotnet test failed with exit code $test_rc (TRX reports staged)." >&2
-    exit "$test_rc"
-  fi
 fi
+
+if [ "${RUN_PUBLISH:-true}" = "false" ]; then
+  echo "==> Skipping executable publish and verification for ${TARGET_RID}."
+  exit 0
+fi
+
+mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
 
 publish_one() {
   local project_path="$1"

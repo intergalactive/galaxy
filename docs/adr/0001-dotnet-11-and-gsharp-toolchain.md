@@ -1,6 +1,6 @@
 # ADR-0001: .NET 11, G# SDK Toolchain, Layering, and Trim/AOT Discipline
 
-- **Status:** Accepted
+- **Status:** Accepted; Tier 2 dependency list superseded by [ADR-0014](0014-event-envelope-persistence-and-stability.md).
 - **Date:** 2026-12-16
 
 ## Context
@@ -60,11 +60,12 @@ first commit so reflection-based patterns never take root.
      (`illink`), both emitting exact `.gs` file and line locations and failing
      builds under warnings-as-errors.
 
-5. **Third-Party Attribution Without Premature OSS Licensing:**
+5. **Third-Party Attribution and Root Licensing:**
    - Keep `NOTICE` at the repository root containing the verbatim MIT license
      notice from `github.com/microsoft/copilot-sdk`.
-   - Omit any root `LICENSE` file while the repository remains private prior to
-     release.
+   - Omit any root `LICENSE` file while the repository remained private; on
+     `2026-12-17`, when the repository became public, added root `LICENSE`
+     under the MIT License (`Copyright (c) 2026 intergalactive`).
 
 ## Alternatives Considered
 
@@ -82,10 +83,12 @@ first commit so reflection-based patterns never take root.
   assemblies (verified by SHA-256 comparison in tests). Note that `gsc`
   `0.6.85` currently writes the absolute PDB path into the PE CodeView debug
   directory even under `ContinuousIntegrationBuild=true`, so cross-directory
-  path-independent reproducibility will require upstream `PathMap` / CodeView
-  filename normalization in `gsc` before reproducible release builds ship.
+  path-independent reproducibility requires upstream `PathMap` / CodeView
+  filename normalization in `gsc` ([DavidObando/gsharp#6577](https://github.com/DavidObando/gsharp/issues/6577))
+  before the reproducible release build in `P25.02`.
 - Reflection-based `System.Text.Json` serialization fails both runtime execution
   (`InvalidOperationException`) and IL trim/AOT analysis (`IL2026` and `IL3050`).
 - Upstream G# SDK support for build-time trim/AOT diagnostic analysis (equivalent
   to `ILLink.RoslynAnalyzer`) remains desirable so `dotnet build` catches
-  `IL2026`/`IL3050` prior to `IlcCompile` or publish.
+  `IL2026`/`IL3050` prior to `IlcCompile` or publish
+  ([DavidObando/gsharp#6576](https://github.com/DavidObando/gsharp/issues/6576), first dependent slice `P01.02`).

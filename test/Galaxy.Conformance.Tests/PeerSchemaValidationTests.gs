@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Tests
 
+import Galaxy.Base.Processes
 import Galaxy.Conformance
 import Galaxy.Conformance.Peer
 import Galaxy.Testing.Common
@@ -121,6 +122,7 @@ public class PeerSchemaValidationTests {
             if OperatingSystem.IsWindows() { "galaxy-conformance-peer.exe" } else { "galaxy-conformance-peer" }
         )
         let peerOpts = PeerLaunchOptions(peerPath, FixtureBundlePath())
+        let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
 
         // 1. Client sends schema-invalid params (protocolVersion is string instead of integer).
         using let dir1 = TestTempDirectory("schema-invalid-client")
@@ -133,9 +135,9 @@ public class PeerSchemaValidationTests {
             "]," +
             "\"peer\":[{\"expect\":{\"method\":\"connect\",\"as\":\"c\"}},{\"reply\":{\"to\":\"c\",\"result\":{\"protocolVersion\":1,\"serverName\":\"peer\"}}}]}"
         )
-        using let driver1 = DriverProcess(driverPath)
         let res1 = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(invalidClientScenario, driver1, dir1.ChildPath("data"), dir1.ChildPath("peer"))
+            .RunDriverAsync(driverPath, supervisor, invalidClientScenario, dir1.ChildPath("data"))
+        Assert.Null(res1.Error)
         Assert.NotNull(res1.Failure)
         Assert.Contains("failed schema validation", res1.Failure!!, StringComparison.Ordinal)
 
@@ -150,9 +152,9 @@ public class PeerSchemaValidationTests {
             "]," +
             "\"peer\":[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}},{\"reply\":{\"to\":\"p\",\"result\":{\"ok\":\"not-a-bool\",\"message\":\"hi\"}}}]}"
         )
-        using let driver2 = DriverProcess(driverPath)
         let res2 = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(invalidReplyScenario, driver2, dir2.ChildPath("data"), dir2.ChildPath("peer"))
+            .RunDriverAsync(driverPath, supervisor, invalidReplyScenario, dir2.ChildPath("data"))
+        Assert.Null(res2.Error)
         Assert.NotNull(res2.Failure)
         Assert.Contains("peer->client: method 'ping' result failed schema validation", res2.Failure!!, StringComparison.Ordinal)
     }

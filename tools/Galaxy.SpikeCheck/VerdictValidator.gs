@@ -4,6 +4,8 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text
+import System.Text.RegularExpressions
 
 public data class VerdictTargetRow(
     SourceName string,
@@ -27,6 +29,13 @@ internal data class MarkdownTable(
 )
 
 public shared class VerdictValidator {
+    private let blockedNames []string = []string{"blocked phases", "blocked phase", "blocked slices"}
+
+    internal func ParseP00ExitFile(path string, runners RunnerRecord, blockedIds HashSet[string]) ParsedVerdict {
+        let dir = Path.GetFileName(Path.GetDirectoryName(path) ?? "")
+        return ParseAndValidateMarkdown(File.ReadAllText(path), path, dir, runners, blockedIds)
+    }
+
     public func ValidateFile(verdictPath string, runners RunnerRecord) []string {
         return ParseAndValidateFile(verdictPath, runners).Errors
     }
@@ -58,11 +67,30 @@ public shared class VerdictValidator {
         parentDirName string,
         runners RunnerRecord
     ) ParsedVerdict {
+        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners, nil)
+    }
+
+    private func ParseAndValidateMarkdown(
+        markdown string,
+        sourceName string,
+        parentDirName string,
+        runners RunnerRecord,
+        exitBlockedIds HashSet[string]?
+    ) ParsedVerdict {
         let errors = List[string]()
         let parsedRows = List[VerdictTargetRow]()
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
-        let lines = normalized.Split('\n')
-        let fencedMask = SpikeCheckConstants.BuildFencedLineMask(lines)
+        let sourceLines = normalized.Split('\n')
+        let (lines, fencedMask, tables, gapItems) = if let blockers = exitBlockedIds {
+            let (visibleLines, visibleTables, visibleGapItems) = P00ExitMarkdown.Parse(normalized, sourceName, sourceLines.Length, blockedNames, blockers, errors)
+            (visibleLines, [visibleLines.Length]bool, visibleTables, visibleGapItems)
+        } else {
+            let mask = SpikeCheckConstants.BuildFencedLineMask(sourceLines)
+            (sourceLines, mask, ExtractTables(sourceLines, mask), nil)
+        }
+        if errors.Count > 0 {
+            return ParsedVerdict(Array.Empty[VerdictTargetRow](), errors.ToArray())
+        }
 
         let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, fencedMask, parentDirName, sourceName, errors)
         if spikeId == nil {
@@ -70,7 +98,6 @@ public shared class VerdictValidator {
         }
 
         let documentCiRun = ExtractFieldValue(lines, fencedMask, []string{"ci run", "ci run url", "ci"})
-        let tables = ExtractTables(lines, fencedMask)
 
         // 1. Validate Target Verdicts table.
         var verdictTable MarkdownTable? = nil
@@ -82,11 +109,17 @@ public shared class VerdictValidator {
             let rIdx = FindColumnIndex(table.Headers, []string{"rid", "target", "target rid"})
             let vIdx = FindColumnIndex(table.Headers, []string{"verdict", "status", "result"})
             if rIdx >= 0 && vIdx >= 0 {
+                if verdictTable != nil {
+                    errors.Add("$sourceName:${table.StartLine}: multiple visible target verdict tables; expected exactly one.")
+                    break
+                }
                 verdictTable = table
                 ridCol = rIdx
                 verdictCol = vIdx
                 ciCol = FindColumnIndex(table.Headers, []string{"ci run", "ci", "ci link", "run url", "ci run url"})
-                break
+                if exitBlockedIds == nil {
+                    break
+                }
             }
         }
 
@@ -188,7 +221,12 @@ public shared class VerdictValidator {
         }
 
         // 2. Validate G# Gaps tables (and any bullet entries under a G# Gaps section).
-        ValidateGsharpGaps(lines, fencedMask, tables, sourceName, errors)
+        ValidateGsharpGaps(lines, fencedMask, tables, gapItems, sourceName, errors)
+
+        if spikeId == "S7" || dirSpikeId == "S7" {
+            let anyAotFail = ValidateBuildForm(lines, fencedMask, sourceName, errors)
+            anyFail = anyFail || anyAotFail
+        }
 
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
         if anyFail {
@@ -197,15 +235,76 @@ public shared class VerdictValidator {
                 errors.Add("$sourceName: fail verdict must record a non-empty Owner Decision.")
             }
 
-            let blockedPhases = ExtractFieldOrSectionValue(lines, fencedMask, []string{"blocked phases", "blocked phase", "blocked slices"})
-            if blockedPhases == nil ||
-               SpikeCheckConstants.IsPlaceholder(blockedPhases) ||
-               !SpikeCheckConstants.ContainsPhaseOrSliceId(blockedPhases) {
+            let blockedPhases = ExtractFieldOrSectionValue(lines, fencedMask, blockedNames)
+            let hasBlocks = if exitBlockedIds != nil {
+                exitBlockedIds.Count > 0
+            } else {
+                blockedPhases != nil && !SpikeCheckConstants.IsPlaceholder(blockedPhases) &&
+                    SpikeCheckConstants.ContainsPhaseOrSliceId(blockedPhases)
+            }
+            if !hasBlocks {
                 errors.Add("$sourceName: fail verdict must name Blocked Phases (for example 'P01' or 'P02.01').")
             }
         }
 
         return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
+    }
+
+    private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) bool {
+        let commonAssets = ExtractFieldValue(lines, fencedMask, []string{"included assets"}) ?? ""
+        let memoryPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:[kmgt]i?b|b|bytes)\\b"
+        let latencyPattern = "\\b[0-9]+(?:\\.[0-9]+)?\\s*(?:ns|us|µs|ms|s|milliseconds?|seconds?)\\b"
+        for form in []string{"aot", "r2r"} {
+            let size = ExtractFieldValue(lines, fencedMask, []string{"$form binary size", "$form size"}) ?? ""
+            if !Regex.IsMatch(size, memoryPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires $form binary size with units.")
+            }
+            let assets = (commonAssets + " " + size).ToUpperInvariant()
+            if !Regex.IsMatch(assets, "\\bS8\\s*[-–—]\\s*S10\\b") {
+                for asset in []string{"S8", "S9", "S10"} {
+                    if !Regex.IsMatch(assets, "\\b$asset\\b") {
+                        errors.Add("$source: S7 $form binary size must include $asset assets.")
+                    }
+                }
+            }
+        }
+
+        for names in [][]string{
+            []string{"start", "cold start", "cold-start latency"},
+            []string{"rss", "resident memory"},
+            []string{"warnings", "trim/aot warnings"},
+            []string{"icu", "icu requirements"},
+            []string{"asset layout"}
+        } {
+            let value = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "")
+            let field = names[0]
+            let allowNone = (field == "warnings" || field == "icu") && value.ToLowerInvariant() == "none"
+            if field == "start" && !Regex.IsMatch(value, latencyPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires cold start latency with units.")
+            } else if field == "rss" && !Regex.IsMatch(value, memoryPattern, RegexOptions.IgnoreCase) {
+                errors.Add("$source: S7 requires RSS with units.")
+            } else if SpikeCheckConstants.IsPlaceholder(value) && !allowNone {
+                errors.Add("$source: S7 requires a recorded '$field' value.")
+            }
+        }
+
+        var anyAotFail = false
+        for id in []string{"S1", "S2", "S11", "S8", "S9", "S10"} {
+            let key = id.ToLowerInvariant()
+            let names = []string{"$key aot verdict", "$key aot", "aot verdict $key"}
+            let verdict = SpikeCheckConstants.CleanCell(ExtractFieldValue(lines, fencedMask, names) ?? "").ToLowerInvariant()
+            if !SpikeCheckConstants.IsValidVerdict(verdict) {
+                errors.Add("$source: S7 requires an explicit $id AOT verdict (pass, pass-with-workaround, fail or not-run).")
+            } else if verdict == "fail" {
+                anyAotFail = true
+            }
+        }
+        let recommendation = ExtractFieldValue(lines, fencedMask, []string{"recommended form"}) ?? ""
+        let form = SpikeCheckConstants.CleanCell(recommendation).ToLowerInvariant()
+        if form != "aot" && form != "r2r" {
+            errors.Add("$source: S7 requires Recommended Form: aot or r2r.")
+        }
+        return anyAotFail
     }
 
     private func IsFailVerdictValue(raw string) bool {
@@ -237,6 +336,7 @@ public shared class VerdictValidator {
         lines []string,
         fencedMask []bool,
         tables []MarkdownTable,
+        gapItems []?(int32, string),
         sourceName string,
         errors List[string]
     ) {
@@ -268,12 +368,21 @@ public shared class VerdictValidator {
                         "$sourceName:$lineNumber: G# gap row must reference an upstream DavidObando/gsharp issue (URL or 'DavidObando/gsharp#<number>')."
                     )
                 }
-                if sliceCol >= 0 && !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
+                if sliceCol >= 0 &&
+                   !string.Equals(SpikeCheckConstants.CleanCell(sliceSource), "None", StringComparison.Ordinal) &&
+                   !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
                     errors.Add(
-                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm')."
+                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm') or explicitly record 'None'."
                     )
                 }
             }
+        }
+
+        if gapItems != nil {
+            for (lineNumber, text) in gapItems {
+                ValidateGsharpGapItem(text, lineNumber, sourceName, errors)
+            }
+            return
         }
 
         // Also validate non-table bullet items under a '## G# Gaps' section if present.
@@ -301,26 +410,25 @@ public shared class VerdictValidator {
                 continue
             }
             if trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal) {
-                let itemText = trimmed.Substring(2).Trim()
-                if SpikeCheckConstants.IsPlaceholder(itemText) ||
-                   string.Equals(itemText.TrimEnd('.'), "none", StringComparison.OrdinalIgnoreCase) {
-                    continue
-                }
-                if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(itemText) {
-                    errors.Add(
-                        "$sourceName:$lineNum: G# gap item must reference an upstream DavidObando/gsharp issue."
-                    )
-                }
-                if !SpikeCheckConstants.ContainsWaitingSliceId(itemText) {
-                    errors.Add(
-                        "$sourceName:$lineNum: G# gap item must name a first waiting slice ID (format 'Pnn.mm')."
-                    )
-                }
+                ValidateGsharpGapItem(trimmed.Substring(2).Trim(), lineNum, sourceName, errors)
             }
         }
     }
 
-    private func IsGsharpGapHeading(heading string) bool {
+    private func ValidateGsharpGapItem(text string, lineNumber int32, sourceName string, errors List[string]) {
+        if text.Length > 0 && (SpikeCheckConstants.IsPlaceholder(text) ||
+            string.Equals(text.TrimEnd('.'), "none", StringComparison.OrdinalIgnoreCase)) {
+            return
+        }
+        if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(text) {
+            errors.Add("$sourceName:$lineNumber: G# gap item must reference an upstream DavidObando/gsharp issue.")
+        }
+        if !SpikeCheckConstants.ContainsWaitingSliceId(text) {
+            errors.Add("$sourceName:$lineNumber: G# gap item must name a first waiting slice ID (format 'Pnn.mm').")
+        }
+    }
+
+    internal func IsGsharpGapHeading(heading string) bool {
         let lower = heading.TrimStart('#').Trim().ToLowerInvariant()
         return lower.Contains("g# gap", StringComparison.Ordinal) ||
                lower.Contains("gsharp gap", StringComparison.Ordinal)
@@ -428,26 +536,31 @@ public shared class VerdictValidator {
             if fencedMask[idx] {
                 continue
             }
-            var line = lines[idx].Trim()
-            if line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal) {
-                line = line.Substring(2).Trim()
-            }
-            let colonIdx = line.IndexOf(':')
-            if colonIdx <= 0 {
-                continue
-            }
-            let key = line.Substring(0, colonIdx).Replace("*", "").Trim().ToLowerInvariant()
-            var rest = line.Substring(colonIdx + 1).Trim()
-            if rest.StartsWith("**", StringComparison.Ordinal) {
-                rest = rest.Substring(2).Trim()
-            }
+            let (key, value) = ParseFieldLine(lines[idx])
             for name in fieldNames {
                 if key == name {
-                    return rest
+                    return value
                 }
             }
         }
         return nil
+    }
+
+    private func ParseFieldLine(raw string) (string, string) {
+        var line = raw.Trim()
+        if line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal) {
+            line = line.Substring(2).Trim()
+        }
+        let colonIdx = line.IndexOf(':')
+        if colonIdx <= 0 {
+            return ("", "")
+        }
+        let key = line.Substring(0, colonIdx).Replace("*", "").Trim().ToLowerInvariant()
+        var value = line.Substring(colonIdx + 1).Trim()
+        if value.StartsWith("**", StringComparison.Ordinal) {
+            value = value.Substring(2).Trim()
+        }
+        return (key, value)
     }
 
     private func ExtractFieldOrSectionValue(lines []string, fencedMask []bool, names []string) string? {

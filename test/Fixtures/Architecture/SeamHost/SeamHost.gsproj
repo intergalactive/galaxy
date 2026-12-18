@@ -1,0 +1,9 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TrimMode>full</TrimMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
+  </ItemGroup>
+</Project>

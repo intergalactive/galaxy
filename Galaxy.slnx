@@ -8,6 +8,11 @@
     <File Path="test.runsettings" />
     <File Path="version.props" />
   </Folder>
+  <Folder Name="/bench/">
+    <File Path="bench/report.schema.json" />
+    <Project Path="bench/Galaxy.Bench/Galaxy.Bench.gsproj" Type="C#" />
+    <Project Path="bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj" Type="C#" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Contracts/Galaxy.Contracts.gsproj" Type="C#" />
@@ -21,6 +26,7 @@
     <Project Path="tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
+    <Project Path="tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj" Type="C#" />
   </Folder>
   <Folder Name="/conformance/">
     <Project Path="conformance/patterns/Galaxy.Conformance.Patterns.gsproj" Type="C#" />
@@ -30,10 +36,14 @@
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>
 </Solution>

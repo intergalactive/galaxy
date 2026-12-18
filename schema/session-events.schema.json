@@ -7,13 +7,32 @@
       "type": "object",
       "required": ["id", "timestamp", "parentId", "type", "data"],
       "properties": {
-        "id": { "type": "string" },
-        "timestamp": { "type": "string" },
-        "parentId": { "type": ["string", "null"] },
+        "id": { "type": "string", "format": "uuid" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "parentId": { "type": ["string", "null"], "format": "uuid" },
         "type": { "type": "string", "minLength": 1 },
         "data": {},
         "ephemeral": { "type": "boolean" },
-        "agentId": { "type": "string" }
+        "agentId": { "type": "string" },
+        "checkpoint": { "type": "boolean", "description": "True only inside a rotated journal's checkpoint prefix. Absent on live events." }
+      }
+    },
+    "SessionEventWriterEnvelope": {
+      "description": "Canonical writer constraints. Historical readers accept a wider range of IDs and timestamps.",
+      "type": "object",
+      "required": ["type", "data", "id", "timestamp", "parentId"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1 },
+        "data": { "type": "object" },
+        "ephemeral": { "type": "boolean" },
+        "agentId": { "type": "string" },
+        "id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+        "timestamp": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+        "parentId": { "type": ["string", "null"], "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$" },
+        "checkpoint": { "type": "boolean" }
+      },
+      "propertyNames": {
+        "not": { "enum": ["galaxyArchive", "galaxyTranscript", "galaxyTrajectory"] }
       }
     }
   }

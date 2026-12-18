@@ -14,7 +14,7 @@ import System.Threading.Tasks
 
 // Suite-only raw JSON-RPC client driver for wire-tier conformance self-tests.
 // Isolated under conformance/selftest/ and never counted as an SDK driver.
-func Main(args []string) int32 {
+async func Main(args []string) Task[int32] {
     if args.Length != 2 || args[0] != "--conformance-protocol" || args[1] != "1" {
         Console.Error.WriteLine("Usage: galaxy-conformance-selftest-driver --conformance-protocol 1")
         return 2
@@ -22,7 +22,7 @@ func Main(args []string) int32 {
     Console.InputEncoding = UTF8Encoding(false, true)
     Console.OutputEncoding = UTF8Encoding(false)
     let driver = SelfTestDriver()
-    return driver.RunAsync().GetAwaiter().GetResult()
+    return await driver.RunAsync()
 }
 
 internal class PendingCall {
@@ -68,6 +68,7 @@ public class SelfTestDriver {
     private let pendingByRpcId ConcurrentDictionary[int64, PendingCall] = ConcurrentDictionary[int64, PendingCall]()
     private let pendingByStepId ConcurrentDictionary[string, PendingCall] = ConcurrentDictionary[string, PendingCall]()
     private let backgroundSteps List[Task] = List[Task]()
+    private let peerPumps List[Task] = List[Task]()
 
     private var peerPath string? = nil
     private var peerArgs List[string] = List[string]()
@@ -98,36 +99,34 @@ public class SelfTestDriver {
     }
 
     public async func RunAsync() Task[int32] {
+        var code = 0
         try {
-            while let line = await input.ReadLineAsync() {
-                if string.IsNullOrWhiteSpace(line) {
-                    continue
-                }
-                let step = JsonElement.Parse(line, JsonDocumentOptions{MaxDepth: MaxDepth, AllowDuplicateProperties: false})
-                let stepId = step.GetProperty("id").GetString()!!
-                let op = step.GetProperty("op").GetString()!!
-                let isAsync = step.TryGetProperty("async", out let asyncEl) && asyncEl.GetBoolean()
-                let args = step.GetProperty("args")
-
-                if op == "rpc" && isAsync {
-                    let task = ExecuteRpcStepAsync(stepId, args)
-                    backgroundSteps.Add(task)
-                } else {
-                    await ExecuteStepAsync(stepId, op, args)
-                }
-            }
-            if backgroundSteps.Count > 0 {
-                try {
-                    await Task.WhenAll(backgroundSteps).WaitAsync(TimeSpan.FromSeconds(5))
-                } catch (Exception) {
-                }
-            }
-            await ShutdownPeerAsync()
-            return 0
+            await RunProtocolAsync()
         } catch (e Exception) {
             Console.Error.WriteLine("selftest-driver: ${e.Message}")
-            await ShutdownPeerAsync()
-            return 1
+            code = 1
+        }
+        await ShutdownPeerAsync()
+        await Task.WhenAll(backgroundSteps)
+        return code
+    }
+
+    private async func RunProtocolAsync() Task {
+        while let line = await input.ReadLineAsync() {
+            if string.IsNullOrWhiteSpace(line) {
+                continue
+            }
+            let step = JsonElement.Parse(line, JsonDocumentOptions{MaxDepth: MaxDepth, AllowDuplicateProperties: false})
+            let stepId = step.GetProperty("id").GetString()!!
+            let op = step.GetProperty("op").GetString()!!
+            let isAsync = step.TryGetProperty("async", out let asyncEl) && asyncEl.GetBoolean()
+            let args = step.GetProperty("args")
+
+            if op == "rpc" && isAsync {
+                backgroundSteps.Add(ExecuteRpcStepAsync(stepId, args))
+            } else {
+                await ExecuteStepAsync(stepId, op, args)
+            }
         }
     }
 
@@ -279,6 +278,7 @@ public class SelfTestDriver {
         var published = false
         lock stateGate {
             if !stopping {
+                peerPumps.Add(Task.Run(() -> PumpPeerAsync(connection)))
                 current = connection
                 let _ = readySignal.TrySetResult(true)
                 published = true
@@ -290,7 +290,6 @@ public class SelfTestDriver {
             DisposeConnection(connection)
             return
         }
-        let _ = Task.Run(() -> PumpPeerAsync(connection))
     }
 
     private async func GetActiveConnectionAsync() Task[PeerConnection?] {
@@ -338,7 +337,7 @@ public class SelfTestDriver {
         // Wait briefly for process exit so we capture its exit code cleanly before respawning.
         var exitCode int32 = -1
         try {
-            await connection.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            await WaitForProcessAsync(connection.Process)
             await connection.StderrDrain.WaitAsync(TimeSpan.FromSeconds(2))
             exitCode = connection.Process.ExitCode
         } catch (Exception) {
@@ -409,6 +408,7 @@ public class SelfTestDriver {
                     if stopping {
                         let _ = readySignal.TrySetResult(false)
                     } else {
+                        peerPumps.Add(Task.Run(() -> PumpPeerAsync(spawned)))
                         current = spawned
                         let _ = readySignal.TrySetResult(true)
                         published = true
@@ -418,7 +418,6 @@ public class SelfTestDriver {
                     DisposeConnection(spawned)
                     return
                 }
-                let _ = Task.Run(() -> PumpPeerAsync(spawned))
                 EmitRecovery("restarted", exitCode, attempt)
             } catch (Exception) {
                 if let rep = replacement {
@@ -496,7 +495,7 @@ public class SelfTestDriver {
             } catch (Exception) {
             }
             try {
-                await active.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+                await WaitForProcessAsync(active.Process)
             } catch (Exception) {
             }
             DisposeConnection(active)
@@ -512,6 +511,12 @@ public class SelfTestDriver {
         if let active = leftover {
             DisposeConnection(active)
         }
+        await Task.WhenAll(peerPumps)
+    }
+
+    private async func WaitForProcessAsync(process Process) Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        await process.WaitForExitAsync(deadline.Token)
     }
 
     private func DisposeConnection(connection PeerConnection) {
@@ -536,13 +541,16 @@ public class SelfTestDriver {
         let header = Encoding.ASCII.GetBytes("Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n")
         await connection.WriteGate.WaitAsync()
         try {
-            let stream = connection.Process.StandardInput.BaseStream
-            await stream.WriteAsync(header, 0, header.Length)
-            await stream.WriteAsync(body, 0, body.Length)
-            await stream.FlushAsync()
+            await WriteFrameBytesAsync(connection.Process.StandardInput.BaseStream, header, body)
         } finally {
             let _ = connection.WriteGate.Release()
         }
+    }
+
+    private async func WriteFrameBytesAsync(stream Stream, header []uint8, body []uint8) Task {
+        await stream.WriteAsync(header, 0, header.Length)
+        await stream.WriteAsync(body, 0, body.Length)
+        await stream.FlushAsync()
     }
 
     private func BuildRequestFrame(id int64, method string, parameters JsonElement) []uint8 {
@@ -706,7 +714,7 @@ internal class FrameReader {
     }
 
     internal async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
-        using let headerStream = MemoryStream()
+        let headerStream = MemoryStream()
         var state = 0
         while true {
             let b = await ReadByteAsync(token)
@@ -755,7 +763,7 @@ internal class FrameReader {
         if length > maxBodyBytes {
             throw InvalidDataException("Content-Length $length exceeds maximum body size $maxBodyBytes")
         }
-        using let bodyStream = MemoryStream(Math.Min(length, 8192))
+        let bodyStream = MemoryStream(Math.Min(length, 8192))
         let chunk = [Math.Min(length, 8192)]uint8
         var filled = 0
         while filled < length {

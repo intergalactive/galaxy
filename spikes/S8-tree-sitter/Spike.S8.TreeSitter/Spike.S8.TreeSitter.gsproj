@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+  <Import Project="native/Native.targets" />
+</Project>

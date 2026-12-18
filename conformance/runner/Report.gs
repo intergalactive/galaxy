@@ -1,12 +1,25 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.Text
+import System.Text.Json
+import System.Threading
 import System.Threading.Tasks
 import System.Xml
+
+public class ScenarioError {
+    public let Kind string
+    public let Message string
+
+    public init(kind string, message string) {
+        Kind = kind
+        Message = message
+    }
+}
 
 public class ScenarioResult {
     public let Id string
@@ -14,24 +27,32 @@ public class ScenarioResult {
     public let Duration TimeSpan
     public let Failure string?
     public let Skip string?
+    public let Error ScenarioError?
 
-    public init(id string, title string, duration TimeSpan, failure string?, skip string?) {
+    public init(id string, title string, duration TimeSpan, failure string?, skip string?, error ScenarioError? = nil) {
         Id = id
         Title = title
         Duration = duration
         Failure = failure
         Skip = skip
+        Error = error
     }
 }
 
 public shared class JUnit {
+    public prop CleanupScope string -> if OperatingSystem.IsLinux() { "tree" }
+        else if OperatingSystem.IsWindows() { "job" } else { "group-and-observed" }
+
     public func Write(file string, sdk string, cases List[ScenarioResult]) int32 {
         var failures = 0
+        var errors = 0
         var skipped = 0
         var total = TimeSpan.Zero
         for result in cases {
             total += result.Duration
-            if result.Failure != nil {
+            if result.Error != nil {
+                errors++
+            } else if result.Failure != nil {
                 failures++
             } else if result.Skip != nil {
                 skipped++
@@ -46,16 +67,29 @@ public shared class JUnit {
             xml.WriteAttributeString("name", "conformance.$sdk")
             xml.WriteAttributeString("tests", XmlConvert.ToString(cases.Count))
             xml.WriteAttributeString("failures", XmlConvert.ToString(failures))
-            xml.WriteAttributeString("errors", "0")
+            xml.WriteAttributeString("errors", XmlConvert.ToString(errors))
             xml.WriteAttributeString("skipped", XmlConvert.ToString(skipped))
             xml.WriteAttributeString("time", Seconds(total))
         }
+        xml.WriteStartElement("properties")
+        Property(xml, "galaxy.cleanupScope", CleanupScope)
+        if OperatingSystem.IsMacOS() {
+            Property(xml, "galaxy.cleanupLimit", "A descendant that left the original process group before it was observed is outside the cleanup proof.")
+        }
+        xml.WriteEndElement()
         for result in cases {
             xml.WriteStartElement("testcase")
             xml.WriteAttributeString("classname", sdk)
             xml.WriteAttributeString("name", Clean(result.Id + ": " + result.Title))
             xml.WriteAttributeString("time", Seconds(result.Duration))
-            if let detail = result.Failure {
+            if let error = result.Error {
+                let detail = DriverProcess.Combine(error.Message, result.Failure)!!
+                xml.WriteStartElement("error")
+                xml.WriteAttributeString("type", error.Kind)
+                xml.WriteAttributeString("message", Clean(detail))
+                xml.WriteString(Clean(detail))
+                xml.WriteEndElement()
+            } else if let detail = result.Failure {
                 xml.WriteStartElement("failure")
                 xml.WriteAttributeString("message", Clean(detail))
                 xml.WriteString(Clean(detail))
@@ -69,7 +103,14 @@ public shared class JUnit {
         }
         xml.WriteEndElement()
         xml.WriteEndElement()
-        return failures
+        return failures + errors
+    }
+
+    private func Property(xml XmlWriter, name string, value string) {
+        xml.WriteStartElement("property")
+        xml.WriteAttributeString("name", name)
+        xml.WriteAttributeString("value", value)
+        xml.WriteEndElement()
     }
 
     private func Seconds(value TimeSpan) string -> value.TotalSeconds.ToString("0.0000000", CultureInfo.InvariantCulture)
@@ -85,100 +126,97 @@ public shared class JUnit {
     }
 }
 
-async func RunSuite(
-    suite ConformanceSuite,
-    driver string,
-    sdk string,
-    report string,
-    peer PeerLaunchOptions?,
-    tierFilter string?
-) Task[int32] {
-    if peer == nil {
-        for id, scenario in suite.Scenarios {
-            if let tier = tierFilter {
-                if SuiteJson.Text(scenario, "tier") != tier {
-                    continue
-                }
-            }
-            if suite.Skips[sdk].ContainsKey(id) {
-                continue
-            }
-            if PeerRunSession.ScenarioRequiresPeer(scenario) {
-                throw InvalidOperationException("--peer <path> is required to run wire-tier scenario '$id' with a peer script")
-            }
+async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
+                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken) Task[int32] {
+    let skips = suite.Skips[sdk]
+    let selected = List[KeyValuePair[string, JsonElement]]()
+    for id, scenario in suite.Scenarios {
+        if tier != nil && SuiteJson.Text(scenario, "tier") != tier {
+            continue
         }
+        if peer == nil && !skips.ContainsKey(id) && PeerRunSession.ScenarioRequiresPeer(scenario) {
+            throw InvalidOperationException("--peer <path> is required to run wire-tier scenario '$id' with a peer script")
+        }
+        selected.Add(KeyValuePair[string, JsonElement](id, scenario))
     }
+    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token)
+}
+
+async func RunSelfTest(scenarioPath string, root string, driver string, supervisor ContainmentLaunch, report string,
+                       peer PeerLaunchOptions, token CancellationToken) Task[int32] {
+    let scenarios = List[KeyValuePair[string, JsonElement]](ConformanceSuite.LoadStandaloneScenarios(root, scenarioPath))
+    return await RunSelectedAsync(scenarios, Dictionary[string, string](StringComparer.Ordinal),
+        driver, supervisor, "selftest", report, peer, token)
+}
+
+async func RunSelectedAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
+                            driver string, supervisor ContainmentLaunch, sdk string, report string,
+                            peer PeerLaunchOptions?, token CancellationToken) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
     let runner = ScenarioRunner(sdk, clock, peer)
-    for id, scenario in suite.Scenarios {
-        if let tier = tierFilter {
-            if SuiteJson.Text(scenario, "tier") != tier {
-                continue
-            }
+    let retained = RetainedDrivers()
+    await RunCasesAsync(CollectCasesAsync(scenarios, skips, runner, driver, supervisor, cases, retained, token), retained)
+    let unsuccessful = JUnit.Write(report, sdk, cases)
+    Console.WriteLine("$sdk: ${cases.Count} scenario(s), $unsuccessful unsuccessful; $report")
+    return if unsuccessful == 0 && !token.IsCancellationRequested { 0 } else { 1 }
+}
+
+async func RunCasesAsync(run Task, retained RetainedDrivers) Task {
+    try {
+        await run
+    } finally {
+        await retained.FinishAsync()
+    }
+}
+
+async func CollectCasesAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
+                             runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
+                             cases List[ScenarioResult], retained RetainedDrivers, token CancellationToken) Task {
+    for i in 0 ... scenarios.Count {
+        let id = scenarios[i].Key
+        let scenario = scenarios[i].Value
+        if token.IsCancellationRequested {
+            break
         }
         let title = SuiteJson.Text(scenario, "title")
-        if suite.Skips[sdk].TryGetValue(id, out let reason) {
+        if skips.TryGetValue(id, out let reason) {
             cases.Add(ScenarioResult(id, title, TimeSpan.Zero, nil, reason))
             continue
         }
         let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
-        let start = clock.GetTimestamp()
-        try {
-            cases.Add(await RunDriver(runner, driver, scenario, directory))
-        } catch (e Exception) {
-            cases.Add(ScenarioResult(id, title, clock.GetElapsedTime(start), e.Message, nil))
-        }
+        let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, retained, token), scenario,
+                                             TimeProvider.System.GetTimestamp())
+        cases.Add(result)
     }
-
-    let failures = JUnit.Write(report, sdk, cases)
-    Console.WriteLine("$sdk: ${cases.Count} scenario(s), $failures failure(s); $report")
-    return if failures == 0 { 0 } else { 1 }
 }
 
-async func RunSelfTest(
-    scenarios SortedDictionary[string, System.Text.Json.JsonElement],
-    driver string,
-    report string,
-    peer PeerLaunchOptions
-) Task[int32] {
-    let cases = List[ScenarioResult]()
-    let clock = TimeProvider.System
-    let runner = ScenarioRunner("selftest", clock, peer)
-    for id, scenario in scenarios {
-        let title = SuiteJson.Text(scenario, "title")
-        let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
-        let start = clock.GetTimestamp()
-        try {
-            cases.Add(await RunDriver(runner, driver, scenario, directory))
-        } catch (e Exception) {
-            cases.Add(ScenarioResult(id, title, clock.GetElapsedTime(start), e.Message, nil))
-        }
-    }
-
-    let failures = JUnit.Write(report, "selftest", cases)
-    Console.WriteLine("selftest: ${cases.Count} scenario(s), $failures failure(s); $report")
-    return if failures == 0 { 0 } else { 1 }
-}
-
-async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.Json.JsonElement, directory string) Task[ScenarioResult] {
-    let dataDir = Path.Combine(directory, "data")
-    let peerDir = Path.Combine(directory, "peer")
+async func RunDriver(runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
+                     scenario System.Text.Json.JsonElement, directory string, retained RetainedDrivers,
+                     token CancellationToken) Task[ScenarioResult] {
     if OperatingSystem.IsWindows() {
-        let _ = Directory.CreateDirectory(dataDir)
-        let _ = Directory.CreateDirectory(peerDir)
+        let _ = Directory.CreateDirectory(directory)
     } else {
-        let mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-        let _ = Directory.CreateDirectory(directory, mode)
-        let _ = Directory.CreateDirectory(dataDir, mode)
-        let _ = Directory.CreateDirectory(peerDir, mode)
+        let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
     }
+    let start = TimeProvider.System.GetTimestamp()
+    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, retained, token), scenario, start)
     try {
-        using let child = DriverProcess(driver)
-        return await runner.RunAsync(scenario, child, dataDir, peerDir)
-    } finally {
-        if Directory.Exists(directory) {
-            Directory.Delete(directory, true)
+        Directory.Delete(directory, true)
+    } catch (Exception) {
+        if result.Error == nil {
+            return ScenarioResult(result.Id, result.Title, result.Duration, result.Failure, result.Skip,
+                                  ScenarioError("driverError", "could not remove the scenario data directory"))
         }
+    }
+    return result
+}
+
+async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json.JsonElement, start int64) Task[ScenarioResult] {
+    try {
+        return await run
+    } catch (e Exception) {
+        return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
+                              TimeProvider.System.GetElapsedTime(start), nil, nil, ScenarioError("driverError", e.Message))
     }
 }

@@ -47,15 +47,17 @@ public class BuildAndAnalyzerTests {
         }
     }
 
-    @Fact
-    public async func ReflectionJsonFixture_InheritsProductAnalyzerPropertiesFromDirectoryBuildProps() Task {
+    @Theory
+    @InlineData("ReflectionJsonFixture")
+    @InlineData("ContainmentFixture")
+    public async func OptedInFixture_InheritsProductAnalyzerPropertiesFromDirectoryBuildProps(fixture string) Task {
         let root = RepoPaths.FindRepoRoot()
         let fixtureProject = Path.Combine(
             root,
             "test",
             "Fixtures",
-            "ReflectionJsonFixture",
-            "ReflectionJsonFixture.gsproj"
+            fixture,
+            "$fixture.gsproj"
         )
 
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())

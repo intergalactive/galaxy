@@ -68,11 +68,8 @@ public class StepStateTailer : IStepWaiter {
 
             token.ThrowIfCancellationRequested()
 
-            using let delayCts = CancellationTokenSource.CreateLinkedTokenSource(token)
-            let delayTask = Task.Delay(pollInterval, clock, delayCts.Token)
-            let completed = await Task.WhenAny(waitTask, delayTask)
-            delayCts.Cancel()
-            if completed == delayTask && token.IsCancellationRequested {
+            await AwaitChangeAsync(waitTask, token)
+            if token.IsCancellationRequested {
                 // One final scan in case the step arrived concurrently with cancellation/disconnect.
                 let finalScan = ScanFile(step, ref offset)
                 if finalScan == 1 {
@@ -83,6 +80,16 @@ public class StepStateTailer : IStepWaiter {
                 }
                 token.ThrowIfCancellationRequested()
             }
+        }
+    }
+
+    private async func AwaitChangeAsync(signal Task[bool], token CancellationToken) Task {
+        try {
+            let _ = await signal.WaitAsync(pollInterval, clock, token)
+        } catch (TimeoutException) {
+            // Recheck the file even when the file system does not report a change.
+        } catch (OperationCanceledException) {
+            // The caller scans the file once more before propagating cancellation.
         }
     }
 
@@ -159,7 +166,7 @@ public shared class IncarnationStore {
     private let processGate Object = Object()
 
     // Atomically claims and returns the next 0-based incarnation index across processes and threads.
-    public func ClaimNext(filePath string) int32 {
+    public async func ClaimNextAsync(filePath string) Task[int32] {
         let fullPath = Path.GetFullPath(filePath)
         if let dir = Path.GetDirectoryName(fullPath) {
             let _ = Directory.CreateDirectory(dir)
@@ -197,8 +204,8 @@ public shared class IncarnationStore {
                 if DateTimeOffset.UtcNow >= deadline {
                     throw IOException("timed out acquiring incarnation lock '$fullPath': ${e.Message}", e)
                 }
-                Thread.Sleep(5)
             }
+            await Task.Delay(TimeSpan.FromMilliseconds(5))
         }
     }
 }
@@ -218,61 +225,44 @@ public class PeerResultLog {
         return Path.Combine(verdictsDir, "incarnation-${incarnation.ToString(CultureInfo.InvariantCulture)}.verdict.json")
     }
 
-    public func WriteStarted(incarnation int32) {
-        using let ms = MemoryStream()
-        using let writer = Utf8JsonWriter(ms)
-        writer.WriteStartObject()
-        writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("status", "started")
-        writer.WriteEndObject()
-        writer.Flush()
-        ms.WriteByte(10)
-        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
+    public func WriteStartedAsync(incarnation int32) Task {
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "started", nil, nil))
     }
 
-    public func WriteCompleted(incarnation int32, exitCode int32) {
-        using let ms = MemoryStream()
-        using let writer = Utf8JsonWriter(ms)
-        writer.WriteStartObject()
-        writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("status", "ok")
-        writer.WriteNumber("exitCode", exitCode)
-        writer.WriteEndObject()
-        writer.Flush()
-        ms.WriteByte(10)
-        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
+    public func WriteCompletedAsync(incarnation int32, exitCode int32) Task {
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "ok", exitCode, nil))
     }
 
-    public func WriteFailed(incarnation int32, error string) {
-        using let ms = MemoryStream()
-        using let writer = Utf8JsonWriter(ms)
-        writer.WriteStartObject()
-        writer.WriteNumber("incarnation", incarnation)
-        writer.WriteString("status", "failed")
-        writer.WriteString("error", error)
-        writer.WriteEndObject()
-        writer.Flush()
-        ms.WriteByte(10)
-        WriteAtomic(VerdictFilePath(incarnation), ms.ToArray())
+    public func WriteFailedAsync(incarnation int32, error string) Task {
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "failed", nil, error))
     }
 
-    public func WriteStartupFailure(error string) {
-        using let ms = MemoryStream()
-        using let writer = Utf8JsonWriter(ms)
-        writer.WriteStartObject()
-        writer.WriteNumber("incarnation", -1)
-        writer.WriteString("status", "failed")
-        writer.WriteString("error", error)
-        writer.WriteEndObject()
-        writer.Flush()
-        ms.WriteByte(10)
+    public func WriteStartupFailureAsync(error string) Task {
         let path = Path.Combine(verdictsDir, "startup-${Environment.ProcessId}-${Guid.NewGuid():N}.verdict.json")
-        WriteAtomic(path, ms.ToArray())
+        return WriteAtomicAsync(path, EncodeVerdict(-1, "failed", nil, error))
+    }
+
+    private func EncodeVerdict(incarnation int32, status string, exitCode int32?, error string?) []uint8 {
+        using let ms = MemoryStream()
+        using let writer = Utf8JsonWriter(ms)
+        writer.WriteStartObject()
+        writer.WriteNumber("incarnation", incarnation)
+        writer.WriteString("status", status)
+        if let code = exitCode {
+            writer.WriteNumber("exitCode", code)
+        }
+        if let detail = error {
+            writer.WriteString("error", detail)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        ms.WriteByte(10)
+        return ms.ToArray()
     }
 
     // Write each incarnation's verdict to its own file via temp+flush+move so concurrent
     // incarnations never overwrite or interleave each other's records on any OS.
-    private func WriteAtomic(targetPath string, bytes []uint8) {
+    private async func WriteAtomicAsync(targetPath string, bytes []uint8) Task {
         let _ = Directory.CreateDirectory(verdictsDir)
         let tempPath = Path.Combine(verdictsDir, ".${Path.GetFileName(targetPath)}.${Guid.NewGuid():N}.tmp")
         try {
@@ -297,14 +287,13 @@ public class PeerResultLog {
                     try { if File.Exists(tempPath) { File.Delete(tempPath) } } catch (Exception) { }
                     rethrow
                 }
-                Thread.Sleep(5)
             } catch (UnauthorizedAccessException) {
                 if DateTimeOffset.UtcNow >= deadline {
                     try { if File.Exists(tempPath) { File.Delete(tempPath) } } catch (Exception) { }
                     rethrow
                 }
-                Thread.Sleep(5)
             }
+            await Task.Delay(TimeSpan.FromMilliseconds(5))
         }
     }
 }

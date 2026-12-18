@@ -1,0 +1,47 @@
+name: P00 exit (draft)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - name: Verify P00 verdict inventory, target coverage, and blockers
+        run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- --p00-exit --repo-root .
+
+  ci:
+    needs: evidence
+    uses: ./.github/workflows/ci.yml
+
+  benchmarks:
+    needs: evidence
+    uses: ./.github/workflows/bench.yml
+
+  p00-exit:
+    name: p00-exit
+    if: always()
+    needs: [evidence, ci, benchmarks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EVIDENCE_RESULT: ${{ needs.evidence.result }}
+      CI_RESULT: ${{ needs.ci.result }}
+      BENCH_RESULT: ${{ needs.benchmarks.result }}
+    steps:
+      - name: Require all checks on the dispatched main commit
+        run: |
+          test "$EVIDENCE_RESULT" = success
+          test "$CI_RESULT" = success
+          test "$BENCH_RESULT" = success

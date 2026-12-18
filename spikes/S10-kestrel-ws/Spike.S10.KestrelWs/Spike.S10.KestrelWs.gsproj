@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Spike.S10.KestrelWs</RootNamespace>
+    <EnableRequestDelegateGenerator>false</EnableRequestDelegateGenerator>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+
+  <!-- gsgen 0.6.85 cannot load these C# generators (GS9203). Neither is used. -->
+  <Target Name="ExcludeUnsupportedWebGenerators" AfterTargets="_GsharpResolveAnalyzers">
+    <ItemGroup>
+      <GsharpAnalyzer Remove="@(GsharpAnalyzer)"
+                      Condition="'%(GsharpAnalyzer.FileName)' == 'Microsoft.AspNetCore.App.SourceGenerators' or
+                                 '%(GsharpAnalyzer.FileName)' == 'Microsoft.Extensions.Validation.ValidationsGenerator'" />
+    </ItemGroup>
+  </Target>
+</Project>

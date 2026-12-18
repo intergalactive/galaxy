@@ -1,0 +1,35 @@
+package SeamHost
+
+import Galaxy.Contracts
+import Galaxy.Runtime
+import Galaxy.Runtime.Core.Events
+import System
+import System.Text.Json
+
+func Main(args []string) int32 {
+    if args.Length != 0 {
+        if args.Length == 1 && args[0] == "--dispatch" {
+            DispatchProbe.Run()
+            return 0
+        }
+        if args.Length == 1 && args[0] == "--event-envelope" {
+            let writer = EventEnvelopeWriter(TimeProvider.System)
+            using let payload = JsonDocument.Parse("{\"large\":18446744073709551615}")
+            let emitted = writer.Create("session.idle", payload.RootElement)
+            let wire = JsonSerializer.SerializeToElement(emitted, SessionEventsJsonContext.Default.SessionEventEnvelope)
+            let result = EventEnvelopeReader().Read(wire, 17)
+            if writer.PrepareForPersistence(emitted) != nil || result.Envelope?.Ephemeral != true || result.ForwardCursor != 17 ||
+               result.Envelope?.Data.GetRawText() != payload.RootElement.GetRawText() {
+                return 1
+            }
+            Console.WriteLine("event envelope passed")
+            return 0
+        }
+        return 2
+    }
+    let registry = FeatureRegistrationCatalog.CreateRegistry()
+    for registration in registry.Registrations() {
+        Console.WriteLine(registration)
+    }
+    return 0
+}

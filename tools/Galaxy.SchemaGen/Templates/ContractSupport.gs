@@ -2,6 +2,8 @@
 package Galaxy.Contracts
 
 import System
+import System.IO
+import System.Text
 import System.Text.Json
 import System.Text.Json.Serialization
 import System.Text.Json.Serialization.Metadata
@@ -78,22 +80,39 @@ internal shared class ContractWire {
         transport IContractRpcTransport, method string, parameters JsonElement,
         info JsonTypeInfo[T], token CancellationToken
     ) Task[T] {
+        return Read(await RequestRawAsync(transport, method, parameters, token), info)
+    }
+
+    internal async func RequestNullableAsync[T class](
+        transport IContractRpcTransport, method string, parameters JsonElement,
+        info JsonTypeInfo[T], token CancellationToken
+    ) Task[T?] {
+        let response = await RequestRawAsync(transport, method, parameters, token)
+        return if response.ValueKind == JsonValueKind.Null { default(T?) } else { Read(response, info) }
+    }
+
+    private async func RequestRawAsync(
+        transport IContractRpcTransport, method string, parameters JsonElement, token CancellationToken
+    ) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let id = Guid.NewGuid().ToString("N")
         let pending = transport.RequestAsync(id, method, parameters)
-        if pending.IsCompleted {
-            return Read(await pending, info)
+        if pending.IsCompleted || !token.CanBeCanceled {
+            return await pending
         }
-        let response = await WaitForResponse(transport, id, pending, token)
-        return Read(response, info)
+        return await WaitForResponse(transport, id, pending, token)
     }
 
     private async func WaitForResponse(
         transport IContractRpcTransport, id string, pending Task[JsonElement], token CancellationToken
     ) Task[JsonElement] {
+        // The proxy can cancel before the transport completes.
+        ObserveFault(pending)
         // Register after WaitAsync so cancellation notifies the transport before
         // the cancelled wait can dispose the registration. Never cover decoding.
         let response = pending.WaitAsync(token)
+        // Register may invoke the notification synchronously and throw before the await.
+        ObserveFault(response, pending)
         using let registration = token.Register(() -> {
             if !pending.IsCompleted {
                 transport.Notify("$/cancelRequest", JsonElement.Parse("{\"id\":\"$id\"}"))
@@ -102,8 +121,85 @@ internal shared class ContractWire {
         return await response
     }
 
+    private func ObserveFault(task Task, alreadyObserved Task? = nil) {
+        if Object.ReferenceEquals(task, alreadyObserved) {
+            return
+        }
+        if task.IsCompleted {
+            let _ = task.Exception
+            return
+        }
+        // Do not capture the caller's context or create another task to observe.
+        let awaiter = task.ConfigureAwait(false).GetAwaiter()
+        awaiter.UnsafeOnCompleted(() -> { let _ = task.Exception })
+    }
+
     internal async func ReplyAsync[T](result Task[T], info JsonTypeInfo[T]) Task[JsonElement] {
         return JsonSerializer.SerializeToElement(await result, info)
+    }
+
+    internal async func ReplyNullableAsync[T class](result Task[T?], info JsonTypeInfo[T]) Task[JsonElement] {
+        let value = await result
+        return if value == nil { JsonElement.Parse("null") } else { JsonSerializer.SerializeToElement(value!!, info) }
+    }
+
+    internal func BindSession(raw JsonElement, sessionId string) JsonElement {
+        if raw.ValueKind != JsonValueKind.Object {
+            throw JsonException("Expected a session parameter object.")
+        }
+        return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId))
+    }
+
+    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T]) {
+        let raw = JsonSerializer.SerializeToElement(payload, info)
+        if raw.ValueKind != JsonValueKind.Object {
+            throw JsonException("Expected a flat union payload object.")
+        }
+        writer.WriteRawValue(WithStringMember(raw, "kind", kind))
+    }
+
+    private func WithStringMember(raw JsonElement, name string, value string) []uint8 {
+        // Keep the other member slices intact, including opaque JSON and number lexemes.
+        let input = Encoding.UTF8.GetBytes(raw.GetRawText())
+        var reader = Utf8JsonReader(input)
+        let _ = reader.Read()
+        using let output = MemoryStream()
+        output.WriteByte(123)
+        var written = false
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            let start = int32(reader.TokenStartIndex)
+            let replace = reader.ValueTextEquals(name)
+            let _ = reader.Read()
+            reader.Skip()
+            if replace && written {
+                continue
+            }
+            if output.Length > 1 {
+                output.WriteByte(44)
+            }
+            if replace {
+                WriteStringMember(output, name, value)
+                written = true
+            } else {
+                output.Write(input, start, int32(reader.BytesConsumed) - start)
+            }
+        }
+        if !written {
+            if output.Length > 1 {
+                output.WriteByte(44)
+            }
+            WriteStringMember(output, name, value)
+        }
+        output.WriteByte(125)
+        return output.ToArray()
+    }
+
+    private func WriteStringMember(output Stream, name string, value string) {
+        output.WriteByte(34)
+        output.Write(JsonEncodedText.Encode(name).EncodedUtf8Bytes)
+        output.Write(Encoding.UTF8.GetBytes("\":\""))
+        output.Write(JsonEncodedText.Encode(value).EncodedUtf8Bytes)
+        output.WriteByte(34)
     }
 
     internal async func CompleteAsync(result Task) Task[JsonElement] {

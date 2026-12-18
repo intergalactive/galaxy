@@ -51,7 +51,7 @@ public class ContentLengthReader {
 
     // Returns Undefined on clean EOF at a frame boundary; throws InvalidDataException on framing errors.
     public async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
-        using let headerStream = MemoryStream()
+        let headerStream = MemoryStream()
         var crlfState = 0
         while true {
             let b = await ReadByteAsync(token)
@@ -88,7 +88,7 @@ public class ContentLengthReader {
             throw InvalidDataException("Content-Length $contentLength exceeds test-only maximum body size of $MaxBodyBytes bytes")
         }
         // Read incrementally in bounded chunks so a large declared length on a truncated stream never pre-allocates huge memory.
-        using let bodyStream = MemoryStream(Math.Min(contentLength, 8192))
+        let bodyStream = MemoryStream(Math.Min(contentLength, 8192))
         let chunk = [Math.Min(contentLength, 8192)]uint8
         var filled = 0
         while filled < contentLength {
@@ -202,36 +202,37 @@ public class ContentLengthWriter {
         this.stream = stream
     }
 
-    public async func WriteFrameAsync(frame JsonElement, token CancellationToken) Task {
+    public func WriteFrameAsync(frame JsonElement, token CancellationToken) Task {
         let body = PeerJson.SerializeBytes(frame)
         let header = Encoding.ASCII.GetBytes("Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n")
-        await gate.WaitAsync(token)
-        try {
-            await stream.WriteAsync(header, 0, header.Length, token)
-            await stream.WriteAsync(body, 0, body.Length, token)
-            await stream.FlushAsync(token)
-        } finally {
-            let _ = gate.Release()
-        }
+        return WriteUnderGateAsync(header, body, token)
     }
 
-    public async func WriteRawLineAsync(text string, token CancellationToken) Task {
+    public func WriteRawLineAsync(text string, token CancellationToken) Task {
         let bytes = UTF8Encoding(false, true).GetBytes(text + "\n")
+        return WriteUnderGateAsync(bytes, Array.Empty[uint8](), token)
+    }
+
+    public func FlushAsync(token CancellationToken) Task {
+        return WriteUnderGateAsync(Array.Empty[uint8](), Array.Empty[uint8](), token)
+    }
+
+    private async func WriteUnderGateAsync(first []uint8, second []uint8, token CancellationToken) Task {
         await gate.WaitAsync(token)
         try {
-            await stream.WriteAsync(bytes, 0, bytes.Length, token)
-            await stream.FlushAsync(token)
+            await WriteBuffersAsync(first, second, token)
         } finally {
             let _ = gate.Release()
         }
     }
 
-    public async func FlushAsync(token CancellationToken) Task {
-        await gate.WaitAsync(token)
-        try {
-            await stream.FlushAsync(token)
-        } finally {
-            let _ = gate.Release()
+    private async func WriteBuffersAsync(first []uint8, second []uint8, token CancellationToken) Task {
+        if first.Length > 0 {
+            await stream.WriteAsync(first, 0, first.Length, token)
         }
+        if second.Length > 0 {
+            await stream.WriteAsync(second, 0, second.Length, token)
+        }
+        await stream.FlushAsync(token)
     }
 }

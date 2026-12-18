@@ -9,7 +9,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-func Main(args []string) int32 {
+async func Main(args []string) Task[int32] {
     var scriptPath string? = nil
     var stateFile string? = nil
     var schemaBundlePath string? = nil
@@ -89,15 +89,17 @@ func Main(args []string) int32 {
     try {
         let incarnations = LoadIncarnations(resolvedScript)
         if let incFile = incarnationFile {
-            incarnation = IncarnationStore.ClaimNext(incFile)
+            incarnation = await IncarnationStore.ClaimNextAsync(incFile)
         }
         claimed = true
-        resultLog?.WriteStarted(incarnation)
+        if let log = resultLog {
+            await log.WriteStartedAsync(incarnation)
+        }
 
         if incarnation < 0 || incarnation >= incarnations.Count {
             let msg = "unexpected peer incarnation $incarnation (script defines ${incarnations.Count})"
             Console.Error.WriteLine(msg)
-            resultLog?.WriteFailed(incarnation, msg)
+            await RecordFailureAsync(resultLog, incarnation, msg)
             return 1
         }
 
@@ -107,42 +109,55 @@ func Main(args []string) int32 {
             ApiSchemaValidator.FromEmbeddedBundle()
         }
 
-        let waiter IStepWaiter? = if let sf = stateFile { StepStateTailer(sf) } else { nil }
-        let (stdoutStream, closeStdout) = NativeStdio.OpenOwnedStdout()
-        let transport = StreamPeerTransport(
-            Console.OpenStandardInput(),
-            stdoutStream,
-            Console.Error,
-            closeStdout
-        )
-        using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
-        try {
-            let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
-            let outcome = engine.RunAsync(incarnations[incarnation], lifetime.Token).GetAwaiter().GetResult()
-            resultLog?.WriteCompleted(incarnation, outcome.ExitCode)
-            return outcome.ExitCode
-        } catch (OperationCanceledException) {
-            if lifetime.IsCancellationRequested {
-                let msg = "peer timed out after $timeoutMs ms"
-                Console.Error.WriteLine("galaxy-conformance-peer: $msg")
-                resultLog?.WriteFailed(incarnation, msg)
-                return 1
-            }
-            rethrow
-        } finally {
-            transport.DisposeAsync().AsTask().GetAwaiter().GetResult()
-            stdoutStream.Dispose()
+        let code = await RunIncarnationAsync(incarnations[incarnation], validator, stateFile, timeoutMs)
+        if let log = resultLog {
+            await log.WriteCompletedAsync(incarnation, code)
         }
+        return code
     } catch (e Exception) {
         let message = e.Message
         Console.Error.WriteLine("galaxy-conformance-peer: $message")
-        if claimed {
-            resultLog?.WriteFailed(incarnation, message)
-        } else {
-            resultLog?.WriteStartupFailure(message)
-        }
+        await RecordFailureAsync(resultLog, if claimed { incarnation } else { -1 }, message)
         return 1
     }
+}
+
+func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, stateFile string?, timeoutMs int32) Task[int32] {
+    let waiter IStepWaiter? = if let sf = stateFile { StepStateTailer(sf) } else { nil }
+    let (stdoutStream, closeStdout) = NativeStdio.OpenOwnedStdout()
+    let transport = StreamPeerTransport(Console.OpenStandardInput(), stdoutStream, Console.Error, closeStdout)
+    let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
+    return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs), transport, stdoutStream)
+}
+
+async func RunEngineAsync(engine PeerEngine, script JsonElement, timeoutMs int32) Task[int32] {
+    using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
+    try {
+        let outcome = await engine.RunAsync(script, lifetime.Token)
+        return outcome.ExitCode
+    } catch (OperationCanceledException) {
+        if lifetime.IsCancellationRequested {
+            throw TimeoutException("peer timed out after $timeoutMs ms")
+        }
+        rethrow
+    }
+}
+
+async func FinishIncarnationAsync(run Task[int32], transport StreamPeerTransport, standardOutput Stream) Task[int32] {
+    using let stdout = standardOutput
+    try {
+        return await run
+    } finally {
+        await transport.DisposeAsync()
+    }
+}
+
+func RecordFailureAsync(log PeerResultLog?, incarnation int32, message string) Task {
+    if let verdicts = log {
+        return if incarnation < 0 { verdicts.WriteStartupFailureAsync(message) }
+               else { verdicts.WriteFailedAsync(incarnation, message) }
+    }
+    return Task.CompletedTask
 }
 
 func LoadIncarnations(path string) List[JsonElement] {

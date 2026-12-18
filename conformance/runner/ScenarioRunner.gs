@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
@@ -16,84 +17,156 @@ public class ScenarioRunner {
     public init(sdk string) {
         this.sdk = sdk
         this.clock = TimeProvider.System
-        this.peer = nil
     }
 
-    public init(sdk string, clock TimeProvider) {
-        this.sdk = sdk
-        this.clock = clock
-        this.peer = nil
-    }
-
-    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions?) {
+    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.peer = peer
     }
 
-    public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string) Task[ScenarioResult] {
-        return RunAsync(scenario, driver, dataDirectory, nil)
+    public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
+                        token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
+        let start = clock.GetTimestamp()
+        if PeerRunSession.ScenarioRequiresPeer(scenario) {
+            let reason = if peer == nil { "wire scenario requires a peer executable (--peer)" }
+                         else { "wire scenario requires a contained driver (RunDriverAsync)" }
+            return Task.FromResult(ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
+                clock.GetElapsedTime(start), reason, nil))
+        }
+        return RunExecutionAsync(scenario, driver, dataDirectory, start, token, nil)
     }
 
-    public async func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string, peerDirectory string?) Task[ScenarioResult] {
-        let start = clock.GetTimestamp()
-        if peer == nil && PeerRunSession.ScenarioRequiresPeer(scenario) {
-            return ScenarioResult(
-                SuiteJson.Text(scenario, "id"),
-                SuiteJson.Text(scenario, "title"),
-                clock.GetElapsedTime(start),
-                "wire scenario requires a peer executable (--peer)",
-                nil
-            )
-        }
-        let peerSession PeerRunSession? = if let peerOpts = peer {
-            if SuiteJson.Text(scenario, "tier") == "wire" {
-                PeerRunSession(peerOpts, scenario, dataDirectory, peerDirectory)
-            } else {
-                nil
-            }
-        } else {
-            nil
-        }
-
+    private func RunExecutionAsync(scenario JsonElement, driver IDriver, dataDirectory string, start int64,
+                                   token CancellationToken, peerSession PeerRunSession?) Task[ScenarioResult] {
         let execution = Execution(sdk, clock, driver, dataDirectory, peerSession)
+        return ScenarioResultAsync(execution.RunAsync(scenario, token), execution, scenario, start, token)
+    }
+
+    private async func ScenarioResultAsync(run Task, execution Execution, scenario JsonElement, start int64,
+                                          token CancellationToken) Task[ScenarioResult] {
         var error string? = nil
+        var infrastructure ScenarioError? = nil
         try {
-            await execution.RunAsync(scenario)
+            await run
+        } catch (OperationCanceledException) {
+            let reason = if token.IsCancellationRequested { "run cancelled" } else { "driver operation timed out" }
+            if token.IsCancellationRequested {
+                infrastructure = ScenarioError("runCancelled", "${execution.Current}: $reason")
+            } else {
+                error = "${execution.Current}: $reason"
+            }
+        } catch (e IOException) {
+            if e is EndOfStreamException {
+                error = "${execution.Current}: ${e.Message}"
+            } else {
+                infrastructure = ScenarioError("driverError", "${execution.Current}: ${e.Message}")
+            }
         } catch (e Exception) {
             error = "${execution.Current}: ${e.Message}"
-        } finally {
-            if let ps = peerSession {
-                ps.SignalEndOfScenario()
-                let peerFailure = await ps.VerifyAsync(error != nil, clock)
-                if let pf = peerFailure {
-                    if let existing = error {
-                        error = "$existing; $pf"
-                    } else {
-                        error = pf
-                    }
-                }
-                ps.Dispose()
-            }
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
-                              clock.GetElapsedTime(start), error, nil)
+                              clock.GetElapsedTime(start), error, nil, infrastructure)
+    }
+
+    public async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement, dataDirectory string,
+                                    token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
+        let retained = RetainedDrivers()
+        return await RunAndReleaseAsync(RunDriverAsync(path, supervisor, scenario, dataDirectory, retained, token), retained)
+    }
+
+    private async func RunAndReleaseAsync(run Task[ScenarioResult], retained RetainedDrivers) Task[ScenarioResult] {
+        try {
+            return await run
+        } finally {
+            await retained.FinishAsync()
+        }
+    }
+
+    internal func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
+                                 dataDirectory string, retained RetainedDrivers, token CancellationToken) Task[ScenarioResult] {
+        let start = clock.GetTimestamp()
+        if peer == nil && PeerRunSession.ScenarioRequiresPeer(scenario) {
+            return Task.FromResult(ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
+                clock.GetElapsedTime(start), "wire scenario requires a peer executable (--peer)", nil))
+        }
+        if let options = peer {
+            if SuiteJson.Text(scenario, "tier") == "wire" {
+                return StartPeerDriverAsync(path, supervisor, scenario, dataDirectory, start, retained, token, options)
+            }
+        }
+        return StartDriverAsync(path, supervisor, scenario, dataDirectory, start, retained, token, nil)
+    }
+
+    private async func StartPeerDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
+                                            dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
+                                            options PeerLaunchOptions) Task[ScenarioResult] {
+        using let session = PeerRunSession(options, scenario, dataDirectory)
+        return await StartDriverAsync(path, supervisor, scenario, dataDirectory, start, retained, token, session)
+    }
+
+    private async func StartDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
+                                        dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
+                                        session PeerRunSession?) Task[ScenarioResult] {
+        let child = await DriverProcess.StartAsync(path, supervisor, clock, token)
+        return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
+    }
+
+    internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
+                                       retained RetainedDrivers, token CancellationToken,
+                                       peerSession PeerRunSession? = nil) Task[ScenarioResult] {
+        let id = SuiteJson.Text(scenario, "id")
+        let title = SuiteJson.Text(scenario, "title")
+        let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, start, token, peerSession), id, title)
+        let cleanup = await child.FinishCleanupAsync(retained)
+        let error = if let failed = cleanup {
+            ScenarioError(failed.Kind, DriverProcess.Combine(failed.Message, result.Error?.Message)!!)
+        } else { result.Error }
+        var failure = result.Failure
+        if let session = peerSession {
+            session.SignalEndOfScenario()
+            let peerFailure = await session.VerifyAsync(error != nil || failure != nil, clock)
+            if let detail = peerFailure {
+                if error == nil {
+                    failure = DriverProcess.Combine(failure, detail)
+                }
+            }
+            let combinedError = if let infrastructure = error {
+                ScenarioError(infrastructure.Kind, DriverProcess.Combine(infrastructure.Message, peerFailure)!!)
+            } else { nil }
+            return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, combinedError)
+        }
+        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error)
+    }
+
+    private async func RunContainedAsync(scenario JsonElement, child DriverProcess, dataDirectory string,
+                                        start int64, token CancellationToken, peerSession PeerRunSession?) Task[ScenarioResult] {
+        return await RunExecutionAsync(scenario, child, dataDirectory, start, token, peerSession)
+    }
+
+    private async func ContainedResultAsync(run Task[ScenarioResult], id string, title string) Task[ScenarioResult] {
+        try {
+            return await run
+        } catch (e Exception) {
+            return ScenarioResult(id, title, TimeSpan.Zero, nil, nil, ScenarioError("driverError", e.Message))
+        }
     }
 }
 
 internal class Execution {
+    private let operationBudget TimeSpan = TimeSpan.FromMinutes(5)
     private let sdk string
     private let clock TimeProvider
     private let driver IDriver
     private let dataDirectory string
     private let peerSession PeerRunSession?
     private let matcher PatternMatcher = PatternMatcher()
-    private let pending Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    private let notifications Queue[JsonElement] = Queue[JsonElement]()
+    private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
 
-    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string, peerSession PeerRunSession?) {
+    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string, peerSession PeerRunSession? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
@@ -101,7 +174,8 @@ internal class Execution {
         this.peerSession = peerSession
     }
 
-    internal async func RunAsync(scenario JsonElement) Task {
+    internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -120,37 +194,95 @@ internal class Execution {
                     id = "#" + id
                 }
             }
-            Current = "$id ($op)"
-            if op == "observe" {
-                await ObserveAsync(step.GetProperty("args"))
-                continue
-            }
-            using let budget = CancellationTokenSource(TimeSpan.FromMinutes(5), clock)
-            let token = budget.Token
-            if op == "await" {
-                let target = SuiteJson.Text(step.GetProperty("args"), "step")
-                await FinishAsync(target, step, token)
-            } else {
-                if op == "cancel" && !pending.ContainsKey(SuiteJson.Text(step.GetProperty("args"), "step")) {
-                    throw InvalidDataException("cancel requires a pending step")
-                }
-                pending.Add(id, step)
-                await driver.SendAsync(Command(scenario, step, op, id), token)
-                if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
-                    await FinishAsync(id, step, token)
-                }
-            }
+            await StepAsync(scenario, step, id, op, cancellation)
         }
         // An unawaited operation still has to meet its own expectation.
-        for id in List[string](pending.Keys) {
+        let unfinished = List[string](pending.Keys)
+        for i in 0 ... unfinished.Count {
+            let id = unfinished[i]
             Current = id
-            using let budget = CancellationTokenSource(TimeSpan.FromMinutes(5), clock)
-            await FinishAsync(id, pending[id], budget.Token)
+            let (step, _) = pending[id]
+            await FinishWithBudgetAsync(id, step, cancellation)
         }
+        await ShutdownAsync(cancellation)
+    }
+
+    private async func StepAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
+        Current = "$id ($op)"
+        if op == "observe" {
+            await ObserveAsync(step.GetProperty("args"), cancellation)
+        } else if op == "await" {
+            await FinishWithBudgetAsync(SuiteJson.Text(step.GetProperty("args"), "step"), step, cancellation)
+        } else {
+            await SendWithBudgetAsync(scenario, step, id, op, cancellation)
+        }
+    }
+
+    private func SendWithBudgetAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
+        if op == "cancel" && !pending.ContainsKey(SuiteJson.Text(step.GetProperty("args"), "step")) {
+            throw InvalidDataException("cancel requires a pending step")
+        }
+        let command = Command(scenario, step, op, id)
+        let started = clock.GetTimestamp()
+        return WithDeadlineAsync(operationBudget, cancellation,
+                                 token -> SendStepAsync(command, step, id, started, token, cancellation))
+    }
+
+    private async func SendStepAsync(command JsonElement, step JsonElement, id string, started int64,
+                                    token CancellationToken, cancellation CancellationToken) Task {
+        let write = driver.SendAsync(command, token, out let sendPoint)
+        pending.Add(id, (step, sendPoint))
+        await write
+        if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
+            await FinishAsync(id, step, started, token, cancellation)
+        }
+    }
+
+    private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
+        let started = clock.GetTimestamp()
+        return WithDeadlineAsync(operationBudget, cancellation, token -> FinishAsync(id, step, started, token, cancellation))
+    }
+
+    private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
+                                   operation Func[CancellationToken, Task]) Task {
+        let budget = if duration == TimeSpan.Zero { CancellationTokenSource() } else { CancellationTokenSource(duration, clock) }
+        let linked = CancellationTokenSource.CreateLinkedTokenSource(budget.Token, cancellation)
+        return AwaitDeadlineAsync(operation(linked.Token), budget, linked)
+    }
+
+    private async func AwaitDeadlineAsync(operation Task, budget CancellationTokenSource, linked CancellationTokenSource) Task {
+        using let deadline = budget
+        using let linkedDeadline = linked
+        await operation
+    }
+
+    private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
         driver.CloseInput()
-        using let drain = CancellationTokenSource(TimeSpan.FromSeconds(5), clock)
-        while await ReceiveAsync(drain.Token) { }
+        if driver is DriverProcess {
+            return ReadUntilEofAsync(cancellation)
+        }
+        let drain = CancellationTokenSource(TimeSpan.FromSeconds(5), clock)
+        let linkedDrain = CancellationTokenSource.CreateLinkedTokenSource(drain.Token, cancellation)
+        return CheckShutdownAsync(ReadUntilEofAsync(linkedDrain.Token), drain, linkedDrain, cancellation)
+    }
+
+    private async func CheckShutdownAsync(drainOutput Task, drain CancellationTokenSource, linked CancellationTokenSource,
+                                         cancellation CancellationToken) Task {
+        using let deadline = drain
+        using let linkedDeadline = linked
+        try {
+            await drainOutput
+        } catch (OperationCanceledException) {
+            if drain.IsCancellationRequested && !cancellation.IsCancellationRequested {
+                throw TimeoutException("driver shutdown timed out; output is incomplete")
+            }
+            rethrow
+        }
+    }
+
+    private async func ReadUntilEofAsync(token CancellationToken) Task {
+        while await ReceiveAsync(token) { }
     }
 
     private func Command(scenario JsonElement, step JsonElement, op string, id string) JsonElement {
@@ -188,8 +320,9 @@ internal class Execution {
             value.WriteTo(writer)
         }
         if op == "client.new" {
-            if let ps = peerSession {
-                WriteWireConnection(writer, if args.TryGetValue("connection", out let connVal) { connVal } else { JsonElement() }, ps)
+            if let session = peerSession {
+                let _ = args.TryGetValue("connection", out let existing)
+                WriteWireConnection(writer, existing, session)
             }
         }
         writer.WriteEndObject()
@@ -198,110 +331,127 @@ internal class Execution {
         return SuiteJson.Parse(System.Text.Encoding.UTF8.GetString(stream.ToArray()))
     }
 
-    private func WriteWireConnection(writer Utf8JsonWriter, existing JsonElement, ps PeerRunSession) {
+    private func WriteWireConnection(writer Utf8JsonWriter, existing JsonElement, session PeerRunSession) {
         writer.WritePropertyName("connection")
-        if existing.ValueKind != JsonValueKind.Object {
-            writer.WriteStartObject()
-            writer.WriteString("kind", "stdio")
-            writer.WriteString("path", ps.PeerPath)
-            writer.WriteStartArray("args")
-            for a in ps.PeerArgs {
-                writer.WriteStringValue(a)
-            }
-            writer.WriteEndArray()
-            writer.WriteEndObject()
-            return
-        }
-        if existing.TryGetProperty("kind", out let kindEl) && kindEl.ValueKind == JsonValueKind.String {
-            let kind = kindEl.GetString()
+        let hasConnection = existing.ValueKind == JsonValueKind.Object
+        if hasConnection && existing.TryGetProperty("kind", out let discriminator) &&
+           discriminator.ValueKind == JsonValueKind.String {
+            let kind = discriminator.GetString()
             if kind == "uri" || kind == "parent-process" || kind == "inprocess" {
                 existing.WriteTo(writer)
                 return
             }
         }
         writer.WriteStartObject()
-        let hasPath = existing.TryGetProperty("path", out _)
-        var wroteArgs = false
-        for prop in existing.EnumerateObject() {
-            if prop.Name == "args" && prop.Value.ValueKind == JsonValueKind.Array {
-                writer.WriteStartArray("args")
-                for a in ps.PeerArgs {
-                    writer.WriteStringValue(a)
+        if hasConnection {
+            for field in existing.EnumerateObject() {
+                if field.Name != "path" && field.Name != "args" {
+                    field.WriteTo(writer)
                 }
-                for item in prop.Value.EnumerateArray() {
-                    item.WriteTo(writer)
-                }
-                writer.WriteEndArray()
-                wroteArgs = true
-            } else {
-                writer.WritePropertyName(prop.Name)
-                prop.Value.WriteTo(writer)
+            }
+        } else {
+            writer.WriteString("kind", "stdio")
+        }
+        writer.WriteString("path", session.PeerPath)
+        writer.WriteStartArray("args")
+        for arg in session.PeerArgs {
+            writer.WriteStringValue(arg)
+        }
+        if hasConnection && existing.TryGetProperty("args", out let args) && args.ValueKind == JsonValueKind.Array {
+            for arg in args.EnumerateArray() {
+                arg.WriteTo(writer)
             }
         }
-        if !hasPath {
-            writer.WriteString("path", ps.PeerPath)
-        }
-        if !wroteArgs {
-            writer.WriteStartArray("args")
-            for a in ps.PeerArgs {
-                writer.WriteStringValue(a)
-            }
-            writer.WriteEndArray()
-        }
+        writer.WriteEndArray()
         writer.WriteEndObject()
     }
 
-    private async func ObserveAsync(args JsonElement) Task {
-        let ms = if args.TryGetProperty("withinMs", out let limit) { limit.GetInt32() } else { 5000 }
+    private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
+        let ms = if args.TryGetProperty("withinMs", out let limit) { SuiteJson.ObservationMilliseconds(limit) } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
-        using let deadline = if ms == 0 { CancellationTokenSource() } else { CancellationTokenSource(duration, clock) }
         let expected = args.GetProperty("expect")
-        for i in 0 ... expected.GetArrayLength() {
-            try {
-                while notifications.Count == 0 {
-                    if ms == 0 {
-                        throw TimeoutException("observation ${i + 1} not received within 0 ms")
-                    }
-                    deadline.Token.ThrowIfCancellationRequested()
-                    if !await ReceiveAsync(deadline.Token) {
-                        throw EndOfStreamException("EOF waiting for observation ${i + 1}")
-                    }
-                    if clock.GetElapsedTime(started) >= duration {
-                        throw OperationCanceledException()
-                    }
-                }
-            } catch (e OperationCanceledException) {
-                throw TimeoutException("observation ${i + 1} not received within $ms ms", e)
-            }
-            matcher.Match(expected[i], notifications.Dequeue())
+        return WithDeadlineAsync(duration, cancellation,
+                                 token -> CheckObservationsAsync(ObserveSequenceAsync(expected, ms, started, token, cancellation), ms, cancellation))
+    }
+
+    private async func CheckObservationsAsync(reads Task, ms int32, cancellation CancellationToken) Task {
+        try {
+            await reads
+        } catch (e OperationCanceledException) {
+            cancellation.ThrowIfCancellationRequested()
+            throw TimeoutException("observation $observationIndex not received within $ms ms", e)
         }
     }
 
-    private async func FinishAsync(id string, check JsonElement, token CancellationToken) Task {
-        if !pending.TryGetValue(id, out let original) {
+    private var observationIndex int32
+
+    private async func ObserveSequenceAsync(expected JsonElement, ms int32, started int64,
+                                          token CancellationToken, cancellation CancellationToken) Task {
+        let checkArrival Action[int64] = timestamp -> CheckObservationArrival(started, ms, timestamp)
+        for i in 0 ... expected.GetArrayLength() {
+            observationIndex = i + 1
+            cancellation.ThrowIfCancellationRequested()
+            while notifications.Count == 0 {
+                if ms == 0 {
+                    throw TimeoutException("observation ${i + 1} not received within 0 ms")
+                }
+                if !await ReceiveAsync(token, checkArrival) {
+                    token.ThrowIfCancellationRequested()
+                    throw EndOfStreamException("EOF waiting for observation ${i + 1}")
+                }
+            }
+            cancellation.ThrowIfCancellationRequested()
+            let (item, timestamp) = notifications.Dequeue()
+            CheckObservationArrival(started, ms, timestamp)
+            matcher.Match(expected[i], item)
+        }
+    }
+
+    private func CheckObservationArrival(started int64, ms int32, timestamp int64) {
+        if ms > 0 && clock.GetElapsedTime(started, timestamp) >= TimeSpan.FromMilliseconds(ms) {
+            throw TimeoutException("observation $observationIndex not received within $ms ms")
+        }
+    }
+
+    private async func FinishAsync(id string, check JsonElement, started int64, token CancellationToken,
+                                  cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
+        if !pending.TryGetValue(id, out let issued) {
             throw InvalidDataException("no pending step '$id'")
         }
+        let (original, _) = issued
+        let checkArrival Action[int64] = timestamp -> {
+            cancellation.ThrowIfCancellationRequested()
+            if clock.GetElapsedTime(started, timestamp) >= operationBudget {
+                throw TimeoutException("driver operation timed out")
+            }
+        }
         while !outcomes.ContainsKey(id) {
-            if !await ReceiveAsync(token) {
+            if !await ReceiveAsync(token, checkArrival) {
+                token.ThrowIfCancellationRequested()
                 throw EndOfStreamException("EOF waiting for '$id'")
             }
         }
+        cancellation.ThrowIfCancellationRequested()
         let outcome = outcomes[id]
         let _ = outcomes.Remove(id)
         let _ = pending.Remove(id)
-        let explicitAwait = SuiteJson.Text(check, "op") == "await" &&
-                            (check.TryGetProperty("expect", out _) || check.TryGetProperty("expectFor", out _))
-        CheckOutcome(if explicitAwait { check } else { original }, outcome)
+        let preferred = if SuiteJson.Text(check, "op") == "await" { Expectation(check) } else { JsonElement() }
+        let expected = if preferred.ValueKind == JsonValueKind.Undefined { Expectation(original) } else { preferred }
+        CheckOutcome(expected, outcome)
     }
 
-    private func CheckOutcome(step JsonElement, outcome JsonElement) {
-        var expected = JsonElement()
+    private func Expectation(step JsonElement) JsonElement {
         if step.TryGetProperty("expectFor", out let overrides) && overrides.TryGetProperty(sdk, out let replacement) {
-            expected = replacement.GetProperty("expect")
-        } else {
-            let _ = step.TryGetProperty("expect", out expected)
+            return replacement.GetProperty("expect")
         }
+        let _ = step.TryGetProperty("expect", out let expected)
+        return expected
+    }
+
+    private func CheckOutcome(expected JsonElement, outcome JsonElement) {
         if expected.ValueKind == JsonValueKind.Object && expected.TryGetProperty("error", out let error) {
             let kind = SuiteJson.Text(error, "kind")
             if SuiteJson.Text(outcome, "kind") != "error" || SuiteJson.Text(outcome, "errorKind") != kind {
@@ -329,72 +479,105 @@ internal class Execution {
         return if outcome.TryGetProperty("errorKind", out let kind) { kind.GetString()!! } else { "success" }
     }
 
-    // Only this reader consumes the stream. Buffer other completions by id and
-    // unsolicited notifications in arrival order; never search past a mismatch.
-    private async func ReceiveAsync(token CancellationToken) Task[bool] {
-        let item = await driver.ReadAsync(token)
+    // Route the transport's ordered observations without searching past a mismatch.
+    private async func ReceiveAsync(token CancellationToken, checkArrival Action[int64]? = nil) Task[bool] {
+        if checkArrival == nil {
+            token.ThrowIfCancellationRequested()
+        }
+        let observation = await driver.ReadAsync(token)
+        let (item, timestamp, lastSent) = observation
         if item.ValueKind == JsonValueKind.Undefined {
             return false
         }
-        let kind = SuiteJson.Text(item, "kind")
+        checkArrival?.Invoke(timestamp)
+        if item.ValueKind != JsonValueKind.Object {
+            throw InvalidDataException("driver observation must be an object")
+        }
+        let kind = DriverText(item, "kind")
         switch kind {
             case "result" or "error" {
-                let id = SuiteJson.Text(item, "step")
+                let id = DriverText(item, "step")
                 if kind == "result" {
                     if item.TryGetProperty("errorKind", out _) {
                         throw InvalidDataException("result cannot carry errorKind")
                     }
-                    let _ = item.GetProperty("value")
+                    let _ = DriverField(item, "value")
                 } else {
                     CheckError(item)
                 }
-                if !pending.ContainsKey(id) || !outcomes.TryAdd(id, item) {
-                    throw InvalidDataException("unexpected or duplicate outcome '$id'")
+                if !pending.TryGetValue(id, out let issued) {
+                    throw InvalidDataException("unexpected or duplicate outcome")
+                }
+                let (_, sendPoint) = issued
+                if lastSent < sendPoint || !outcomes.TryAdd(id, item) {
+                    throw InvalidDataException("unexpected or duplicate outcome")
                 }
                 peerSession?.RecordStepOutcome(id, item)
                 return true
             }
             case "event" {
-                let _ = SuiteJson.Text(item, "session")
-                if item.GetProperty("event").ValueKind != JsonValueKind.Object {
+                let _ = DriverText(item, "session")
+                if DriverField(item, "event").ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
                 }
             }
             case "callback" {
-                let _ = SuiteJson.Text(item, "name")
-                let _ = item.GetProperty("args")
+                let _ = DriverText(item, "name")
+                let _ = DriverField(item, "args")
             }
-            case "callback.cancelled" { let _ = SuiteJson.Text(item, "name") }
+            case "callback.cancelled" { let _ = DriverText(item, "name") }
             case "recovery" {
-                let _ = SuiteJson.Text(item, "type")
-                let _ = item.GetProperty("payload")
+                let _ = DriverText(item, "type")
+                let _ = DriverField(item, "payload")
             }
             case "lifecycle" {
-                let _ = SuiteJson.Text(item, "type")
-                let _ = SuiteJson.Text(item, "sessionId")
+                let _ = DriverText(item, "type")
+                let _ = DriverText(item, "sessionId")
             }
-            default { throw InvalidDataException("unknown observation kind '$kind'") }
+            default { throw InvalidDataException("unknown observation kind") }
         }
-        notifications.Enqueue(item)
+        notifications.Enqueue((item, timestamp))
         return true
     }
 
     private func CheckError(item JsonElement) {
-        let kind = SuiteJson.Text(item, "errorKind")
+        let kind = DriverText(item, "errorKind")
         switch kind {
             case "optionsError" or "startupFailed" or "protocolMismatch" or "rpcError" or
                  "cancelled" or "timeout" or "aborted" or "runtimeRestarted" or "recoveryFailed" or
                  "disconnected" or "featureUnavailable" or "structuredOutput" { }
-            default { throw InvalidDataException("unmatchable errorKind '$kind'") }
+            case "other" { throw InvalidDataException("unmatchable errorKind 'other'") }
+            default { throw InvalidDataException("unknown errorKind") }
         }
-        let _ = SuiteJson.Text(item, "message")
-        if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null {
-            let _ = code.GetInt32()
+        let _ = DriverText(item, "message")
+        if item.TryGetProperty("code", out let code) && code.ValueKind != JsonValueKind.Null &&
+           !ExactJsonNumber.IsInteger(code) {
+            throw InvalidDataException("code must be an integer")
         }
         if item.TryGetProperty("problems", out let problems) && problems.ValueKind != JsonValueKind.Null {
+            if problems.ValueKind != JsonValueKind.Array {
+                throw InvalidDataException("problems must be an array")
+            }
             for problem in problems.EnumerateArray() {
-                let _ = problem.GetString()!!
+                if problem.ValueKind != JsonValueKind.String {
+                    throw InvalidDataException("problems must contain strings")
+                }
             }
         }
+    }
+
+    private func DriverField(item JsonElement, field string) JsonElement {
+        if !item.TryGetProperty(field, out let value) {
+            throw InvalidDataException("driver observation lacks '$field'")
+        }
+        return value
+    }
+
+    private func DriverText(item JsonElement, field string) string {
+        let value = DriverField(item, field)
+        if value.ValueKind != JsonValueKind.String {
+            throw InvalidDataException("driver field '$field' must be a string")
+        }
+        return value.GetString()!!
     }
 }

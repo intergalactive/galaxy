@@ -18,6 +18,7 @@ public class BundleTests {
     @Fact
     public func EmbeddedDocumentsMatchOrderedBundleAndGeneratedConstants() {
         let assembly = typeof(ContractInfo).Assembly
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), name -> name.Name == "Galaxy.SchemaGen")
         Assert.Equal(4, assembly.GetManifestResourceNames().Length)
         let bytes = Extract(assembly, "bundle.json")
         Assert.Equal(bytes, ContractSchemaBundle.GetBundleBytes())
@@ -36,6 +37,18 @@ public class BundleTests {
         CheckDocument(root, "api", "api.schema.json", ContractInfo.ApiDigest, ContractSchemaBundle.ApiDigest)
         CheckDocument(root, "sessionEvents", "session-events.schema.json", ContractInfo.SessionEventsDigest, ContractSchemaBundle.SessionEventsDigest)
         CheckDocument(root, "lifecycleDiagnostics", "lifecycle-diagnostics.schema.json", ContractInfo.LifecycleDiagnosticsDigest, ContractSchemaBundle.LifecycleDiagnosticsDigest)
+    }
+
+    @Theory
+    @InlineData("BundleDigest", "bundle.json")
+    @InlineData("ApiDigest", "api.schema.json")
+    @InlineData("SessionEventsDigest", "session-events.schema.json")
+    @InlineData("LifecycleDiagnosticsDigest", "lifecycle-diagnostics.schema.json")
+    public func DigestsAreReadFromLoadedAssemblyProperties(name string, resource string) {
+        let bundle = typeof(ContractSchemaBundle)
+        let accessor = bundle.GetProperty(name, BindingFlags.Static | BindingFlags.Public)
+        Assert.NotNull(accessor)
+        Assert.Equal(Digest(Extract(bundle.Assembly, resource)), accessor!!.GetValue(nil))
     }
 
     private func CheckDocument(root JsonElement, key string, file string, expected string, accessorDigest string) {
@@ -60,12 +73,37 @@ public class BundleTests {
         using let document = JsonDocument.Parse(Encoding.UTF8.GetString(ContractSchemaBundle.GetBundleBytes()))
         let root = document.RootElement
         let envelope = root.GetProperty("sessionEvents").GetProperty("definitions").GetProperty("SessionEventEnvelope")
-        let error = root.GetProperty("api").GetProperty("definitions").GetProperty("JsonRpcError")
+        let apiDefinitions = root.GetProperty("api").GetProperty("definitions")
+        let error = apiDefinitions.GetProperty("JsonRpcError")
+        let requestId = apiDefinitions.GetProperty("RequestId")
         Assert.Equal(
-            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId"},
+            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId", "checkpoint"},
             envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray()
         )
+        Assert.Equal(
+            []string{"id", "timestamp", "parentId", "type", "data"},
+            envelope.GetProperty("required").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
+        Assert.Equal(
+            []string{"string", "null"},
+            envelope.GetProperty("properties").GetProperty("parentId").GetProperty("type").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
         Assert.Equal([]string{"code", "message", "data"}, error.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray())
+        Assert.Equal(
+            []string{"string", "number", "null"},
+            requestId.GetProperty("type").EnumerateArray().Select(v -> v.GetString()!!).ToArray()
+        )
+    }
+
+    @Fact
+    public func UnsupportedVersionCannotProduceABundle() {
+        using let fixture = SchemaFixture()
+        let output = Path.Combine(fixture.Dir, "generated")
+        File.WriteAllText(Path.Combine(fixture.Dir, "protocol-version.json"), "{\"version\":2}")
+        fixture.Reject("SG004", "protocol-version.json#/version")
+        let error = Assert.Single(SchemaBundle.Generate(fixture.Dir, BuildIdentity.Version, output))
+        Assert.StartsWith("SG004 protocol-version.json#/version", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     @Fact
@@ -106,6 +144,38 @@ public class BundleTests {
     }
 
     @Fact
+    public async func DesignTimeEvaluationOnlyIncludesExistingBundleFiles() Task {
+        using let temp = TestTempDirectory("contract-design")
+        let artifacts = temp.ChildPath("artifacts")
+        await RestoreAsync(artifacts)
+        let clean = await DesignTimeItemsAsync(artifacts, "true", "true")
+        Assert.DoesNotContain("ContractInfo.g.gs", clean, StringComparison.Ordinal)
+        Assert.DoesNotContain("bundle.json", clean, StringComparison.Ordinal)
+
+        let contract = Path.Combine(artifacts, "obj", "Galaxy.Contracts", "release", "contract")
+        let _ = Directory.CreateDirectory(contract)
+        File.WriteAllText(Path.Combine(contract, "ContractInfo.g.gs"), "")
+        File.WriteAllText(Path.Combine(contract, "bundle.json"), "{}")
+        let partial = await DesignTimeItemsAsync(artifacts, "false", "false")
+        Assert.Contains("ContractInfo.g.gs", partial, StringComparison.Ordinal)
+        Assert.Contains("bundle.json", partial, StringComparison.Ordinal)
+        Assert.DoesNotContain("api.schema.json", partial, StringComparison.Ordinal)
+    }
+
+    private async func DesignTimeItemsAsync(artifacts string, designTime string, building string) Task[string] {
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = RepoPaths.FindRepoRoot()
+        options.Arguments.AddRange([]string{
+            "msbuild", "src/Galaxy.Contracts/Galaxy.Contracts.gsproj", "-nr:false", "-t:_GenerateContractBundle",
+            "-p:ArtifactsPath=$artifacts", "-p:Configuration=Release", "-p:BuildProjectReferences=false",
+            "-p:DesignTimeBuild=$designTime", "-p:BuildingProject=$building", "-getItem:Compile,EmbeddedResource"
+        })
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, "Design-time evaluation failed:\n${result.StdoutUtf8}\n${result.StderrUtf8}")
+        return result.StdoutUtf8
+    }
+
+    @Fact
     public async func CleanReleaseBuildsHaveIdenticalAssembliesAndEmbeddedBundles() Task {
         using let temp = TestTempDirectory("contract-builds")
         let artifacts = temp.ChildPath("artifacts")
@@ -116,12 +186,31 @@ public class BundleTests {
         Assert.Equal(Extract(Assembly.Load(first), "bundle.json"), Extract(Assembly.Load(second), "bundle.json"))
     }
 
+    private async func RestoreAsync(artifacts string) Task {
+        let project = "src/Galaxy.Contracts/Galaxy.Contracts.gsproj"
+        let host = RepoPaths.ResolveDotnetPath()
+        let restore = ChildProcessOptions(host)
+        restore.WorkingDirectory = RepoPaths.FindRepoRoot()
+        restore.Arguments.AddRange([]string{"restore", project, "--artifacts-path", artifacts, "-nr:false"})
+        let restored = await ChildProcessRunner.RunAsync(restore)
+        Assert.True(restored.ExitCode == 0, "Restore failed:\n${restored.StdoutUtf8}\n${restored.StderrUtf8}")
+        Assert.True(File.Exists(Path.Combine(artifacts, "obj", "Galaxy.SchemaGen", "project.assets.json")))
+    }
+
     private async func BuildAsync(artifacts string) Task[[]uint8] {
-        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        await RestoreAsync(artifacts)
+        let project = "src/Galaxy.Contracts/Galaxy.Contracts.gsproj"
+        let host = RepoPaths.ResolveDotnetPath()
+        let options = ChildProcessOptions(host)
         options.WorkingDirectory = RepoPaths.FindRepoRoot()
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        // A private SDK must suffice, and a build must never attempt a nested restore.
+        if Path.IsPathFullyQualified(host) && !OperatingSystem.IsWindows() {
+            options.EnvironmentVariables["PATH"] = "/usr/bin:/bin"
+        }
+        options.EnvironmentVariables["RestoreConfigFile"] = Path.Combine(artifacts, "missing.config")
         options.Arguments.AddRange([]string{
-            "build", "src/Galaxy.Contracts/Galaxy.Contracts.gsproj", "-c", "Release", "-nr:false",
+            "build", project, "-c", "Release", "--no-restore", "-nr:false",
             "-p:ContinuousIntegrationBuild=true", "--artifacts-path", artifacts, "--nologo"
         })
         let result = await ChildProcessRunner.RunAsync(options)

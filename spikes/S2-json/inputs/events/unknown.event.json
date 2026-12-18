@@ -1,0 +1,1 @@
+{"id":"evt-005","timestamp":"2026-12-17T00:00:04Z","parentId":"evt-004","type":"custom.future_event.v2","data":{"customKey":"opaque-payload","flags":[true,false,null],"nested":{"minInt64":-9223372036854775808,"maxUInt64":18446744073709551615,"order":["z","a"]}},"agentId":"agent-sub-1"}

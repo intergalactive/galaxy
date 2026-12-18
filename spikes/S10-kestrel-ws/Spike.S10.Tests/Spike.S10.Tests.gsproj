@@ -1,0 +1,32 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <!-- A fresh client process isolates the macOS TLS backend from the xUnit host. -->
+    <OutputType>Exe</OutputType>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <RootNamespace>Spike.S10.Tests</RootNamespace>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <RunSettingsFilePath>$(MSBuildProjectDirectory)/../../../test.runsettings</RunSettingsFilePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <ProjectReference Include="../../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+    <ProjectReference Include="../../../test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" />
+    <Compile Include="../Spike.S10.KestrelWs/IdleStream.gs" Link="IdleStream.gs" />
+  </ItemGroup>
+
+  <!-- The reusable matrix runs dotnet test. Keep the clock hook out of both
+       Release binaries and publish isolated, hook-enabled siblings for clock tests. -->
+  <Target Name="PublishSpikeServers" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <Server Include="jit" Config="Release" Aot="false" Hooks="false" />
+      <Server Include="aot" Config="Release" Aot="true" Hooks="false" />
+      <Server Include="jit-clock" Config="Debug" Aot="false" Hooks="true" />
+      <Server Include="aot-clock" Config="Debug" Aot="true" Hooks="true" />
+    </ItemGroup>
+    <Exec Command="dotnet publish ../Spike.S10.KestrelWs/Spike.S10.KestrelWs.gsproj -c %(Server.Config) -r $(NETCoreSdkRuntimeIdentifier) -p:PublishAot=%(Server.Aot) -p:GalaxyTestHooks=%(Server.Hooks) -p:UseArtifactsOutput=true -p:ArtifactsPath=&quot;$(MSBuildProjectDirectory)/obj/servers/%(Server.Identity)&quot; -o &quot;$(TargetDir)servers/%(Server.Identity)&quot; --nologo" />
+  </Target>
+</Project>

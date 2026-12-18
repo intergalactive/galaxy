@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Tests
 
+import Galaxy.Base.Processes
 import Galaxy.Conformance
 import Galaxy.Conformance.Peer
 import Galaxy.Conformance.SelfTest
@@ -31,13 +32,17 @@ public class WireTierIntegrationTests {
         return Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
     }
 
+    private func Supervisor() ContainmentLaunch {
+        return ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
+    }
+
     @Fact
     public func IncarnationStore_AtomicallyAdvancesAcrossSequentialAndParallelClaims() {
         using let dir = TestTempDirectory("incarnation-store")
         let counterFile = dir.ChildPath("incarnation")
         let tasks = List[Task[int32]]()
         for _ in 0 ... 16 {
-            tasks.Add(Task.Run(() -> IncarnationStore.ClaimNext(counterFile)))
+            tasks.Add(Task.Run(() -> IncarnationStore.ClaimNextAsync(counterFile)))
         }
         let claimed = Task.WhenAll(tasks).GetAwaiter().GetResult()
         Array.Sort(claimed)
@@ -65,9 +70,9 @@ public class WireTierIntegrationTests {
             "]}}"
         )
         let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
-        using let driver = DriverProcess(DriverPath())
         let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }
 
@@ -87,9 +92,9 @@ public class WireTierIntegrationTests {
             "]}}"
         )
         let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
-        using let driver = DriverProcess(DriverPath())
         let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
         Assert.NotNull(result.Failure)
         Assert.Contains("expected 2", result.Failure!!, StringComparison.Ordinal)
     }
@@ -118,9 +123,9 @@ public class WireTierIntegrationTests {
             "]}"
         )
         let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
-        using let driver = DriverProcess(DriverPath())
         let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }
 
@@ -143,9 +148,9 @@ public class WireTierIntegrationTests {
             "]}"
         )
         let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
-        using let driver = DriverProcess(DriverPath())
         let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }
 
@@ -232,14 +237,7 @@ public class WireTierIntegrationTests {
         let tasks = List[Task]()
         for i in 0 ... 16 {
             let idx = i
-            tasks.Add(Task.Run(() -> {
-                log.WriteStarted(idx)
-                if idx % 2 == 0 {
-                    log.WriteCompleted(idx, idx)
-                } else {
-                    log.WriteFailed(idx, "err-$idx")
-                }
-            }))
+            tasks.Add(Task.Run(() -> WriteTestVerdictAsync(log, idx)))
         }
         Task.WhenAll(tasks).GetAwaiter().GetResult()
 
@@ -274,6 +272,15 @@ public class WireTierIntegrationTests {
         File.WriteAllText(verdictPath, "{\"incarnation\":0,\"status\":\"ok\",\"exitCode\":0}\n")
         let complete = session.VerifyAsync(false, TimeProvider.System).GetAwaiter().GetResult()
         Assert.Null(complete)
+    }
+
+    private async func WriteTestVerdictAsync(log PeerResultLog, idx int32) Task {
+        await log.WriteStartedAsync(idx)
+        if idx % 2 == 0 {
+            await log.WriteCompletedAsync(idx, idx)
+        } else {
+            await log.WriteFailedAsync(idx, "err-$idx")
+        }
     }
 
     @Fact
@@ -402,61 +409,36 @@ public class WireTierIntegrationTests {
             "]}}"
         )
         let peerOpts = PeerLaunchOptions(PeerPath(), BundlePath())
-        using let driver = DriverProcess(DriverPath())
         let result = await ScenarioRunner("selftest", TimeProvider.System, peerOpts)
-            .RunAsync(scenario, driver, dir.ChildPath("data"), dir.ChildPath("peer"))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }
 
     @Fact
     public func CiWorkflow_WireTierJobTriggersOnSchemaPeerSdkAndConformancePathsOnly() {
-        let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "ci.yml")
-        let yaml = File.ReadAllText(ciPath)
-
-        // Verify top-level tag trigger is restricted to v* release tags (never bare '*').
-        Assert.Contains("tags:\n      - \"v*\"", yaml.Replace("\r\n", "\n"), StringComparison.Ordinal)
-        Assert.DoesNotContain("- \"*\"", yaml, StringComparison.Ordinal)
-
-        // Verify lightweight Linux job exists and executes both validate and selftest.
-        Assert.Contains("conformance-wire:", yaml, StringComparison.Ordinal)
-        Assert.Contains("runs-on: ubuntu-24.04", yaml, StringComparison.Ordinal)
-        Assert.Contains("validate --root conformance", yaml, StringComparison.Ordinal)
-        Assert.Contains("selftest", yaml, StringComparison.Ordinal)
-        Assert.Contains("refs/heads/main", yaml, StringComparison.Ordinal)
-        Assert.Contains("startsWith(github.ref, 'refs/tags/v')", yaml, StringComparison.Ordinal)
-        Assert.DoesNotContain("refs/tags/*", yaml, StringComparison.Ordinal)
-
-        // Extract the exact path-filter regex from ci.yml and test trigger classification.
-        let match = Regex.Match(yaml, "WIRE_TRIGGER_PATTERN='([^']+)'")
-        Assert.True(match.Success, "Expected WIRE_TRIGGER_PATTERN definition in .github/workflows/ci.yml")
-        let pattern = match.Groups[1].Value
-
-        let mustTrigger = []string{
-            "schema/api.schema.json",
-            "schema/session-events.schema.json",
-            "conformance/peer/Program.gs",
-            "conformance/peer/PeerEngine.gs",
-            "src/Galaxy.Sdk/GalaxyClient.gs",
-            "src/Galaxy.Sdk.Net/Client.gs",
-            "src/Galaxy.Sdk.Python/client.py",
-            "src/Galaxy.Sdk.TypeScript/index.ts",
-            "conformance/runner/ScenarioRunner.gs",
-            "conformance/scenarios/options/options-001.json",
-            "conformance/selftest/Program.gs"
+        let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "conformance-wire.yml")
+        let yaml = File.ReadAllText(ciPath).Replace("\r\n", "\n")
+        let triggers = Regex.Match(yaml, "(?m)^on:\\n((?: +[^\\n]*\\n)+)").Groups[1].Value
+        Assert.Equal(2, Regex.Matches(triggers, "(?m)^  [a-z_]+:").Count)
+        let events = Regex.Matches(triggers, "(?m)^  ([a-z_]+):\\n((?: {4,}[^\\n]*\\n)+)")
+        Assert.Equal(2, events.Count)
+        Assert.Equal("push", events[0].Groups[1].Value)
+        Assert.Equal("pull_request", events[1].Groups[1].Value)
+        Assert.Contains("    branches: [main]", events[0].Groups[2].Value, StringComparison.Ordinal)
+        for event in events {
+            let paths = Regex.Match(event.Groups[2].Value, "(?m)^    paths:\\n((?:      - [^\\n]*\\n)+)").Groups[1].Value
+            Assert.Equal(3, Regex.Matches(paths, "(?m)^      - ").Count)
+            for pattern in []string{"schema/**", "conformance/**", "src/Galaxy.Sdk*/**"} {
+                Assert.Contains("      - '$pattern'\n", paths, StringComparison.Ordinal)
+            }
         }
-        for path in mustTrigger {
-            Assert.True(Regex.IsMatch(path, pattern), "Expected wire-tier CI job to trigger on '$path' (pattern: '$pattern')")
-        }
-
-        let mustNotTrigger = []string{
-            "README.md",
-            "src/Galaxy.Base/Time/RuntimeClock.gs",
-            "src/Galaxy.Cli/Program.gs",
-            "src/Galaxy.Runtime/RuntimeAssembly.gs",
-            "docs/adr/0016-scripted-peer-and-wire-tier.md"
-        }
-        for path in mustNotTrigger {
-            Assert.False(Regex.IsMatch(path, pattern), "Expected wire-tier CI job NOT to trigger on '$path' (pattern: '$pattern')")
-        }
+        Assert.DoesNotContain("tags:", triggers, StringComparison.Ordinal)
+        let jobs = yaml.Split("\njobs:\n")[1]
+        Assert.Equal(1, Regex.Matches(jobs, "(?m)^  [a-z-]+:$").Count)
+        Assert.Contains("  conformance-wire:\n    runs-on: ubuntu-24.04", jobs, StringComparison.Ordinal)
+        Assert.DoesNotContain("matrix:", jobs, StringComparison.Ordinal)
+        Assert.Contains("validate --root conformance", jobs, StringComparison.Ordinal)
+        Assert.Contains("selftest --root conformance", jobs, StringComparison.Ordinal)
     }
 }

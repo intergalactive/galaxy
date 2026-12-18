@@ -81,7 +81,7 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - As each step outcome arrives from the driver, the runner appends one flushed
   NDJSON line `{"step": "<id>", "outcome": ...}` to the state file. The peer
   tails complete newline-terminated lines for `wait { step }` using
-  `FileSystemWatcher` plus a bounded async delay on `TimeProvider` (avoiding
+  `FileSystemWatcher` plus a bounded async timeout on `TimeProvider` (avoiding
   busy loops), cancels cleanly if peer stdin disconnects outside
   `closeTransport` or the peer's bounded run timeout expires, and terminates
   cleanly on the runner's terminal `{"eof": true}` sentinel.
@@ -102,11 +102,25 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   `conformance/selftest/`. Invoke them via `Galaxy.Conformance.Runner selftest`;
   never register them in `conformance/manifests/` or `conformance/coverage.json`.
 - Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
-  [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) that runs
-  `validate` and `selftest` on `main`, `v*` release tags, `workflow_dispatch`,
-  and pull requests touching `schema/`, `conformance/peer/`,
-  `src/Galaxy.Sdk*/`, or `conformance/`, without expanding the 8-RID publish
-  matrix.
+  [the wire conformance workflow](../../.github/workflows/conformance-wire.yml).
+  It runs `validate` and `selftest` only on pushes to `main` and pull requests
+  touching `schema/`, `conformance/` (including `conformance/peer/`), or
+  `src/Galaxy.Sdk*/`. This optional workflow is separate from required CI
+  checks, so unrelated changes allocate no wire runner and the 8-RID
+  publish matrix is unchanged.
+
+The runner launches the self-test driver under the same
+[launch-time containment](0040-launch-time-process-containment.md) as SDK
+drivers. The self-test driver owns and joins its peer pumps and pending RPC
+tasks. Both executables are included in the compiled async-discipline gates.
+To run the suite locally after a Release build:
+
+```bash
+dotnet run --project conformance/runner -c Release --no-build -- selftest \
+  --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver \
+  --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer \
+  --junit artifacts/conformance-wire-selftest.xml
+```
 
 ## Alternatives Considered
 

@@ -1,0 +1,132 @@
+package Galaxy.Tools.SchemaGen
+
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+
+internal class CompatSchemaIndex {
+    private let root JsonElement
+    private let references ApiReferences = ApiReferences()
+    private let position ApiPosition = ApiPosition("#", "#")
+    private let registrationErrors List[string] = List[string]()
+    private let targets HashSet[JsonElement] = HashSet[JsonElement]()
+    private let positionalTargets HashSet[JsonElement] = HashSet[JsonElement]()
+    private let rules SchemaRules
+
+    shared {
+        private let standardApiGroups []string = []string{"server", "session", "clientSession", "clientGlobal"}
+        private let schemaKeywords HashSet[string] = HashSet[string](StringComparer.Ordinal){
+            "$$schema", "$$id", "$$ref", "$$defs", "$$comment", "$$anchor", "$$vocabulary",
+            "$$recursiveRef", "$$recursiveAnchor", "title", "description", "definitions",
+            "type", "properties", "patternProperties", "additionalProperties", "required",
+            "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "items", "prefixItems",
+            "additionalItems", "unevaluatedItems", "unevaluatedProperties", "contains",
+            "propertyNames", "dependentSchemas", "dependencies", "dependentRequired",
+            "enum", "const", "examples", "default", "format", "pattern", "minimum", "maximum",
+            "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
+            "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties",
+            "readOnly", "writeOnly", "uniqueItems", "contentEncoding", "contentMediaType",
+            "contentSchema", "deprecated", "deprecatedSince", "x-deprecated-since", "x-replaced-by",
+            "x-stability", "x-feature", "x-secret", "x-extensible-enum", "x-type", "x-money",
+            "x-protocol-version", "protocolVersion"
+        }
+
+        internal func ApiGroupNames(root JsonElement, allowCustomGroups bool) []string {
+            let names = List[string]()
+            let seen = HashSet[string](StringComparer.Ordinal)
+            for group in standardApiGroups {
+                if Field(root, group).ValueKind == JsonValueKind.Object && seen.Add(group) {
+                    names.Add(group)
+                }
+            }
+            if allowCustomGroups && root.ValueKind == JsonValueKind.Object {
+                for entry in root.EnumerateObject() {
+                    if !schemaKeywords.Contains(entry.Name) && IsCustomGroup(entry.Value) && seen.Add(entry.Name) {
+                        names.Add(entry.Name)
+                    }
+                }
+            }
+            return names.ToArray()
+        }
+
+        private func IsCustomGroup(node JsonElement) bool ->
+            node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() > 0 &&
+            node.EnumerateObject().All(entry -> Text(entry.Value, "rpcMethod") != "" || IsCustomGroup(entry.Value))
+
+        internal func IsApiLeaf(node JsonElement) bool -> Text(node, "rpcMethod") != ""
+    }
+
+    internal init(root JsonElement) {
+        this.root = root
+        rules = SchemaRules(registrationErrors, references, true)
+        rules.Check(root, "#", position)
+    }
+
+    private func Register(schema JsonElement, path string) {
+        if schema.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(schema) {
+            rules.Check(schema, "#$path", position)
+        }
+    }
+
+    internal func RegisterApiGroups(allowCustomGroups bool) {
+        for group in ApiGroupNames(root, allowCustomGroups) {
+            RegisterGroup(Field(root, group), "/${SchemaRules.Escape(group)}")
+        }
+    }
+
+    private func RegisterGroup(node JsonElement, path string) {
+        for entry in node.EnumerateObject() {
+            if entry.Value.ValueKind != JsonValueKind.Object {
+                continue
+            }
+            let child = "$path/${SchemaRules.Escape(entry.Name)}"
+            if IsApiLeaf(entry.Value) {
+                Register(Field(entry.Value, "params"), "$child/params")
+                Register(Field(entry.Value, "result"), "$child/result")
+            } else {
+                RegisterGroup(entry.Value, child)
+            }
+        }
+    }
+
+    internal func RegisterEvents() {
+        let events = Field(root, "events")
+        if events.ValueKind == JsonValueKind.Object {
+            for entry in events.EnumerateObject() {
+                Register(entry.Value, "/events/${SchemaRules.Escape(entry.Name)}")
+            }
+        }
+    }
+
+    internal func Validate(file string, errors List[string]) {
+        references.CheckCompatTargets(file, errors, targets, positionalTargets)
+        for error in registrationErrors {
+            if error.EndsWith("duplicate anchor in this schema resource.", StringComparison.Ordinal) {
+                errors.Add("COMPAT $file $error")
+            }
+        }
+    }
+
+    internal func Resolve(site JsonElement, keyword string) JsonElement? {
+        let reference = Field(site, keyword)
+        return if keyword == "$$recursiveRef" {
+            references.ResolveRecursive(site, reference, nil)
+        } else {
+            references.Resolve(site, reference)
+        }
+    }
+
+    internal func IsSchemaSite(site JsonElement) bool -> references.IsSchemaSite(site)
+
+    internal func IsReferenceTarget(node JsonElement) bool -> targets.Contains(node)
+
+    internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
+        ContainsTarget(node, if positionalOnly { positionalTargets } else { targets })
+
+    private func ContainsTarget(node JsonElement, selected HashSet[JsonElement]) bool {
+        return selected.Count != 0 && (selected.Contains(node) ||
+            (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(entry -> ContainsTarget(entry.Value, selected))) ||
+            (node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(entry -> ContainsTarget(entry, selected))))
+    }
+}

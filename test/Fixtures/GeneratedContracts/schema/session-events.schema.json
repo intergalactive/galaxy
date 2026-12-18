@@ -5,28 +5,14 @@
       "type": "object",
       "required": ["id", "timestamp", "parentId", "type", "data"],
       "properties": {
-        "id": { "type": "string" },
-        "timestamp": { "type": "string" },
-        "parentId": { "type": ["string", "null"] },
-        "type": { "type": "string" },
+        "id": { "type": "string", "format": "uuid" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "parentId": { "type": ["string", "null"], "format": "uuid" },
+        "type": { "type": "string", "minLength": 1 },
         "data": {},
         "ephemeral": { "type": "boolean" },
-        "agentId": { "type": "string" },
-        "checkpoint": { "type": "boolean" }
-      }
-    },
-    "MessageData": {
-      "type": "object",
-      "required": ["text"],
-      "properties": {
-        "text": { "type": "string" },
-        "details": { "type": "object", "properties": { "n": { "type": "integer" } } },
-        "raw": {}
+        "agentId": { "type": "string" }
       }
     }
-  },
-  "oneOf": [
-    { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
-    { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
-  ]
+  }
 }

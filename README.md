@@ -4,21 +4,25 @@ Galaxy Agent Runtime.
 
 ## Repository Layout
 
-- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), and controllable clock (`ManualTimeProvider`, `RuntimeClock`).
-- `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, DTOs, JSON contexts, admission tables, proxies, and client handlers.
-- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core (references `Galaxy.Base` only).
-- `src/Galaxy.Runtime/` — Tier 3 runtime assembly (core and registered leaves).
+- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives ([executors and owned tasks](docs/adr/0008-executors-owned-tasks-and-async-discipline.md), [stale-work fences and closeable gates](docs/adr/0012-concurrency-patterns-p1-to-p5.md)).
+- `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
+- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, and typed seam registry (references `Galaxy.Base` and `Galaxy.Contracts`).
+- `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
-- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`).
+- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`, `Galaxy.StringCatalog`).
+- [`strings/`](strings/README.md) — Tier-2 interface string index, pending IDs, and compiled test mappings.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer (`conformance/peer/`), and isolated suite self-tests (`conformance/selftest/`).
-- `test/` — Test harness (`Galaxy.Testing.Common`), unit/integration tests (`Galaxy.Base.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
-- `bench/` — Performance benchmarks.
+- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer, and isolated suite self-tests.
+- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.StringCatalog.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
+- [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
+
+`Galaxy.Base` also provides
+[launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
 
 ## Building and Testing
 
@@ -29,6 +33,11 @@ dotnet build Galaxy.slnx
 dotnet test Galaxy.slnx
 ```
 
+The architecture suite builds a fully trimmed NativeAOT probe, so the full
+test run also needs [native build prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
+For the layer rules, Core API review process, and registration contract, see
+[ADR-0005](docs/adr/0005-layering-exposure-and-seam-registry.md).
+
 ## Contract schemas
 
 Edit the documents in `schema/`, not the generated resources. Validate them or
@@ -37,16 +46,22 @@ inspect a standalone bundle from the repository root:
 ```bash
 dotnet run --project tools/Galaxy.SchemaGen -- lint --schema-dir schema
 dotnet run --project tools/Galaxy.SchemaGen -- bundle --schema-dir schema --runtime-version 0.1.0 --out-dir artifacts/contract
-dotnet run --project tools/Galaxy.SchemaGen -- generate
+dotnet run --project tools/Galaxy.SchemaGen -- compat --base-git origin/main
+dotnet run --project tools/Galaxy.SchemaGen -- golden --update
+dotnet run --project tools/Galaxy.SchemaGen -- golden --check
 dotnet run --project tools/Galaxy.SchemaGen -- generate --schema-dir test/Fixtures/GeneratedContracts/schema --out-dir artifacts/example
 ```
 
-`generate` defaults to `schema/` and writes inspectable G# to the ignored
-`src/Galaxy.Contracts/Generated/` directory. `Galaxy.Contracts` builds the
+`golden --update` regenerates the committed G# goldens in
+`src/Galaxy.Contracts/Generated/` and removes stale generated files.
+`Galaxy.Contracts` builds the
 bundle and its own isolated copy of these sources automatically. Do not edit
 generated files. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md)
-for schema lint and digest rules and [ADR-0007](docs/adr/0007-generated-contracts.md)
-for wire types, SDK generation and the experimental diagnostic limitation.
+for schema lint and digest rules, [ADR-0007](docs/adr/0007-generated-contracts.md)
+for wire types and SDK generation, and
+[ADR-0011](docs/adr/0011-schema-compat-and-golden-gates.md) for the gates.
+See [ADR-0014](docs/adr/0014-event-envelope-persistence-and-stability.md)
+for envelope validation, event markers and persistence.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
@@ -69,14 +84,7 @@ Run a protocol-1 driver with:
 dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --peer ./path/to/galaxy-conformance-peer --junit results.xml
 ```
 
-Run the isolated wire-tier self-test against `galaxy-conformance-peer` and the
-suite-only fixture schema bundle:
-
-```bash
-dotnet run --project conformance/runner -- selftest --root conformance --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer --schema-bundle conformance/selftest/schema/bundle.json --junit artifacts/selftest.xml
-```
-
 See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
-for the file format, manifest rules, and how steps and observations interact,
-and [ADR-0016](docs/adr/0016-scripted-peer-and-wire-tier.md) for the scripted
-peer, bidirectional schema validation, incarnations, and wire-tier CI job.
+for the file format, manifest rules, and how steps and observations interact.
+See [ADR-0016](docs/adr/0016-scripted-peer-and-wire-tier.md) for running the
+isolated wire-tier self-test and how the scripted peer works.

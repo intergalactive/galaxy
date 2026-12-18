@@ -4,10 +4,10 @@ import System
 import System.IO
 
 public shared class ContractSchemaBundle {
-    public const BundleDigest string = ContractInfo.ContractDigest
-    public const ApiDigest string = ContractInfo.ApiDigest
-    public const SessionEventsDigest string = ContractInfo.SessionEventsDigest
-    public const LifecycleDiagnosticsDigest string = ContractInfo.LifecycleDiagnosticsDigest
+    public prop BundleDigest string -> ContractInfo.ContractDigest
+    public prop ApiDigest string -> ContractInfo.ApiDigest
+    public prop SessionEventsDigest string -> ContractInfo.SessionEventsDigest
+    public prop LifecycleDiagnosticsDigest string -> ContractInfo.LifecycleDiagnosticsDigest
 
     public func GetBundleBytes() []uint8 -> Read("bundle.json")
 
@@ -22,7 +22,7 @@ public shared class ContractSchemaBundle {
 
     private func Read(name string) []uint8 {
         using let stream = typeof(ContractSchemaBundle).Assembly.GetManifestResourceStream(name) ??
-            throw InvalidOperationException("Missing contract resource '$name'.")
+            throw System.InvalidOperationException("Missing contract resource '$name'.")
         using let bytes = MemoryStream()
         stream.CopyTo(bytes)
         return bytes.ToArray()

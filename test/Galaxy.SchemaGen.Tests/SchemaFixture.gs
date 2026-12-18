@@ -21,9 +21,14 @@ internal class SchemaFixture : IDisposable {
     }
 
     internal func Leaf(group string, name string, method string, stability string, feature string) JsonObject {
+        let parameters = if group == "session" || group == "clientSession" {
+            "{\"type\":\"object\",\"properties\":{\"sessionId\":{\"type\":\"string\"}}}"
+        } else {
+            "{}"
+        }
         let leaf = JsonNode.Parse(
             "{\"rpcMethod\":\"$method\",\"description\":\"Sample\",\"stability\":\"$stability\"," +
-            "\"feature\":\"$feature\",\"params\":{\"properties\":{\"sessionId\":{\"type\":\"string\"}}},\"result\":{}}"
+            "\"feature\":\"$feature\",\"params\":$parameters,\"result\":{}}"
         )!!.AsObject()
         Api[group]!!.AsObject()[name] = leaf
         return leaf

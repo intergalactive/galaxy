@@ -263,6 +263,15 @@ public class PeerEntryTests {
     }
 
     @Fact
+    public async func Send_RejectsSchemaInvalidScriptedNotification() Task {
+        using let harness = InMemoryPeerHarness()
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+        let script = PeerJson.Parse("[{\"send\":{\"method\":\"session.lifecycle\",\"params\":{\"type\":42,\"sessionId\":\"s1\"}}}]")
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() -> engine.RunAsync(script, CancellationToken.None))
+        Assert.Contains("peer->client: method 'session.lifecycle' params failed schema validation", failure.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
     public async func ExpectResponse_RejectsWrongIdOrResultVsErrorMismatch() Task {
         using let harness1 = InMemoryPeerHarness()
         let script1 = PeerJson.Parse(
@@ -415,6 +424,17 @@ public class PeerEntryTests {
             PeerEngine(FixtureValidator(), closed.Transport, nil, TimeProvider.System, false)
                 .RunAsync(bad, CancellationToken.None))
         Assert.Contains("closeTransport", ex.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func Stderr_PropagatesCancellationWithoutWritingADiagnostic() Task {
+        using let harness = InMemoryPeerHarness()
+        using let cancellation = CancellationTokenSource()
+        cancellation.Cancel()
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+        let script = PeerJson.Parse("[{\"stderr\":{\"text\":\"must not be written\"}}]")
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> engine.RunAsync(script, cancellation.Token))
+        Assert.Empty(harness.StderrText)
     }
 
     @Fact

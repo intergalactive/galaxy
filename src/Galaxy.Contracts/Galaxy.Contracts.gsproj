@@ -6,29 +6,38 @@
     <RootNamespace>Galaxy.Contracts</RootNamespace>
   </PropertyGroup>
 
-  <!-- The CLI's default output is for inspection; parallel RID builds compile
-       their own inputs rather than racing on files in the source tree. -->
   <ItemGroup>
+    <!-- Compile isolated build outputs, not the committed golden copy. -->
     <Compile Remove="Generated/**/*.gs" />
+    <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
+    <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+                      ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
+                      Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
   </ItemGroup>
 
-  <!-- Build a host tool in a private output tree. The library has no reference
-       to the generator, even when building it alone or targeting another RID. -->
-  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile">
+  <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile"
+          DependsOnTargets="ResolveProjectReferences">
     <PropertyGroup>
-      <_SchemaTool>$(MSBuildThisFileDirectory)../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj</_SchemaTool>
+      <_BuildContractBundle Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildingProject)' != 'false'">true</_BuildContractBundle>
+      <_SchemaHost>$(DOTNET_HOST_PATH)</_SchemaHost>
+      <_SchemaHost Condition="'$(_SchemaHost)' == ''">dotnet</_SchemaHost>
       <_SchemaDir>$(MSBuildThisFileDirectory)../../schema</_SchemaDir>
       <_ContractDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'contract'))</_ContractDir>
     </PropertyGroup>
-    <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --artifacts-path &quot;$(_ContractDir)/host&quot; -- bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
-    <Exec Command="dotnet run --project &quot;$(_SchemaTool)&quot; --configuration $(Configuration) --no-launch-profile --no-build --artifacts-path &quot;$(_ContractDir)/host&quot; -- generate --schema-dir &quot;$(_SchemaDir)&quot; --out-dir &quot;$(_ContractDir)/Generated&quot;" />
+    <Exec Condition="'$(_BuildContractBundle)' == 'true'"
+          Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; bundle --schema-dir &quot;$(_SchemaDir)&quot; --runtime-version &quot;$(Version)&quot; --out-dir &quot;$(_ContractDir)&quot;" />
+    <Exec Condition="'$(_BuildContractBundle)' == 'true'"
+          Command="&quot;$(_SchemaHost)&quot; &quot;@(_SchemaGenerator)&quot; generate --schema-dir &quot;$(_SchemaDir)&quot; --out-dir &quot;$(_ContractDir)/Generated&quot;" />
     <ItemGroup>
-      <Compile Include="$(_ContractDir)/ContractInfo.g.gs" />
+      <Compile Include="$(_ContractDir)/ContractInfo.g.gs"
+               Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/ContractInfo.g.gs')" />
       <_ContractSources Include="$(_ContractDir)/Generated/*.g.gs" />
       <Compile Include="@(_ContractSources)" />
       <_ContractDocument Include="bundle.json;api.schema.json;session-events.schema.json;lifecycle-diagnostics.schema.json" />
-      <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false" />
-      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(_ContractSources);@(EmbeddedResource)" />
+      <EmbeddedResource Include="$(_ContractDir)/%(_ContractDocument.Identity)" LogicalName="%(_ContractDocument.Identity)" WithCulture="false"
+                        Condition="'$(_BuildContractBundle)' == 'true' or Exists('$(_ContractDir)/%(_ContractDocument.Identity)')" />
+      <FileWrites Include="$(_ContractDir)/ContractInfo.g.gs;@(_ContractSources);@(EmbeddedResource)" Condition="'$(_BuildContractBundle)' == 'true'" />
     </ItemGroup>
   </Target>
 

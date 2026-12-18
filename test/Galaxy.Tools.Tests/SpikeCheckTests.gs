@@ -5,6 +5,8 @@ import Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text
+import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
 
@@ -106,13 +108,29 @@ public class SpikeCheckTests {
     }
 
     @Fact
-    public func RejectsGsharpGapMissingWaitingSlice() {
+    public func AcceptsTrackedGsharpGapWithNoWaitingSlice() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice | Workaround |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| Generator load failure | DavidObando/gsharp#7002 | None | Use a plain delegate. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Empty(errors)
+    }
+
+    @Theory
+    @InlineData("soon")
+    @InlineData("none")
+    @InlineData("nOnE")
+    public func RejectsGsharpGapInvalidWaitingSlice(slice string) {
         let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
         let verdict = BuildBaseVerdict("S1", "not-run") +
             "\n## G# Gaps\n\n" +
             "| Gap | Upstream Issue | First Waiting Slice |\n" +
             "| --- | --- | --- |\n" +
-            "| Missing waiting slice | https://github.com/DavidObando/gsharp/issues/7002 | soon |\n"
+            "| Invalid waiting slice | https://github.com/DavidObando/gsharp/issues/7002 | $slice |\n"
 
         let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
         Assert.Contains(errors, e -> e.Contains("Pnn.mm", StringComparison.Ordinal))
@@ -355,6 +373,17 @@ public class SpikeCheckTests {
         Assert.Contains(report.Errors, e -> e.Contains("does not exist", StringComparison.Ordinal))
     }
 
+    @Theory
+    @InlineData("ci/runners.md")
+    @InlineData(".github/pull_request_template.md")
+    @InlineData("test/Fixtures/Architecture/missing-r3.md")
+    public func CheckedMarkdownIsExcludedFromLightweightPaths(path string) {
+        let classifier = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "ci", "classify_changes.py"))
+        let exceptions = Regex.Match(classifier, "def lightweight\\(path\\):\\s+if path in \\{([^}]+)\\}:\\s+return False")
+        Assert.True(exceptions.Success, "Missing lightweight exception set in ci/classify_changes.py.")
+        Assert.Contains("\"$path\"", exceptions.Groups[1].Value, StringComparison.Ordinal)
+    }
+
     @Fact
     public func RepositoryWorkflowMatrices_MatchRunnerRecordAndDetectDrift() {
         let root = RepoPaths.FindRepoRoot()
@@ -370,6 +399,9 @@ public class SpikeCheckTests {
         let spikeErrors = WorkflowMatrixValidator.ValidateFile(spikePath, runners)
         Assert.True(spikeErrors.Length == 0, string.Join("\n", spikeErrors))
 
+        let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "bench.yml"), runners)
+        Assert.True(benchErrors.Length == 0, string.Join("\n", benchErrors))
+
         let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
         let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
         Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
@@ -380,21 +412,16 @@ public class SpikeCheckTests {
         Assert.Contains(runsOnErrors, e -> e.Contains("runs-on", StringComparison.Ordinal) && e.Contains("ubuntu-24.04", StringComparison.Ordinal))
 
         let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
-        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, "drifted-spike.yml", runners)
+        let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, spikePath, runners)
         Assert.Contains(containerErrors, e -> e.Contains("alpine:3.20", StringComparison.Ordinal))
 
-        // Hardcoding docker run image while leaving CONTAINER_IMAGE env binding intact must fail on both workflows.
+        // A fixed docker image must fail even with a valid CONTAINER_IMAGE binding.
         let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
         let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
-        let spikeContent = File.ReadAllText(spikePath).Replace("\r\n", "\n")
 
         let hardcodedCiDocker = ciContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
         let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedCiDocker, "hardcoded-docker-ci.yml", runners)
         Assert.Contains(hardcodedCiErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
-
-        let hardcodedSpikeDocker = spikeContent.Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
-        let hardcodedSpikeErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedSpikeDocker, "hardcoded-docker-spike.yml", runners)
-        Assert.Contains(hardcodedSpikeErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Extra matrix axis under strategy.matrix (anything other than 'include') must fail.
         let extraAxisCi = ciContent.Replace("      matrix:\n        include:", "      matrix:\n        flavor: [a, b]\n        include:")
@@ -429,7 +456,7 @@ public class SpikeCheckTests {
         let matrixContainerExpr = "$" + "{{ matrix.container_image }}"
         let jobEnvWithStepOverride = ciContent
             .Replace(
-                "    runs-on: $matrixRunnerExpr",
+                "    runs-on: $matrixRunnerExpr\n    env:",
                 "    runs-on: $matrixRunnerExpr\n    env:\n      CONTAINER_IMAGE: $matrixContainerExpr"
             )
             .Replace(
@@ -548,6 +575,76 @@ public class SpikeCheckTests {
         )
         let dashRunValidErrors = WorkflowMatrixValidator.ValidateYaml(dashRunStepValidYaml, "dash-run-valid-ci.yml", runners)
         Assert.True(dashRunValidErrors.Length == 0, string.Join("\n", dashRunValidErrors))
+    }
+
+    @Fact
+    public func NumberedSpikeFallsBackToInlineMatrixOnlyWhenInferredCallerIsAbsent() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let path = Path.Combine(root, ".github", "workflows", "spike-s5.yml")
+        let yaml = File.ReadAllText(path)
+        let valid = WorkflowMatrixValidator.ValidateFile(path, runners)
+        Assert.True(valid.Length == 0, string.Join("\n", valid))
+
+        let missing = WorkflowMatrixValidator.ValidateFile(path, runners, "spike-s5")
+        Assert.Contains(missing, e -> e.Contains("could not find expected matrix job 'spike-s5'", StringComparison.Ordinal))
+        let both = yaml + "\n  spike-s5:\n    uses: ./.github/workflows/unrelated.yml\n"
+        let invalid = WorkflowMatrixValidator.ValidateYaml(both, path, runners)
+        Assert.Contains(invalid, e -> e.Contains("job 'spike-s5' must use", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func NumberedSpikeCallerValidatesScopeAndFollowsLocalMatrix() {
+        let root = RepoPaths.FindRepoRoot()
+        let workflows = Path.Combine(root, ".github", "workflows")
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let path = Path.Combine(workflows, "spike-s3.yml")
+        let caller = File.ReadAllText(path)
+        let valid = WorkflowMatrixValidator.ValidateYaml(caller, path, runners)
+        Assert.True(valid.Length == 0, string.Join("\n", valid))
+
+        let badScope = WorkflowMatrixValidator.ValidateYaml(caller.Replace("os_scope: unix", "os_scope: linux"), path, runners)
+        Assert.Contains(badScope, e -> e.Contains("os_scope", StringComparison.Ordinal))
+        let wrongId = WorkflowMatrixValidator.ValidateYaml(caller.Replace("spike_id: S3", "spike_id: S4"), path, runners)
+        Assert.Contains(wrongId, e -> e.Contains("spike_id", StringComparison.Ordinal))
+        let wrongWorkflow = WorkflowMatrixValidator.ValidateYaml(caller.Replace("spike.yml", "unrelated.yml"), path, runners)
+        Assert.Contains(wrongWorkflow, e -> e.Contains("must use", StringComparison.Ordinal))
+
+        using let temp = TestTempDirectory("spike-caller")
+        File.WriteAllText(temp.ChildPath("spike.yml"), File.ReadAllText(Path.Combine(workflows, "spike.yml")))
+        let missingTarget = WorkflowMatrixValidator.ValidateYaml(caller, temp.ChildPath("spike-s3.yml"), runners)
+        Assert.Contains(missingTarget, e -> e.Contains("spike-target.yml", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func SpikeMatrixValidatorFollowsTheTargetRowThroughTheRunnerGateAndDockerStep() {
+        let root = RepoPaths.FindRepoRoot()
+        let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
+        let workflows = Path.Combine(root, ".github", "workflows")
+        let caller = File.ReadAllText(Path.Combine(workflows, "spike.yml"))
+        let target = File.ReadAllText(Path.Combine(workflows, "spike-target.yml"))
+        using let temp = TestTempDirectory("spike-workflows")
+        let callerPath = temp.ChildPath("spike.yml")
+        let targetPath = temp.ChildPath("spike-target.yml")
+
+        File.WriteAllText(callerPath, caller)
+        let missing = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(missing, e -> e.Contains("missing called workflow", StringComparison.Ordinal))
+
+        File.WriteAllText(targetPath, target)
+        let wrongRow = WorkflowMatrixValidator.ValidateYaml(caller.Replace("toJSON(matrix)", "toJSON(inputs)"), callerPath, runners)
+        Assert.Contains(wrongRow, e -> e.Contains("toJSON(matrix)", StringComparison.Ordinal))
+
+        let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
+        let drifted = target
+            .Replace("inputs.enabled", "true")
+            .Replace("fromJSON(inputs.target).runner }}", "'ubuntu-24.04' }}")
+            .Replace("$containerVarRef sh -eux", "alpine:3.21 sh -eux")
+        File.WriteAllText(targetPath, drifted)
+        let errors = WorkflowMatrixValidator.ValidateFile(callerPath, runners)
+        Assert.Contains(errors, e -> e.Contains("inputs.enabled", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("runs-on", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
     }
 
     @Fact
@@ -895,6 +992,78 @@ public class SpikeCheckTests {
         Assert.Contains(wrongSpikeErrors, e -> e.Contains("expected 'S3'", StringComparison.Ordinal))
     }
 
+    @Theory
+    @InlineData("S3", "unix", "linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 osx-x64 osx-arm64", "win-x64")
+    @InlineData("S4", "windows", "win-x64 win-arm64", "osx-arm64")
+    public async func CliRequiresExactlyScopedResultsAndMatchingVerdictCoverage(
+        spikeId string, osScope string, expectedRids string, excludedRid string
+    ) Task {
+        using let temp = TestTempDirectory("spike-scope")
+        let runnersPath = Path.Combine(RepoPaths.FindRepoRoot(), "ci", "runners.md")
+        let spikesDir = temp.ChildPath("spikes")
+        let spikeDir = Path.Combine(spikesDir, "$spikeId-fixture")
+        let _ = Directory.CreateDirectory(spikeDir)
+        let verdictPath = Path.Combine(spikeDir, "VERDICT.md")
+        let rids = expectedRids.Split(' ')
+        let included = HashSet[string](rids, StringComparer.Ordinal)
+        let files = List[string]()
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--repo-root", temp.Path, "--runners-file", runnersPath,
+            "--require-complete-spike", spikeId, "--os-scope", osScope
+        })
+
+        var verdict = "# $spikeId: Scope\n\n| RID | Verdict | CI Run |\n| --- | --- | --- |\n"
+        for rid in SpikeCheckConstants.RequiredRids {
+            let path = temp.ChildPath("$rid.json")
+            File.WriteAllText(path,
+                "{\"spikeId\":\"$spikeId\",\"rid\":\"$rid\",\"runnerMode\":\"native\"," +
+                "\"status\":\"pass\",\"runUrl\":\"$SampleCiRun\",\"commit\":\"abc123\"," +
+                "\"timestampUtc\":\"2026-12-17T01:00:00Z\",\"metrics\":{}}")
+            if included.Contains(rid) {
+                files.Add(path)
+                opts.Arguments.AddRange([]string{"--check-result", path})
+                verdict += "| $rid | pass-with-workaround | $SampleCiRun |\n"
+            } else {
+                verdict += "| $rid | not-run | — |\n"
+            }
+        }
+        File.WriteAllText(verdictPath, verdict)
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+
+        let first = rids[0]
+        File.Delete(verdictPath)
+        let firstPath = files[0]
+        let validJson = File.ReadAllText(firstPath)
+        File.WriteAllText(firstPath, validJson.Replace("\"pass\"", "\"not-run\""))
+        let incomplete = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(incomplete.Errors, e -> e.Contains("Missing VERDICT.md", StringComparison.Ordinal))
+        Assert.Contains(incomplete.Errors, e -> e.Contains("cannot record 'not-run'", StringComparison.Ordinal))
+
+        let badVerdict = verdict
+            .Replace("| $first | pass-with-workaround | $SampleCiRun |", "| $first | not-run | — |")
+            .Replace("| $excludedRid | not-run | — |", "| $excludedRid | pass | $SampleCiRun |")
+        File.WriteAllText(verdictPath, badVerdict)
+        files[0] = temp.ChildPath("$excludedRid.json")
+        let report = SpikeCheckRunner.Run(runnersPath, spikesDir, true, files.ToArray(), spikeId, Array.Empty[string](), osScope)
+        Assert.Contains(report.Errors, e -> e.Contains("Missing spike result", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("unexpected spike result", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record 'not-run'", StringComparison.Ordinal) && e.Contains(excludedRid, StringComparison.Ordinal))
+        Assert.Contains(report.Errors, e -> e.Contains("must record pass", StringComparison.Ordinal) && e.Contains(first, StringComparison.Ordinal))
+    }
+
+    @Fact
+    public async func CliRejectsMultilineOsScope() Task {
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--require-complete-spike", "S3", "--os-scope", "unix\n"
+        })
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.Equal(2, result.ExitCode)
+        Assert.Contains("--os-scope", result.StderrUtf8, StringComparison.Ordinal)
+    }
+
     @Fact
     public async func CliValidatesFixtureDirectoryAndJsonResultEndToEnd() Task {
         using let temp = TestTempDirectory("spikecheck-cli")
@@ -947,6 +1116,291 @@ public class SpikeCheckTests {
         Assert.Contains("cross-build-only", failRes.StderrUtf8, StringComparison.Ordinal)
     }
 
+    @Fact
+    public func P00ExitInventory_HasSortedWellFormedPhaseAndSliceIds() {
+        let inventory = Path.Combine(RepoPaths.FindRepoRoot(), "tools", "Galaxy.SpikeCheck", "plan-ids.txt")
+        let lines = File.ReadAllLines(inventory)
+        Assert.Equal(28, lines.Length)
+        for i in 0 ... lines.Length {
+            let phase = "P" + i.ToString("D2")
+            let ids = lines[i].Split(' ')
+            Assert.Equal(phase, ids[0])
+            Assert.True(ids.Length > 1, "Missing slices for '$phase'.")
+            var previous = 0
+            for j in 1 ... ids.Length {
+                let id = ids[j]
+                Assert.True(Regex.IsMatch(id, "\\A${phase}\\.[0-9]{2,3}\\z"), "Invalid slice '$id' for '$phase'.")
+                let number = int32.Parse(id.Substring(4))
+                let canonical = "$phase." + number.ToString("D2")
+                Assert.True(number > previous && id == canonical, "Unsorted or invalid slice '$id'.")
+                previous = number
+            }
+        }
+    }
+
+    @Theory
+    @InlineData("valid", "")
+    @InlineData("malformed", "malformed p00-exit JSON")
+    @InlineData("duplicate-key", "Duplicate key 'p00Acceptance'")
+    @InlineData("duplicate-target", "Duplicate key 'osx-arm64'")
+    @InlineData("unknown-key", "Unknown key 'extra'")
+    @InlineData("missing-key", "Missing key 'blocks'")
+    @InlineData("missing-file", "Expected exactly one S3 p00-exit.json, found 0")
+    @InlineData("duplicate-file", "Expected exactly one S3 p00-exit.json, found 2")
+    @InlineData("table-mismatch", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("commented-table", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("raw-html-inline-code-closer", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("raw-html-in-cell", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("fenced-table", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("inline-code-comment", "")
+    @InlineData("blockquote-fence", "")
+    @InlineData("duplicate-table", "multiple visible target verdict tables")
+    @InlineData("hidden-only-table", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
+    @InlineData("table-header-whitespace", "")
+    @InlineData("block-mismatch", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-continuation", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-soft-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-hard-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-soft-wrapped-heading", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-atx-heading-value", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-setext-heading-value", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-long-wrapped-paragraph", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
+    @InlineData("block-loose-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-quote-in-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-nearest-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-quote-outside-list", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-quoted-section", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-table-cells", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-table-in-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-link-label", "")
+    @InlineData("hidden-blocks", "")
+    @InlineData("gap-loose-list-item", "")
+    @InlineData("gap-code-only-item", "G# gap item must reference an upstream")
+    @InlineData("gap-code-first-missing-evidence", "G# gap item must reference an upstream")
+    @InlineData("gap-code-first-with-evidence", "")
+    @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
+    @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
+    @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
+    @InlineData("later-only", "")
+    @InlineData("p27", "")
+    @InlineData("unknown-slice", "unknown phase or slice ID 'P99.99'")
+    @InlineData("open", "'p00Acceptance' must be 'pass'")
+    @InlineData("in-scope-not-run", "in-scope native target 'osx-arm64'")
+    @InlineData("excluded-pass", "excluded target 'win-x64'")
+    @InlineData("unexplained-failure", "a failed target requires 'blocks'")
+    public async func P00Exit_ValidatesStandaloneJsonAgainstVerdict(scenario string, expectedError string) Task {
+        using let temp = TestTempDirectory("p00-exit")
+        let _ = Directory.CreateDirectory(temp.ChildPath("ci"))
+        File.WriteAllText(temp.ChildPath("ci/runners.md"), FixtureRunnersMarkdown)
+        File.WriteAllText(temp.ChildPath("NOTICE"), "fixture notice")
+
+        for n in 1 ... 12 {
+            let id = "S$n"
+            let dir = temp.ChildPath("spikes/$id-fixture")
+            let _ = Directory.CreateDirectory(dir)
+            let json = BuildP00ExitJson(id)
+            let verdict = BuildP00ExitVerdict(id, scenario, json)
+            let verdictPath = Path.Combine(dir, "VERDICT.md")
+            File.WriteAllText(verdictPath, verdict)
+            if id == "S1" && scenario == "table-mismatch" {
+                let record = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+                Assert.Empty(VerdictValidator.ValidateFile(verdictPath, record))
+            }
+            if id == "S3" && scenario == "missing-file" {
+                continue
+            }
+            let sidecar = if id == "S3" {
+                ChangeP00ExitJson(json, scenario)
+            } else if id == "S4" && scenario == "unicode" {
+                ChangeP00ExitJson(json, "unknown-key")
+            } else {
+                json
+            }
+            File.WriteAllText(Path.Combine(dir, "p00-exit.json"), sidecar)
+            if id == "S3" && scenario == "duplicate-file" {
+                let extraDir = temp.ChildPath("spikes/S3-extra")
+                let _ = Directory.CreateDirectory(extraDir)
+                File.WriteAllText(Path.Combine(extraDir, "p00-exit.json"), json)
+            }
+        }
+
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        for arg in []string{typeof(SpikeCheckRunner).Assembly.Location, "--p00-exit", "--repo-root", temp.Path} {
+            opts.Arguments.Add(arg)
+        }
+        let result = await ChildProcessRunner.RunAsync(opts)
+        if expectedError == "" {
+            Assert.True(result.ExitCode == 0, result.StderrUtf8)
+            Assert.Contains("verdicts=11", result.StdoutUtf8, StringComparison.Ordinal)
+        } else {
+            Assert.Equal(1, result.ExitCode)
+            Assert.True(result.StderrUtf8.Contains(expectedError, StringComparison.Ordinal), result.StderrUtf8)
+            if scenario == "gap-code-only-item" || scenario == "gap-code-first-missing-evidence" {
+                Assert.Contains("G# gap item must name a first waiting slice ID", result.StderrUtf8, StringComparison.Ordinal)
+            }
+            if scenario == "unicode" {
+                Assert.Contains("S3-fixture/p00-exit.json:".Replace('/', Path.DirectorySeparatorChar), result.StderrUtf8, StringComparison.Ordinal)
+                Assert.Contains("Unknown key 'extra'", result.StderrUtf8, StringComparison.Ordinal)
+            }
+        }
+    }
+
+    private func BuildP00ExitVerdict(id string, scenario string, json string) string {
+        var verdict = if id == "S7" { BuildS7Verdict() } else { BuildBaseVerdict(id, "not-run") }
+        if id == "S1" {
+            verdict = ChangePassingRow(verdict, "linux-x64", "pass-with-workaround")
+            if scenario == "commented-table" {
+                verdict = "<div><!--\n$verdict\n--></div>\n\n" + ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "raw-html-inline-code-closer" {
+                verdict = "<div><!--\n\nThe marker `-->` is literal.\n\n" + verdict
+            } else if scenario == "raw-html-in-cell" {
+                verdict = verdict.Replace("| OK. |", "| OK. <!-- inline comment --> |")
+            } else if scenario == "fenced-table" {
+                verdict = "- ````markdown\n  ```markdown\n  " + verdict.Replace("\n", "\n  ") + "\n  ```\n  ````\n\n" +
+                    ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "inline-code-comment" {
+                verdict = "The marker `<!--` is literal.\n\n" + verdict
+            } else if scenario == "blockquote-fence" {
+                verdict = "> ```markdown\n> ## Blocked Phases\n> P00.03\n\n" + verdict
+            } else if scenario == "duplicate-table" {
+                verdict += "\n$verdict"
+            } else if scenario == "hidden-only-table" {
+                verdict = "# S1: Fixture\n\n<!--\n$verdict\n-->\n"
+            } else if scenario == "table-mismatch" {
+                verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "missing-row" {
+                verdict = verdict.Replace("| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n", "")
+            } else if scenario == "table-header-whitespace" {
+                verdict = verdict.Replace("| RID | Verdict | CI Run |", "| Target   RID | Verdict | CI   Run |")
+            } else if scenario == "gap-loose-list-item" {
+                verdict += "\n## G# Gaps\n\n- Waiting on [the upstream fix](https://github.com/DavidObando/gsharp/issues/6592) for P22.10.\n\n" +
+                    "  The workaround preserves the behavior tested by this spike.\n"
+            } else if scenario.StartsWith("gap-code-", StringComparison.Ordinal) {
+                verdict += "\n## G# Gaps\n\n- ```text\n  Example: DavidObando/gsharp#6592, P22.10\n  ```\n"
+                if scenario != "gap-code-only-item" {
+                    verdict += "\n  The workaround preserves the tested behavior.\n"
+                }
+                if scenario == "gap-code-first-with-evidence" {
+                    verdict += "\n  Tracked in [the upstream issue](https://github.com/DavidObando/gsharp/issues/6592).\n\n  First waiting slice: P22.10.\n"
+                }
+            }
+        } else if id == "S3" {
+            verdict = ChangePassingRow(verdict, "win-x64", "not-run")
+            if scenario == "in-scope-not-run" {
+                verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "missing-file" {
+                verdict += "\n```p00-exit\n$json\n```\n"
+            } else if scenario == "hidden-blocks" {
+                verdict += "\n## Blocked Phases\n\n    Blocked Phases: P00.03\n\n```markdown\nBlocked Phases: P00.04\n```\n\n" +
+                    "---\n\n[ref]: https://example.test/P00.05 \"Blocked Phases: P00.06\"\n"
+            } else if scenario == "block-soft-wrapped-label" {
+                verdict += "\n- **Blocked\n  Phases:** P00.03\n"
+            } else if scenario == "block-hard-wrapped-label" {
+                verdict += "\n**Blocked  \nPhases:** P00.03\n"
+            } else if scenario == "block-soft-wrapped-heading" {
+                verdict += "\nBlocked\nPhases\n------\n\nP00.03\n"
+            } else if scenario == "block-atx-heading-value" {
+                verdict += "\n## Blocked Phases: P00.03\n\nP00.04 is not a blocker.\n"
+            } else if scenario == "block-setext-heading-value" {
+                verdict += "\n**Blocked\nSlices:** `P00.03`\n------\n\nP00.04 is not a blocker.\n"
+            } else if scenario == "block-loose-list-item" {
+                verdict += "\n- **Blocked Phases:** P22.10\n\n  Follow-up: P00.03\n"
+            } else if scenario == "block-quote-in-list-item" {
+                verdict += "\n- > **Blocked Phases:** P22.10\n\n  Follow-up: P00.03\n"
+            } else if scenario == "block-nearest-list-item" {
+                verdict += "\n- Parent: P00.04 is not a blocker.\n" +
+                    "  - > **Blocked Slices:** P22.10\n\n    Follow-up: P00.03\n" +
+                    "  - Sibling: P00.05 is not a blocker.\n"
+            } else if scenario == "block-quote-outside-list" {
+                verdict += "\n> > **Blocked Slices:** P00.03\n\nP00.04 is not a blocker.\n"
+            } else if scenario == "block-quoted-section" {
+                verdict += "\n> ## Blocked Slices\n>\n> - P22.10\n>\n> | Affected slice |\n> | --- |\n> | P00.03 |\n" +
+                    ">\n> ## Notes\n>\n> P00.04 is not a blocker.\n\nP00.05 is not a blocker either.\n"
+            } else if scenario == "block-table-cells" {
+                verdict += "\n| Blocked Phases: P22.10 | Note |\n| --- | --- |\n" +
+                    "| **Blocked Slices:** P00.03 | P00.04 is not a blocker. |\n"
+            } else if scenario == "block-table-in-list-item" {
+                verdict += "\n- | Field | Note |\n  | --- | --- |\n  | **Blocked Slices:** P22.10 | Example |\n\n  Follow-up: P00.03\n"
+            } else if scenario == "block-long-wrapped-paragraph" {
+                let paragraph = StringBuilder()
+                let _ = paragraph.Append('\n')
+                for n in 0 ... 4000 {
+                    let _ = paragraph.Append("Wrapped observation about the target and its release configuration under test.\n")
+                }
+                let _ = paragraph.Append("Result: pass\n**Blocked\nPhases:** P00.03\n")
+                verdict += paragraph.ToString()
+            } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
+                let blocked = switch scenario {
+                    case "p00-slice": "P22.10, P00.06"
+                    case "p00-phase": "P00"
+                    case "later-only": "P03.100, P22.10"
+                    case "p27": "P27, P27.122"
+                    case "unknown-slice": "P99.99"
+                    case "block-mismatch": "_P00.03_"
+                    case "block-continuation": "P22.10\nmacOS: _P00.03_"
+                    case "block-list-subtree": "P22.10\n  - P00.03\n\n  Follow-up: P00.04\n- Notes: P00.05 is not a blocker."
+                    case "block-autolink-label": "P22.10, <https://example.test/P00.03>"
+                    case "block-link-label": "[P22.10](https://example.test/P00.03)"
+                    default: "P22.10"
+                }
+                let blockerText = if scenario == "block-subheading" {
+                    "\n## **Blocked Slices:**\n\nP22.10\n\n### macOS\n\n- _P00.03_\n\n## Notes\n\nP00.04 is not a blocker."
+                } else {
+                    "\n- **Blocked Phases:** $blocked"
+                }
+                verdict = ChangePassingRow(verdict, "osx-arm64", "fail") +
+                    "\n- **Owner Decision:** Retain the current workaround for later work.\n$blockerText\n"
+            }
+        } else if id == "S4" {
+            for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
+                verdict = ChangePassingRow(verdict, rid, "not-run")
+            }
+        }
+        return verdict
+    }
+
+    private func ChangePassingRow(verdict string, rid string, status string) string {
+        let run = if status == "not-run" { "—" } else { SampleCiRun }
+        return verdict.Replace("| `$rid` | `pass` | $SampleCiRun |", "| `$rid` | `$status` | $run |")
+    }
+
+    private func BuildP00ExitJson(id string) string {
+        let unix = if id == "S4" { "excluded" } else { "pass" }
+        let windows = if id == "S3" { "excluded" } else { "pass" }
+        return "{\"spike\":\"$id\",\"p00Acceptance\":\"pass\",\"targets\":{" +
+            "\"linux-x64\":\"$unix\",\"linux-arm64\":\"not-run\",\"linux-musl-x64\":\"$unix\"," +
+            "\"linux-musl-arm64\":\"not-run\",\"osx-x64\":\"$unix\",\"osx-arm64\":\"$unix\"," +
+            "\"win-x64\":\"$windows\",\"win-arm64\":\"not-run\"},\"blocks\":[]}\n"
+    }
+
+    private func ChangeP00ExitJson(json string, scenario string) string {
+        let failed = json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"fail\"")
+        return switch scenario {
+            case "malformed": json.Replace("\"blocks\":[]", "\"blocks\":[],")
+            case "duplicate-key": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"pass\",\"p00Acceptance\":\"open\"")
+            case "duplicate-target": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"pass\",\"osx-arm64\":\"fail\"")
+            case "unknown-key": json.Replace("\"blocks\":[]", "\"blocks\":[],\"extra\":true")
+            case "missing-key": json.Replace(",\"blocks\":[]", "")
+            case "p00-slice": failed.Replace("[]", "[\"P22.10\",\"P00.06\"]")
+            case "p00-phase": failed.Replace("[]", "[\"P00\"]")
+            case "later-only": failed.Replace("[]", "[\"P22.10\",\"P03.100\"]")
+            case "p27": failed.Replace("[]", "[\"P27\",\"P27.122\"]")
+            case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
+            case "open": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
+            case "unicode": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"\\uD800\"")
+            case "block-mismatch" or "block-continuation" or "block-subheading" or
+                 "block-link-label" or "block-list-subtree" or "block-autolink-label": failed.Replace("[]", "[\"P22.10\"]")
+            case "in-scope-not-run": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
+            case "excluded-pass": json.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
+            case "unexplained-failure": failed
+            default: json
+        }
+    }
+
     private func BuildBaseVerdict(spikeId string, linuxArm64Verdict string) string {
         let armCi = if linuxArm64Verdict == "not-run" { "—" } else { SampleCiRun }
         return "# $spikeId: Fixture Verdict\n\n" +
@@ -962,5 +1416,100 @@ public class SpikeCheckTests {
                "| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-arm64` | `not-run` | — | Cross-build target. |\n"
+    }
+
+    private func BuildS7Verdict() string {
+        return BuildBaseVerdict("S7", "not-run") +
+            "\n## Build form\n\n" +
+            "- **AOT binary size:** 18 MiB including S8–S10 assets\n" +
+            "- **R2R binary size:** 72 MiB including S8, S9 and S10 assets\n" +
+            "- **Start:** AOT 18 ms, R2R 55 ms\n" +
+            "- **RSS:** AOT 25 MiB, R2R 49 MiB\n" +
+            "- **Warnings:** none\n" +
+            "- **ICU:** System ICU required\n" +
+            "- **Asset layout:** Adjacent assets directory\n" +
+            "- **S1 AOT verdict:** pass\n" +
+            "- **S2 AOT verdict:** pass\n" +
+            "- **S11 AOT verdict:** pass-with-workaround\n" +
+            "- **S8 AOT verdict:** pass\n" +
+            "- **S9 AOT verdict:** pass\n" +
+            "- **S10 AOT verdict:** pass\n" +
+            "- **Recommended Form:** `aot`\n"
+    }
+
+    private func ValidateS7(markdown string) []string {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        return VerdictValidator.ValidateMarkdown(markdown, "spikes/S7-build-form/VERDICT.md", "S7-build-form", runners)
+    }
+
+    @Fact
+    public func S7_AcceptsEitherRecommendedFormWithoutCAbiVerdict() {
+        let verdict = BuildS7Verdict()
+        Assert.Empty(ValidateS7(verdict))
+        Assert.Empty(ValidateS7(verdict.Replace("`aot`", "`r2r`")))
+    }
+
+    @Theory
+    @InlineData("S1", "pass")
+    @InlineData("S2", "pass")
+    @InlineData("S11", "pass-with-workaround")
+    @InlineData("S8", "pass")
+    @InlineData("S9", "pass")
+    @InlineData("S10", "pass")
+    public func S7_FailedAotVerdictRequiresOwnerDecisionAndBlockedPhases(id string, previous string) {
+        let field = "$id AOT verdict:**"
+        let failed = BuildS7Verdict().Replace("$field $previous", "$field `FAIL`")
+        let errors = ValidateS7(failed)
+        Assert.Contains(errors, e -> e.Contains("Owner Decision", StringComparison.Ordinal))
+        Assert.Contains(errors, e -> e.Contains("Blocked Phases", StringComparison.Ordinal))
+        Assert.Empty(ValidateS7(failed + "- **Owner Decision:** Use R2R until AOT works.\n- **Blocked Phases:** P09\n"))
+    }
+
+    @Theory
+    @InlineData("AOT")
+    @InlineData("R2R")
+    public func S7_FormSummaryCannotShadowOrReplaceBinarySize(form string) {
+        let verdict = BuildS7Verdict()
+        let label = "- **$form binary size:**"
+        let summary = "- **$form:** summary"
+        Assert.Empty(ValidateS7(verdict.Replace(label, "$summary\n$label")))
+
+        let errors = ValidateS7(verdict.Replace(label, summary))
+        Assert.Contains(errors, e -> e.Contains("$form binary size", StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("AOT binary size")
+    @InlineData("R2R binary size")
+    @InlineData("Start")
+    @InlineData("RSS")
+    @InlineData("Warnings")
+    @InlineData("ICU")
+    @InlineData("Asset layout")
+    @InlineData("S1 AOT verdict")
+    @InlineData("S2 AOT verdict")
+    @InlineData("S11 AOT verdict")
+    @InlineData("S8 AOT verdict")
+    @InlineData("S9 AOT verdict")
+    @InlineData("S10 AOT verdict")
+    @InlineData("Recommended Form")
+    public func S7_RejectsEachMissingField(field string) {
+        let markdown = BuildS7Verdict().Replace("- **$field:**", "- **Removed:**")
+        let errors = ValidateS7(markdown + "\n```\n$field: pass\n```\n")
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
+    }
+
+    @Theory
+    @InlineData("S8–S10", "S8 and S10", "S9")
+    @InlineData("S8, S9 and S10", "S9 and S10", "S8")
+    @InlineData("18 MiB", "TBD", "aot binary size")
+    @InlineData("AOT 18 ms, R2R 55 ms", "waiting on S11", "start")
+    @InlineData("AOT 25 MiB, R2R 49 MiB", "R2R TBD", "RSS")
+    @InlineData("Warnings:** none", "Warnings:** TBD", "warnings")
+    @InlineData("S1 AOT verdict:** pass", "S1 AOT verdict:** see S11", "S1 AOT verdict")
+    @InlineData("`aot`", "jit", "Recommended Form")
+    public func S7_RejectsIncompleteOrInvalidValues(original string, replacement string, field string) {
+        let errors = ValidateS7(BuildS7Verdict().Replace(original, replacement))
+        Assert.Contains(errors, e -> e.Contains(field, StringComparison.OrdinalIgnoreCase))
     }
 }

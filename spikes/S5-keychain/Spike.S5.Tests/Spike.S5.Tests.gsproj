@@ -1,0 +1,24 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Spike.S5.Tests</AssemblyName>
+    <RootNamespace>Galaxy.Spikes.S5.Tests</RootNamespace>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <RunSettingsFilePath Condition="'$(RunSettingsFilePath)' == ''">$(MSBuildThisFileDirectory)..\..\..\test.runsettings</RunSettingsFilePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\..\..\test\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+    <ProjectReference Include="..\Spike.S5.Keychain\Spike.S5.Keychain.gsproj" />
+  </ItemGroup>
+
+</Project>

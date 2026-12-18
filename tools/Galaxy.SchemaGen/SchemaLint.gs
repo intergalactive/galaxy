@@ -15,9 +15,11 @@ public shared class SchemaLint {
 internal class SchemaInputs {
     internal let Errors List[string] = List[string]()
     internal let Documents Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    internal let References ApiReferences = ApiReferences()
+    internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
-    internal init(schemaDir string, includeRemote bool) {
+    internal init(schemaDir string, includeRemote bool, indexContracts bool = false) {
         let versionFile = "protocol-version.json"
         Read(schemaDir, versionFile)
         if Documents.TryGetValue(versionFile, out let root) {
@@ -25,12 +27,15 @@ internal class SchemaInputs {
                !root.TryGetProperty("version", out let version) || version.ValueKind != JsonValueKind.Number ||
                !version.TryGetInt32(out let number) || number < 1 {
                 Errors.Add("SG004 $versionFile#/version: expected the sole field 'version' to be a positive integer.")
+            } else if number != 1 {
+                Errors.Add("SG004 $versionFile#/version: unsupported protocol version $number; only version 1 has lint rules.")
+                return
             } else {
                 Version = number
             }
         }
 
-        let rules = SchemaRules(Errors)
+        let rules = SchemaRules(Errors, References, indexContracts)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if name == "remote.schema.json" && (!includeRemote || !File.Exists(Path.Combine(schemaDir, name))) {
                 continue
@@ -44,14 +49,31 @@ internal class SchemaInputs {
                 Errors.Add("SG003 $path: expected a schema object.")
                 continue
             }
-            if !schema.TryGetProperty("$$schema", out let draft) || draft.ValueKind != JsonValueKind.String ||
-               draft.GetString() != "https://json-schema.org/draft/2019-09/schema" {
-                Errors.Add("SG002 $path/$$schema: expected https://json-schema.org/draft/2019-09/schema.")
+            if !schema.TryGetProperty("$$schema", out _) {
+                Errors.Add("SG002 $path/$$schema: expected ${SchemaRules.Draft201909}.")
             }
             if name == "api.schema.json" {
-                ApiRules(schema, Errors, rules).Check(path)
+                ApiRules(schema, Errors, rules, path).Check()
+            } else {
+                let before = Errors.Count
+                let isEvents = name == "session-events.schema.json"
+                let position = if indexContracts || isEvents { ApiPosition(path, path) } else { nil }
+                rules.Check(schema, path, position)
+                if isEvents {
+                    if Field(schema, "events").ValueKind == JsonValueKind.Object {
+                        for entry in Field(schema, "events").EnumerateObject() {
+                            rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
+                        }
+                    }
+                    if Errors.Count == before {
+                        try {
+                            Events.Check(schema, path, Errors, References)
+                        } catch (e InvalidDataException) {
+                            Errors.Add("SG033 $path: ${e.Message}")
+                        }
+                    }
+                }
             }
-            rules.Check(schema, path, nil)
         }
         rules.CheckFeatures()
     }

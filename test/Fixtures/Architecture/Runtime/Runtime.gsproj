@@ -1,0 +1,9 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Galaxy.Runtime</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Base\Base.gsproj" />
+    <ProjectReference Include="..\Cli\Cli.gsproj" />
+  </ItemGroup>
+</Project>

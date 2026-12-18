@@ -25,10 +25,24 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0001](0001-dotnet-11-and-gsharp-toolchain.md) | .NET 11, G# SDK Toolchain, Layering, and Trim/AOT Discipline | Accepted | 2026-12-16 |
 | [0002](0002-deterministic-test-harness-and-clock-hook.md) | Deterministic Test Harness, Controllable Clock, and Release-Stripped Clock Hook | Accepted | 2026-12-16 |
 | [0003](0003-build-identity-and-ci-matrix.md) | Central Version Source, Compile-Time Build Identity, OS-Matrix CI, and Spike Governance | Accepted | 2026-12-16 |
+| [0004](0004-ci-minute-discipline-and-pr-gating.md) | CI Minute Discipline and PR Gating | Accepted | 2026-12-17 |
+| [0005](0005-layering-exposure-and-seam-registry.md) | Layering, Core Exposure, and the Registration Seam Registry | Accepted | 2026-12-17 |
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
+| [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
+| [0011](0011-schema-compat-and-golden-gates.md) | Schema Compatibility and Generated-Code Golden Gates | Accepted | 2026-12-17 |
+| [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0013](0013-conformance-scenario-format-and-runner.md) | Conformance Scenario Format and Runner | Accepted | 2026-12-17 |
+| [0014](0014-event-envelope-persistence-and-stability.md) | Event Envelope, Persistence and Stability | Accepted | 2026-12-17 |
+| [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
 | [0016](0016-scripted-peer-and-wire-tier.md) | Scripted Peer and Wire-Tier Conformance Harness | Accepted | 2026-12-17 |
+| [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
+| [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |
+| [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |
+| [0037](0037-conservative-string-literal-codegen.md) | Conservative String Literal Codegen | Accepted | 2026-12-17 |
+| [0038](0038-s7-sidecar-build-form-measurements.md) | Measure both S11 build forms on the same runner | Accepted | 2026-12-17 |
+| [0039](0039-tier2-string-catalog-and-test-map.md) | Tier-2 String Catalog and Test Map | Accepted | 2026-12-17 |
+| [0040](0040-launch-time-process-containment.md) | Launch-time process containment | Accepted | 2026-12-18 |
 
 ## Template
 

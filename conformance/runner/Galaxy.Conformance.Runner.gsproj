@@ -5,5 +5,6 @@
   <ItemGroup>
     <PackageReference Include="JsonSchema.Net" />
     <ProjectReference Include="../patterns/Galaxy.Conformance.Patterns.gsproj" />
+    <ProjectReference Include="../../src/Galaxy.Base/Galaxy.Base.gsproj" />
   </ItemGroup>
 </Project>

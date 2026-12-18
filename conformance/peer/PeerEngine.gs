@@ -71,8 +71,8 @@ public class PeerEngine {
         if script.ValueKind != JsonValueKind.Array {
             throw InvalidDataException("PeerScript must be a JSON array")
         }
-        var index = 0
-        for entry in script.EnumerateArray() {
+        for index in 0 ... script.GetArrayLength() {
+            let entry = script[index]
             if entry.ValueKind != JsonValueKind.Object || entry.GetPropertyCount() != 1 {
                 throw InvalidDataException("PeerScript entry #$index must be a single-key object")
             }
@@ -124,7 +124,6 @@ public class PeerEngine {
                     throw InvalidDataException("PeerScript entry #$index has unknown kind '$kind'")
                 }
             }
-            index++
         }
 
         if waitForEof && !transport.IsClosed() {

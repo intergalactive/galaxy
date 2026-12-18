@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Conformance.Patterns
 import Json.Schema
 import System
 import System.Collections.Generic
@@ -31,6 +32,84 @@ public shared class SuiteJson {
     }
 
     public func Text(value JsonElement, field string) string -> value.GetProperty(field).GetString()!!
+
+    internal func ObservationMilliseconds(limit JsonElement) int32 {
+        if !ExactJsonNumber.TryGetNonNegativeInt32(limit, out let ms) {
+            throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
+        }
+        return ms
+    }
+
+    // JsonSchema.Net treats some exponent spellings as non-integer. Validate
+    // the exact range first and canonicalize only this protocol field for it.
+    internal func WithCanonicalObservationDeadlines(scenario JsonElement, file string) JsonElement {
+        if scenario.ValueKind != JsonValueKind.Object || !scenario.TryGetProperty("steps", out let steps) ||
+           steps.ValueKind != JsonValueKind.Array {
+            return scenario
+        }
+        let replacements = Dictionary[int32, int32]()
+        for i in 0 ... steps.GetArrayLength() {
+            let step = steps[i]
+            if step.ValueKind != JsonValueKind.Object || !step.TryGetProperty("op", out let op) ||
+               op.ValueKind != JsonValueKind.String || op.GetString() != "observe" ||
+               !step.TryGetProperty("args", out let args) || args.ValueKind != JsonValueKind.Object ||
+               !args.TryGetProperty("withinMs", out let limit) {
+                continue
+            }
+            try {
+                let ms = ObservationMilliseconds(limit)
+                if !limit.TryGetInt32(out _) {
+                    replacements.Add(i, ms)
+                }
+            } catch (e InvalidDataException) {
+                throw InvalidDataException("$file: schema validation failed: /steps/$i/args/withinMs: ${e.Message}", e)
+            }
+        }
+        if replacements.Count == 0 {
+            return scenario
+        }
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: 1100})
+        writer.WriteStartObject()
+        for field in scenario.EnumerateObject() {
+            if field.NameEquals("steps") {
+                writer.WriteStartArray("steps")
+                for i in 0 ... steps.GetArrayLength() {
+                    if replacements.TryGetValue(i, out let ms) {
+                        WriteObservationStep(writer, steps[i], ms)
+                    } else {
+                        steps[i].WriteTo(writer)
+                    }
+                }
+                writer.WriteEndArray()
+            } else {
+                field.WriteTo(writer)
+            }
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return Parse(Encoding.UTF8.GetString(buffer.ToArray()))
+    }
+
+    private func WriteObservationStep(writer Utf8JsonWriter, step JsonElement, ms int32) {
+        writer.WriteStartObject()
+        for field in step.EnumerateObject() {
+            if field.NameEquals("args") {
+                writer.WriteStartObject("args")
+                for argument in field.Value.EnumerateObject() {
+                    if argument.NameEquals("withinMs") {
+                        writer.WriteNumber("withinMs", ms)
+                    } else {
+                        argument.WriteTo(writer)
+                    }
+                }
+                writer.WriteEndObject()
+            } else {
+                field.WriteTo(writer)
+            }
+        }
+        writer.WriteEndObject()
+    }
 }
 
 public class ConformanceSuite {
@@ -64,7 +143,7 @@ public class ConformanceSuite {
         Array.Sort(files, StringComparer.Ordinal)
         let paths = Dictionary[string, string](StringComparer.Ordinal)
         for file in files {
-            let scenario = Validate(schema, file)
+            let scenario = Validate(schema, file, true)
             let id = SuiteJson.Text(scenario, "id")
             if !Scenarios.TryAdd(id, scenario) {
                 throw InvalidDataException("$file: duplicate scenario id '$id'")
@@ -84,7 +163,7 @@ public class ConformanceSuite {
             if scenario.TryGetProperty("recording", out let recording) {
                 CheckRecording(recording.GetString()!!)
             }
-            CheckSteps(id, scenario.GetProperty("steps"))
+            CheckSteps(id, scenario.GetProperty("steps"), tables)
             for item in scenario.GetProperty("covers").EnumerateArray() {
                 Cover(id, item.GetString()!!)
             }
@@ -99,94 +178,50 @@ public class ConformanceSuite {
     }
 
     shared {
-        public func LoadStandaloneScenarios(root string, scenarioPath string) SortedDictionary[string, JsonElement] {
-            let fullRoot = Path.GetFullPath(root)
-            let schema = JsonSchema.Build(SuiteJson.Read(Path.Combine(fullRoot, "schema", "scenario.schema.json")))
-            let files = if Directory.Exists(scenarioPath) {
-                Directory.GetFiles(scenarioPath, "*.json", SearchOption.AllDirectories)
-            } else if File.Exists(scenarioPath) {
-                []string{Path.GetFullPath(scenarioPath)}
-            } else {
-                throw FileNotFoundException("Self-test scenario path not found: '$scenarioPath'.")
-            }
-            Array.Sort(files, StringComparer.Ordinal)
-            if files.Length == 0 {
-                throw InvalidDataException("No scenario files found under '$scenarioPath'.")
-            }
-            let scenarios = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
-            for file in files {
-                let scenario = ValidateWithSchema(schema, file)
-                let id = SuiteJson.Text(scenario, "id")
-                if !scenarios.TryAdd(id, scenario) {
-                    throw InvalidDataException("$file: duplicate scenario id '$id'")
-                }
-                ValidateStepsShape(id, scenario.GetProperty("steps"))
-            }
-            return scenarios
+    public func LoadStandaloneScenarios(root string, scenarioPath string) SortedDictionary[string, JsonElement] {
+        let schema = JsonSchema.Build(SuiteJson.Read(Path.Combine(root, "schema", "scenario.schema.json")))
+        let files = if Directory.Exists(scenarioPath) {
+            Directory.GetFiles(scenarioPath, "*.json", SearchOption.AllDirectories)
+        } else if File.Exists(scenarioPath) {
+            []string{scenarioPath}
+        } else {
+            throw FileNotFoundException("Self-test scenario path not found: '$scenarioPath'.")
         }
-
-        internal func ValidateWithSchema(schema JsonSchema, file string) JsonElement {
-            let value = SuiteJson.Read(file)
-            let result = schema.Evaluate(value, EvaluationOptions{OutputFormat: OutputFormat.List})
-            if !result.IsValid {
-                let messages = List[string]()
-                for finding in result.Details ?? List[EvaluationResults]() {
-                    if !finding.IsValid && finding.Errors != nil {
-                        for keyword, message in finding.Errors!! {
-                            messages.Add("${finding.InstanceLocation} [$keyword] $message")
-                        }
-                    }
-                }
-                throw InvalidDataException("$file: schema validation failed: " + string.Join("; ", messages))
-            }
-            return value
+        Array.Sort(files, StringComparer.Ordinal)
+        if files.Length == 0 {
+            throw InvalidDataException("No scenario files found under '$scenarioPath'.")
         }
-
-        internal func ValidateStepsShape(id string, steps JsonElement) {
-            let named = HashSet[string](StringComparer.Ordinal)
-            let pending = HashSet[string](StringComparer.Ordinal)
-            for step in steps.EnumerateArray() {
-                let op = SuiteJson.Text(step, "op")
-                let startsCall = step.TryGetProperty("async", out let start) && start.GetBoolean()
-                if startsCall && (op == "observe" || op == "await" || op == "cancel") {
-                    throw InvalidDataException("$id: $op cannot start a pending operation")
-                }
-                if op == "cancel" || op == "await" {
-                    let target = SuiteJson.Text(step.GetProperty("args"), "step")
-                    if !pending.Contains(target) {
-                        throw InvalidDataException("$id: $op references a non-pending step '$target'")
-                    }
-                    if op == "await" {
-                        let _ = pending.Remove(target)
-                    }
-                }
-                if step.TryGetProperty("id", out let key) {
-                    let name = key.GetString()!!
-                    if !named.Add(name) {
-                        throw InvalidDataException("$id: duplicate step '$name'")
-                    }
-                    if startsCall {
-                        let _ = pending.Add(name)
-                    }
-                }
+        let scenarios = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        for file in files {
+            let scenario = Validate(schema, file, true)
+            let id = SuiteJson.Text(scenario, "id")
+            if !scenarios.TryAdd(id, scenario) {
+                throw InvalidDataException("$file: duplicate scenario id '$id'")
             }
+            CheckSteps(id, scenario.GetProperty("steps"), nil)
         }
+        return scenarios
     }
 
-    private func Validate(schema JsonSchema, file string) JsonElement -> ValidateWithSchema(schema, file)
-
-    private func CheckRecording(name string) {
-        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
-        let file = FileInfo(Path.Combine(dir.FullName, name))
-        if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
-           Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
-           (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
-           (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
-            throw InvalidDataException("recording must name an existing file under recordings/: $name")
+    private func Validate(schema JsonSchema, file string, scenario bool = false) JsonElement {
+        let value = SuiteJson.Read(file)
+        let input = if scenario { SuiteJson.WithCanonicalObservationDeadlines(value, file) } else { value }
+        let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
+        if !result.IsValid {
+            let messages = List[string]()
+            for finding in result.Details ?? List[EvaluationResults]() {
+                if !finding.IsValid && finding.Errors != nil {
+                    for keyword, message in finding.Errors!! {
+                        messages.Add("${finding.InstanceLocation} [$keyword] $message")
+                    }
+                }
+            }
+            throw InvalidDataException("$file: schema validation failed: " + string.Join("; ", messages))
         }
+        return value
     }
 
-    private func CheckSteps(id string, steps JsonElement) {
+    private func CheckSteps(id string, steps JsonElement, tables JsonElement?) {
         let named = HashSet[string](StringComparer.Ordinal)
         let pending = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -213,15 +248,29 @@ public class ConformanceSuite {
                     let _ = pending.Add(name)
                 }
             }
-            if step.TryGetProperty("expectFor", out let overrides) {
-                for item in overrides.EnumerateObject() {
-                    let row = SuiteJson.Text(item.Value, "divergence")
-                    if !tables.GetProperty("divergences").TryGetProperty(row, out let divergence) ||
-                       !divergence.GetProperty("declaredFor").EnumerateArray().Any(sdk -> sdk.GetString() == item.Name) {
-                        throw InvalidDataException("$id: no divergence '$row' for ${item.Name}")
+            if let declared = tables {
+                if step.TryGetProperty("expectFor", out let overrides) {
+                    for item in overrides.EnumerateObject() {
+                        let row = SuiteJson.Text(item.Value, "divergence")
+                        if !declared.GetProperty("divergences").TryGetProperty(row, out let divergence) ||
+                           !divergence.GetProperty("declaredFor").EnumerateArray().Any(sdk -> sdk.GetString() == item.Name) {
+                            throw InvalidDataException("$id: no divergence '$row' for ${item.Name}")
+                        }
                     }
                 }
             }
+        }
+    }
+    }
+
+    private func CheckRecording(name string) {
+        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
+        let file = FileInfo(Path.Combine(dir.FullName, name))
+        if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
+           Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
+           (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
+           (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
+            throw InvalidDataException("recording must name an existing file under recordings/: $name")
         }
     }
 

@@ -1,0 +1,353 @@
+{
+  "root": {
+    "kind": "mapping",
+    "line": 2,
+    "entries": [
+      {
+        "key": "schema_version",
+        "keyLine": 2,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 2,
+          "style": "plain",
+          "value": "1"
+        }
+      },
+      {
+        "key": "session_id",
+        "keyLine": 3,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 3,
+          "style": "doubleQuoted",
+          "value": "rec-2026-12-17-001"
+        }
+      },
+      {
+        "key": "recorded_at",
+        "keyLine": 4,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "scalar",
+          "line": 4,
+          "style": "doubleQuoted",
+          "value": "2026-12-17T00:00:00Z"
+        }
+      },
+      {
+        "key": "metadata",
+        "keyLine": 5,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "mapping",
+          "line": 6,
+          "entries": [
+            {
+              "key": "provider",
+              "keyLine": 6,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 6,
+                "style": "doubleQuoted",
+                "value": "mock-llm"
+              }
+            },
+            {
+              "key": "model",
+              "keyLine": 7,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "scalar",
+                "line": 7,
+                "style": "plain",
+                "value": "gpt-test-1"
+              }
+            },
+            {
+              "key": "tags",
+              "keyLine": 8,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "sequence",
+                "line": 8,
+                "items": []
+              }
+            },
+            {
+              "key": "extra_headers",
+              "keyLine": 9,
+              "keyStyle": "plain",
+              "value": {
+                "kind": "mapping",
+                "line": 9,
+                "entries": []
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "exchanges",
+        "keyLine": 10,
+        "keyStyle": "plain",
+        "value": {
+          "kind": "sequence",
+          "line": 11,
+          "items": [
+            {
+              "kind": "mapping",
+              "line": 11,
+              "entries": [
+                {
+                  "key": "id",
+                  "keyLine": 11,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 11,
+                    "style": "plain",
+                    "value": "ex-01"
+                  }
+                },
+                {
+                  "key": "request",
+                  "keyLine": 12,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "mapping",
+                    "line": 13,
+                    "entries": [
+                      {
+                        "key": "method",
+                        "keyLine": 13,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 13,
+                          "style": "plain",
+                          "value": "POST"
+                        }
+                      },
+                      {
+                        "key": "path",
+                        "keyLine": 14,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 14,
+                          "style": "plain",
+                          "value": "/v1/responses"
+                        }
+                      },
+                      {
+                        "key": "headers",
+                        "keyLine": 15,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "mapping",
+                          "line": 16,
+                          "entries": [
+                            {
+                              "key": "content-type",
+                              "keyLine": 16,
+                              "keyStyle": "doubleQuoted",
+                              "value": {
+                                "kind": "scalar",
+                                "line": 16,
+                                "style": "plain",
+                                "value": "application/json"
+                              }
+                            },
+                            {
+                              "key": "x-request:id",
+                              "keyLine": 17,
+                              "keyStyle": "doubleQuoted",
+                              "value": {
+                                "kind": "scalar",
+                                "line": 17,
+                                "style": "doubleQuoted",
+                                "value": "req-001"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "key": "body",
+                        "keyLine": 18,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 18,
+                          "style": "literal",
+                          "value": "{\n  \"model\": \"gpt-test-1\",\n  \"input\": \"hello\"\n}\n"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "key": "response",
+                  "keyLine": 23,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "mapping",
+                    "line": 24,
+                    "entries": [
+                      {
+                        "key": "status",
+                        "keyLine": 24,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 24,
+                          "style": "plain",
+                          "value": "200"
+                        }
+                      },
+                      {
+                        "key": "summary",
+                        "keyLine": 25,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 25,
+                          "style": "folded",
+                          "value": "Completed successfully on first attempt with zero retries."
+                        }
+                      },
+                      {
+                        "key": "chunks",
+                        "keyLine": 28,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "sequence",
+                          "line": 29,
+                          "items": [
+                            {
+                              "kind": "scalar",
+                              "line": 29,
+                              "style": "doubleQuoted",
+                              "value": "Hello, "
+                            },
+                            {
+                              "kind": "scalar",
+                              "line": 30,
+                              "style": "doubleQuoted",
+                              "value": "world!\n"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "mapping",
+              "line": 31,
+              "entries": [
+                {
+                  "key": "id",
+                  "keyLine": 31,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "scalar",
+                    "line": 31,
+                    "style": "plain",
+                    "value": "ex-02"
+                  }
+                },
+                {
+                  "key": "request",
+                  "keyLine": 32,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "mapping",
+                    "line": 33,
+                    "entries": [
+                      {
+                        "key": "method",
+                        "keyLine": 33,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 33,
+                          "style": "plain",
+                          "value": "GET"
+                        }
+                      },
+                      {
+                        "key": "path",
+                        "keyLine": 34,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 34,
+                          "style": "plain",
+                          "value": "/v1/health"
+                        }
+                      },
+                      {
+                        "key": "headers",
+                        "keyLine": 35,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "mapping",
+                          "line": 35,
+                          "entries": []
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "key": "response",
+                  "keyLine": 36,
+                  "keyStyle": "plain",
+                  "value": {
+                    "kind": "mapping",
+                    "line": 37,
+                    "entries": [
+                      {
+                        "key": "status",
+                        "keyLine": 37,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 37,
+                          "style": "plain",
+                          "value": "204"
+                        }
+                      },
+                      {
+                        "key": "body",
+                        "keyLine": 38,
+                        "keyStyle": "plain",
+                        "value": {
+                          "kind": "scalar",
+                          "line": 38,
+                          "style": "plain",
+                          "value": "~",
+                          "isNull": true
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "anchors": [],
+  "aliases": [],
+  "tags": [],
+  "hasDisallowedFeatures": false
+}

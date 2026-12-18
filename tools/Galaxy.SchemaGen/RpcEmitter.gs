@@ -7,14 +7,16 @@ import System.Linq
 import System.Text.Json
 
 internal class RpcEmitter {
-    private let api JsonElement
+    private let references ApiReferences
+    private let wire WireEmitter
     private let methods []RpcLeaf
     private let symbols HashSet[string]
 
-    internal init(api JsonElement, methods []RpcLeaf, symbols HashSet[string]) {
-        this.api = api
+    internal init(methods []RpcLeaf, symbols HashSet[string], references ApiReferences, wire WireEmitter) {
+        this.references = references
         this.methods = methods
         this.symbols = symbols
+        this.wire = wire
     }
 
     private func Declare(symbol string) {
@@ -33,14 +35,24 @@ internal class RpcEmitter {
                 case "Metadata": "ContractMetadata"
                 default: "IReadOnlyList[string]"
             }
-            let dictionary = "Dictionary[string, $kind]"
-            output.Line("public shared class Contract${table}Table {")
+            let dictionary = "Dictionary[(string, bool), $kind]"
+            let name = "Contract${table}Table"
+            Declare(name)
+            output.Line("public shared class $name {")
             output.Line("    private let entries $dictionary = Create()")
-            output.Line("    public func Lookup(method string) $kind? -> entries.GetValueOrDefault(method)")
+            output.Line("    public func Lookup(method string) $kind? {")
+            output.Line("        let incoming = LookupIncoming(method)")
+            output.Line("        let outgoing = LookupOutgoing(method)")
+            output.Line("        return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }")
+            output.Line("    }")
+            output.Line("    public func LookupIncoming(method string) $kind? -> entries.GetValueOrDefault((method, true))")
+            output.Line("    public func LookupOutgoing(method string) $kind? -> entries.GetValueOrDefault((method, false))")
             output.Line("    private func Create() $dictionary {")
-            output.Line("        let result = $dictionary(StringComparer.Ordinal)")
+            output.Line("        let result = $dictionary()")
             for leaf in methods {
-                let key = Quote(leaf.Method)
+                let incoming = leaf.Direction == RpcDirection.Incoming
+                let direction = if incoming { "true" } else { "false" }
+                let key = "(${Quote(leaf.Method)}, $direction)"
                 let access = Field(leaf.Schema, "access")
                 let flags = "ContractAccess(${Flag(access, "localAuthority")}, ${Flag(access, "noExtension")}, ${Flag(access, "ownerOnly")})"
                 let visibility = Quote(leaf.Visibility)
@@ -52,7 +64,7 @@ internal class RpcEmitter {
                     let stability = Quote(Text(leaf.Schema, "stability"))
                     let feature = Quote(Text(leaf.Schema, "feature"))
                     output.Line("        result.Add($key, ContractMetadata($stability, $feature, $visibility, $flags, ${Quote(leaf.Handling)}))")
-                } else if table == "ExperimentalFields" && PartialSurface(leaf.Method) {
+                } else if table == "ExperimentalFields" && incoming && PartialSurface(leaf.Method) {
                     let fields = ExperimentalFields(leaf)
                     output.Line("        result.Add($key, Array.AsReadOnly([]string{${string.Join(", ", fields)}}))")
                 }
@@ -65,26 +77,28 @@ internal class RpcEmitter {
     private func ExperimentalFields(leaf RpcLeaf) []string {
         let fields = SortedSet[string](StringComparer.Ordinal)
         let parameters = Field(leaf.Schema, "params")
-        let shape = ObjectShape(api, parameters)
-        for wire, field in shape.Fields {
-            if Text(field, "x-stability") == "experimental" {
-                let _ = fields.Add(Quote(wire))
-            }
-            if wire == "callbacks" {
-                for callback, spec in ObjectShape(api, field).Fields {
-                    if Text(spec, "x-stability") == "experimental" {
+        let legacyCallbacks = List[(JsonElement, JsonElement?)]()
+        let shape = ObjectShape(references, parameters, legacyCallbacks: legacyCallbacks)
+        let stability = ApiShape(references, List[string](), leaf.Method, nil)
+        for wire, declarations in shape.Declarations {
+            for (field, _, anchor) in declarations {
+                if stability.HasExperimentalMember(field, anchor) {
+                    let _ = fields.Add(Quote(wire))
+                }
+                if wire != "callbacks" {
+                    continue
+                }
+                for callback, specs in ObjectShape(references, field, anchor).Declarations {
+                    if specs.Any(entry -> stability.HasExperimentalMember(entry.Item1, entry.Item3)) {
                         let _ = fields.Add(Quote("callbacks.$callback"))
                     }
                 }
             }
         }
-        for node in []JsonElement{parameters, leaf.Schema} {
-            let callbacks = Field(node, "callbacks")
-            if callbacks.ValueKind == JsonValueKind.Object {
-                for item in callbacks.EnumerateObject() {
-                    if Text(item.Value, "x-stability") == "experimental" {
-                        let _ = fields.Add(Quote(item.Name))
-                    }
+        for (callbacks, anchor) in legacyCallbacks {
+            for entry in callbacks.EnumerateObject() {
+                if stability.HasExperimentalMember(entry.Value, anchor) {
+                    let _ = fields.Add(Quote(entry.Name))
                 }
             }
         }
@@ -139,24 +153,28 @@ internal class RpcEmitter {
         var parameters = "default(JsonElement)"
         if leaf.HasParams {
             var value = "parameters"
-            if session {
-                let shape = ObjectShape(api, Field(leaf.Schema, "params"))
+            let bindSerialized = session && wire.BindsSerializedSession(leaf.ParamsName)
+            if session && !bindSerialized {
+                let shape = wire.DtoShape(leaf.ParamsName)
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
                     let member = Identifier(wire)
-                    let expression = if wire == "sessionId" { "sessionId" } else { "parameters.$member" }
+                    let expression = if wire != "sessionId" { "parameters.$member" } else if this.wire.HasRawSessionId(leaf.ParamsName) {
+                        "JsonElement.Parse(\"\\\"\" + JsonEncodedText.Encode(sessionId).ToString() + \"\\\"\")"
+                    } else { "sessionId" }
                     copy.Add("$member: $expression")
                 }
                 if shape.HasExtensionData {
-                    output.Line("        let extensions = Dictionary[string, JsonElement](parameters.AdditionalProperties)")
+                    let member = shape.ExtensionDataMember()
+                    output.Line("        let extensions = Dictionary[string, JsonElement](parameters.$member)")
                     output.Line("        let _ = extensions.Remove(\"sessionId\")")
-                    copy.Add("AdditionalProperties: extensions")
+                    copy.Add("$member: extensions")
                 }
                 output.Line("        let bound = ${leaf.ParamsName}{${string.Join(", ", copy)}}")
                 value = "bound"
             }
             output.Line("        let payload = JsonSerializer.SerializeToElement($value, RpcJsonContext.Default.${leaf.ParamsName})")
-            parameters = "payload"
+            parameters = if bindSerialized { "ContractWire.BindSession(payload, sessionId)" } else { "payload" }
         }
         let method = Quote(leaf.Method)
         if leaf.Notification {
@@ -164,7 +182,8 @@ internal class RpcEmitter {
             output.Line("        transport.Notify($method, $parameters)")
             output.Line("        return Task.CompletedTask")
         } else {
-            output.Line("        return ContractWire.RequestAsync(transport, $method, $parameters, RpcJsonContext.Default.${leaf.ResultName}, token)")
+            let request = if leaf.NullableResult { "RequestNullableAsync" } else { "RequestAsync" }
+            output.Line("        return ContractWire.$request(transport, $method, $parameters, RpcJsonContext.Default.${leaf.ResultName}, token)")
         }
         output.Line("    }")
     }
@@ -230,7 +249,8 @@ internal class RpcEmitter {
             let reply = if leaf.Notification {
                 "ContractWire.CompleteAsync($invoke)"
             } else {
-                "ContractWire.ReplyAsync($invoke, RpcJsonContext.Default.${leaf.ResultName})"
+                let serialize = if leaf.NullableResult { "ReplyNullableAsync" } else { "ReplyAsync" }
+                "ContractWire.$serialize($invoke, RpcJsonContext.Default.${leaf.ResultName})"
             }
             helpers.Add("        transport.Register(${Quote(leaf.Method)}, $id, (raw, token) -> $reply)")
         }
@@ -257,7 +277,8 @@ func SdkFile() Source {
 
 func Signature(leaf RpcLeaf, name string) string {
     let arg = if leaf.HasParams { "parameters ${leaf.ParamsName}, " } else { "" }
-    let result = if leaf.Notification { "Task" } else { "Task[${leaf.ResultName}]" }
+    let nullable = if leaf.NullableResult { "?" } else { "" }
+    let result = if leaf.Notification { "Task" } else { "Task[${leaf.ResultName}$nullable]" }
     return "func ${name}Async(${arg}token CancellationToken) $result"
 }
 

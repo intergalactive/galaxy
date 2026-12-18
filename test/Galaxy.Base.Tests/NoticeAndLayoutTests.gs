@@ -47,12 +47,23 @@ public class NoticeAndLayoutTests {
     }
 
     @Fact
-    public func RepositoryRoot_HasNoLicenseFile() {
+    public func RepositoryRoot_HasMitLicenseFile() {
         let root = RepoPaths.FindRepoRoot()
-        let forbidden = []string{"LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"}
-        for name in forbidden {
+        let licensePath = Path.Combine(root, "LICENSE")
+        Assert.True(File.Exists(licensePath), "Expected root LICENSE file at '$licensePath'.")
+
+        let rawBytes = File.ReadAllBytes(licensePath)
+        Assert.DoesNotContain(uint8(13), rawBytes)
+
+        let text = GoldenAssert.NormalizeLineEndings(Encoding.UTF8.GetString(rawBytes))
+        Assert.Contains("MIT License", text, StringComparison.Ordinal)
+        Assert.Contains("Copyright (c) 2026 intergalactive", text, StringComparison.Ordinal)
+        Assert.Contains("Permission is hereby granted, free of charge", text, StringComparison.Ordinal)
+
+        let duplicates = []string{"LICENSE.md", "LICENSE.txt", "COPYING"}
+        for name in duplicates {
             let fullPath = Path.Combine(root, name)
-            Assert.False(File.Exists(fullPath), "Repository must not contain '$name' before reveal.")
+            Assert.False(File.Exists(fullPath), "Repository must not contain duplicate license file '$name'.")
         }
     }
 
@@ -84,7 +95,7 @@ public class NoticeAndLayoutTests {
         Assert.Empty(baseRefs)
 
         let coreRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Runtime.Core", "Galaxy.Runtime.Core.gsproj"))
-        Assert.Equal([]string{"Galaxy.Base"}, coreRefs)
+        Assert.Equal([]string{"Galaxy.Base", "Galaxy.Contracts"}, coreRefs)
 
         let runtimeRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Runtime", "Galaxy.Runtime.gsproj"))
         Assert.Equal([]string{"Galaxy.Base", "Galaxy.Runtime.Core"}, runtimeRefs)

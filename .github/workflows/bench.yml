@@ -1,0 +1,113 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: "0 7 * * *"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+
+jobs:
+  bench:
+    name: ${{ matrix.rid }} (report only)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os_family: linux
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-arm64
+            os_family: linux
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: linux-musl-x64
+            os_family: linux-musl
+            runner: ubuntu-24.04
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: linux-musl-arm64
+            os_family: linux-musl
+            runner: ubuntu-24.04-arm
+            runner_mode: native
+            alpine: true
+            container_image: alpine:3.21
+          - rid: osx-x64
+            os_family: macos
+            runner: macos-15-intel
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: osx-arm64
+            os_family: macos
+            runner: macos-15
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-x64
+            os_family: windows
+            runner: windows-2025
+            runner_mode: native
+            alpine: false
+            container_image: ""
+          - rid: win-arm64
+            os_family: windows
+            runner: windows-11-arm
+            runner_mode: native
+            alpine: false
+            container_image: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        if: ${{ !matrix.alpine }}
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Benchmark stdio fixture on native host
+        if: ${{ !matrix.alpine }}
+        run: |
+          dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
+          dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- run bench/echo.json report.json --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}"
+
+      - name: Benchmark stdio fixture on native musl
+        if: ${{ matrix.alpine }}
+        shell: bash
+        env:
+          CONTAINER_IMAGE: ${{ matrix.container_image }}
+          BENCH_RID: ${{ matrix.rid }}
+          BENCH_LABEL: ${{ matrix.runner }}
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work \
+            -e GITHUB_SHA -e BENCH_RID -e BENCH_LABEL -e DOTNET_CLI_TELEMETRY_OPTOUT \
+            "$CONTAINER_IMAGE" sh -euxc '
+              apk add --no-cache bash curl icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              export DOTNET_ROOT=/usr/local/dotnet
+              export PATH="$DOTNET_ROOT:$PATH"
+              dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
+              dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- run bench/echo.json report.json --rid "$BENCH_RID" --runner-label "$BENCH_LABEL"
+            '
+
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.rid }}
+          path: report.json
+          if-no-files-found: error
+          retention-days: 14

@@ -49,11 +49,6 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($EffectiveVersion)) {
 
 Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $VersionPrefix | Version: $EffectiveVersion | Commit: $CommitSha | CI Run: $CiRunId"
 
-$AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
-$R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
-New-Item -ItemType Directory -Force -Path $AotDir | Out-Null
-New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
-
 if ($RunnerMode -eq "native") {
     Write-Host "==> Building Galaxy.slnx (Release)"
     dotnet build Galaxy.slnx -c Release `
@@ -62,6 +57,10 @@ if ($RunnerMode -eq "native") {
         "-p:GalaxyCiRunId=$CiRunId" `
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+
+    Write-Host "==> Verifying the interface string catalog and compiled test map"
+    dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
+    if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
 
     Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
@@ -74,7 +73,8 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
-        dotnet test Galaxy.slnx -c Release --no-build `
+        dotnet test Galaxy.slnx -c Release --no-build -m:1 `
+            --blame-hang-timeout 10m --blame-hang-dump-type none `
             --logger "trx;LogFileName=results-$TargetRid.trx" `
             --nologo
         $testExitCode = $LASTEXITCODE
@@ -86,20 +86,40 @@ if ($RunnerMode -eq "native") {
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
 
-    $TrxFiles = Get-ChildItem -Path "test" -Filter "*.trx" -Recurse
-    foreach ($trx in $TrxFiles) {
-        $projName = Split-Path (Split-Path $trx.DirectoryName -Parent) -Leaf
-        $dest = Join-Path $TrxOutDir "$projName-results-$TargetRid.trx"
-        Copy-Item -Path $trx.FullName -Destination $dest -Force
+    $trxCount = 0
+    foreach ($project in Get-ChildItem -Path "test" -Directory) {
+        $results = Join-Path $project.FullName "TestResults"
+        if (!(Test-Path $results -PathType Container)) { continue }
+        foreach ($trx in Get-ChildItem -Path $results -Filter "*.trx" -File) {
+            $dest = Join-Path $TrxOutDir "$($project.Name)-results-$TargetRid.trx"
+            Copy-Item -Path $trx.FullName -Destination $dest -Force
+            $trxCount++
+        }
+        if ($testExitCode -ne 0) {
+            foreach ($sequence in Get-ChildItem -Path $results -Filter "Sequence_*.xml" -File -Recurse) {
+                $dest = Join-Path $TrxOutDir "$($project.Name)-$($sequence.Name)"
+                Copy-Item -Path $sequence.FullName -Destination $dest -Force
+            }
+        }
     }
-    if ($TrxFiles.Count -eq 0) {
-        throw "No TRX files were produced on native leg $TargetRid (test exit code: $testExitCode)."
-    }
-    Write-Host "==> Collected $($TrxFiles.Count) TRX file(s) into $TrxOutDir"
     if ($testExitCode -ne 0) {
-        throw "dotnet test failed with exit code $testExitCode (TRX reports staged)."
+        throw "dotnet test failed with exit code $testExitCode (available diagnostics staged)."
     }
+    if ($trxCount -eq 0) {
+        throw "No TRX files were produced on native leg $TargetRid."
+    }
+    Write-Host "==> Collected $trxCount TRX file(s) into $TrxOutDir"
 }
+
+if ($env:RUN_PUBLISH -ceq 'false') {
+    Write-Host "==> Skipping executable publish and verification for $TargetRid."
+    return
+}
+
+$AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
+$R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
+New-Item -ItemType Directory -Force -Path $AotDir | Out-Null
+New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
 
 function Publish-Executable {
     param(

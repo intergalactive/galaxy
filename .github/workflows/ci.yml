@@ -7,7 +7,13 @@ on:
     tags:
       - "v*"
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'label' || 'build' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,9 +25,40 @@ env:
   MSBUILDDISABLENODEREUSE: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      # Skipped (non-PR), missing, or failed classification always means full CI.
+      run_product_matrix: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
+      run_publish: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
+    steps:
+      - name: Fetch PR history for merge-base comparison
+        id: checkout
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: diff
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 ci/classify_changes.py
+
   build-and-test:
     name: ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    needs: changes
+    if: ${{ needs.changes.outputs.run_product_matrix == 'true' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
+    env:
+      RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +129,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev
 
-      - name: Build, test, publish, and verify (Unix native host)
+      - name: Build, test, and optionally publish and verify (Unix native host)
         if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
         shell: bash
         env:
@@ -102,7 +139,7 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: bash ci/publish-and-verify.sh
 
-      - name: Build, test, publish, and verify (Alpine musl container)
+      - name: Build, test, and optionally publish and verify (Alpine musl container)
         if: ${{ matrix.alpine }}
         shell: bash
         env:
@@ -123,6 +160,7 @@ jobs:
             -e GITHUB_RUN_ID="$CI_RUN_ID" \
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
+            -e RUN_PUBLISH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
@@ -133,6 +171,7 @@ jobs:
             -e HOST_GID="$HOST_GID" \
             "$CONTAINER_IMAGE" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              git config --global --add safe.directory /work
               curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
@@ -143,7 +182,7 @@ jobs:
               exit "$rc"
             '
 
-      - name: Build, test, publish, and verify (Windows)
+      - name: Build, test, and optionally publish and verify (Windows)
         if: ${{ matrix.os_family == 'windows' }}
         shell: pwsh
         env:
@@ -153,18 +192,20 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
 
-      - name: Upload TRX test results
+      - name: Upload TRX and test hang diagnostics
         if: ${{ always() && matrix.runner_mode == 'native' }}
         uses: actions/upload-artifact@v4
         with:
           name: trx-${{ matrix.rid }}
-          path: artifacts/trx/${{ matrix.rid }}/*.trx
+          path: |
+            artifacts/trx/${{ matrix.rid }}/*.trx
+            artifacts/trx/${{ matrix.rid }}/*Sequence_*.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ matrix.os_family != 'windows' }}
+        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family != 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -174,7 +215,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Windows)
-        if: ${{ matrix.os_family == 'windows' }}
+        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -185,9 +226,10 @@ jobs:
 
   os-coverage:
     name: os-coverage
-    needs: build-and-test
-    if: ${{ !cancelled() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
+    needs: [changes, build-and-test]
+    if: ${{ !cancelled() && needs.changes.outputs.run_product_matrix == 'true' && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -210,7 +252,9 @@ jobs:
 
   spikecheck:
     name: spikecheck
+    if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -228,75 +272,112 @@ jobs:
             --check-workflow .github/workflows/ci.yml \
             --check-workflow .github/workflows/spike.yml
 
-  conformance-wire:
-    name: conformance-wire
+  schema-gates:
+    name: schema-gates
     runs-on: ubuntu-24.04
+    concurrency:
+      group: schema-gates-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Check wire-tier conformance trigger paths
-        id: filter
+      - name: Detect schema, generator, or golden changes
+        id: detect
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref }}
-          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          WIRE_TRIGGER_PATTERN='^(schema/|conformance/peer/|src/Galaxy\.Sdk[^/]*/|conformance/)'
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REF_NAME" = "refs/heads/main" ] || [ "$IS_RELEASE_TAG" = "true" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          schema_paths=(schema/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/ .gitattributes
+            .github/workflows/ci.yml Directory.Build.props Directory.Build.targets Directory.Packages.props global.json)
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$PR_BASE_SHA"
+            fi
+            MERGE_BASE="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            echo "base_ref=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+
+            CHANGED="$(git diff --name-only "$MERGE_BASE" HEAD -- "${schema_paths[@]}")"
+            if [ -n "$CHANGED" ]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
-          if [ -n "$BASE_SHA" ]; then
-            CHANGED="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
-          else
-            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+
+          BASE_REF=""
+          if [[ "$GITHUB_REF_NAME_FULL" == refs/tags/v* ]]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ]; then
+              BASE_REF="$PREV_TAG"
+            elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
+              BASE_REF="$(git rev-parse HEAD^)"
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              if ! git fetch --no-tags -- origin "$PUSH_BEFORE" || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::error::Cannot load prior push commit $PUSH_BEFORE."
+                exit 1
+              fi
+            fi
+            BASE_REF="$PUSH_BEFORE"
+          elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
+            BASE_REF="$(git rev-parse HEAD^)"
           fi
-          if printf '%s\n' "$CHANGED" | grep -qE "$WIRE_TRIGGER_PATTERN"; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_NAME_FULL" != refs/tags/* ]] && [ -n "$BASE_REF" ]; then
+            CHANGED="$(git diff --name-only "$BASE_REF" HEAD -- "${schema_paths[@]}")"
+            if [ -z "$CHANGED" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET 11.0.101
-        if: ${{ steps.filter.outputs.should_run == 'true' }}
+        if: ${{ steps.detect.outputs.run == 'true' }}
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.101"
 
-      - name: Build wire-tier conformance harness
-        if: ${{ steps.filter.outputs.should_run == 'true' }}
+      - name: Build Galaxy.SchemaGen
+        if: ${{ steps.detect.outputs.run == 'true' }}
         shell: bash
         run: |
-          dotnet build conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --nologo
-          dotnet build conformance/peer/Galaxy.Conformance.Peer.gsproj -c Release --nologo
-          dotnet build conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj -c Release --nologo
+          dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
 
-      - name: Validate conformance suite and run wire-tier self-test
-        if: ${{ steps.filter.outputs.should_run == 'true' }}
+      - name: Schema lint
+        if: ${{ steps.detect.outputs.run == 'true' }}
         shell: bash
         run: |
-          dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \
-            validate --root conformance
-          dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \
-            selftest \
-            --root conformance \
-            --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver \
-            --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer \
-            --schema-bundle conformance/selftest/schema/bundle.json \
-            --junit artifacts/conformance-wire-selftest.xml
+          dotnet run --project tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --no-build -- \
+            lint --schema-dir schema
 
-      - name: Upload wire-tier JUnit XML report
-        if: ${{ steps.filter.outputs.should_run == 'true' && always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: junit-conformance-wire
-          path: artifacts/conformance-wire-selftest.xml
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+      - name: Schema compatibility gate
+        if: ${{ steps.detect.outputs.run == 'true' && steps.detect.outputs.base_ref != '' }}
+        shell: bash
+        env:
+          COMPAT_BASE_REF: ${{ steps.detect.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] ||
+             [ "$(jq '[.pull_request.labels[].name] | index("schema-break-ok") != null' "$GITHUB_EVENT_PATH")" = "true" ]; then
+            EXTRA_ARGS+=(--waive-experimental)
+          fi
+          dotnet run --project tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --no-build -- \
+            compat --base-git "$COMPAT_BASE_REF" --candidate schema "${EXTRA_ARGS[@]}"
+
+      - name: Generated-code golden gate
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        shell: bash
+        run: |
+          dotnet run --project tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --no-build -- \
+            golden --check --schema-dir schema --golden-dir src/Galaxy.Contracts/Generated

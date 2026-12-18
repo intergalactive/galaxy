@@ -139,14 +139,14 @@ public class ManualTimeProviderTests {
         let tasks = [workerCount]Task
 
         for w in 0 ... workerCount {
-            tasks[w] = Task.Run(() -> {
+            tasks[w] = TestLiveness.RunDedicated(() -> {
                 for _ in 0 ... stepsPerWorker {
                     clock.Advance(step)
                 }
             })
         }
 
-        await Task.WhenAll(tasks)
+        await Task.WhenAll(tasks).WaitAsync(TestLiveness.Watchdog)
 
         let expectedTotal = TimeSpan.FromMilliseconds(float64(workerCount * stepsPerWorker * 10))
         Assert.Equal(start + expectedTotal, clock.GetUtcNow())
@@ -196,7 +196,7 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
-    public func CrossThreadZeroDueTimerCreatedDuringCallback_DoesNotDeadlockAndFires() {
+    public async func CrossThreadZeroDueTimerCreatedDuringCallback_DoesNotDeadlockAndFires() Task {
         let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
         let clock = ManualTimeProvider(start)
         var crossThreadFired = 0
@@ -219,14 +219,14 @@ public class ManualTimeProviderTests {
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default
                 )
-                Assert.True(creator.Wait(5000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during active drain.")
+                Assert.True(creator.Wait(TestLiveness.Watchdog), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during active drain.")
             },
             nil,
             TimeSpan.FromSeconds(10),
             Timeout.InfiniteTimeSpan
         )
 
-        clock.Advance(TimeSpan.FromSeconds(10))
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10))).WaitAsync(TestLiveness.Watchdog)
         zeroTimer?.Dispose()
 
         Assert.Equal(1, Volatile.Read(in crossThreadFired))
@@ -261,7 +261,7 @@ public class ManualTimeProviderTests {
     }
 
     @Fact
-    public func CrossThreadZeroDueTimerCreatedDuringAdvanceListener_DoesNotDeadlockAndFiresBeforeAdvanceReturns() {
+    public async func CrossThreadZeroDueTimerCreatedDuringAdvanceListener_DoesNotDeadlockAndFiresBeforeAdvanceReturns() Task {
         let start = DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
         let clock = ManualTimeProvider(start)
         var fired = 0
@@ -286,11 +286,11 @@ public class ManualTimeProviderTests {
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default
                 )
-                Assert.True(creator.Wait(5000), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during listener dispatch.")
+                Assert.True(creator.Wait(TestLiveness.Watchdog), "Cross-thread CreateTimer(TimeSpan.Zero) deadlocked during listener dispatch.")
             }
         })
 
-        clock.Advance(TimeSpan.FromSeconds(10))
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10))).WaitAsync(TestLiveness.Watchdog)
         zeroTimer?.Dispose()
 
         Assert.Equal(1, Volatile.Read(in fired))
@@ -339,7 +339,7 @@ public class ManualTimeProviderTests {
         var totalActualFires = 0
 
         for _ in 0 ... iterations {
-            let idleTimer = clock.CreateTimer(
+            using let idleTimer = clock.CreateTimer(
                 (_) -> {
                     let _ = Interlocked.Increment(ref totalActualFires)
                 },
@@ -348,43 +348,11 @@ public class ManualTimeProviderTests {
                 Timeout.InfiniteTimeSpan
             )
             var createdZero ITimer? = nil
-
-            using let driver = clock.CreateTimer(
-                (_) -> {
-                    let t1 = Task.Factory.StartNew(
-                        () -> {
-                            createdZero = clock.CreateTimer(
-                                (_) -> {
-                                    let _ = Interlocked.Increment(ref totalActualFires)
-                                },
-                                nil,
-                                TimeSpan.Zero,
-                                Timeout.InfiniteTimeSpan
-                            )
-                        },
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    let t2 = Task.Factory.StartNew(
-                        () -> {
-                            let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
-                        },
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    )
-                    Assert.True(Task.WaitAll([]Task{t1, t2}, 5000), "Cross-thread zero-due CreateTimer/Change deadlocked.")
-                },
-                nil,
-                TimeSpan.FromMilliseconds(5),
-                Timeout.InfiniteTimeSpan
-            )
-            totalExpectedFires += 2
-
             var standaloneZero ITimer? = nil
-            let concurrentAdvance = Task.Run(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
-            let concurrentZero = Task.Run(() -> {
+            // Hold the active drain until the independently started registration returns.
+            let driverEntered = TaskCompletionSource[bool]()
+            let concurrentZero = TestLiveness.RunDedicated(() -> {
+                Assert.True(driverEntered.Task.Wait(TestLiveness.Watchdog), "Advance never entered the driver callback.")
                 standaloneZero = clock.CreateTimer(
                     (_) -> {
                         let _ = Interlocked.Increment(ref totalActualFires)
@@ -394,12 +362,35 @@ public class ManualTimeProviderTests {
                     Timeout.InfiniteTimeSpan
                 )
             })
-            totalExpectedFires += 1
 
-            await Task.WhenAll(concurrentAdvance, concurrentZero).WaitAsync(TimeSpan.FromSeconds(5))
+            using let driver = clock.CreateTimer(
+                (_) -> {
+                    driverEntered.SetResult(true)
+                    let t1 = TestLiveness.RunDedicated(() -> {
+                        createdZero = clock.CreateTimer(
+                            (_) -> {
+                                let _ = Interlocked.Increment(ref totalActualFires)
+                            },
+                            nil,
+                            TimeSpan.Zero,
+                            Timeout.InfiniteTimeSpan
+                        )
+                    })
+                    let t2 = TestLiveness.RunDedicated(() -> {
+                        let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+                    })
+                    Assert.True(Task.WaitAll([]Task{t1, t2, concurrentZero}, TestLiveness.Watchdog), "Cross-thread zero-due CreateTimer/Change deadlocked.")
+                },
+                nil,
+                TimeSpan.FromMilliseconds(5),
+                Timeout.InfiniteTimeSpan
+            )
+            totalExpectedFires += 3
+
+            let concurrentAdvance = TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
+            await Task.WhenAll(concurrentAdvance, concurrentZero).WaitAsync(TestLiveness.Watchdog)
             standaloneZero?.Dispose()
             createdZero?.Dispose()
-            idleTimer.Dispose()
         }
 
         Assert.Equal(totalExpectedFires, Volatile.Read(in totalActualFires))
@@ -424,7 +415,7 @@ public class ManualTimeProviderTests {
         let workers = [workerCount]Task
         for w in 0 ... workerCount {
             let workerIndex = w
-            workers[w] = Task.Run(() -> {
+            workers[w] = TestLiveness.RunDedicated(() -> {
                 for i in 0 ... iterationsPerWorker {
                     if (workerIndex + i) % 5 == 0 {
                         let snap = clock.GetUtcNow()
@@ -441,7 +432,7 @@ public class ManualTimeProviderTests {
             })
         }
 
-        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(15))
+        await Task.WhenAll(workers).WaitAsync(TestLiveness.Watchdog)
 
         // Every iteration advances the clock by at least 1 ms (relative or AdvanceTo),
         // and no waiter can ever stall or observe decreasing listener ticks.

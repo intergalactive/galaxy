@@ -1,0 +1,19 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Galaxy.Architecture.Metadata\Galaxy.Architecture.Metadata.gsproj" />
+    <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+    <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
+    <ProjectReference Include="..\..\conformance\**\*.gsproj" />
+    <ProjectReference Include="..\..\src\**\*.gsproj" />
+  </ItemGroup>
+</Project>

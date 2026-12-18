@@ -115,7 +115,7 @@ public class PatternMatcher {
                     if exact && field.Name == "$$exact" {
                         continue
                     }
-                    let child = path + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
+                    let child = if literal { path } else { path + "/" + field.Name.Replace("~", "~0").Replace("/", "~1") }
                     if !actual.TryGetProperty(field.Name, out let value) {
                         throw InvalidDataException("$child: missing property")
                     }
@@ -131,11 +131,13 @@ public class PatternMatcher {
                     throw InvalidDataException("$path: expected ${expected.GetArrayLength()} items, got ${actual.GetArrayLength()}")
                 }
                 for i in 0 ... expected.GetArrayLength() {
-                    Compare(expected[i], actual[i], "$path/$i", values, literal)
+                    Compare(expected[i], actual[i], if literal { path } else { "$path/$i" }, values, literal)
                 }
             }
             case JsonValueKind.Number {
-                if NumberKey(expected) != NumberKey(actual) {
+                let (expectedCoefficient, expectedExponent) = ExactJsonNumber.Normalize(expected)
+                let (actualCoefficient, actualExponent) = ExactJsonNumber.Normalize(actual)
+                if expectedCoefficient != actualCoefficient || expectedExponent != actualExponent {
                     throw InvalidDataException("$path: numbers differ")
                 }
             }
@@ -147,10 +149,34 @@ public class PatternMatcher {
             default { } // True, false and null are distinct value kinds.
         }
     }
+}
+
+public shared class ExactJsonNumber {
+    public func TryGetNonNegativeInt32(value JsonElement, out result int32) bool {
+        result = 0
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (coefficient, exponent) = Normalize(value)
+        if coefficient[0] == '-' || exponent.Sign < 0 || coefficient.Length > 10 ||
+           exponent > BigInteger(10 - coefficient.Length) {
+            return false
+        }
+        return Int32.TryParse(coefficient + String('0', int32(exponent)), NumberStyles.None,
+                              CultureInfo.InvariantCulture, out result)
+    }
+
+    public func IsInteger(value JsonElement) bool {
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (_, exponent) = Normalize(value)
+        return exponent.Sign >= 0
+    }
 
     // Normalize the coefficient and exponent separately. Neither rounding nor
     // expansion to the (potentially enormous) number of decimal places is safe.
-    private func NumberKey(value JsonElement) string {
+    internal func Normalize(value JsonElement) (string, BigInteger) {
         let raw = value.GetRawText()
         let e = raw.IndexOfAny([]char{'e', 'E'})
         var exponent = BigInteger.Zero
@@ -166,11 +192,11 @@ public class PatternMatcher {
         }
         digits = digits.TrimStart('-').TrimStart('0')
         if digits.Length == 0 {
-            return "0"
+            return ("0", BigInteger.Zero)
         }
         let coefficient = digits.TrimEnd('0')
         exponent += BigInteger(digits.Length - coefficient.Length)
         let sign = if raw[0] == '-' { "-" } else { "" }
-        return sign + coefficient + "e" + exponent.ToString(CultureInfo.InvariantCulture)
+        return (sign + coefficient, exponent)
     }
 }

@@ -424,9 +424,13 @@ public class SpikeS11StdioTests {
     }
 
     @Theory
-    @InlineData(S11RuntimeMode.Jit)
-    @InlineData(S11RuntimeMode.NativeAot)
-    public async func ClockDrivenInterrupt_ContendedWriter_StopsBeforeBusyTimeout(mode S11RuntimeMode) Task {
+    @InlineData(S11RuntimeMode.Jit, false)
+    @InlineData(S11RuntimeMode.NativeAot, false)
+    @InlineData(S11RuntimeMode.Jit, true)
+    @InlineData(S11RuntimeMode.NativeAot, true)
+    public async func ClockDrivenInterrupt_ContendedWriter_StopsBeforeBusyTimeout(
+        mode S11RuntimeMode, releaseAfterCancellation bool
+    ) Task {
         using let dbTemp = TestTempDirectory("s11-writer-lock")
         let dbPath = dbTemp.ChildPath("writer-lock.db")
         let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero))
@@ -449,7 +453,6 @@ public class SpikeS11StdioTests {
         blocker.Open()
         {
             using let writeLock = blocker.BeginTransaction(false)
-            // First statement, no previous record: the provider reads CommandTimeout only after BUSY/LOCKED.
             await session.WriteRpcRequestAsync(
                 2, "db.query", "{\"sql\":\"INSERT INTO writes VALUES (1) RETURNING value;\",\"timeoutMs\":60000}",
                 defaultTimeout
@@ -457,25 +460,28 @@ public class SpikeS11StdioTests {
             let bound = TimeSpan.FromSeconds(3)
             let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_EXECUTING=2", defaultTimeout)
             try {
-                let _ = await session.WaitForStderrLineAsync("TEST_HOOK_COMMAND_TIMEOUT_CHECK=2", bound)
+                let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_LOCK_WAIT=2", bound)
             } catch (ex TimeoutException) {
-                throw InvalidOperationException("No provider busy retry within $bound on $mode.", ex)
+                throw InvalidOperationException("No SQLite lock wait within $bound on $mode.", ex)
             }
 
             let elapsed = Stopwatch.StartNew()
             clock.Advance(TimeSpan.FromSeconds(61))
+            if releaseAfterCancellation {
+                writeLock.Rollback()
+            }
             var reply ([]uint8)? = nil
             try {
                 reply = await session.ReadNextFrameAsync(bound)
             } catch (ex OperationCanceledException) {
                 throw InvalidOperationException(
-                    "No cancellation reply on $mode after ${elapsed.Elapsed}; the other connection still holds the write lock.", ex
+                    "No cancellation reply on $mode after ${elapsed.Elapsed}; released lock: $releaseAfterCancellation.", ex
                 )
             }
             elapsed.Stop()
             Assert.True(
                 reply != nil && elapsed.Elapsed < bound,
-                "Contended writer on $mode did not reply within $bound of cancellation (elapsed ${elapsed.Elapsed}); the other connection still holds the write lock."
+                "Contended writer on $mode did not reply within $bound of cancellation (elapsed ${elapsed.Elapsed}); released lock: $releaseAfterCancellation."
             )
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
             Assert.Equal(2, doc.RootElement.GetProperty("id").GetInt32())
@@ -487,7 +493,9 @@ public class SpikeS11StdioTests {
             )
             using let pragmaDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](pragma))
             Assert.Equal(5000L, pragmaDoc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
-            writeLock.Rollback()
+            if !releaseAfterCancellation {
+                writeLock.Rollback()
+            }
         }
 
         let followUp = await session.SendRpcRequestAsync(
@@ -497,6 +505,91 @@ public class SpikeS11StdioTests {
         )
         using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](followUp))
         Assert.Equal(7L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+        let exit = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exit.ExitCode)
+    }
+
+    @Fact
+    public async func ClockDrivenInterrupt_ReleaseLockInsideRetry_DoesNotStepAgain() Task {
+        using let dbTemp = TestTempDirectory("s11-release-inside-retry")
+        let dbPath = dbTemp.ChildPath("retry.db")
+        let clock = ManualTimeProvider()
+        using let host = SqliteDatabaseHost()
+        let _ = host.Open(dbPath)
+        let parameters = Array.Empty[DbParameterBinding]()
+        let _ = host.Exec("CREATE TABLE writes (value INTEGER);", parameters)
+        let csb = SqliteConnectionStringBuilder()
+        csb.DataSource = dbPath
+        csb.Pooling = false
+        using let blocker = SqliteConnection(csb.ToString())
+        blocker.Open()
+        using let writeLock = blocker.BeginTransaction(false)
+        let pending = host.BeginQuery(
+            "INSERT INTO writes VALUES (1);", parameters, 60_000L, clock, CancellationToken.None
+        )
+        let err = await Assert.ThrowsAsync[SqliteOperationException](async () -> {
+            let _ = await host.ExecuteQueryToJsonUtf8Async(pending, 1024, nil, () -> {
+                // Force the exact interleave: BUSY, deadline, unlock, then a potential next step.
+                clock.Advance(TimeSpan.FromSeconds(61))
+                writeLock.Rollback()
+            })
+        })
+        Assert.True(err.Interrupted)
+        let probe = host.BeginQuery(
+            "SELECT count(*) FROM writes;", parameters, 0L, clock, CancellationToken.None
+        )
+        let reply = await host.ExecuteQueryToJsonUtf8Async(probe, 1024, nil)
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply))
+        Assert.Equal(0L, doc.RootElement.GetProperty("rows")[0][0].GetInt64())
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
+    public async func TimedBatch_SlowStatementDoesNotConsumeLaterLockBudget(mode S11RuntimeMode) Task {
+        using let dbTemp = TestTempDirectory("s11-statement-lock-budget")
+        let dbPath = dbTemp.ChildPath("lock-budget.db")
+        let clock = ManualTimeProvider()
+        using let session = S11ProcessSession.Start(
+            fixture.GetClockHookInvocation(mode), fixture.RepoRoot, []string{"--db", dbPath}, clock
+        )
+        Assert.True(session.ClockServer!!.WaitForClientConnected(defaultTimeout), "No clock handshake on $mode.")
+        let setup = await session.SendRpcRequestAsync(
+            1, "db.exec", BuildJsonObject(("sql", "CREATE TABLE writes (value INTEGER);")), defaultTimeout
+        )
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](setup))
+            Assert.True(doc.RootElement.TryGetProperty("result", out _))
+        }
+
+        let csb = SqliteConnectionStringBuilder()
+        csb.DataSource = dbPath
+        csb.Pooling = false
+        using let blocker = SqliteConnection(csb.ToString())
+        blocker.Open()
+        {
+            using let writeLock = blocker.BeginTransaction(false)
+            await session.WriteRpcRequestAsync(
+                2, "db.query",
+                "{\"sql\":\"SELECT s11_test_slow_statement(); INSERT INTO writes VALUES ($$value);\",\"parameters\":{\"value\":23},\"timeoutMs\":60000}",
+                defaultTimeout
+            )
+            let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_LOCK_WAIT=2", defaultTimeout)
+            writeLock.Rollback()
+        }
+        let reply = await session.ReadNextFrameAsync(defaultTimeout)
+        Assert.NotNull(reply)
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(2, doc.RootElement.GetProperty("id").GetInt32())
+            Assert.True(doc.RootElement.TryGetProperty("result", out let result), doc.RootElement.GetRawText())
+            Assert.Equal(17L, result.GetProperty("rows")[0][0].GetInt64())
+        }
+        let followUp = await session.SendRpcRequestAsync(
+            3, "db.query", BuildJsonObject(("sql", "SELECT sum(value) FROM writes;")), defaultTimeout
+        )
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](followUp))
+        Assert.Equal(23L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
         let exit = await session.WaitForCleanExitAsync(defaultTimeout)
         Assert.Equal(0, exit.ExitCode)
     }

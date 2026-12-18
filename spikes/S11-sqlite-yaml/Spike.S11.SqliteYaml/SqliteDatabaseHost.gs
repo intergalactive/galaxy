@@ -220,36 +220,14 @@ public class PendingDbQuery : IDisposable {
     }
 }
 
-internal class DeadlineSqliteCommand : SqliteCommand {
-    private let cancellationToken CancellationToken
-    private let onTimeoutCheck Action?
-
-    public init(conn SqliteConnection, cancellationToken CancellationToken, onTimeoutCheck Action?) :
-        base("", conn) {
-        this.cancellationToken = cancellationToken
-        this.onTimeoutCheck = onTimeoutCheck
-    }
-
-    public override prop CommandTimeout int32 {
-        get {
-            onTimeoutCheck?.Invoke()
-            // The pinned provider's BUSY/LOCKED loops use -1 for no retry (0 means infinite).
-            return if cancellationToken.IsCancellationRequested { -1 } else { base.CommandTimeout }
-        }
-        set {
-            base.CommandTimeout = value
-        }
-    }
-}
-
 public class SqliteDatabaseHost : IDisposable {
     public const SqliteInterruptCode int32 = 9
     public const DefaultCommandTimeoutSeconds int32 = 5
-    private const BusyWaitSliceMs int32 = 25
     private const DefaultBusyWaitMs int32 = 5000
 
     private let dbGate SemaphoreSlim = SemaphoreSlim(1, 1)
     private let hostCts CancellationTokenSource = CancellationTokenSource()
+    private let enableClockTestFunctions bool
     private let writerOptions JsonWriterOptions = JsonWriterOptions{
         Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Indented: false
@@ -258,6 +236,10 @@ public class SqliteDatabaseHost : IDisposable {
     private var currentPath string? = nil
     private var connectionGeneration int64 = 0L
     private var disposed int32 = 0
+
+    public init(enableClockTestFunctions bool = false) {
+        this.enableClockTestFunctions = enableClockTestFunctions
+    }
 
     public func Open(path string) DbOpenResult {
         return OpenAsync(path, CancellationToken.None).GetAwaiter().GetResult()
@@ -283,6 +265,12 @@ public class SqliteDatabaseHost : IDisposable {
             let conn = SqliteConnection(csb.ToString())
             try {
                 conn.Open()
+                if enableClockTestFunctions {
+                    conn.CreateFunction[int64]("s11_test_slow_statement", () -> {
+                        Thread.Sleep(5200)
+                        return 17L
+                    })
+                }
 
                 // Enforce Galaxy required SQLite pragmas on every connection open.
                 let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA journal_mode = WAL;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
@@ -457,7 +445,7 @@ public class SqliteDatabaseHost : IDisposable {
         pending PendingDbQuery,
         maxResultJsonBytes int32,
         onExecutionStarting Action?,
-        onCommandTimeoutCheck Action? = nil
+        onLockWait Action? = nil
     ) Task[[]uint8] {
         var gateHeld = false
         try {
@@ -497,24 +485,18 @@ public class SqliteDatabaseHost : IDisposable {
             }
 
             let wasAutocommit = IsAutocommit(conn)
-            let cmdTimeoutSec = ComputeCommandTimeoutSeconds(pending.TimeoutMs)
-            let slicedBusyWait = pending.TimeoutMs > 0L
+            let timed = pending.TimeoutMs > 0L
             let handle = conn.Handle!!
 
             try {
                 try {
-                    if slicedBusyWait {
-                        // Let the provider observe cancellation between native waits without replaying the batch.
-                        let rc = raw.sqlite3_busy_timeout(handle, BusyWaitSliceMs)
-                        SqliteException.ThrowExceptionForRC(rc, handle)
+                    if timed {
+                        onExecutionStarting?.Invoke()
+                        return ExecuteTimedBatch(handle, pending, maxResultJsonBytes, onLockWait)
                     }
-                    using let cmd SqliteCommand = if slicedBusyWait {
-                        DeadlineSqliteCommand(conn, pending.WaitCancellationToken, onCommandTimeoutCheck)
-                    } else {
-                        conn.CreateCommand()
-                    }
+                    using let cmd = conn.CreateCommand()
                     cmd.CommandText = pending.Sql
-                    cmd.CommandTimeout = cmdTimeoutSec
+                    cmd.CommandTimeout = DefaultCommandTimeoutSeconds
                     BindParameters(cmd, pending.Parameters)
 
                     onExecutionStarting?.Invoke()
@@ -564,7 +546,7 @@ public class SqliteDatabaseHost : IDisposable {
                 } finally {
                     // Guarantee no interrupt signal can ever fire during rollback or touch the next query.
                     pending.MarkFinished()
-                    if slicedBusyWait {
+                    if timed {
                         let _ = raw.sqlite3_busy_timeout(handle, DefaultBusyWaitMs)
                     }
                 }
@@ -604,6 +586,63 @@ public class SqliteDatabaseHost : IDisposable {
         }
     }
 
+    private func ExecuteTimedBatch(
+        handle sqlite3, pending PendingDbQuery, maxResultJsonBytes int32, onLockWait Action?
+    ) []uint8 {
+        let batch = TimedSqliteBatch(handle, pending, onLockWait)
+        // SQLite, not a string splitter, parses the next statement and returns the UTF-8 tail.
+        let sql = Encoding.UTF8.GetBytes(pending.Sql + "\u0000")
+        var offset = 0
+        var captured = false
+        using let ms = MemoryStream()
+        using let writer = Utf8JsonWriter(ms, writerOptions)
+        EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
+        while offset < sql.Length - 1 {
+            SqliteException.ThrowExceptionForRC(raw.sqlite3_busy_timeout(handle, 0), handle)
+            using let stmt = batch.Prepare(ReadOnlySpan[uint8](sql).Slice(offset), out let length)
+            if length == 0 {
+                break
+            }
+            offset += length
+            if stmt.IsInvalid {
+                continue
+            }
+            // Some pragmas (including busy_timeout) execute at prepare time.
+            SqliteException.ThrowExceptionForRC(raw.sqlite3_busy_timeout(handle, 0), handle)
+            batch.Bind(stmt, pending.Parameters)
+            var rc = batch.Step(stmt)
+            let fieldCount = raw.sqlite3_column_count(stmt)
+            let capture = !captured && fieldCount > 0
+            if capture {
+                WriteResultSetStart(writer, stmt, fieldCount, maxResultJsonBytes)
+            }
+            while rc == raw.SQLITE_ROW {
+                if capture {
+                    WriteResultRowWithBudget(writer, stmt, fieldCount, maxResultJsonBytes)
+                }
+                rc = batch.Step(stmt)
+            }
+            if capture {
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+                writer.Flush()
+                EnsureOutputBudget(writer, 0L, maxResultJsonBytes)
+                captured = true
+            }
+        }
+        if !captured {
+            writer.WriteStartObject()
+            writer.WritePropertyName("columns")
+            writer.WriteStartArray()
+            writer.WriteEndArray()
+            writer.WritePropertyName("rows")
+            writer.WriteStartArray()
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+        }
+        return FinishQueryResult(writer, ms, maxResultJsonBytes)
+    }
+
     private func FinishQueryResult(writer Utf8JsonWriter, ms MemoryStream, maxResultJsonBytes int32) []uint8 {
         writer.Flush()
         if ms.Length > int64(maxResultJsonBytes) {
@@ -632,13 +671,24 @@ public class SqliteDatabaseHost : IDisposable {
         maxResultJsonBytes int32
     ) {
         let fieldCount = reader.FieldCount
+        WriteResultSetStart(writer, reader.Handle!!, fieldCount, maxResultJsonBytes)
+        while reader.Read() {
+            WriteResultRowWithBudget(writer, reader.Handle!!, fieldCount, maxResultJsonBytes)
+        }
+        writer.WriteEndArray()
+        writer.WriteEndObject()
+    }
+
+    private func WriteResultSetStart(
+        writer Utf8JsonWriter, stmt sqlite3_stmt, fieldCount int32, maxResultJsonBytes int32
+    ) {
         EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
         writer.WriteStartObject()
 
         writer.WritePropertyName("columns")
         writer.WriteStartArray()
         for i in 0 ... fieldCount {
-            let colName = reader.GetName(i)
+            let colName = raw.sqlite3_column_name(stmt, i).utf8_to_string()
             EnsureJsonEscapedStringBudget(writer, colName, maxResultJsonBytes)
             writer.WriteStringValue(colName)
             EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
@@ -647,18 +697,19 @@ public class SqliteDatabaseHost : IDisposable {
 
         writer.WritePropertyName("rows")
         writer.WriteStartArray()
-        while reader.Read() {
-            EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
-            writer.WriteStartArray()
-            for i in 0 ... fieldCount {
-                WriteColumnValueWithBudget(writer, reader, i, maxResultJsonBytes)
-            }
-            writer.WriteEndArray()
-            writer.Flush()
-            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
+    }
+
+    private func WriteResultRowWithBudget(
+        writer Utf8JsonWriter, stmt sqlite3_stmt, fieldCount int32, maxResultJsonBytes int32
+    ) {
+        EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
+        writer.WriteStartArray()
+        for i in 0 ... fieldCount {
+            WriteColumnValueWithBudget(writer, stmt, i, maxResultJsonBytes)
         }
         writer.WriteEndArray()
-        writer.WriteEndObject()
+        writer.Flush()
+        EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
     }
 
     private func CurrentJsonBytes(writer Utf8JsonWriter) int64 -> writer.BytesCommitted + int64(writer.BytesPending)
@@ -778,14 +829,14 @@ public class SqliteDatabaseHost : IDisposable {
 
     private func WriteColumnValueWithBudget(
         writer Utf8JsonWriter,
-        reader SqliteDataReader,
+        stmt sqlite3_stmt,
         ordinal int32,
         maxResultJsonBytes int32
     ) {
         // Inspect native SQLite storage class and byte length via sqlite3_column_type / sqlite3_column_bytes
         // BEFORE materializing TEXT or BLOB cells so oversized values such as SELECT zeroblob(200000000)
         // or high-expansion escaped TEXT fail immediately against the response budget without huge allocations.
-        if let stmt = reader.Handle {
+        {
             let colType = raw.sqlite3_column_type(stmt, ordinal)
             if colType == raw.SQLITE_NULL {
                 EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
@@ -801,7 +852,7 @@ public class SqliteDatabaseHost : IDisposable {
                 let d = raw.sqlite3_column_double(stmt, ordinal)
                 if !double.IsFinite(d) {
                     throw InvalidOperationException(
-                        "SQLite query returned non-finite REAL value '$d' in column '${reader.GetName(ordinal)}', which cannot be serialized as a JSON number."
+                        "SQLite query returned non-finite REAL value '$d' in column '${raw.sqlite3_column_name(stmt, ordinal).utf8_to_string()}', which cannot be serialized as a JSON number."
                     )
                 }
                 EnsureOutputBudget(writer, 32L, maxResultJsonBytes)
@@ -826,7 +877,7 @@ public class SqliteDatabaseHost : IDisposable {
                 if isValidUtf8 {
                     writer.WriteStringValue(textSpan)
                 } else {
-                    let s = reader.GetString(ordinal)
+                    let s = raw.sqlite3_column_text(stmt, ordinal).utf8_to_string()
                     EnsureJsonEscapedStringBudget(writer, s, maxResultJsonBytes)
                     writer.WriteStringValue(s)
                 }
@@ -849,58 +900,7 @@ public class SqliteDatabaseHost : IDisposable {
             }
         }
 
-        if reader.IsDBNull(ordinal) {
-            EnsureOutputBudget(writer, 8L, maxResultJsonBytes)
-            writer.WriteNullValue()
-            return
-        }
-        let val = reader.GetValue(ordinal)
-        if val is int64 {
-            EnsureOutputBudget(writer, 24L, maxResultJsonBytes)
-            writer.WriteNumberValue(cast[int64](val))
-            return
-        }
-        if val is float64 {
-            let d = cast[float64](val)
-            if !double.IsFinite(d) {
-                throw InvalidOperationException(
-                    "SQLite query returned non-finite REAL value '$d' in column '${reader.GetName(ordinal)}', which cannot be serialized as a JSON number."
-                )
-            }
-            EnsureOutputBudget(writer, 32L, maxResultJsonBytes)
-            writer.WriteNumberValue(d)
-            return
-        }
-        if val is string {
-            let s = cast[string](val)
-            EnsureJsonEscapedStringBudget(writer, s, maxResultJsonBytes)
-            writer.WriteStringValue(s)
-            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
-            return
-        }
-        if val is []uint8 {
-            let bytes = cast[[]uint8](val)
-            let base64Len = ((int64(bytes.Length) + 2L) / 3L) * 4L + 2L
-            EnsureOutputBudget(writer, base64Len + 6L, maxResultJsonBytes)
-            writer.WriteBase64StringValue(ReadOnlySpan[uint8](bytes))
-            EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
-            return
-        }
-        let text = Convert.ToString(val, CultureInfo.InvariantCulture) ?? ""
-        EnsureJsonEscapedStringBudget(writer, text, maxResultJsonBytes)
-        writer.WriteStringValue(text)
-        EnsureOutputBudget(writer, 4L, maxResultJsonBytes)
-    }
-
-    private func ComputeCommandTimeoutSeconds(timeoutMs int64) int32 {
-        if timeoutMs <= 0L {
-            return DefaultCommandTimeoutSeconds
-        }
-        let secs = (timeoutMs + 999L) / 1000L
-        if secs < 1L {
-            return 1
-        }
-        return int32(Math.Min(secs, int64(DefaultCommandTimeoutSeconds)))
+        throw InvalidOperationException("Unexpected SQLite storage class.")
     }
 
     private func RequireOpenConnectionLocked() SqliteConnection {

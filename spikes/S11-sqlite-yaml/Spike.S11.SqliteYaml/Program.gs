@@ -66,7 +66,7 @@ func Main(args []string) int32 {
         let initialDbPath = ParseInitialDbPath(args)
 
         using let clockScope = RuntimeClock.CreateForProcess()
-        using let dbHost = SqliteDatabaseHost()
+        using let dbHost = SqliteDatabaseHost(clockScope.IsHooked)
         if let dbPath = initialDbPath {
             let _ = dbHost.Open(dbPath)
         }

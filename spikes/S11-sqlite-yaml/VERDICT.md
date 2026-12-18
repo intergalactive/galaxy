@@ -32,27 +32,28 @@ All eight native targets passed **34/34** tests each (JIT Release, NativeAOT Rel
 
 ## SQLite lock contention
 
-A deadline starts at query admission. A query with a positive `timeoutMs`
-uses 25 ms native busy waits while it owns the database gate, and its
-Microsoft.Data.Sqlite command stops retrying `BUSY`/`LOCKED` after cancellation.
-This complements `sqlite3_interrupt` for active VM work. The native 5 s busy
-timeout is restored before the connection is handed to another operation. See
+A deadline starts at query admission. A query with a positive `timeoutMs` owns
+its SQLite `BUSY` retry loop. It waits in cancellable intervals up to 25 ms and
+checks cancellation before every prepare and step. The five-second budget
+counts lock waits per statement, not successful execution. `sqlite3_interrupt`
+still handles active VM work. The native 5 s busy timeout is restored before
+the connection is handed to another operation. See
 [ADR-0035](../../docs/adr/0035-s11-sqlite-lock-wait-cancellation.md).
 
-The Linux x64 regression runs the JIT and NativeAOT RPC executables against a
-second connection holding a write lock in WAL mode. After observing the first
-provider busy retry, it advances the injected clock and requires a cancellation
-reply within three seconds while the lock is still held. It verifies the
-restored 5 s busy timeout and a successful subsequent write on the same
-connection, with no row from the cancelled write. The full local Linux x64
-suite passed 65/65 tests, with no trim/AOT diagnostics.
+The Linux x64 regressions run JIT and NativeAOT against a second connection
+holding a write lock in WAL mode. After observing a lock wait, they advance
+the injected clock and require a cancellation reply within three seconds,
+whether the other writer keeps or releases the lock. A retry-boundary test
+forces cancellation and lock release between `BUSY` and the next step. The
+cancelled write inserts no row, and the connection remains usable. A separate
+batch verifies that a successful statement taking over five seconds does not
+consume the next statement's lock-wait budget. The full local Linux x64 suite
+passed 70/70 tests with no trim/AOT diagnostics.
 
 This is not a bound on native I/O, rollback, disposal, or RPC delivery in
 general. #42 tracks the allowed deadline overshoot and which phases the
 deadline covers. Untimed queries, `db.exec` and `db.open` retain their existing
-busy wait behavior; timed SQL that explicitly replaces the busy timeout can
-defeat slicing for that batch. The prior eight-RID CI evidence predates this
-change.
+busy wait behavior. The prior eight-RID CI evidence predates this change.
 
 ## G# Gaps
 

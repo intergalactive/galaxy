@@ -12,33 +12,42 @@ Microsoft.Data.Sqlite 11.0.1 provider also retries `SQLITE_BUSY`/`SQLITE_LOCKED`
 while [preparing](https://github.com/dotnet/efcore/blob/v11.0.1/src/Microsoft.Data.Sqlite.Core/SqliteCommand.cs#L465-L495)
 and [stepping](https://github.com/dotnet/efcore/blob/v11.0.1/src/Microsoft.Data.Sqlite.Core/SqliteDataReader.cs#L148-L175)
 statements, sleeping 150 ms between attempts. Its `Cancel()` is a no-op;
-`CommandTimeout` is a lock retry budget, not a VM execution deadline.
+`CommandTimeout` is not a VM execution deadline. In a batch, the provider
+counts successful execution toward its retry budget. Checking cancellation
+from its timeout getter also leaves a gap: the next step can succeed after
+cancellation if the writer releases the lock during the provider's sleep.
 
 ## Decision
 
 Keep `sqlite3_interrupt` for active VM work. For a `db.query` with a positive
-`timeoutMs`, scope the native busy timeout to 25 ms while the operation owns the
-database gate. The provider keeps its normal statement-level retries; the
-spike does not resubmit SQL or replay a batch. Use a provider retry budget of
-at most five seconds, or the rounded-up query timeout if smaller. After
-cancellation the command's timeout getter returns the pinned provider's
-[fail-fast value, `-1`](https://github.com/dotnet/efcore/blob/v11.0.1/src/Microsoft.Data.Sqlite.Core/SqliteDataRecord.cs#L428-L450),
-so its next retry check stops even if SQLite reports `BUSY` rather than
-`INTERRUPT`. Preserve the native extended error code and report the existing
-RPC interruption classification.
+`timeoutMs`, use SQLitePCLRaw over the same provider-owned connection. Disable
+the native busy handler while the timed batch holds the database gate. Own
+`BUSY` retries with cancellation-aware waits of up to 25 ms and check
+cancellation immediately before every prepare and step, including re-entry
+after a wait. Only resume a live VM; never reset or replay a statement.
+`LOCKED` and `BUSY_SNAPSHOT` are returned without retrying.
 
-Dispose the reader and command before disarming the interrupt guard, reapply
-the 5 s native timeout while still holding the gate, then perform any rollback
-and release the gate. Connection disposal still cancels first and waits for
-the gate before closing the handle. Never close a handle to force cancellation.
+The five-second busy budget is per statement and counts only time spent
+waiting, including waits during prepare and step. Successful work in a batch
+does not spend this budget. The query's admission deadline is independent
+and can end a wait earlier. This applies the five-second setting to lock
+contention rather than elapsed statement execution.
+
+Finalize statements before disarming the interrupt guard, reapply the 5 s
+native timeout while holding the gate, then perform any rollback and release
+the gate. Disposal still cancels before waiting for the gate and never closes
+a handle to force cancellation.
 
 ## Alternatives considered
 
-- **Custom `sqlite3_busy_handler`:** Can poll a cancellation flag and return
+- **Custom `sqlite3_busy_handler` with provider retries:** Can poll a cancellation flag and return
   zero, but that still returns `SQLITE_BUSY`. Provider retries must observe
   cancellation independently. SQLitePCLRaw 3.0.5 does not expose
   `sqlite3_busy_handler`, and installing one would require an additional native
   binding and callback lifetime management. It also clears the native timeout.
+- **Short native waits with a provider timeout override:** Does not prevent
+  an additional step after cancellation during the provider's retry sleep.
+  The provider's cumulative elapsed time also starves later statements.
 - **Interrupt alone:** Retain it for VM execution; it cannot replace busy-wait
   slicing or the provider retry check.
 - **WAL alone:** WAL reduces reader/writer blocking but still allows only one
@@ -46,20 +55,22 @@ the gate before closing the handle. Never close a handle to force cancellation.
 
 ## Consequences
 
-With the ordinary SQLite busy handler, cancellation need not wait for a full
-five-second native busy window or an uncancelled provider retry budget. The
-writer-contention regression waits for the provider's first busy retry and holds
-the other connection's write lock until after the cancellation reply. Its
-three-second test threshold is not a real-time guarantee. Scheduling, native
-I/O, cleanup, and reply delivery are not bounded by the retry intervals.
+The contention regressions cover keeping the competing lock held and releasing
+it after cancellation. A separate regression releases the competing lock
+after a successful statement took more than five seconds and verifies that the
+later writer still succeeds. The three-second cancellation test threshold is
+not a real-time guarantee. Already-admitted native work remains cooperative;
+scheduling, native I/O, cleanup, and reply delivery are not bounded by the
+retry intervals.
 
 `db.open`, `db.exec` and untimed queries still use their existing busy behavior.
-Timed SQL sees the temporary native timeout; SQL that changes `busy_timeout`
-can defeat slicing for the rest of that batch, and the host reinstates 5 s
-afterward. Provider upgrades must rerun the contention test and recheck the
-fail-fast value. This decision covers the spike only.
+Timed SQL sees the scoped zero native timeout rather than the managed wait
+budget. The host reinstates the five-second native timeout afterward. This
+decision covers the spike only.
 
 ## Open questions
 
 - #42 tracks the allowed cancellation overshoot and which phases the deadline
-  covers, including queueing, lock waits, cleanup, and reply delivery.
+  covers, including queueing, lock waits, cleanup, and reply delivery. Clarify
+  whether a multi-statement call needs a shared busy budget instead of the
+  per-statement budget used here.

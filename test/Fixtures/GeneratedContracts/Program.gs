@@ -266,6 +266,18 @@ func CheckNamedAndMapAlternatives() {
     let pattern = JsonSerializer.Deserialize(patternWire, rpc.PatternExemptNamedMap)
     Check(pattern.Value.GetString() == "sample" && JsonSerializer.Serialize(pattern, rpc.PatternExemptNamedMap) == patternWire,
           "pattern properties can exempt a key from the enclosing map restriction")
+
+    let nestedNamed = JsonSerializer.Deserialize(integerWire, rpc.NestedNamedOrMap)
+    Check(nestedNamed.Value.GetInt32() == 7 && JsonSerializer.Serialize(nestedNamed, rpc.NestedNamedOrMap) == integerWire,
+          "a nested named arm retains its integer beside an outer string map")
+    let nestedAsMap = JsonSerializer.Deserialize(mapWire, rpc.NestedNamedOrMap)
+    Check(nestedAsMap.Value.GetString() == "sample" && JsonSerializer.Serialize(nestedAsMap, rpc.NestedNamedOrMap) == mapWire,
+          "the outer string map can supply a value that the nested named arm declares")
+    let conjoined = JsonSerializer.Deserialize(equivalentWire, rpc.NamedOrConjoinedIntegerMap)
+    let conjoinedValue int64? = conjoined.Value
+    Check(conjoinedValue == 7 && conjoined.AdditionalProperties["other"].GetInt32() == 8 &&
+          JsonSerializer.Serialize(conjoined, rpc.NamedOrConjoinedIntegerMap) == equivalentWire,
+          "additionalProperties true in an allOf does not widen an applicable integer map")
 }
 
 func CheckComposedKindUnion() {

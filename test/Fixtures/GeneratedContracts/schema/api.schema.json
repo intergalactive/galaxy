@@ -372,6 +372,30 @@
       "patternProperties": { "^value$": {} },
       "allOf": [{ "$ref": "#/definitions/NamedOrMap" }]
     },
+    "NestedNamedOrMap": {
+      "anyOf": [
+        { "allOf": [{ "$ref": "#/definitions/NamedFieldChoice" }] },
+        { "$ref": "#/definitions/Headers" }
+      ]
+    },
+    "NamedFieldChoice": {
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } },
+          "additionalProperties": false },
+        { "type": "object", "required": ["label"], "properties": { "label": { "type": "string" } },
+          "additionalProperties": false }
+      ]
+    },
+    "NamedOrConjoinedIntegerMap": {
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } },
+          "additionalProperties": false },
+        { "allOf": [
+          { "$ref": "#/definitions/EquivalentMap" },
+          { "type": "object", "additionalProperties": true }
+        ] }
+      ]
+    },
     "EnclosedMapOmitted": {
       "$ref": "#/definitions/EquivalentMap",
       "anyOf": [

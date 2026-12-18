@@ -66,9 +66,12 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   `true` value in an arm does not override an enclosing typed map.
   When a map arm can supply an incompatible value for another arm's named
   field, including through a nested choice, that field holds raw JSON.
-  Equivalent declarations stay typed. An enclosing map can also preserve
-  the type when its value schema exactly matches the named declaration and
-  the key is not exempted by named or pattern properties.
+  Map rules and named declarations follow the same choice boundaries.
+  Equivalent declarations stay typed. An applicable map rule in the same arm
+  or an enclosing constraint can preserve the type when its value schema
+  exactly matches the named declaration. An `allOf` sibling with
+  `additionalProperties: true` does not relax that constraint. A key exempted
+  by named or pattern properties does not inherit the map rule.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,

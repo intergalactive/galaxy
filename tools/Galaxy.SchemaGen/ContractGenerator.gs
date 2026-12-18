@@ -237,7 +237,7 @@ internal class ObjectShape {
                     mixed = mixed || (openArm && constrainedArm)
                 }
                 if objectArms.Count > 1 {
-                    CompareMapAlternatives(schema, objectArms, anchor)
+                    CompareMapAlternatives(objectArms, anchor)
                 }
             }
         }
@@ -302,76 +302,101 @@ internal class ObjectShape {
         return (openExtras, mixed)
     }
 
-    private func CompareMapAlternatives(site JsonElement, arms List[JsonElement], anchor JsonElement?) {
-        let shapes = arms.Select(arm -> ObjectShape(references, arm, anchor, unconditionalOnly: true)).ToArray()
-        let alternatives = arms.Select(arm -> MapSites(arm, anchor, true)).ToArray()
-        if !alternatives.Any(maps -> maps.Count > 0) {
+    private func CompareMapAlternatives(arms List[JsonElement], anchor JsonElement?) {
+        let path = HashSet[(JsonElement, JsonElement?)]()
+        let alternatives = List[MapChoiceScope]()
+        for arm in arms {
+            let summary = MapChoiceScope()
+            CollectMapChoice(arm, anchor, summary, path)
+            alternatives.Add(summary)
+        }
+        if !alternatives.Any(summary -> summary.HasMaps) {
             return
         }
-        let common = ObjectShape(references, site, anchor, unconditionalOnly: true)
-        let enclosing = List[(JsonElement, JsonElement?)]()
-        let visited = HashSet[(JsonElement, JsonElement?)]()
+        let enclosing = MapChoiceScope()
         for (outer, outerAnchor) in active {
-            CollectMapSites(outer, outerAnchor, false, visited, enclosing)
+            CollectMapChoice(outer, outerAnchor, enclosing, path, false)
         }
-        var index = 0
-        for maps in alternatives {
-            let mapShape = shapes[index]
-            index++
-            if maps.Count == 0 {
+        for arm in alternatives {
+            CompareNamedFields(arm, arm, alternatives, enclosing)
+        }
+    }
+
+    private func CompareNamedFields(
+        summary MapChoiceScope, ownArm MapChoiceScope, alternatives List[MapChoiceScope], enclosing MapChoiceScope
+    ) {
+        for (wire, field, anchor) in summary.Fields {
+            if ConstrainsField(enclosing, wire, field, anchor) {
                 continue
             }
-            for arm in shapes {
-                for wire, field in arm.Fields {
-                    if common.Fields.ContainsKey(wire) || mapShape.Fields.ContainsKey(wire) {
-                        continue
-                    }
-                    let fieldAnchor = arm.Anchors[wire]
-                    // Only an applicable, equivalent enclosing rule proves the type.
-                    let restricted = enclosing.Any(rule ->
-                        HasNoNamedProperty(rule.Item1, wire) &&
-                        Field(rule.Item1, "patternProperties").ValueKind == JsonValueKind.Undefined &&
-                        EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, fieldAnchor))
-                    if !restricted && maps.Any(rule ->
-                        HasNoNamedProperty(rule.Item1, wire) &&
-                        !EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, fieldAnchor)) {
-                        let _ = ConflictingFields.Add(wire)
-                    }
-                }
+            if alternatives.Any(other -> other != ownArm && HasCompetingMap(other, wire, field, anchor)) {
+                let _ = ConflictingFields.Add(wire)
             }
+        }
+        for child in summary.Choices {
+            CompareNamedFields(child, ownArm, alternatives, enclosing)
         }
     }
 
-    private func MapSites(schema JsonElement, anchor JsonElement?, alternatives bool) List[(JsonElement, JsonElement?)] {
-        let sites = List[(JsonElement, JsonElement?)]()
-        CollectMapSites(schema, anchor, alternatives, HashSet[(JsonElement, JsonElement?)](), sites)
-        return sites
+    private func HasCompetingMap(summary MapChoiceScope, wire string, field JsonElement, anchor JsonElement?) bool {
+        if ConstrainsField(summary, wire, field, anchor) {
+            return false
+        }
+        return summary.Maps.Any(rule -> HasNoNamedProperty(rule.Item1, wire) &&
+            !EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, anchor)) ||
+            summary.Choices.Any(child -> HasCompetingMap(child, wire, field, anchor))
     }
 
-    private func CollectMapSites(
-        schema JsonElement, inheritedAnchor JsonElement?, alternatives bool,
-        visited HashSet[(JsonElement, JsonElement?)], sites List[(JsonElement, JsonElement?)]
+    private func ConstrainsField(summary MapChoiceScope, wire string, field JsonElement, anchor JsonElement?) bool {
+        // An applicable exact rule also constrains every nested choice in this scope.
+        return summary.Fields.Any(entry -> entry.Item1 == wire) ||
+            summary.Maps.Any(rule -> HasNoNamedProperty(rule.Item1, wire) &&
+                Field(rule.Item1, "patternProperties").ValueKind == JsonValueKind.Undefined &&
+                EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, anchor))
+    }
+
+    private func CollectMapChoice(
+        schema JsonElement, inheritedAnchor JsonElement?, summary MapChoiceScope,
+        path HashSet[(JsonElement, JsonElement?)], includeChoices bool = true
     ) {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
-        if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
+        let position = (schema, anchor)
+        if schema.ValueKind != JsonValueKind.Object || path.Contains(position) || !summary.Seen.Add(position) {
             return
         }
-        let extras = Field(schema, "additionalProperties")
-        if extras.ValueKind == JsonValueKind.Object || extras.ValueKind == JsonValueKind.True {
-            sites.Add((schema, anchor))
-        }
-        for keyword in []string{"$$ref", "$$recursiveRef"} {
-            if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                CollectMapSites(Target(references, schema, keyword, anchor), anchor, alternatives, visited, sites)
-            }
-        }
-        for key in []string{"allOf", "oneOf", "anyOf"} {
-            let branches = Field(schema, key)
-            if (alternatives || key == "allOf") && branches.ValueKind == JsonValueKind.Array {
-                for branch in branches.EnumerateArray() {
-                    CollectMapSites(branch, anchor, alternatives, visited, sites)
+        let _ = path.Add(position)
+        try {
+            let properties = Field(schema, "properties")
+            if properties.ValueKind == JsonValueKind.Object {
+                for property in properties.EnumerateObject() {
+                    summary.Fields.Add((property.Name, property.Value, anchor))
                 }
             }
+            let extras = Field(schema, "additionalProperties")
+            if extras.ValueKind == JsonValueKind.Object || extras.ValueKind == JsonValueKind.True {
+                summary.Maps.Add((schema, anchor))
+            }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                if Field(schema, keyword).ValueKind == JsonValueKind.String {
+                    CollectMapChoice(Target(references, schema, keyword, anchor), anchor, summary, path, includeChoices)
+                }
+            }
+            for key in []string{"allOf", "oneOf", "anyOf"} {
+                let branches = Field(schema, key)
+                if (includeChoices || key == "allOf") && branches.ValueKind == JsonValueKind.Array {
+                    for branch in branches.EnumerateArray() {
+                        if key == "allOf" {
+                            CollectMapChoice(branch, anchor, summary, path, includeChoices)
+                        } else {
+                            let choice = MapChoiceScope()
+                            CollectMapChoice(branch, anchor, choice, path)
+                            summary.Choices.Add(choice)
+                        }
+                    }
+                }
+            }
+        } finally {
+            let _ = path.Remove(position)
         }
     }
 
@@ -401,6 +426,14 @@ internal class ObjectShape {
         }
         return false
     }
+}
+
+internal class MapChoiceScope {
+    internal let Seen HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
+    internal let Fields List[(string, JsonElement, JsonElement?)] = List[(string, JsonElement, JsonElement?)]()
+    internal let Maps List[(JsonElement, JsonElement?)] = List[(JsonElement, JsonElement?)]()
+    internal let Choices List[MapChoiceScope] = List[MapChoiceScope]()
+    internal prop HasMaps bool -> Maps.Count > 0 || Choices.Any(child -> child.HasMaps)
 }
 
 internal class RpcLeaf {

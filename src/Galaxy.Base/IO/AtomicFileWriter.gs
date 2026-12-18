@@ -19,12 +19,13 @@ public shared class AtomicFileWriter {
                             setUnixGroup Action[SafeFileHandle, uint32]? = nil,
                             syncUnixDirectory Action[SafeFileHandle]? = nil,
                             setUnixMode Action[SafeFileHandle, UnixFileMode]? = nil,
-                            statUnixStage Func[SafeFileHandle, UnixFileStatus]? = nil) {
+                            statUnixStage Func[SafeFileHandle, UnixFileStatus]? = nil,
+                            inspectWindowsStage Action[SafeFileHandle]? = nil) {
         ArgumentException.ThrowIfNullOrEmpty(path)
         if path.Contains('\0') { throw ArgumentException("File paths cannot contain NUL.", "path") }
         let temporary = ".galaxy-${Guid.NewGuid():N}"
         if OperatingSystem.IsWindows() {
-            WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay)
+            WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay, inspectWindowsStage)
         } else if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
             let absolute = if Path.IsPathRooted(path) { path } else { Path.Combine(Directory.GetCurrentDirectory(), path) }
             UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode, statUnixStage)

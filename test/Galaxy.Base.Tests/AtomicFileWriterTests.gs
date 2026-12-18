@@ -581,6 +581,57 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsFact(TestOs.Windows, "Needs Windows DACL inheritance and handle-based security inspection.")
+    public func WindowsReplacementStageStartsWithOnlyTheCurrentUsersRights() {
+        using let dir = TestTempDirectory("atomic-private-stage")
+        using let identity = WindowsIdentity.GetCurrent()
+        let user = identity.User!!
+        let users = SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, nil)
+        let parent = DirectoryInfo(dir.Path)
+        let parentAccess = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
+        let mutation = FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership
+        parentAccess.AddAccessRule(FileSystemAccessRule(users, mutation, InheritanceFlags.ObjectInherit,
+            PropagationFlags.InheritOnly, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(parent, parentAccess)
+
+        let path = dir.ChildPath("replacement")
+        File.WriteAllText(path, "old")
+        let info = FileInfo(path)
+        let access = FileSecurity()
+        access.SetAccessRuleProtection(true, false)
+        access.AddAccessRule(FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(info, access)
+
+        let created = dir.ChildPath("new")
+        AtomicFileWriter.Write(created, ReadOnlyMemory[uint8]([]uint8{17}))
+        let inherited = FileSystemAclExtensions.GetAccessControl(FileInfo(created), AccessControlSections.Access)
+            .GetAccessRules(true, true, typeof(SecurityIdentifier))
+        Assert.Contains(inherited.Cast[FileSystemAccessRule](), rule ->
+            rule.IsInherited && rule.IdentityReference.Equals(users) && (rule.FileSystemRights & mutation) == mutation)
+
+        var inspected = false
+        AtomicFileWriter.WriteCore(path, false, stream -> {
+            Assert.True(inspected)
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."),
+            inspectWindowsStage: handle -> {
+                using let borrowed = Microsoft.Win32.SafeHandles.SafeFileHandle(handle.DangerousGetHandle(), false)
+                using let stream = FileStream(borrowed, FileAccess.Write)
+                let initial = FileSystemAclExtensions.GetAccessControl(stream)
+                Assert.True(initial.AreAccessRulesProtected)
+                Assert.Equal[IdentityReference](user, initial.GetOwner(typeof(SecurityIdentifier)))
+                let rule = Assert.Single(initial.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]())
+                Assert.False(rule.IsInherited)
+                Assert.Equal[IdentityReference](user, rule.IdentityReference)
+                Assert.Equal(AccessControlType.Allow, rule.AccessControlType)
+                Assert.Equal(FileSystemRights.FullControl, rule.FileSystemRights)
+                inspected = true
+            })
+
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(2, Directory.GetFileSystemEntries(dir.Path).Length)
+    }
+
     @OsTheory(TestOs.Windows, "Windows supports discretionary access control lists on the test volume.")
     @InlineData(false, false)
     @InlineData(true, false)

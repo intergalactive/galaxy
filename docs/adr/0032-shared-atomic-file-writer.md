@@ -21,6 +21,9 @@ scope: it could write the destination directly. Administrators or other
 principals explicitly granted equivalent namespace control are also
 trusted. Crash atomicity describes the destination, not removal of an
 abandoned staging entry or persistence without a durable commit.
+Cross-user grants on open handles are in scope: changing a staged file's
+ACL does not revoke rights that another principal already obtained, including
+Windows `WRITE_DAC` and `WRITE_OWNER` opens that share modes do not prevent.
 
 ## Decision
 
@@ -54,20 +57,19 @@ temporary file, leaving the link unchanged and the target absent
 names the caller's link path and the literal stored target of the failing
 hop, without folding `..`.
 
-Windows creates the staging file with the default ACL and a handle that
-denies sharing for data reads, writes, and deletion from creation through
-publication. For an existing target, it retains an already matching DACL;
-otherwise it applies the destination ACL and verifies its ACEs, protection,
-and inheritance flags before writing any bytes. Verification preserves
+Windows creates a replacement stage with an explicit, protected DACL
+granting access only to the current user, who owns the stage. Both native
+open paths supply the descriptor at creation. The writer verifies that the
+volume honored it before applying and verifying the destination DACL.
+If the private descriptor or destination ACL cannot be honored, the
+replacement fails before any payload is written. Verification preserves
 meaningful ACE order but does not depend on the serialized ACL header,
 padding, or ordering within a run of ordinary allows or denies.
-New files keep the default ACL. Owner and system audit ACL preservation are
-out of scope. On filesystems that lack the relevant metadata (for example
-FAT/exFAT), the writer does not apply it. If the metadata is present but
-cannot be read, applied, or verified, the writer aborts before replacing
-the target.
-The staging handle retains delete access for cleanup if replacement fails,
-regardless of the final ACL.
+New files keep default inheritance, including on volumes without persistent
+ACLs; Windows replacements on those volumes fail closed. The writer does
+not copy the destination owner or system audit ACL. The staging handle
+denies sharing for data reads, writes and deletion through publication and
+retains delete access for cleanup regardless of the final ACL.
 
 On Unix the writer pins the resolved directory and uses directory-relative
 creation, cleanup, and commit. On filesystems with Unix permissions, the

@@ -46,7 +46,8 @@ Place the P6–P10 primitives in
    Inline deliveries are processed off the arming stack in the timer callback's
    execution context. Consecutive early deliveries back off on the injected
    timer; if the remaining budget rounds to zero, request a wider wakeup
-   without changing the absolute deadline.
+   without changing the absolute deadline. Budgets longer than the system
+   timer range are scheduled in multiple bounded arms.
 2. **Set-once / first writer wins (`SetOnce[T]`).** Implement an atomic
    lock-free cell via `Interlocked.CompareExchange` and `Volatile.Read` over a
    private immutable box reference. Boxing into a private cell supports value

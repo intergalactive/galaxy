@@ -20,22 +20,29 @@ internal class BudgetDeadline(
     private var lastDue TimeSpan = TimeSpan.Zero
     private var backoff TimeSpan = TimeSpan.Zero
 
+    private func Remaining() TimeSpan {
+        let elapsed = clock.GetElapsedTime(startTimestamp)
+        return if elapsed > TimeSpan.Zero { budget - elapsed } else { budget }
+    }
+
+    private func BudgetDue(remaining TimeSpan) TimeSpan ->
+        if inclusiveBoundary && remaining < maximumDue {
+            remaining + TimeSpan.FromTicks(1)
+        } else { remaining }
+
     // Arm once, before exposing the wait to disposal. Publish before Change:
     // an injected provider can deliver a timer callback inline.
     internal func Arm(allowBoundary bool = false) {
-        let beforeCreation = budget - clock.GetElapsedTime(startTimestamp)
+        let beforeCreation = Remaining()
         if beforeCreation > TimeSpan.Zero || (allowBoundary && beforeCreation == TimeSpan.Zero) {
             let active = clock.CreateTimer((_) -> OnTimer(), nil,
                 Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
             Volatile.Write(ref timer, active)
-            let remaining = budget - clock.GetElapsedTime(startTimestamp)
+            let remaining = Remaining()
             if remaining > TimeSpan.Zero || (allowBoundary && remaining == TimeSpan.Zero) {
-                let due = if inclusiveBoundary && remaining < TimeSpan.MaxValue {
-                    remaining + TimeSpan.FromTicks(1)
-                } else { remaining }
                 Volatile.Write(ref deliveryState, activeDelivery)
                 try {
-                    Change(active, due, remaining)
+                    Change(active, BudgetDue(remaining), remaining)
                 } finally {
                     FinishDelivery()
                 }
@@ -83,7 +90,7 @@ internal class BudgetDeadline(
     private func ProcessDelivery(queuedDuringArm bool) {
         try {
             if let active = Volatile.Read(in timer) {
-                let remaining = budget - clock.GetElapsedTime(startTimestamp)
+                let remaining = Remaining()
                 if remaining > TimeSpan.Zero || (inclusiveBoundary && remaining == TimeSpan.Zero) {
                     let waitThreshold = if lastDue < minimumRetry { lastDue } else { minimumRetry }
                     let waited = !queuedDuringArm && lastRemaining - remaining >= waitThreshold
@@ -97,7 +104,10 @@ internal class BudgetDeadline(
                     // immediate delivery, round up to a representable wakeup.
                     // That changes scheduling, never the deadline comparison.
                     let limit = if remaining < minimumRetry { minimumRetry } else { remaining }
-                    let due = if backoff <= limit || (!waited && lastDue >= limit) {
+                    let due = if waited && lastDue == maximumDue {
+                        // A capped arm is an intermediate wakeup, not a rounding retry.
+                        BudgetDue(remaining)
+                    } else if backoff <= limit || (!waited && lastDue >= limit) {
                         backoff
                     } else { limit }
                     Change(active, due, remaining)
@@ -112,9 +122,10 @@ internal class BudgetDeadline(
 
     private func Change(active ITimer, due TimeSpan, remaining TimeSpan) {
         lastRemaining = remaining
-        lastDue = due
+        let cappedDue = if due > maximumDue { maximumDue } else { due }
+        lastDue = cappedDue
         try {
-            let _ = active.Change(due, Timeout.InfiniteTimeSpan)
+            let _ = active.Change(cappedDue, Timeout.InfiniteTimeSpan)
         } catch (ex ObjectDisposedException) {
             if Volatile.Read(in timer) != nil {
                 throw ex

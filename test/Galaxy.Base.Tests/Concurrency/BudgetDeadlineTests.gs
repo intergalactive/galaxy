@@ -32,6 +32,35 @@ public class BudgetDeadlineTests {
             }, state, dueTime, period)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func LongBudgetRearmsAtTheTimerLimitWithoutExpiringEarly(maximumBudget bool) {
+        let clock = QuantizedTimerClock()
+        let budget = if maximumBudget { TimeSpan.MaxValue } else { TimeSpan.FromDays(100) }
+        let maximumDue = TimeSpan.FromMilliseconds(4294967294L)
+        var expired = false
+        using let deadline = BudgetDeadline(clock, clock.GetTimestamp(), budget, () -> { expired = true }, true)
+        deadline.Arm()
+        Assert.Equal(maximumDue, clock.LastRequested)
+
+        clock.Inner.Advance(maximumDue)
+        Assert.Equal(1, clock.Deliveries)
+        Assert.False(expired)
+        Assert.Equal(maximumDue, clock.LastRequested)
+
+        if !maximumBudget {
+            clock.Inner.Advance(maximumDue)
+            Assert.Equal(2, clock.Deliveries)
+            Assert.Equal(budget - maximumDue - maximumDue + TimeSpan.FromTicks(1), clock.LastRequested)
+
+            clock.Inner.Advance(budget - maximumDue - maximumDue)
+            Assert.False(expired)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.True(expired)
+        }
+    }
+
     @Fact
     public async func InlineDeliveryRearmsUsingTheCallbacksScopedClock() Task {
         let clock = ScopedTimerClock()

@@ -149,6 +149,7 @@
   ],
   "encode": [
     {"framing": "content-length", "body": "{\"value\":\"é\"}", "wire": "Content-Length: 14\r\n\r\n{\"value\":\"é\"}"},
+    {"framing": "content-length", "encoding": "msgpack", "bodyHex": "92c3ccff", "wireHex": "436f6e74656e742d4c656e6774683a20340d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6d73677061636b0d0a0d0a92c3ccff"},
     {"framing": "ndjson", "body": "{\r\n \"text\" : \"A\u2028B\u2029C\\r\\n\" \r\n}", "wire": "{\"text\":\"A\\u2028B\\u2029C\\r\\n\"}\n"}
   ]
 }

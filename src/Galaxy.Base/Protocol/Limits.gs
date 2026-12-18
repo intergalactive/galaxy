@@ -17,6 +17,8 @@ public shared class Limits {
     public const MaxJsonNestingDepth int32 = 1_000
     public const MaxRawRequestIdBytes int32 = 4_096
     public const MaxRetainedRequestBytesPerConnection int32 = 256 * 1024 * 1024
+    // Independent capacity for callback replies and notifications.
+    public const MaxRetainedControlBytesPerConnection int32 = 1024 * 1024
     public const RetainedRequestOverheadBytes int32 = 4 * 1024
     public const MaxFramesPerWriteWake int32 = 64
     public const OutboundQueueSoftLimitBytes int32 = 8 * 1024 * 1024

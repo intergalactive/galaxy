@@ -19,8 +19,10 @@ dependency. Both framings use the envelope rules, writer and limits from
 - Consume scanned prefixes from `PipeReader` so the producer can make
   progress even when a frame is larger than the pipe's pause threshold.
   Content-Length retains its CRLF scan state, caps the header block at 64 KiB,
-  and returns a per-frame encoding. The connection driver in this slice
-  handles JSON; MessagePack decoding and negotiation remain separate.
+  and returns a per-frame encoding. Its encoder defaults to JSON; when called
+  with MessagePack it adds `Content-Type: application/msgpack`. The connection
+  driver handles JSON; MessagePack payload decoding and negotiation remain
+  separate.
   NDJSON scans for LF with a running length, accepts CRLF, and skips blank rows
   and one leading BOM. It always reports JSON. Its encoder removes insignificant
   whitespace, escapes U+2028 and U+2029, and emits one trailing LF.
@@ -30,27 +32,32 @@ dependency. Both framings use the envelope rules, writer and limits from
   A fatal result dispatches nothing from the offending body, seals the writer
   with one null-ID error after previously queued replies, and closes after
   a successful flush or at most five seconds on the injected clock. Earlier
-  messages are handed to dispatch before this seal. Clean EOF gives admitted
-  handlers and their queued replies a separate drain deadline.
-- The connection charges each admitted handler 4 KiB plus its wire frame
-  length; NDJSON counts bytes before the line terminator. Disposing the
-  dispatch lease returns the charge independently of the output queue.
-  Content-Length can make a provisional admission decision from the header;
-  NDJSON stages only while the line can fit and switches to bounded scanning
-  on overflow. A budget decision does not bypass UTF-8, envelope or protocol
-  limit validation. The overflow scanner shares the classifier's envelope
-  rules, validates large scalars in chunks and keeps at most one bounded raw
-  ID for a refusal. A valid refused request gets `-32603`; it does not close
-  the connection. The writer owns at most one queued refusal from the reader
-  through write and flush, so a peer can backpressure subsequent refusals.
+  messages are handed to dispatch before this seal. After clean EOF, admitted
+  handlers and their queued replies share one five-second drain deadline.
+- The connection reserves 4 KiB plus wire length for each admitted request;
+  NDJSON counts bytes before the line terminator. Callback replies and
+  notifications, including cancellation, can still be dispatched while
+  requests exhaust their budget. They use the same accounting in a separate
+  1 MiB pool. If that pool cannot admit a callback reply, the connection can
+  fail the matching pending callback without retaining the reply body.
+  Disposing a dispatch lease returns its charge independently of the output
+  queue. Before classification, the codec stages only frames that could fit
+  in at least one pool. Larger frames use the bounded overflow scanner. Both
+  paths validate UTF-8 and enforce protocol limits in the same order: invalid
+  UTF-8 takes precedence over JSON errors; a completed JSON token that exceeds
+  a limit takes precedence over later JSON syntax errors. A refused request
+  releases any staged body before writing `-32603` with only its bounded raw
+  ID. Refusal does not close the connection. The writer owns at most one
+  queued refusal from the reader through write and flush, so a peer can
+  backpressure subsequent refusals.
 
 ## Alternatives considered
 
 - Separate SDK codecs: rejected because the implementations could diverge.
 - Retain unread frames in the pipe: rejected because the pipe can pause its
   producer before the full frame arrives.
-- Copy an oversized request to classify it: rejected because the connection
-  could allocate the refused body before enforcing the budget.
+- Copy all incoming bodies before classifying them: rejected because the
+  connection cannot enforce a staging bound on oversized frames.
 
 ## Consequences
 

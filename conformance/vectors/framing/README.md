@@ -10,4 +10,5 @@ state. `fatal` is reported once, and no further frames can be read. If present,
 the invalid UTF-8 NDJSON row is still a delimited frame. Optional `rpcError`
 fields specify the JSON-RPC error code once a delimited body is classified.
 
-`encode` provides a JSON body and the exact expected wire bytes.
+`encode` provides a body and the exact expected wire bytes. The encoding
+defaults to `json`; `msgpack` is valid for Content-Length only.

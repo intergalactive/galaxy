@@ -22,6 +22,7 @@ public interface IFrameEncoder {
 }
 
 public interface IFrameCodec : IFrameEncoder {
+    func Encode(body ReadOnlyMemory[uint8], encoding FrameEncoding) ReadOnlyMemory[uint8];
     // One consumer owns reads. The transport owner completes the PipeReader.
     func ReadNextAsync(cancellationToken CancellationToken) ValueTask[FrameReadResult];
 }

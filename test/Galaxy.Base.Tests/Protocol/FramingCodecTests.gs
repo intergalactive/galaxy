@@ -43,7 +43,7 @@ public class FramingCodecTests {
     }
 
     @Fact
-    public func SharedEncodeVectorsAndSelectorPass() {
+    public async func SharedEncodeVectorsAndSelectorPass() Task {
         using let vectors = ReadVectors()
         for vector in vectors.RootElement.GetProperty("encode").EnumerateArray() {
             let kind = ReadFraming(vector)
@@ -51,8 +51,16 @@ public class FramingCodecTests {
             let pipe = Pipe()
             let codec = FramingSelector.Create(kind, pipe.Reader)
             try {
-                let framed = codec.Encode(ReadOnlyMemory[uint8](ReadBytes(vector, "body")))
+                let body = ReadOnlyMemory[uint8](ReadBytes(vector, "body"))
+                let encoding = vector.TryGetProperty("encoding", out let label) &&
+                    label.GetString() == "msgpack" ? FrameEncoding.MessagePack : FrameEncoding.Json
+                let framed = encoding == FrameEncoding.Json ? codec.Encode(body) : codec.Encode(body, encoding)
                 Assert.Equal(ReadBytes(vector, "wire"), framed.ToArray())
+                let _ = await pipe.Writer.WriteAsync(framed)
+                let frame = Assert.IsType[Frame](await codec.ReadNextAsync(CancellationToken.None))
+                Assert.Equal(encoding, frame.Encoding)
+                let expected = kind == FramingKind.ContentLength ? body.ToArray() : framed.Slice(0, framed.Length - 1).ToArray()
+                Assert.Equal(expected, frame.Body.ToArray())
             } finally {
                 pipe.Reader.Complete()
                 pipe.Writer.Complete()
@@ -60,6 +68,18 @@ public class FramingCodecTests {
         }
         Assert.False(FramingSelector.TryParse("NDJSON", out _))
         Assert.False(FramingSelector.TryParse(nil, out _))
+    }
+
+    @Fact
+    public func NdjsonRejectsMessagePackEncoding() {
+        let pipe = Pipe()
+        try {
+            let codec = FramingSelector.Create(FramingKind.Ndjson, pipe.Reader)
+            let _ = Assert.Throws[ArgumentOutOfRangeException](() -> codec.Encode(ReadOnlyMemory[uint8].Empty, FrameEncoding.MessagePack))
+        } finally {
+            pipe.Reader.Complete()
+            pipe.Writer.Complete()
+        }
     }
 
     @Theory

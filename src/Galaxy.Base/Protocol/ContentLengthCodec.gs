@@ -37,8 +37,15 @@ public class ContentLengthCodec : IFrameCodec {
     public func ReadNextAsync(cancellationToken CancellationToken) ValueTask[FrameReadResult] ->
         reader.ReadNextAsync(cancellationToken)
 
-    public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
-        let prefix = Encoding.ASCII.GetBytes("Content-Length: " + body.Length.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n")
+    public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> Encode(body, FrameEncoding.Json)
+
+    public func Encode(body ReadOnlyMemory[uint8], encoding FrameEncoding) ReadOnlyMemory[uint8] {
+        let suffix = switch encoding {
+            case FrameEncoding.Json: "\r\n\r\n"
+            case FrameEncoding.MessagePack: "\r\nContent-Type: application/msgpack\r\n\r\n"
+            default: throw ArgumentOutOfRangeException(nameof(encoding))
+        }
+        let prefix = Encoding.ASCII.GetBytes("Content-Length: " + body.Length.ToString(CultureInfo.InvariantCulture) + suffix)
         let length = prefix.Length + body.Length
         let frame = [length]uint8
         prefix.CopyTo(frame, 0)

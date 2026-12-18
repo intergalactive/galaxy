@@ -42,6 +42,11 @@ public class NdjsonCodec : IFrameCodec {
     public func ReadNextAsync(cancellationToken CancellationToken) ValueTask[FrameReadResult] ->
         reader.ReadNextAsync(cancellationToken)
 
+    public func Encode(body ReadOnlyMemory[uint8], encoding FrameEncoding) ReadOnlyMemory[uint8] {
+        if encoding != FrameEncoding.Json { throw ArgumentOutOfRangeException(nameof(encoding)) }
+        return Encode(body)
+    }
+
     public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
         // Make byte-level edits only: numeric lexemes, member order and existing
         // escapes (including surrogate escapes) belong to the supplied JSON.

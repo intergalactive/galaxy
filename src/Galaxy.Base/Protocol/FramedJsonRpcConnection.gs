@@ -37,6 +37,14 @@ public class InboundJsonRpcMessage : IDisposable {
 public class FramedJsonRpcConnection {
     private data class RefusalEnvelope(Prefix ReadOnlyMemory[uint8], Suffix ReadOnlyMemory[uint8])
     private data struct DecodedRejection(Kind EnvelopeKind, Id JsonRpcIdToken, Limit FatalLimit?)
+    private enum ReadAction {
+        ContinueReading;
+        Reject(Rejection DecodedRejection);
+        UnsupportedEncoding;
+        Fault(Message string);
+        Eof;
+        Stop
+    }
 
     shared {
         private let refusalEnvelope RefusalEnvelope = CreateRefusalEnvelope()
@@ -90,7 +98,8 @@ public class FramedJsonRpcConnection {
                 timeProvider TimeProvider, closeTransport Action, budget RetainedBytesBudget? = nil,
                 tryAcceptResponse Func[JsonRpcIdToken, bool]? = nil,
                 maxNdjsonLineBytes int32 = Limits.MaxNdjsonLineBytes,
-                failUnbufferedResponse Action[JsonRpcIdToken]? = nil) {
+                failUnbufferedResponse Action[JsonRpcIdToken]? = nil,
+                retainedControlBytes int32 = Limits.MaxRetainedControlBytesPerConnection) {
         ArgumentNullException.ThrowIfNull(input)
         ArgumentNullException.ThrowIfNull(sink)
         ArgumentNullException.ThrowIfNull(tasks)
@@ -106,7 +115,7 @@ public class FramedJsonRpcConnection {
         this.closeTransport = closeTransport
         this.tryAcceptResponse = tryAcceptResponse
         this.failUnbufferedResponse = failUnbufferedResponse
-        admission = ConnectionAdmission(budget ?? RetainedBytesBudget())
+        admission = ConnectionAdmission(budget ?? RetainedBytesBudget(), RetainedBytesBudget(retainedControlBytes))
         codec = switch framing {
             case FramingKind.ContentLength: ContentLengthCodec(input, admission)
             case FramingKind.Ndjson: NdjsonCodec(input, admission, maxNdjsonLineBytes)
@@ -174,40 +183,49 @@ public class FramedJsonRpcConnection {
     private async func ReadLoopAsync(output OutboundFrameWriter, dispatch Action[InboundJsonRpcMessage, CancellationToken],
                                      cancellationToken CancellationToken) Task {
         for {
-            let result = await codec.ReadNextAsync(cancellationToken).ConfigureAwait(false)
-            switch result {
-                case frame is Frame {
-                    let fatal = DispatchFrame(frame, dispatch, cancellationToken, out let failure)
-                    if let limit = fatal {
+            let action = DispatchRead(await codec.ReadNextAsync(cancellationToken).ConfigureAwait(false),
+                dispatch, cancellationToken)
+            switch action {
+                case _ is ContinueReading {}
+                case rejected is Reject {
+                    if let limit = rejected.Rejection.Limit {
                         await FinishLimitAsync(output, limit, cancellationToken).ConfigureAwait(false)
                         return
                     }
-                    if let code = failure { await SendFailureAsync(output, code, cancellationToken).ConfigureAwait(false) }
+                    await FinishRejectedAsync(output, rejected.Rejection, cancellationToken).ConfigureAwait(false)
                 }
-                case _ is DrainedFrame {
-                    if admission.Unsupported {
-                        await SendFailureAsync(output, JsonRpcClassifier.ParseErrorCode,
-                            cancellationToken, "MessagePack bodies are not supported.").ConfigureAwait(false)
-                    } else {
-                        let rejection = admission.TakeRejection()
-                        if let limit = rejection.Limit {
-                            await FinishLimitAsync(output, limit, cancellationToken).ConfigureAwait(false)
-                            return
-                        }
-                        await FinishRejectedAsync(output, rejection, cancellationToken).ConfigureAwait(false)
-                    }
+                case _ is UnsupportedEncoding {
+                    await SendFailureAsync(output, JsonRpcClassifier.ParseErrorCode,
+                        cancellationToken, "MessagePack bodies are not supported.").ConfigureAwait(false)
                 }
-                case error is FatalError {
+                case error is Fault {
                     await FinishFatalAsync(output, ErrorResponse(JsonRpcClassifier.ParseErrorCode, error.Message),
                         Limits.ParseErrorAndPostShutdownFlushTimeout, cancellationToken).ConfigureAwait(false)
                     return
                 }
-                case _ is EndOfStream {
+                case _ is Eof {
                     await FinishEofAsync(output, cancellationToken).ConfigureAwait(false)
                     return
                 }
-                case _ is Faulted { return }
+                case _ is Stop { return }
             }
+        }
+    }
+
+    // Keep the staging body out of asynchronous error writes, including refusals.
+    private func DispatchRead(result FrameReadResult, dispatch Action[InboundJsonRpcMessage, CancellationToken],
+                              cancellationToken CancellationToken) ReadAction {
+        switch result {
+            case frame is Frame {
+                if let rejection = DispatchFrame(frame, dispatch, cancellationToken) { return Reject(rejection) }
+                return ContinueReading{}
+            }
+            case _ is DrainedFrame {
+                return admission.Unsupported ? UnsupportedEncoding{} : Reject(admission.TakeRejection())
+            }
+            case error is FatalError { return Fault(error.Message) }
+            case _ is EndOfStream { return Eof{} }
+            case _ is Faulted { return Stop{} }
         }
     }
 
@@ -278,11 +296,29 @@ public class FramedJsonRpcConnection {
 
     private func DispatchFrame(frame Frame,
                                dispatch Action[InboundJsonRpcMessage, CancellationToken],
-                               cancellationToken CancellationToken, out failure int32?) FatalLimit? {
-        failure = nil
-        var lease IDisposable? = admission.TakeReservation()!!
+                               cancellationToken CancellationToken) DecodedRejection? {
+        let inspection = JsonRpcClassifier.Inspect(frame.Body)
+        let kind = inspection.Kind
+        switch kind {
+            case EnvelopeKind.DepthLimit {
+                return DecodedRejection(kind, default(JsonRpcIdToken), JsonRpcClassifier.DepthLimit as FatalLimit)
+            }
+            case EnvelopeKind.IdLimit {
+                return DecodedRejection(kind, default(JsonRpcIdToken), JsonRpcClassifier.IdLimit as FatalLimit)
+            }
+            case EnvelopeKind.Malformed or EnvelopeKind.Invalid {
+                return DecodedRejection(kind, default(JsonRpcIdToken), nil)
+            }
+            case EnvelopeKind.Unknown { return nil }
+            default { }
+        }
+        var lease = admission.TryReserve(kind, frame.WireLength)
+        if lease == nil {
+            let id = ReadOnlyMemory[uint8](frame.Body.Slice(inspection.IdStart, inspection.IdLength).ToArray())
+            return DecodedRejection(kind, JsonRpcIdToken(inspection.IdType, id), nil)
+        }
         try {
-            let classification = JsonRpcClassifier.Classify(frame.Body, tryAcceptResponse)
+            let classification = JsonRpcClassifier.Classify(frame.Body, inspection, tryAcceptResponse)
             let message JsonRpcMessage? = switch classification {
                 case request is Request: request.Message
                 case notification is Notification: notification.Message
@@ -291,7 +327,7 @@ public class FramedJsonRpcConnection {
                 default: nil
             }
             if let accepted = message {
-                let owned = InboundJsonRpcMessage(classification, accepted, lease!!, HandlerFinished)
+                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished)
                 let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
                 try { dispatch.Invoke(owned, cancellationToken) }
@@ -301,13 +337,9 @@ public class FramedJsonRpcConnection {
                 }
             } else {
                 switch classification {
-                    case error is ParseError {
-                        failure = error.Failure.Code
+                    case _ is ParseError {
+                        return DecodedRejection(EnvelopeKind.Malformed, default(JsonRpcIdToken), nil)
                     }
-                    case error is InvalidRequest {
-                        failure = error.Failure.Code
-                    }
-                    case limit is FatalLimit { return limit }
                     default { }
                 }
             }
@@ -339,7 +371,7 @@ public class FramedJsonRpcConnection {
     }
 
     private func BufferedRefusal(validatedId ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
-        // The scanner validated this token in the full envelope.
+        // The scanner or classifier validated this token in the full envelope.
         let start = refusalEnvelope.Prefix.Length
         let end = start + validatedId.Length
         let bytes = [end + refusalEnvelope.Suffix.Length]uint8
@@ -350,17 +382,26 @@ public class FramedJsonRpcConnection {
     }
 
     private class ConnectionAdmission : INdjsonAdmission, IDisposable {
-        private let budget RetainedBytesBudget
-        private var reservation IDisposable?
+        private let requests RetainedBytesBudget
+        private let control RetainedBytesBudget
         private var rejected RejectedRpcEnvelope?
         internal prop Unsupported bool
 
-        internal init(budget RetainedBytesBudget) {
-            this.budget = budget
+        internal init(requests RetainedBytesBudget, control RetainedBytesBudget) {
+            this.requests = requests
+            this.control = control
         }
 
+        // The envelope can end with "method", "id" or "result". Stage only
+        // while one of the pools could fit it, then charge the classified kind.
         public func CanStage(wireLength int64) bool ->
-            wireLength <= budget.Capacity - budget.RetainedBytes - Limits.RetainedRequestOverheadBytes
+            Fits(requests, wireLength) || Fits(control, wireLength)
+
+        private func Fits(pool RetainedBytesBudget, wireLength int64) bool ->
+            wireLength <= pool.Capacity - pool.RetainedBytes - Limits.RetainedRequestOverheadBytes
+
+        internal func TryReserve(kind EnvelopeKind, wireLength int64) IDisposable? ->
+            (kind == EnvelopeKind.Request ? requests : control).TryReserve(wireLength)
 
         public func StartDrain() { rejected = RejectedRpcEnvelope() }
 
@@ -369,20 +410,13 @@ public class FramedJsonRpcConnection {
         public func TryBuffer(encoding FrameEncoding, wireLength int64) bool {
             Unsupported = encoding != FrameEncoding.Json
             if Unsupported { return false }
-            reservation = budget.TryReserve(wireLength)
-            if reservation != nil { return true }
+            if CanStage(wireLength) { return true }
             StartDrain()
             return false
         }
 
         public func OnDrainedChunk(chunk ReadOnlySequence[uint8], isFinal bool) {
             rejected?.Feed(chunk, isFinal)
-        }
-
-        internal func TakeReservation() IDisposable? {
-            let held = reservation
-            reservation = nil
-            return held
         }
 
         internal func TakeRejection() DecodedRejection {
@@ -392,7 +426,6 @@ public class FramedJsonRpcConnection {
         }
 
         public func Dispose() {
-            TakeReservation()?.Dispose()
             rejected = nil
         }
     }

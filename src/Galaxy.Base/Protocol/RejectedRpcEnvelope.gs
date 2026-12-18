@@ -29,6 +29,7 @@ internal class RejectedRpcEnvelope {
     private var idType JsonTokenType
     private var idSeen bool
     private var failed bool
+    private var invalidUtf8 bool
     internal prop Limit JsonRpcClassification?
     internal prop RawId ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](id)
     internal prop IdToken JsonRpcIdToken -> JsonRpcIdToken(idType, RawId)
@@ -41,24 +42,32 @@ internal class RejectedRpcEnvelope {
     }
 
     internal func Feed(chunk ReadOnlySequence[uint8], isFinal bool) {
-        if failed || Limit != nil { return }
+        if invalidUtf8 { return }
         try {
             for segment in chunk {
                 ValidateUtf8(segment.Span, false)
+            }
+            if isFinal { ValidateUtf8(ReadOnlySpan[uint8].Empty, true) }
+        } catch (DecoderFallbackException) {
+            invalidUtf8 = true
+            failed = true
+            Limit = nil
+            return
+        }
+        if failed || Limit != nil { return }
+        try {
+            for segment in chunk {
                 Compact(segment.Span)
                 if Limit != nil { return }
             }
             if isFinal {
-                ValidateUtf8(ReadOnlySpan[uint8].Empty, true)
                 if scalar.IsActive {
-                    scalar.EndInput()
+                    EndScalarInput()
                     EmitScalar()
                 }
-                Parse(true)
+                if Limit == nil { Parse(true) }
             }
         } catch (JsonException) {
-            failed = true
-        } catch (DecoderFallbackException) {
             failed = true
         }
     }
@@ -76,7 +85,7 @@ internal class RejectedRpcEnvelope {
         var i = 0
         while i < span.Length && Limit == nil {
             if scalar.IsActive {
-                let count = scalar.Consume(span.Slice(i))
+                let count = ConsumeScalar(span.Slice(i))
                 i += count
                 sourceOffset += count
                 if scalar.IsComplete { EmitScalar() }
@@ -105,6 +114,25 @@ internal class RejectedRpcEnvelope {
             whitespace = false
             i += 1
             sourceOffset += 1L
+        }
+    }
+
+    private func ConsumeScalar(span ReadOnlySpan[uint8]) int32 {
+        try {
+            return scalar.Consume(span)
+        } catch (JsonException) {
+            // A malformed later lexeme must not mask a limit in a completed token.
+            Parse(false)
+            rethrow
+        }
+    }
+
+    private func EndScalarInput() {
+        try {
+            scalar.EndInput()
+        } catch (JsonException) {
+            Parse(false)
+            rethrow
         }
     }
 

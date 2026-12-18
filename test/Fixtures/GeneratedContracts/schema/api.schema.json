@@ -422,6 +422,39 @@
         ] }
       ]
     },
+    "ClosedIntegerValue": {
+      "type": "object",
+      "required": ["value"],
+      "properties": { "value": { "type": "integer" } },
+      "additionalProperties": false
+    },
+    "ClosedUnrelatedPatterns": {
+      "anyOf": [
+        { "$ref": "#/definitions/ClosedIntegerValue" },
+        { "type": "object", "additionalProperties": false,
+          "patternProperties": { "^label$": { "type": "string" }, "^valu$": { "type": "string" } } }
+      ]
+    },
+    "ClosedEmptyPatterns": {
+      "anyOf": [
+        { "$ref": "#/definitions/ClosedIntegerValue" },
+        { "type": "object", "additionalProperties": false, "patternProperties": {} }
+      ]
+    },
+    "ClosedMatchingPattern": {
+      "anyOf": [
+        { "$ref": "#/definitions/ClosedIntegerValue" },
+        { "type": "object", "additionalProperties": false,
+          "patternProperties": { "^label$": { "type": "string" }, "^value$": { "type": "string" } } }
+      ]
+    },
+    "ClosedUncertainPattern": {
+      "anyOf": [
+        { "$ref": "#/definitions/ClosedIntegerValue" },
+        { "type": "object", "additionalProperties": false,
+          "patternProperties": { "^val.*$": { "type": "string" } } }
+      ]
+    },
     "EnclosedMapOmitted": {
       "$ref": "#/definitions/EquivalentMap",
       "anyOf": [

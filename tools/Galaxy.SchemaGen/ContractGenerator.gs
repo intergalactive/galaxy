@@ -352,10 +352,42 @@ internal class ObjectShape {
     private func ConstrainsField(summary MapChoiceScope, wire string, field JsonElement, anchor JsonElement?) bool {
         // An applicable exact rule also constrains every nested choice in this scope.
         return summary.Fields.Any(entry -> entry.Item1 == wire) ||
-            summary.Maps.Any(rule -> HasNoNamedProperty(rule.Item1, wire) &&
-                Field(rule.Item1, "patternProperties").ValueKind == JsonValueKind.Undefined &&
-                (Field(rule.Item1, "additionalProperties").ValueKind == JsonValueKind.False ||
-                 EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, anchor)))
+            summary.Maps.Any(rule -> RestrictsAdditionalField(rule.Item1, rule.Item2, wire, field, anchor))
+    }
+
+    private func RestrictsAdditionalField(
+        site JsonElement, siteAnchor JsonElement?, wire string, field JsonElement, anchor JsonElement?
+    ) bool {
+        if !HasNoNamedProperty(site, wire) {
+            return false
+        }
+        let extras = Field(site, "additionalProperties")
+        let patterns = Field(site, "patternProperties")
+        if extras.ValueKind == JsonValueKind.False {
+            return patterns.ValueKind == JsonValueKind.Undefined ||
+                (patterns.ValueKind == JsonValueKind.Object &&
+                 !patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, wire)))
+        }
+        return patterns.ValueKind == JsonValueKind.Undefined && EquivalentField(extras, siteAnchor, field, anchor)
+    }
+
+    private func PatternMayMatch(pattern string, wire string) bool {
+        if pattern.Length < 3 || pattern[0] != '^' || pattern[pattern.Length - 1] != '$' {
+            return true
+        }
+        let literal = pattern.Substring(1, pattern.Length - 2)
+        if literal.Any(c -> !char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-') {
+            return true
+        }
+        if !wire.StartsWith(literal, StringComparison.Ordinal) {
+            return false
+        }
+        if wire.Length == literal.Length {
+            return true
+        }
+        // Conservatively allow end anchors before a line terminator.
+        let next = Convert.ToInt32(wire[literal.Length])
+        return next == 10 || next == 13 || next == 8232 || next == 8233
     }
 
     private func CollectMapChoice(

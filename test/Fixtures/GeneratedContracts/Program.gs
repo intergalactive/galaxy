@@ -290,6 +290,27 @@ func CheckNamedAndMapAlternatives() {
           "omitted rules and non-object branches do not open a closed object arm")
 }
 
+func CheckClosedPatternAlternatives() {
+    let rpc = RpcJsonContext.Default
+    let integerWire = "{\"value\":7}"
+    let unrelated = JsonSerializer.Deserialize(integerWire, rpc.ClosedUnrelatedPatterns)
+    let unrelatedValue int64? = unrelated.Value
+    Check(unrelatedValue == 7 && JsonSerializer.Serialize(unrelated, rpc.ClosedUnrelatedPatterns) == integerWire,
+          "nonmatching anchored literals leave the closed arm closed for this key")
+    let empty = JsonSerializer.Deserialize(integerWire, rpc.ClosedEmptyPatterns)
+    let emptyValue int64? = empty.Value
+    Check(emptyValue == 7 && JsonSerializer.Serialize(empty, rpc.ClosedEmptyPatterns) == integerWire,
+          "an empty pattern map exempts no keys")
+
+    let textWire = "{\"value\":\"sample\"}"
+    let matched = JsonSerializer.Deserialize(textWire, rpc.ClosedMatchingPattern)
+    Check(matched.Value.GetString() == "sample" && JsonSerializer.Serialize(matched, rpc.ClosedMatchingPattern) == textWire,
+          "a matching literal pattern exempts the named key from closure")
+    let uncertain = JsonSerializer.Deserialize(textWire, rpc.ClosedUncertainPattern)
+    Check(uncertain.Value.GetString() == "sample" && JsonSerializer.Serialize(uncertain, rpc.ClosedUncertainPattern) == textWire,
+          "unresolved pattern semantics keep the value raw")
+}
+
 func CheckComposedKindUnion() {
     let rpc = RpcJsonContext.Default
     let future = "{\"kind\":\"future\",\"payload\":{\"count\":42}}"
@@ -827,6 +848,7 @@ func Main() {
     CheckObjectComposition()
     CheckOverlappingDeclarations()
     CheckNamedAndMapAlternatives()
+    CheckClosedPatternAlternatives()
     CheckComposedKindUnion()
     CheckDecimalAliases()
     CheckRecursiveShapes()

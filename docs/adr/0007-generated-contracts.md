@@ -72,7 +72,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   exactly matches the named declaration. Omission and `additionalProperties: true`
   are both open at the object-arm boundary. Neither relaxes a constraint from
   an `allOf` sibling. A key exempted by named or pattern properties does not
-  inherit the map rule.
+  inherit the map rule. For a closed arm, an empty pattern map or a set of
+  provably nonmatching anchored ASCII literals leaves the key closed. Other
+  pattern syntax is treated conservatively without evaluating regular expressions.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,

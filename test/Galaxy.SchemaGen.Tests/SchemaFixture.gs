@@ -1,0 +1,52 @@
+package Galaxy.SchemaGen.Tests
+
+import Galaxy.Testing.Common
+import Galaxy.Tools.SchemaGen
+import System
+import System.IO
+import System.Text.Json.Nodes
+import Xunit
+
+internal class SchemaFixture : IDisposable {
+    private let temp TestTempDirectory = TestTempDirectory("schema")
+    internal prop Dir string -> temp.Path
+    internal prop Api JsonObject
+
+    internal init() {
+        let source = Path.Combine(RepoPaths.FindRepoRoot(), "schema")
+        for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "protocol-version.json"} {
+            File.Copy(Path.Combine(source, file), temp.ChildPath(file))
+        }
+        Api = JsonNode.Parse(File.ReadAllText(temp.ChildPath("api.schema.json")))!!.AsObject()
+    }
+
+    internal func Leaf(group string, name string, method string, stability string, feature string) JsonObject {
+        let parameters = if group == "session" || group == "clientSession" {
+            "{\"properties\":{\"sessionId\":{\"type\":\"string\"}}}"
+        } else {
+            "{}"
+        }
+        let leaf = JsonNode.Parse(
+            "{\"rpcMethod\":\"$method\",\"description\":\"Sample\",\"stability\":\"$stability\"," +
+            "\"feature\":\"$feature\",\"params\":$parameters,\"result\":{}}"
+        )!!.AsObject()
+        Api[group]!!.AsObject()[name] = leaf
+        return leaf
+    }
+
+    internal func Save() {
+        File.WriteAllText(temp.ChildPath("api.schema.json"), Api.ToJsonString())
+    }
+
+    internal func Reject(rule string, location string) {
+        Save()
+        let errors = SchemaLint.Check(Dir)
+        Assert.Single(errors)
+        Assert.StartsWith("$rule ", errors[0], StringComparison.Ordinal)
+        Assert.Contains(location, errors[0], StringComparison.Ordinal)
+    }
+
+    public func Dispose() {
+        temp.Dispose()
+    }
+}

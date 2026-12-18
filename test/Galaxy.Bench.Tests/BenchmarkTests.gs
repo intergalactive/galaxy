@@ -1,0 +1,215 @@
+package Galaxy.Bench.Tests
+
+import Galaxy.Bench
+import Galaxy.Bench.Fixture
+import Galaxy.Testing.Common
+import Json.Schema
+import System
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+import Xunit.Abstractions
+
+public class BenchmarkTests {
+    private let output ITestOutputHelper
+    private let options RunOptions = RunOptions("abc123", RepoPaths.GetCurrentPortableRid(), "jit", "local", 1, 2)
+
+    public init(output ITestOutputHelper) {
+        this.output = output
+    }
+
+    private func Fixture() TargetAdapter {
+        return TargetAdapter(RepoPaths.ResolveDotnetPath(), []string{typeof(LoadFixture).Assembly.Location},
+            "ping", (line string) -> line == "ping", nil, nil, Dictionary[string, string]())
+    }
+
+    private func ValidateSchema(json string) bool {
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "report.schema.json")
+        let schema = JsonSchema.FromText(File.ReadAllText(path))
+        using let doc = JsonDocument.Parse(json)
+        return schema.Evaluate(doc.RootElement).IsValid
+    }
+
+    @Fact
+    public async func RunCommand_LoadsAdapterAndWritesValidReport() Task {
+        using let temp = TestTempDirectory("bench-cli")
+        let target = temp.ChildPath("target.json")
+        let report = temp.ChildPath("report.json")
+        File.WriteAllText(target,
+            "{\"path\":\"dotnet\",\"argv\":[\"Galaxy.Bench.Fixture.dll\"],\"workingDirectory\":\".\"," +
+            "\"env\":{\"ECHO_PREFIX\":\"reply: \"},\"probeFrame\":\"request\",\"replyPredicate\":\"reply: request\"," +
+            "\"shutdownTrigger\":\"quit\"}")
+        let command = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        command.WorkingDirectory = AppContext.BaseDirectory
+        for arg in []string{typeof(BenchmarkRunner).Assembly.Location, "run", target, report,
+            "--commit", "abc123", "--runner-label", "test-host", "--warmup", "0", "--n", "1"} {
+            command.Arguments.Add(arg)
+        }
+        let result = await ChildProcessRunner.RunAsync(command)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+        let json = File.ReadAllText(report)
+        Assert.True(ValidateSchema(json), json)
+        using let doc = JsonDocument.Parse(json)
+        Assert.Equal("test-host", doc.RootElement.GetProperty("runnerLabel").GetString())
+        Assert.Equal("abc123", doc.RootElement.GetProperty("commit").GetString())
+        Assert.Equal(1, doc.RootElement.GetProperty("n").GetInt32())
+    }
+
+    @Fact
+    public func EchoReport_CoversEveryMetricAndValidatesAgainstSchema() {
+        let json = BenchmarkRunner.Run(Fixture(), options, nil).ToJson()
+        Assert.True(ValidateSchema(json), json)
+        Assert.False(ValidateSchema(json.Replace("\"reason\":", "\"other\":")))
+        using let report = JsonDocument.Parse(json)
+        let metrics = report.RootElement.GetProperty("metrics")
+        for name in []string{"startup.cold_to_connect", "recovery.crash_to_first_response",
+            "transport.per_frame_overhead.stdio", "memory.rss_idle", "memory.rss_load",
+            "threads.worker_count", "shutdown.latency"} {
+            let metric = metrics.GetProperty(name)
+            Assert.Equal("ok", metric.GetProperty("status").GetString())
+            let samples = metric.GetProperty("samples")
+            Assert.Equal(options.N, samples.GetArrayLength())
+            let first = samples[0].GetDouble()
+            let second = samples[1].GetDouble()
+            Assert.True(first > 0 && second > 0, name)
+            Assert.Equal(Math.Min(first, second), metric.GetProperty("min").GetDouble())
+            Assert.Equal((first + second) / 2.0, metric.GetProperty("median").GetDouble())
+            Assert.Equal(Math.Max(first, second), metric.GetProperty("p95").GetDouble())
+        }
+        for transport in []string{"socket", "inprocess"} {
+            let metric = metrics.GetProperty("transport.per_frame_overhead.$transport")
+            Assert.Equal("unavailable", metric.GetProperty("status").GetString())
+            Assert.Equal("P22", metric.GetProperty("enablingPhase").GetString())
+            Assert.False(string.IsNullOrWhiteSpace(metric.GetProperty("reason").GetString()))
+        }
+    }
+
+    @Fact
+    public func Recovery_TerminatesLongLivedColdTargetHelper() {
+        using let temp = TestTempDirectory("bench-tree")
+        let pidFile = temp.ChildPath("helper.pid")
+        var helper Process? = nil
+        let target = Fixture() with {
+            Argv = []string{typeof(LoadFixture).Assembly.Location, "--spawn-once", pidFile},
+            ReplyPredicate = (line string) -> {
+                if line == "ping" && helper == nil {
+                    helper = Process.GetProcessById(int32.Parse(File.ReadAllText(pidFile)))
+                    Assert.False(helper.HasExited)
+                }
+                return line == "ping"
+            }
+        }
+        try {
+            let _ = BenchmarkRunner.Run(target, options with { Warmup = 0, N = 1 }, nil)
+            Assert.True(SpinWait.SpinUntil(() -> HasStopped(helper!!), 5000), "The cold target's helper survived trial cleanup.")
+        } finally {
+            if let remaining = helper {
+                using let cleanup = remaining
+                if !HasStopped(cleanup) {
+                    cleanup.Kill()
+                    let _ = cleanup.WaitForExit(5000)
+                }
+            }
+        }
+    }
+
+    private func HasStopped(helper Process) bool {
+        if helper.HasExited {
+            return true
+        }
+        // A container's PID 1 may leave the dead helper unreaped, so its PID still exists.
+        if OperatingSystem.IsLinux() {
+            try {
+                let status = File.ReadAllText("/proc/${helper.Id}/status")
+                return status.Contains("\nState:\tZ", StringComparison.Ordinal)
+            } catch (IOException) {
+                return helper.HasExited
+            }
+        }
+        return false
+    }
+
+    @Fact
+    public func ProcessProbe_SeesEightSleepingThreadsAndTouchedPages() {
+        using let child = Process.Start(Fixture().CreateStartInfo())!!
+        let timeout = TimeSpan.FromSeconds(15)
+        try {
+            Assert.Equal("ready", child.StandardOutput.ReadLineAsync().WaitAsync(timeout).GetAwaiter().GetResult())
+            let idle = ProcessProbe.Read(child)
+            child.StandardInput.WriteLine("load")
+            Assert.Equal("load", child.StandardOutput.ReadLineAsync().WaitAsync(timeout).GetAwaiter().GetResult())
+            let loaded = ProcessProbe.Read(child)
+            let threads = loaded.ThreadCount - idle.ThreadCount
+            let bytes = loaded.RssBytes - idle.RssBytes
+            let message = "${options.Rid}: threads ${idle.ThreadCount} -> ${loaded.ThreadCount} (+$threads), " +
+                "RSS ${idle.RssBytes} -> ${loaded.RssBytes} (+$bytes bytes)."
+            output.WriteLine(message)
+            Assert.True(threads >= 8, message)
+            Assert.True(bytes >= 48 * 1024 * 1024, message)
+        } finally {
+            child.StandardInput.Close()
+            if !child.WaitForExit(5000) {
+                child.Kill(true)
+            }
+        }
+    }
+
+    @Fact
+    public func HotPaths_UseExactIdsAndExcludeWarmupFromReport() {
+        let suite = HotPathSuite()
+        var calls = 0
+        suite.Register("diff", () -> { calls += 1 })
+        for id in []string{"Diff", "diff ", "unknown"} {
+            let ex = Assert.Throws[ArgumentException](() -> suite.Register(id, () -> { }))
+            Assert.Contains(id, ex.Message, StringComparison.Ordinal)
+        }
+        using let cwd = TestTempDirectory("bench-cwd")
+        let env = Dictionary[string, string]()
+        env.Add("ECHO_PREFIX", "working-dir: ")
+        let target = Fixture() with {
+            ProbeFrame = "cwd",
+            ReplyPredicate = (line string) -> line.StartsWith("working-dir: ", StringComparison.Ordinal) &&
+                line.EndsWith(Path.GetFileName(cwd.Path), StringComparison.Ordinal),
+            ShutdownTrigger = "quit",
+            WorkingDirectory = cwd.Path,
+            Env = env
+        }
+        let json = BenchmarkRunner.Run(target, options, suite).ToJson()
+        Assert.Equal(options.Warmup + options.N, calls)
+        Assert.True(ValidateSchema(json), json)
+        Assert.False(ValidateSchema(json.Replace("\"diff\":", "\"Diff\":")))
+        using let report = JsonDocument.Parse(json)
+        let metric = report.RootElement.GetProperty("hotPath").GetProperty("diff")
+        Assert.Equal(options.N, metric.GetProperty("samples").GetArrayLength())
+    }
+
+    @Fact
+    public async func CompareCommand_FlagsTwoHundredMsAndStillExitsZero() Task {
+        using let temp = TestTempDirectory("compare")
+        let baseline = temp.ChildPath("baseline.json")
+        let candidate = temp.ChildPath("candidate.json")
+        let json = BenchmarkRunner.Run(Fixture(), options, nil).ToJson()
+        using let report = JsonDocument.Parse(json)
+        let startup = report.RootElement.GetProperty("metrics").GetProperty("startup.cold_to_connect").GetRawText()
+        let fixture = "{\"status\":\"ok\",\"unit\":\"ms\",\"median\":3000,\"p95\":3000,\"min\":3000}"
+        File.WriteAllText(baseline, json.Replace(startup, fixture))
+        File.WriteAllText(candidate, json.Replace(startup, fixture.Replace("3000", "3200")))
+        let command = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        command.Arguments.Add(typeof(BenchmarkRunner).Assembly.Location)
+        command.Arguments.Add("compare")
+        command.Arguments.Add(baseline)
+        command.Arguments.Add(candidate)
+        let result = await ChildProcessRunner.RunAsync(command)
+        Assert.Equal(0, result.ExitCode)
+        Assert.Contains("startup.cold_to_connect\t3000\t3200\tms\tFLAG", result.StdoutUtf8, StringComparison.Ordinal)
+        command.Arguments.Add("--ms")
+        command.Arguments.Add("201")
+        let relaxed = await ChildProcessRunner.RunAsync(command)
+        Assert.Equal(0, relaxed.ExitCode)
+        Assert.Contains("startup.cold_to_connect\t3000\t3200\tms\tok", relaxed.StdoutUtf8, StringComparison.Ordinal)
+    }
+}

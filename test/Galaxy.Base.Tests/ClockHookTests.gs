@@ -7,10 +7,18 @@ import System.Diagnostics
 import System.IO
 import System.Threading.Tasks
 import Xunit
+import Xunit.Abstractions
 
 public class ClockHookTests {
+    private let output ITestOutputHelper
+
+    public init(output ITestOutputHelper) {
+        this.output = output
+    }
+
     @Fact
     public async func TestHooksBuild_ChildWaiting60s_CompletesPromptlyWhenClockAdvances() Task {
+        output.WriteLine("Environment.ProcessorCount=${Environment.ProcessorCount}")
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("clock-hook-enabled")
         let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(
@@ -48,24 +56,29 @@ public class ClockHookTests {
             }
         }
 
-        let wallWatch = Stopwatch.StartNew()
+        let diagnostics = ChildClockDiagnostics(options)
         using let running = ChildProcessRunner.Start(options)
-        let _ = await waitingReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+        let _ = await diagnostics.WaitAsync("child WAITING stdout readiness", waitingReady.Task, TimeSpan.FromSeconds(30))
         if let server = running.ClockServer {
-            Assert.True(server.WaitForClientConnected(TimeSpan.FromSeconds(10)))
+            let handshake = Stopwatch.StartNew()
+            let connected = server.WaitForClientConnected(TimeSpan.FromSeconds(10))
+            Assert.True(connected, diagnostics.Describe("clock client handshake", handshake.Elapsed))
         } else {
             Assert.Fail("Expected ClockServer to be initialized when EnableClockHook is true.")
         }
 
+        let advanceWatch = Stopwatch.StartNew()
         clock.Advance(TimeSpan.FromSeconds(60))
 
-        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-        wallWatch.Stop()
+        let result = await diagnostics.WaitAsync("child exit and pipe drain after clock advance",
+            running.WaitForExitAsync(), TimeSpan.FromSeconds(15))
+        advanceWatch.Stop()
 
         Assert.Equal(0, result.ExitCode)
         Assert.False(result.TimedOut)
         Assert.Contains("DONE ${clock.GetUtcNow().UtcTicks}", result.StdoutUtf8, StringComparison.Ordinal)
-        Assert.True(wallWatch.Elapsed < TimeSpan.FromSeconds(20), "60 s clock wait took too long in wall time: ${wallWatch.Elapsed}.")
+        Assert.True(advanceWatch.Elapsed < TimeSpan.FromSeconds(20),
+            diagnostics.Describe("prompt completion after clock advance (limit 20 seconds)", advanceWatch.Elapsed))
     }
 
     @Fact

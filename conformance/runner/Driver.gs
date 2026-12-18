@@ -12,43 +12,43 @@ import System.Threading.Tasks
 public interface IDriver {
     func SendAsync(step JsonElement, token CancellationToken) Task;
     // Undefined indicates clean EOF, not a JSON null.
-    func ReadAsync(token CancellationToken) Task[JsonElement];
+    // An observation already queued takes precedence over a cancelled read.
+    func ReadAsync(token CancellationToken) Task[(JsonElement, int64)];
     func CloseInput();
 }
 
 // Test-only interactive NDJSON until shared framing lands.
 public class DriverProcess : IDriver, IAsyncDisposable {
     private let child ProcessContainment
+    private let clock TimeProvider
+    private let rootExit Task[int32?]
     private let lifetime Task[string?]
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let pumps CancellationTokenSource = CancellationTokenSource()
     private let stdout Task
     private let stderr Task
+    private let observationGate Object = Object()
     // Applying backpressure here could block stdout while the runner is writing stdin.
-    private let observations Channel[JsonElement] = Channel.CreateUnbounded[JsonElement](
+    private let observations Channel[(JsonElement, int64)] = Channel.CreateUnbounded[(JsonElement, int64)](
         UnboundedChannelOptions{SingleReader: true})
     private var disposed bool
 
-    private init(child ProcessContainment) {
+    private init(child ProcessContainment, clock TimeProvider) {
         this.child = child
+        this.clock = clock
         stdout = PumpOutputAsync(pumps.Token)
         stderr = DiscardAsync(child.StandardError, pumps.Token, "stderr")
+        rootExit = CollectRootExitAsync()
         lifetime = ManageAsync()
     }
 
     shared {
-        public async func StartAsync(path string, token CancellationToken = default(CancellationToken)) Task[DriverProcess] {
+        public async func StartAsync(path string, supervisor ContainmentLaunch, clock TimeProvider,
+                                     token CancellationToken = default(CancellationToken)) Task[DriverProcess] {
+            ArgumentNullException.ThrowIfNull(clock)
             let launch = ContainmentLaunch(Path.GetFullPath(path), []string{"--conformance-protocol", "1"})
-            let child = await ProcessContainment.StartAsync(launch, SupervisorHost(), token)
-            return DriverProcess(child)
-        }
-
-        private func SupervisorHost() ContainmentLaunch {
-            let exe = Environment.ProcessPath ?? throw InvalidOperationException("Cannot locate the supervisor executable.")
-            if String.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase) {
-                return ContainmentLaunch(exe, []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
-            }
-            return ContainmentLaunch(exe)
+            let child = await ProcessContainment.StartAsync(launch, supervisor, token)
+            return DriverProcess(child, clock)
         }
 
         internal func Combine(first string?, second string?) string? {
@@ -64,20 +64,71 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     public prop Limitation string? -> child.Limitation
 
-    public async func SendAsync(step JsonElement, token CancellationToken) Task {
+    public func SendAsync(step JsonElement, token CancellationToken) Task {
         let line = Encoding.UTF8.GetBytes(step.GetRawText() + "\n")
+        return CheckWriteAsync(WriteInputAsync(line, token))
+    }
+
+    private async func WriteInputAsync(line []uint8, token CancellationToken) Task {
         await child.StandardInput.WriteAsync(line.AsMemory(), token)
         await child.StandardInput.FlushAsync(token)
     }
 
-    public async func ReadAsync(token CancellationToken) Task[JsonElement] {
-        token.ThrowIfCancellationRequested()
-        while await observations.Reader.WaitToReadAsync(token) {
-            if observations.Reader.TryRead(out let item) {
+    private async func CheckWriteAsync(write Task) Task {
+        var failure Exception? = nil
+        try {
+            await write.ConfigureAwait(false)
+        } catch (e IOException) {
+            failure = e
+        } catch (e ObjectDisposedException) {
+            failure = e
+        }
+        if let e = failure {
+            // Only the lifetime accesses the supervisor. Request its final
+            // exit snapshot before it sends any signal to the driver.
+            stop.Cancel()
+            let code = await rootExit.ConfigureAwait(false)
+            if let value = code {
+                throw IOException("could not write driver stdin: ${e.Message}; driver exited with code $value", e)
+            }
+            throw IOException("could not write driver stdin: ${e.Message}", e)
+        }
+    }
+
+    public func ReadAsync(token CancellationToken) Task[(JsonElement, int64)] {
+        if observations.Reader.TryRead(out let item) {
+            return Task.FromResult(item)
+        }
+        return AwaitObservationAsync(observations.Reader.WaitToReadAsync(token))
+    }
+
+    private async func AwaitObservationAsync(wait ValueTask[bool]) Task[(JsonElement, int64)] {
+        try {
+            let available = await wait.ConfigureAwait(false)
+            if available && observations.Reader.TryRead(out let item) {
                 return item
             }
+        } catch (OperationCanceledException) {
+            // A cancellation notification can race the producer waking this
+            // reader. Let the runner arbitrate by the queued timestamp.
+            if TryReadAfterDeadline(out let item) {
+                return item
+            }
+            rethrow
         }
-        return JsonElement()
+        return (JsonElement(), 0L)
+    }
+
+    private func TryReadAfterDeadline(out item (JsonElement, int64)) bool {
+        lock observationGate {
+            return observations.Reader.TryRead(out item)
+        }
+    }
+
+    private func EnqueueObservation(item JsonElement) {
+        lock observationGate {
+            let _ = observations.Writer.TryWrite((item, clock.GetTimestamp()))
+        }
     }
 
     private func PumpOutputAsync(token CancellationToken) Task {
@@ -111,7 +162,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         while let line = await reader.ReadLineAsync(token).ConfigureAwait(false) {
             if parsing {
                 try {
-                    let _ = observations.Writer.TryWrite(ParseObservation(line))
+                    EnqueueObservation(ParseObservation(line))
                 } catch (e InvalidDataException) {
                     // Keep draining even if a command is still being written.
                     parsing = false
@@ -135,7 +186,8 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     private async func ManageAsync() Task[string?] {
-        let failure = await WaitForRootAsync().ConfigureAwait(false)
+        let code = await rootExit.ConfigureAwait(false)
+        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
         // The lifetime owns lifecycle requests, even if the root exited while
         // a descendant still holds the pipes or the scenario stopped reading.
         let termination = await TerminateTreeAsync().ConfigureAwait(false)
@@ -150,16 +202,35 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         return cleanup
     }
 
-    private func WaitForRootAsync() Task[string?] -> RootResultAsync(child.WaitForExitAsync(stop.Token))
+    private func WaitForRootAsync() Task[int32?] -> RootResultAsync(child.WaitForExitAsync(stop.Token))
 
-    private async func RootResultAsync(wait Task[int32]) Task[string?] {
+    private async func CollectRootExitAsync() Task[int32?] {
+        let code = await WaitForRootAsync().ConfigureAwait(false)
+        if code.HasValue || !stop.IsCancellationRequested {
+            return code
+        }
+        return await FinalExitSnapshotAsync(child.TryGetExitCodeAsync()).ConfigureAwait(false)
+    }
+
+    private async func RootResultAsync(wait Task[int32]) Task[int32?] {
         try {
-            let code = await wait.ConfigureAwait(false)
-            return if code == 0 { nil } else { "driver exited with code $code" }
+            return await wait.ConfigureAwait(false)
         } catch (OperationCanceledException) {
-            return if stop.IsCancellationRequested { nil } else { "could not read driver exit status" }
+            if !stop.IsCancellationRequested {
+                let _ = observations.Writer.TryComplete(IOException("could not read driver exit status"))
+            }
+            return nil
         } catch (Exception) {
-            return "could not read driver exit status"
+            let _ = observations.Writer.TryComplete(IOException("could not read driver exit status"))
+            return nil
+        }
+    }
+
+    private async func FinalExitSnapshotAsync(snapshot Task[int32?]) Task[int32?] {
+        try {
+            return await snapshot.ConfigureAwait(false)
+        } catch (Exception) {
+            return nil
         }
     }
 

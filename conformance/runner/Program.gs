@@ -3,6 +3,7 @@ package Galaxy.Conformance
 import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
+import System.IO
 import System.Threading
 import System.Threading.Tasks
 
@@ -41,7 +42,9 @@ async func Main(args []string) Task[int32] {
            !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
             return Usage()
         }
-        return await RunWithCancellationAsync(suite, driver, sdk, report)
+        let appHost = if OperatingSystem.IsWindows() { "Galaxy.Conformance.Runner.exe" } else { "Galaxy.Conformance.Runner" }
+        let supervisor = ContainmentLaunch(Path.Combine(AppContext.BaseDirectory, appHost))
+        return await RunWithCancellationAsync(suite, driver, supervisor, sdk, report)
     }
     return 0
 }
@@ -62,7 +65,8 @@ func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {
     }
 }
 
-async func RunWithCancellationAsync(suite ConformanceSuite, driver string, sdk string, report string) Task[int32] {
+async func RunWithCancellationAsync(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
+                                    sdk string, report string) Task[int32] {
     let stop = CancellationTokenSource()
     let gate = Object()
     var finished = false
@@ -75,7 +79,7 @@ async func RunWithCancellationAsync(suite ConformanceSuite, driver string, sdk s
         }
     })
     Console.CancelKeyPress += cancel
-    let result = await ReportExitAsync(RunSuite(suite, driver, sdk, report, stop.Token))
+    let result = await ReportExitAsync(RunSuite(suite, driver, supervisor, sdk, report, stop.Token))
     Console.CancelKeyPress -= cancel
     lock gate {
         finished = true

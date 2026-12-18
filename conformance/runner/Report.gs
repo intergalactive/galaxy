@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -83,7 +84,8 @@ public shared class JUnit {
     }
 }
 
-async func RunSuite(suite ConformanceSuite, driver string, sdk string, report string, token CancellationToken) Task[int32] {
+async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
+                    sdk string, report string, token CancellationToken) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
     let runner = ScenarioRunner(sdk, clock)
@@ -100,7 +102,7 @@ async func RunSuite(suite ConformanceSuite, driver string, sdk string, report st
             continue
         }
         let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
-        let result = await ReportDriverAsync(RunDriver(runner, driver, scenario, directory, token), scenario, clock.GetTimestamp())
+        let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, token), scenario, clock.GetTimestamp())
         cases.Add(result)
     }
 
@@ -109,7 +111,8 @@ async func RunSuite(suite ConformanceSuite, driver string, sdk string, report st
     return if failures == 0 && !token.IsCancellationRequested { 0 } else { 1 }
 }
 
-async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.Json.JsonElement, directory string,
+async func RunDriver(runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
+                     scenario System.Text.Json.JsonElement, directory string,
                      token CancellationToken) Task[ScenarioResult] {
     if OperatingSystem.IsWindows() {
         let _ = Directory.CreateDirectory(directory)
@@ -117,7 +120,7 @@ async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.
         let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
     }
     let start = TimeProvider.System.GetTimestamp()
-    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, scenario, directory, token), scenario, start)
+    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, token), scenario, start)
     var cleanup string? = nil
     try {
         Directory.Delete(directory, true)

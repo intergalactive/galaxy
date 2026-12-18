@@ -60,8 +60,9 @@ gate in P12; `--strict-coverage` enables that failure now.
 ### Execution
 
 Launch a fresh `<driver> --conformance-protocol 1` per non-skipped scenario
-through [ADR-0040](0040-launch-time-process-containment.md). The runner re-enters
-itself in supervisor mode with an immutable launch configuration. The
+through [ADR-0040](0040-launch-time-process-containment.md). The caller supplies
+an immutable supervisor command, independent of the current process. The CLI
+uses the runner apphost or native binary beside the application. The
 supervisor owns driver descendants from launch, even if the driver exits
 before them or they hold its redirected pipes open. A Windows Job Object
 and a Linux per-launch subreaper provide retained ownership; macOS
@@ -69,7 +70,9 @@ best-effort tracking is reported as an advisory, not a scenario failure.
 The runner merges `client` with `client.new` arguments, fills the private
 data directory for owned connections, and sends compact UTF-8 NDJSON commands
 with IDs. The duplex transport drains stdout into an ordered queue while
-commands are written and discards stderr separately. The common child test
+commands are written and discards stderr separately. On an stdin write failure
+the runner also reports a root exit code if observed before any teardown signal.
+The common child test
 harness's one-shot stdin cannot drive interactive steps.
 
 `async` leaves a driver operation pending. The control steps `cancel`, `await`
@@ -83,8 +86,11 @@ Schema integer with no fixed-width bound and is compared exactly.
 
 `observe` takes expectations only in `args.expect` and consumes notifications
 in arrival order, never searching past a mismatch. One injected `TimeProvider`
-measures the whole sequence's `withinMs` (default 5,000); zero checks only
-already-buffered notifications. Tests advance the manual clock, while the
+measures the whole sequence's `withinMs` (default 5,000). The stdout pump stamps
+each observation when it queues it; an observation queued before the deadline
+counts even if the consumer resumes later. Decimal and exponent spellings of
+integral milliseconds are accepted; zero checks only already-buffered
+notifications. Tests advance the manual clock, while the
 CLI uses system time. Ordinary driver operations have
 a five-minute safety budget. On successful step completion the runner closes
 stdin and allows five seconds for cooperative shutdown and final observations.

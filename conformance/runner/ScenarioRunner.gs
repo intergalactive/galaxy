@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
@@ -44,12 +45,12 @@ public class ScenarioRunner {
                               clock.GetElapsedTime(start), error, nil)
     }
 
-    public async func RunDriverAsync(path string, scenario JsonElement, dataDirectory string,
+    public async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement, dataDirectory string,
                                     token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
         let id = SuiteJson.Text(scenario, "id")
         let title = SuiteJson.Text(scenario, "title")
         let start = clock.GetTimestamp()
-        let child = await DriverProcess.StartAsync(path, token)
+        let child = await DriverProcess.StartAsync(path, supervisor, clock, token)
         let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, token), id, title)
         let cleanup = await DisposeDriverAsync(child)
         return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start),
@@ -94,7 +95,7 @@ internal class Execution {
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    private let notifications Queue[JsonElement] = Queue[JsonElement]()
+    private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
 
     internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string) {
@@ -245,12 +246,19 @@ internal class Execution {
 
     private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        let ms = if args.TryGetProperty("withinMs", out let limit) { limit.GetInt32() } else { 5000 }
+        let ms = if args.TryGetProperty("withinMs", out let limit) { ObservationMilliseconds(limit) } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
         let expected = args.GetProperty("expect")
         return WithDeadlineAsync(duration, cancellation,
-                                 token -> CheckObservationsAsync(ObserveSequenceAsync(expected, ms, started, token), ms, cancellation))
+                                 token -> CheckObservationsAsync(ObserveSequenceAsync(expected, ms, started, token, cancellation), ms, cancellation))
+    }
+
+    private func ObservationMilliseconds(limit JsonElement) int32 {
+        if !ExactJsonNumber.IsInteger(limit) || !limit.TryGetDecimal(out let value) || value < 0 || value > Int32.MaxValue {
+            throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
+        }
+        return Decimal.ToInt32(value)
     }
 
     private async func CheckObservationsAsync(reads Task, ms int32, cancellation CancellationToken) Task {
@@ -264,23 +272,30 @@ internal class Execution {
 
     private var observationIndex int32
 
-    private async func ObserveSequenceAsync(expected JsonElement, ms int32, started int64, token CancellationToken) Task {
-        let duration = TimeSpan.FromMilliseconds(ms)
+    private async func ObserveSequenceAsync(expected JsonElement, ms int32, started int64,
+                                          token CancellationToken, cancellation CancellationToken) Task {
         for i in 0 ... expected.GetArrayLength() {
             observationIndex = i + 1
+            cancellation.ThrowIfCancellationRequested()
             while notifications.Count == 0 {
                 if ms == 0 {
                     throw TimeoutException("observation ${i + 1} not received within 0 ms")
                 }
-                token.ThrowIfCancellationRequested()
-                if !await ReceiveAsync(token) {
+                if !await ReceiveAsync(token, started, ms) {
+                    token.ThrowIfCancellationRequested()
                     throw EndOfStreamException("EOF waiting for observation ${i + 1}")
                 }
-                if clock.GetElapsedTime(started) >= duration {
-                    throw OperationCanceledException()
-                }
             }
-            matcher.Match(expected[i], notifications.Dequeue())
+            cancellation.ThrowIfCancellationRequested()
+            let (item, timestamp) = notifications.Dequeue()
+            CheckArrival(started, ms, timestamp)
+            matcher.Match(expected[i], item)
+        }
+    }
+
+    private func CheckArrival(started int64, ms int32, timestamp int64) {
+        if ms > 0 && clock.GetElapsedTime(started, timestamp) >= TimeSpan.FromMilliseconds(ms) {
+            throw TimeoutException("observation $observationIndex not received within $ms ms")
         }
     }
 
@@ -338,11 +353,16 @@ internal class Execution {
     }
 
     // Route the transport's ordered observations without searching past a mismatch.
-    private async func ReceiveAsync(token CancellationToken) Task[bool] {
-        let item = await driver.ReadAsync(token)
+    private async func ReceiveAsync(token CancellationToken, started int64 = 0, withinMs int32 = 0) Task[bool] {
+        if withinMs == 0 {
+            token.ThrowIfCancellationRequested()
+        }
+        let observation = await driver.ReadAsync(token)
+        let (item, timestamp) = observation
         if item.ValueKind == JsonValueKind.Undefined {
             return false
         }
+        CheckArrival(started, withinMs, timestamp)
         if item.ValueKind != JsonValueKind.Object {
             throw InvalidDataException("driver observation must be an object")
         }
@@ -384,7 +404,7 @@ internal class Execution {
             }
             default { throw InvalidDataException("unknown observation kind") }
         }
-        notifications.Enqueue(item)
+        notifications.Enqueue((item, timestamp))
         return true
     }
 

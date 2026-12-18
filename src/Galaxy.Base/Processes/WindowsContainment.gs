@@ -4,11 +4,13 @@ import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.ComponentModel
+import System.Diagnostics
 import System.Globalization
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Text
+import System.Threading.Tasks
 
 internal shared class WindowsContainment {
     private func Snapshot(job SafeFileHandle, process SafeFileHandle) string {
@@ -57,7 +59,15 @@ internal shared class WindowsContainment {
         return SafeFileHandle(child.Process, true)
     }
 
-    internal func Supervise(pipeName string) int32 {
+    internal func SuperviseAsync(pipeName string) Task[int32] {
+        let (job, code) = RunSupervisor(pipeName)
+        if let owned = job {
+            return DrainOwnedJobAsync(owned)
+        }
+        return Task.FromResult(code)
+    }
+
+    private func RunSupervisor(pipeName string) (SafeFileHandle?, int32) {
         using let pipe = ContainmentSupervisor.Client(pipeName, PipeDirection.InOut)
         pipe.Connect(5000)
         using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
@@ -65,11 +75,13 @@ internal shared class WindowsContainment {
         writer.AutoFlush = true
         let request = reader.ReadLine()
         if request == nil {
-            return 0
+            return (nil, 0)
         }
         var launched = false
+        var owned SafeFileHandle? = nil
         try {
-            using let job = WindowsNative.CreateJob(0, 0)
+            let job = WindowsNative.CreateJob(0, 0)
+            owned = job
             if job.IsInvalid {
                 Check(0)
             }
@@ -80,7 +92,7 @@ internal shared class WindowsContainment {
             let started = WindowsDriverPipes.WithHandles[WindowsProcessInfo?](pipeName, OpenChildPipe,
                 handles -> if ContainmentSupervisor.AcceptStart(reader, writer) { Create(launch, job, handles) } else { nil })
             if started == nil {
-                return 0
+                return (nil, 0)
             }
             let child = started.Value
             launched = true
@@ -88,13 +100,42 @@ internal shared class WindowsContainment {
             using let process = SafeFileHandle(child.Process, true)
             writer.WriteLine(child.Pid.ToString(CultureInfo.InvariantCulture))
             Serve(job, process, reader, writer)
-            return 0
+            owned = nil
+            return (job, 0)
         } catch (ex Exception) {
             try {
                 writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
             } catch (IOException) { }
-            return if launched { 1 } else { ContainmentSupervisor.PreLaunchFailure }
+            return (nil, if launched { 1 } else { ContainmentSupervisor.PreLaunchFailure })
+        } finally {
+            owned?.Dispose()
         }
+    }
+
+    private func DrainOwnedJobAsync(job SafeFileHandle) Task[int32] {
+        let clock = Stopwatch.StartNew()
+        let drain = WindowsJobDrain.ConfirmAsync(
+            () -> Check(WindowsNative.TerminateJob(job, 1)),
+            () -> ActiveProcesses(job),
+            () -> clock.Elapsed,
+            interval -> Task.Delay(interval),
+            TimeSpan.FromSeconds(5))
+        return FinishDrainAsync(job, drain)
+    }
+
+    private async func FinishDrainAsync(job SafeFileHandle, drain Task[bool]) Task[int32] {
+        using let owned = job
+        try {
+            let drained = await drain
+            return if drained { 0 } else { 1 }
+        } catch (Win32Exception) {
+            return 1
+        }
+    }
+
+    private func ActiveProcesses(job SafeFileHandle) uint32 {
+        Check(WindowsNative.QueryJobAccounting(job, 1, out let info, uint32(Marshal.SizeOf[WindowsJobAccounting]()), 0))
+        return info.ActiveProcesses
     }
 
     private func Serve(job SafeFileHandle, process SafeFileHandle, reader StreamReader, writer StreamWriter) {
@@ -239,6 +280,24 @@ internal shared class WindowsContainment {
     }
 }
 
+internal shared class WindowsJobDrain {
+    internal async func ConfirmAsync(terminate Action, activeProcesses Func[uint32], elapsed Func[TimeSpan],
+                                     pause Func[TimeSpan, Task], timeout TimeSpan) Task[bool] {
+        terminate()
+        let cadence = TimeSpan.FromMilliseconds(10)
+        for {
+            let remaining = timeout - elapsed()
+            if remaining <= TimeSpan.Zero {
+                return false
+            }
+            if activeProcesses() == 0 {
+                return elapsed() < timeout
+            }
+            await pause(if remaining < cadence { remaining } else { cadence })
+        }
+    }
+}
+
 internal class WindowsDriverPipes {
     internal let Input SafeFileHandle
     internal let Output SafeFileHandle
@@ -299,6 +358,18 @@ internal struct WindowsProcessInfo {
 }
 
 @StructLayout(LayoutKind.Sequential)
+internal struct WindowsJobAccounting {
+    public var TotalUserTime int64
+    public var TotalKernelTime int64
+    public var PeriodUserTime int64
+    public var PeriodKernelTime int64
+    public var PageFaults uint32
+    public var TotalProcesses uint32
+    public var ActiveProcesses uint32
+    public var TerminatedProcesses uint32
+}
+
+@StructLayout(LayoutKind.Sequential)
 internal struct WindowsBasicJobLimits {
     public var ProcessTime int64
     public var JobTime int64
@@ -333,6 +404,9 @@ internal shared class WindowsNative {
     internal func SetJob(job SafeFileHandle, infoClass int32, ref limits WindowsJobLimits, size uint32) int32;
     @DllImport("kernel32.dll", EntryPoint: "QueryInformationJobObject", SetLastError: true)
     internal func QueryJob(job SafeFileHandle, infoClass int32, buffer nint, size uint32, written nint) int32;
+    @DllImport("kernel32.dll", EntryPoint: "QueryInformationJobObject", SetLastError: true)
+    internal func QueryJobAccounting(job SafeFileHandle, infoClass int32, out accounting WindowsJobAccounting,
+                                     size uint32, written nint) int32;
     @DllImport("kernel32.dll", EntryPoint: "TerminateJobObject", SetLastError: true)
     internal func TerminateJob(job SafeFileHandle, code uint32) int32;
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)

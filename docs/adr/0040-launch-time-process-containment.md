@@ -40,6 +40,9 @@ is not sufficient. It reaps periodically while idle and latches the
 root's first exit status; PID reuse cannot overwrite it. A denied pidfd
 signal does not stop cleanup of other members. The fallback can use a
 numeric PID only for a verified direct child the supervisor has not reaped.
+A zombie thread-group leader still counts as live while other threads
+remain. The supervisor uses the group thread count and retains a pinned
+identity until pidfd readiness or reaping confirms whole-process exit.
 
 On macOS, a failed lookup is not evidence that a process exited. Unresolved
 sightings and unreadable tracked members block confirmation, as does a
@@ -57,6 +60,9 @@ after creation, including on failure. The owner's endpoints are never
 inheritable, so an unrelated `Process.Start` in the owner cannot inherit
 them. This preserves an unmodified driver's standard handles without relying
 on a process-wide lock or writing into a suspended process.
+On control EOF the supervisor explicitly terminates its job and waits
+within the cleanup bound for its active-process count to reach zero.
+Kill-on-close remains a backstop, not confirmation.
 
 The supervisor uses current-user-only control and stdio channels. It starts
 the driver only after the owner acknowledges the stdio connections, so

@@ -10,6 +10,34 @@ import Xunit
 
 public class ContainmentDecisionsTests {
     @Theory
+    @InlineData(0, true)
+    @InlineData(2, true)
+    @InlineData(4, false)
+    public async func WindowsJobDrainConfirmsOnlyAnEmptyJobBeforeTheDeadline(nonEmptyReads int32, expected bool) Task {
+        let timeout = TimeSpan.FromMilliseconds(25)
+        var clock = TimeSpan.Zero
+        var reads = 0
+        var terminations = 0
+        let drained = await WindowsJobDrain.ConfirmAsync(
+            () -> { terminations++ },
+            () -> {
+                Assert.Equal(1, terminations)
+                reads++
+                return if reads <= nonEmptyReads { 1U } else { 0U }
+            },
+            () -> clock,
+            interval -> {
+                clock += interval
+                return Task.CompletedTask
+            }, timeout)
+        Assert.Equal(expected, drained)
+        Assert.Equal(1, terminations)
+        if !expected {
+            Assert.Equal(timeout, clock)
+        }
+    }
+
+    @Theory
     @InlineData(false, 1)
     @InlineData(true, 0)
     @InlineData(true, ContainmentSupervisor.PreLaunchFailure)

@@ -50,10 +50,12 @@ internal class UnixTree : IDisposable {
         let stale = List[int32]()
         for entry in members {
             let current = ReadLinuxIdentity(entry.Key)
-            if current == nil || !entry.Value.Identity.SameProcess(current) || !current.Live {
+            if current != nil && !entry.Value.Identity.SameProcess(current) {
                 stale.Add(entry.Key)
-            } else {
+            } else if current?.Live == true {
                 queue.Enqueue(entry.Key)
+            } else if entry.Value.PidFd < 0 || PidFdExited(entry.Value.PidFd) {
+                stale.Add(entry.Key)
             }
         }
         for pid in stale {
@@ -80,7 +82,7 @@ internal class UnixTree : IDisposable {
                 }
                 if let original = before {
                     let current = ReadLinuxIdentity(parent)
-                    if current == nil || !original.SameProcess(current) {
+                    if current == nil || !current.Live || !original.SameProcess(current) {
                         break
                     }
                 }
@@ -121,6 +123,9 @@ internal class UnixTree : IDisposable {
         for {
             let child = UnixSpawnNative.WaitPid(-1, out let status, 1)
             if child > 0 {
+                if members.Remove(child, out let member) {
+                    member.Dispose()
+                }
                 if child == RootPid && exitCode == nil {
                     exitCode = DecodeExit(status)
                 }
@@ -376,6 +381,13 @@ internal class UnixTree : IDisposable {
             return Marshal.GetLastPInvokeError() == 3
         }
 
+        private func PidFdExited(fd int32) bool {
+            var descriptor = default(LinuxPollFd)
+            descriptor.Fd = fd
+            descriptor.Events = 1 // POLLIN
+            return UnixSpawnNative.Poll(ref descriptor, 1, 0) > 0 && (descriptor.Returned & 0x11) != 0 // POLLIN | POLLHUP
+        }
+
         private func LinuxChildren(parent int32) List[int32] {
             let result = List[int32]()
             try {
@@ -424,12 +436,16 @@ internal class UnixTree : IDisposable {
             try {
                 let stat = File.ReadAllText("/proc/$pid/stat")
                 let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
+                // State is for the leader; num_threads describes the whole
+                // group even when the leader called pthread_exit.
+                let live = (fields[0] != "Z" && fields[0] != "X") ||
+                    Int32.Parse(fields[17], CultureInfo.InvariantCulture) > 1
                 return UnixIdentity(
                     Int64.Parse(fields[19], CultureInfo.InvariantCulture), 0,
                     Int32.Parse(fields[1], CultureInfo.InvariantCulture),
                     Int32.Parse(fields[2], CultureInfo.InvariantCulture),
                     Int32.Parse(fields[3], CultureInfo.InvariantCulture),
-                    fields[0] != "Z" && fields[0] != "X")
+                    live)
             } catch (IOException) {
                 return nil
             }
@@ -450,6 +466,13 @@ internal class UnixTree : IDisposable {
             }
         }
     }
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct LinuxPollFd {
+    public var Fd int32
+    public var Events int16
+    public var Returned int16
 }
 
 internal shared class LinuxOwnedSignals {

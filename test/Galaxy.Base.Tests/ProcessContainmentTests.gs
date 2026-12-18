@@ -68,6 +68,38 @@ public class ProcessContainmentTests {
         }
     }
 
+    @OsFact(TestOs.Linux, "Linux exposes a zombie thread-group leader while the driver still has live workers.")
+    public async func ZombieThreadGroupLeaderRemainsOwnedUntilItsWorkerExits() Task {
+        using let watchdog = Watchdog()
+        using let temp = TestTempDirectory("containment-zombie-leader")
+        let exe = temp.ChildPath("zombie-leader")
+        let source = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "ContainmentFixture", "zombie-leader.c")
+        let compile = ChildProcessOptions("cc")
+        compile.Arguments.AddRange([]string{"-pthread", source, "-o", exe})
+        compile.Timeout = TimeSpan.FromSeconds(15)
+        let build = await ChildProcessRunner.RunAsync(compile)
+        Assert.True(!build.TimedOut && build.ExitCode == 0, build.StderrUtf8)
+
+        let run = await ProcessContainment.StartAsync(ContainmentLaunch(exe), Fixture(), watchdog.Token)
+        try {
+            let path = "/proc/${run.RootPid}/stat"
+            using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
+            for {
+                let stat = File.ReadAllText(path)
+                if stat[stat.LastIndexOf(')') + 2] == 'Z' {
+                    break
+                }
+                let _ = await timer.WaitForNextTickAsync(watchdog.Token)
+            }
+            Assert.Contains(run.RootPid, await run.GetLiveMembersAsync())
+            await run.TerminateAsync(TimeSpan.Zero)
+            Assert.Equal(137, await run.WaitForExitAsync(watchdog.Token))
+            Assert.Empty(await run.GetLiveMembersAsync())
+        } finally {
+            await run.DisposeAsync()
+        }
+    }
+
     @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee containment across early driver exit.")
     public async func OrphanRemainsOwnedAfterDriverExitAndUnrelatedProcessSurvives() Task {
         using let watchdog = Watchdog()

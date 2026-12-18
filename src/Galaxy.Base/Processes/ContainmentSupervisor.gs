@@ -561,6 +561,8 @@ internal shared class UnixSpawnNative {
     private func LinuxKill(pid int32, signal int32) int32;
     @DllImport("libc", EntryPoint: "prctl", SetLastError: true)
     internal func Prctl(operation int32, value nuint, arg3 nuint, arg4 nuint, arg5 nuint) int32;
+    @DllImport("libc", EntryPoint: "poll")
+    internal func Poll(ref descriptor LinuxPollFd, count nuint, timeout int32) int32;
     @DllImport("libc", EntryPoint: "getpid")
     internal func GetPid() int32;
     @DllImport("libc", EntryPoint: "syscall", SetLastError: true)

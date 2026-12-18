@@ -145,7 +145,7 @@ public class ProcessContainment : IAsyncDisposable {
         @ProcessGlobalMutator
         public func RunSupervisorAsync(pipeName string) Task[int32] {
             if OperatingSystem.IsWindows() {
-                return Task.FromResult(WindowsContainment.Supervise(pipeName))
+                return WindowsContainment.SuperviseAsync(pipeName)
             }
             if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() {
                 throw PlatformNotSupportedException()

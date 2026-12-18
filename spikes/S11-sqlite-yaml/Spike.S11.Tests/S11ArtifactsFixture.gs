@@ -155,12 +155,27 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         configuration string,
         enableClockHooks bool
     ) Task[string] {
-        let outDir = Path.Combine(artifactsDir, "out")
+        // On the S7 workflow, exercise the composed Release publish instead of publishing twice.
+        let evidenceDir = if configuration == "Release" && !enableClockHooks {
+            Environment.GetEnvironmentVariable("S11_RELEASE_AOT_EVIDENCE")
+        } else { nil }
+        let outDir = if evidenceDir != nil {
+            Directory.CreateDirectory(evidenceDir)
+            let publishDir = Path.Combine(evidenceDir, "aot")
+            Assert.False(Directory.Exists(publishDir) || File.Exists(Path.Combine(evidenceDir, "aot-manifest.json")),
+                "S7 NativeAOT handoff requires a fresh publish directory.")
+            publishDir
+        } else {
+            Path.Combine(artifactsDir, "out")
+        }
+        let projectToPublish = if evidenceDir == nil { projectPath } else {
+            Path.Combine(RepoRoot, "spikes", "S7-build-form", "Spike.S7.Combined", "Spike.S7.Combined.gsproj")
+        }
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.WorkingDirectory = RepoRoot
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
         options.Arguments.Add("publish")
-        options.Arguments.Add(projectPath)
+        options.Arguments.Add(projectToPublish)
         options.Arguments.Add("-c")
         options.Arguments.Add(configuration)
         options.Arguments.Add("-r")
@@ -174,26 +189,49 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         options.Arguments.Add("-p:ArtifactsPath=$artifactsDir")
         options.Arguments.Add("-o")
         options.Arguments.Add(outDir)
+        if let evidence = evidenceDir {
+            options.Arguments.Add("-p:S9NativeArtifactsPath=${Path.Combine(evidence, "s9-native")}")
+        }
         if enableClockHooks {
             options.Arguments.Add("-p:GalaxyTestHooks=true")
         }
 
         let result = await ChildProcessRunner.RunAsync(options)
         let combined = result.StdoutUtf8 + "\n" + result.StderrUtf8
+        if let evidence = evidenceDir {
+            File.WriteAllText(Path.Combine(evidence, "aot-publish.log"), combined)
+        }
         Assert.True(
             result.ExitCode == 0,
             "NativeAOT publish ($configuration, TrimMode=full, rid=$CurrentRid, hooks=$enableClockHooks) failed (exit ${result.ExitCode}):\n$combined"
         )
         AssertNoIlWarnings(combined, "NativeAOT publish ($configuration, TrimMode=full, rid=$CurrentRid, hooks=$enableClockHooks)")
 
-        let exeName = if OperatingSystem.IsWindows() {
-            "Spike.S11.SqliteYaml.exe"
-        } else {
-            "Spike.S11.SqliteYaml"
-        }
+        let assemblyName = if evidenceDir == nil { "Spike.S11.SqliteYaml" } else { "Spike.S7.Combined" }
+        let exeName = if OperatingSystem.IsWindows() { assemblyName + ".exe" } else { assemblyName }
         let exePath = Path.Combine(outDir, exeName)
         Assert.True(File.Exists(exePath), "Expected NativeAOT executable at '$exePath'.")
+        if let evidence = evidenceDir {
+            await WriteAotManifestAsync(evidence, exePath)
+        }
         return exePath
+    }
+
+    private async func WriteAotManifestAsync(evidenceDir string, executable string) Task {
+        var commit = Environment.GetEnvironmentVariable("GITHUB_SHA")
+        if string.IsNullOrWhiteSpace(commit) {
+            let git = ChildProcessOptions("git")
+            git.WorkingDirectory = RepoRoot
+            git.Arguments.Add("rev-parse")
+            git.Arguments.Add("HEAD")
+            let result = await ChildProcessRunner.RunAsync(git)
+            Assert.True(result.ExitCode == 0, "Could not resolve the commit for the S7 NativeAOT publish: ${result.StderrUtf8}")
+            commit = result.StdoutUtf8.Trim()
+        }
+        Assert.False(string.IsNullOrWhiteSpace(commit), "Expected a commit for the S7 NativeAOT publish.")
+        let pending = Path.Combine(evidenceDir, "aot-manifest.pending")
+        S7AotManifest.Write(pending, commit, CurrentRid, executable)
+        File.Move(pending, Path.Combine(evidenceDir, "aot-manifest.json"))
     }
 
     private func AssertNoIlWarnings(buildOutput string, context string) {

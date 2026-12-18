@@ -5,6 +5,7 @@
     <_S9Rid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_S9Rid>
     <_S9Rid Condition="'$(_S9Rid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_S9Rid>
     <_S9Dir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 's9', '$(_S9Rid)'))</_S9Dir>
+    <_S9Dir Condition="'$(S9NativeArtifactsPath)' != ''">$([MSBuild]::NormalizeDirectory('$(S9NativeArtifactsPath)', '$(_S9Rid)'))</_S9Dir>
     <_S9Zip>$(_S9Dir)quickjs-$(_S9Version).zip</_S9Zip>
     <_S9Source>quickjs-$(_S9Version)</_S9Source>
     <_S9Sources>$(_S9Source)/quickjs.c;$(_S9Source)/dtoa.c;$(_S9Source)/libregexp.c;$(_S9Source)/libunicode.c</_S9Sources>

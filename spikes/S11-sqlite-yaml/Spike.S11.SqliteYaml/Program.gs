@@ -61,7 +61,7 @@ func ParseInitialDbPath(args []string) string? {
     return dbPath
 }
 
-func Main(args []string) int32 {
+func RunSqliteYaml(args []string) int32 {
     try {
         let initialDbPath = ParseInitialDbPath(args)
 

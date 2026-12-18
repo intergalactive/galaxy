@@ -11,5 +11,9 @@
     <RootNamespace>Galaxy.Bench</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Galaxy.Bench.Tests" />
+  </ItemGroup>
+
   <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
 </Project>

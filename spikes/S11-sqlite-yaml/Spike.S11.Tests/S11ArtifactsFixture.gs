@@ -155,7 +155,7 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         configuration string,
         enableClockHooks bool
     ) Task[string] {
-        // Let S7 benchmark the exact same Release publish that the tests exercise.
+        // On the S7 workflow, exercise the composed Release publish instead of publishing twice.
         let evidenceDir = if configuration == "Release" && !enableClockHooks {
             Environment.GetEnvironmentVariable("S11_RELEASE_AOT_EVIDENCE")
         } else { nil }
@@ -165,11 +165,14 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         } else {
             Path.Combine(artifactsDir, "out")
         }
+        let projectToPublish = if evidenceDir == nil { projectPath } else {
+            Path.Combine(RepoRoot, "spikes", "S7-build-form", "Spike.S7.Combined", "Spike.S7.Combined.gsproj")
+        }
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.WorkingDirectory = RepoRoot
         options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
         options.Arguments.Add("publish")
-        options.Arguments.Add(projectPath)
+        options.Arguments.Add(projectToPublish)
         options.Arguments.Add("-c")
         options.Arguments.Add(configuration)
         options.Arguments.Add("-r")
@@ -183,6 +186,9 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         options.Arguments.Add("-p:ArtifactsPath=$artifactsDir")
         options.Arguments.Add("-o")
         options.Arguments.Add(outDir)
+        if let evidence = evidenceDir {
+            options.Arguments.Add("-p:S9NativeArtifactsPath=${Path.Combine(evidence, "s9-native")}")
+        }
         if enableClockHooks {
             options.Arguments.Add("-p:GalaxyTestHooks=true")
         }
@@ -198,11 +204,8 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         )
         AssertNoIlWarnings(combined, "NativeAOT publish ($configuration, TrimMode=full, rid=$CurrentRid, hooks=$enableClockHooks)")
 
-        let exeName = if OperatingSystem.IsWindows() {
-            "Spike.S11.SqliteYaml.exe"
-        } else {
-            "Spike.S11.SqliteYaml"
-        }
+        let assemblyName = if evidenceDir == nil { "Spike.S11.SqliteYaml" } else { "Spike.S7.Combined" }
+        let exeName = if OperatingSystem.IsWindows() { assemblyName + ".exe" } else { assemblyName }
         let exePath = Path.Combine(outDir, exeName)
         Assert.True(File.Exists(exePath), "Expected NativeAOT executable at '$exePath'.")
         return exePath

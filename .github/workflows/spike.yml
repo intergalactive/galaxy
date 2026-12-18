@@ -75,6 +75,13 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/checkout@v4
+        if: ${{ inputs.benchmark_s11 }}
+
+      - name: Test S7 package completion checks
+        if: ${{ inputs.benchmark_s11 }}
+        run: python3 -m unittest discover -s spikes/S7-build-form -p 'test_*.py'
+
   spike:
     name: ${{ inputs.spike_id }} / ${{ matrix.rid }} (${{ matrix.runner_mode }})
     needs: preflight

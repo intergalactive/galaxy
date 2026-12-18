@@ -112,3 +112,5 @@ The [S11 workflow](../.github/workflows/spike-s11.yml) collects S7 evidence on
 the same native RIDs, separate from the nightly echo fixture. See the
 [verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations,
 current evidence and the open build-form and packaging decision.
+Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;
+the v1 benchmark report records timings and memory, not package bytes.

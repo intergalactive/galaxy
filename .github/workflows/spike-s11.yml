@@ -4,7 +4,12 @@ on:
   pull_request:
     paths:
       - "spikes/S11-sqlite-yaml/**"
-      - "spikes/S7-build-form/measure.py"
+      - "spikes/S7-build-form/**"
+      - "!spikes/S7-build-form/VERDICT.md"
+      - "spikes/S8-tree-sitter/Spike.S8.TreeSitter/**"
+      - "spikes/S9-quickjs/native/**"
+      - "spikes/S9-quickjs/Spike.S9.QuickJs/**"
+      - "spikes/S10-kestrel-ws/Spike.S10.KestrelWs/**"
       - "bench/Galaxy.Bench/**"
       - ".github/workflows/spike-s11.yml"
       - ".github/workflows/spike.yml"
@@ -19,7 +24,12 @@ on:
       - main
     paths:
       - "spikes/S11-sqlite-yaml/**"
-      - "spikes/S7-build-form/measure.py"
+      - "spikes/S7-build-form/**"
+      - "!spikes/S7-build-form/VERDICT.md"
+      - "spikes/S8-tree-sitter/Spike.S8.TreeSitter/**"
+      - "spikes/S9-quickjs/native/**"
+      - "spikes/S9-quickjs/Spike.S9.QuickJs/**"
+      - "spikes/S10-kestrel-ws/Spike.S10.KestrelWs/**"
       - "bench/Galaxy.Bench/**"
       - ".github/workflows/spike-s11.yml"
       - ".github/workflows/spike.yml"

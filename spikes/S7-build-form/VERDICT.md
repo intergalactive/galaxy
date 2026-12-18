@@ -8,7 +8,7 @@
   bundling and P25 packaging follow that decision.
 
 Prefer NativeAOT provisionally given the existing feasibility results and the
-local sidecar comparison. Keep self-contained ReadyToRun as the fallback if
+local composed-package comparison. Keep self-contained ReadyToRun as the fallback if
 the native matrix or the composed package exposes an incompatibility. This
 is a recommendation, not an accepted packaging decision or a P00 exit.
 
@@ -32,14 +32,17 @@ for every RID. The `not-run` rows in this scaffold are not exit evidence.
 
 Use the [S11 runner matrix](../../.github/workflows/spike-s11.yml) and
 [ADR-0038](../../docs/adr/0038-s7-sidecar-build-form-measurements.md).
-The benchmark runs the S11 apphost directly with `--db :memory:` and sends a
+The benchmark runs the combined apphost in S11 mode with `--db :memory:` and sends a
 `Content-Length` JSON-RPC `ping`. An exact `pong` response marks connection.
 Both builds initialize SQLite; this probe does not exercise query or YAML
 throughput. Each form has one discarded warm-up and ten recorded trials.
 Process starts are fresh; disk caches and the warmed ReadyToRun bundle
 extraction directory are not cleared between trials. Evidence artifacts
-`s7-build-form-<rid>` contain per-form reports, layouts, publish/bench logs
-and `SHA256SUMS`.
+`s7-build-form-<rid>` contain per-form reports, layouts, publish/bench logs,
+`completion.json` and `SHA256SUMS`. Use `verifiedCombinedBytes` from the exact
+run's completion record, not entry-point bytes or names in this document.
+The [package check](package_assets.py) verifies the deployed inventory, the
+required assets and the combined size before the record is written.
 
 | §14 metric | Measurement and boundary |
 | --- | --- |
@@ -52,55 +55,54 @@ and `SHA256SUMS`.
 
 ## Local Linux x64 sanity check — non-authoritative
 
-Ubuntu 26.04, .NET SDK 11.0.101, .NET runtime 11.0.1, S11 source at `1462702`.
-The files under `out/p00-13-s7/` are local evidence, not CI results. Reproduce
-in a fresh output directory from the repository root:
+Ubuntu 26.04, .NET SDK 11.0.101, .NET runtime 11.0.1. The files under
+`out/p00-13-s7/` are local evidence from the composition worktree based on
+`565669c`, not CI results. Reproduce in a fresh output directory from the
+repository root:
 
 ```bash
 python3 spikes/S7-build-form/measure.py --rid linux-x64 --output out/p00-13-s7
 ```
 
-- **AOT binary size:** 4,314,616 bytes for the executable; 5,837,221 bytes
-  for the S11 publish tree excluding debug symbols.
-- **R2R binary size:** 45,754,367 bytes for the executable; 45,806,148 bytes
-  for the S11 publish tree excluding debug symbols.
-- **Start:** 8.09 ms AOT / 278.94 ms R2R (median).
-- **RSS:** 13.21 MiB idle and 13.31 MiB loaded AOT / 86.44 MiB idle and
-  86.56 MiB loaded R2R (medians).
-- **Included assets:** S11 apphost and native SQLite. S8–S10 are **not
-  included** in the standalone sidecar sizes. No combined publish project or
-  per-RID, per-form asset manifest defines what belongs in that measurement.
+- **AOT binary size:** 18,239,781 bytes for the verified combined publish tree
+  excluding debug symbols (16,710,416 bytes for the executable alone).
+- **R2R binary size:** 66,549,264 bytes for the verified combined publish tree
+  excluding debug symbols (62,712,075 bytes for the executable alone).
+- **Start:** 7.11 ms AOT / 322.76 ms R2R (median).
+- **RSS:** 20.10 MiB idle and 20.19 MiB loaded AOT / 114.62 MiB idle and
+  114.74 MiB loaded R2R (medians).
+- **Included assets:** S8–S10 plus S11. S8 tree-sitter core, bash and
+  PowerShell grammars; S9 QuickJS, shim and sandbox; S10 Kestrel slim with
+  TLS/WebSocket and its runtime dependencies; S11 SQLite/YAML. Includes
+  parser/engine licenses and notice files in both publishes.
 - **Warnings:** No IL2xxx/IL3xxx trim/AOT diagnostics in either local publish.
   Eight-target diagnostics are pending CI.
 - **ICU:** Invariant globalization is off for both forms. Glibc/musl runs
   use the host ICU libraries (installed in Alpine); macOS and Windows use the
   runner's globalization support. This does not certify a stripped host image
   or quantify the size of any ICU payload a release might choose to bundle.
-- **Asset layout:** NativeAOT has an executable and a sibling `e_sqlite3`
-  library. ReadyToRun uses the product CI's compressed single-file bundle and
-  extracts native dependencies at runtime. Inventory totals count deployed
-  files before extraction, excluding separate debug symbols.
+- **Asset layout:** NativeAOT links S8, S9 and S10 and keeps SQLite as a sibling
+  library. ReadyToRun bundles S10, SQLite and the framework and ships native
+  S8/S9 libraries beside it. Inventory totals count deployed files before
+  extraction, excluding separate debug symbols.
 
 | Local metric | AOT median | R2R median |
 | --- | ---: | ---: |
-| Start to first response | 8.09 ms | 278.94 ms |
-| Crash to first response | 111.95 ms | 358.23 ms |
-| Stdio round trip | 0.291 ms | 0.100 ms |
-| Idle RSS | 13.21 MiB | 86.44 MiB |
-| Loaded RSS | 13.31 MiB | 86.56 MiB |
+| Start to first response | 7.11 ms | 322.76 ms |
+| Crash to first response | 79.36 ms | 388.23 ms |
+| Stdio round trip | 0.070 ms | 0.081 ms |
+| Idle RSS | 20.10 MiB | 114.62 MiB |
+| Loaded RSS | 20.19 MiB | 114.74 MiB |
 | OS threads under load | 8 | 11 |
-| Shutdown latency | 1.25 ms | 12.80 ms |
+| Shutdown latency | 0.315 ms | 11.41 ms |
 
-### S8–S10 asset accounting (open)
+### Target asset gaps
 
-The existing Linux x64 NativeAOT **standalone** measurements identify what
-needs accounting, not additive package costs. S8 recorded 3,989,400 bytes
-for its probe with statically linked tree-sitter and grammars; S9 recorded
-3,082,440 bytes for its probe with statically linked QuickJS; S10 recorded
-11,822,576 bytes for its Kestrel probe. A combined publish and shipping layout
-are needed before reporting S7 sizes inclusive of those assets for either
-form. Do not sum the spike executable sizes or infer ReadyToRun deltas from
-them.
+No asset gap was observed locally on Linux x64. No CI target has been verified
+yet. If a form cannot build or verify an asset, record the RID, form, missing
+component, and exact run in its row. Use `<form>-gap.json` or the failed AOT
+publish diagnostics to identify the gap. A partial layout without
+`completion.json` is not a pass and must not supply a combined size.
 
 ## Prior AOT feasibility evidence
 

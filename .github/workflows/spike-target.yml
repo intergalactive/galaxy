@@ -391,6 +391,14 @@ jobs:
             artifacts/s7/SHA256SUMS
           retention-days: 14
 
+      - name: Upload failed S7 NativeAOT publish log
+        if: ${{ failure() && inputs.benchmark_s11 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: s7-aot-diagnostics-${{ env.TARGET_RID }}
+          path: artifacts/s7-aot/aot-publish.log
+          retention-days: 14
+
       - name: Upload spike JSON result
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

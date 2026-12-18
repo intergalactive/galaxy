@@ -19,11 +19,17 @@ public class ProcessScope {
     private let connections Dictionary[uint32, WeakReference[ConnectionScope]] =
         Dictionary[uint32, WeakReference[ConnectionScope]]()
     private var collection int32 = GC.CollectionCount(0)
+    private let beforeClosingConnections Action?
 
-    public init(featureHooks SeamRegistry) {
+    public convenience init(featureHooks SeamRegistry) {
+        init(featureHooks, nil)
+    }
+
+    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?) {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        this.beforeClosingConnections = beforeClosingConnections
     }
 
     @ProcessGlobalMutator
@@ -134,6 +140,7 @@ public class ProcessScope {
                 }
             }
         }
+        beforeClosingConnections?.Invoke()
         for connection in closing {
             connection.Dispose()
         }

@@ -217,11 +217,13 @@ public class SchedulerRootTests {
     }
 
     @Fact
-    public async func WatchdogReportsWithoutAbandoningCleanupOrMaskingItsFault() Task {
+    public async func WatchdogReportsWhileDelegateStillAwaitsChildCleanupWithoutMaskingFault() Task {
         using let caller = CancellationTokenSource()
         let started = Signal()
         let cleaning = Signal()
         let release = Signal()
+        let clock = ManualTimeProvider()
+        let budget = TimeSpan.FromMilliseconds(20)
         let overrun = TaskCompletionSource[BoundedTeardownReport](TaskCreationOptions.RunContinuationsAsynchronously)
         let events = List[string]()
         let original = ChildFault(Object())
@@ -239,9 +241,8 @@ public class SchedulerRootTests {
                             throw original
                         }
                     })
-                    await cleaning.Task
-                    root.Token.ThrowIfCancellationRequested()
-                }, TimeSpan.Zero, ManualTimeProvider(), report -> {
+                    await child.Completion
+                }, budget, clock, report -> {
                     overrun.SetResult(report)
                     throw InvalidOperationException("reporter failed")
                 })
@@ -252,8 +253,13 @@ public class SchedulerRootTests {
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
         caller.Cancel()
         try {
+            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            clock.Advance(budget)
+            Assert.False(overrun.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
             let report = await overrun.Task.WaitAsync(TimeSpan.FromSeconds(5))
             Assert.True(report.TimedOut)
+            Assert.Equal(budget + TimeSpan.FromTicks(1), report.Elapsed)
             Assert.False(parent.IsCompleted)
         } finally {
             release.SetResult()

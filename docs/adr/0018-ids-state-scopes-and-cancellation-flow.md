@@ -38,14 +38,17 @@ without waiting for cleanup lets that work race its parent's teardown.
   reattachment; daemon retention policy belongs to a separate layer. A stale
   handle cannot revoke a newer attachment. Explicit session shutdown removes
   all attachments using the weak index. Engine shutdown closes connections
-  and cancels all remaining sessions; async shutdown awaits their bounded drains.
+  and cancels all remaining sessions; async shutdown awaits the connection
+  request drains and the bounded session drains. Concurrent async engine
+  disposers share the connection drain handles, even after the engine and its
+  connections have left the process registries.
 - **Session cancellation.** A [session](../../src/Galaxy.Runtime.Core/Scopes/SessionScope.gs)
   owns an independent task scope. Its lifetime caller (not an attachment)
   requests asynchronous shutdown through a tracked registration. Nonblocking
   `Unregister()` avoids waiting on an in-progress cancellation callback before
-  the session's 30-second teardown budget starts. A timed-out asynchronous drain
-  revokes attachments but leaves the session registered for engine shutdown to
-  retry.
+  the session's 30-second teardown budget starts. Synchronous and asynchronous
+  disposal revoke attachments and initiate the same drain. The engine retains
+  the session until cleanup finishes, even if an asynchronous wait times out.
 - **Cancellation.** [SchedulerRoot](../../src/Galaxy.Base/Concurrency/SchedulerRoot.gs)
   dispatches and awaits an owned task. Dispatch and spawned children keep
   ambient request context but start with independent P9 lock ownership.
@@ -53,10 +56,10 @@ without waiting for cleanup lets that work race its parent's teardown.
   shutdown on an independent [owned task scope](0008-executors-owned-tasks-and-async-discipline.md).
   `CancelAsync` breaks synchronous cancellation recursion at each hop. Child
   tasks receive distinct linked tokens. The parent's await is not raced against
-  cancellation: the delegate finishes its `finally`, then the owner joins
-  children and cancellation callbacks before propagating cancellation.
-  [P10](0015-concurrency-patterns-p6-to-p10.md) acts as a watchdog (30 seconds
-  by default) for this structured join. As with the bounded session drain,
+  cancellation: the owner joins the delegate, children, and cancellation
+  callbacks before propagating cancellation. At the shutdown request,
+  [P10](0015-concurrency-patterns-p6-to-p10.md) arms a watchdog (30 seconds
+  by default) for the full structured join. As with the bounded session drain,
   completion observed exactly at the deadline is on time. An overrun can notify a reporter but
   cannot release the parent, even if the reporter throws. A child cleanup fault
   takes precedence over cancellation and is rethrown with `ExceptionDispatchInfo`,

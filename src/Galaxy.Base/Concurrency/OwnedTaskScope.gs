@@ -345,13 +345,34 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     public func Dispose() {
         let (shouldCancel, _) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+    }
+
+    // Initiates disposal without waiting, even from owned work. The returned
+    // signal does not fault; callers must check for reentrancy before awaiting.
+    public func RequestDisposal() Task {
+        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+        return completion
+    }
+
+    internal func RequestDisposal(beforeCancellation Action[Task]) {
+        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(true)
+        try {
+            beforeCancellation(completion)
+        } finally {
+            CompleteDisposalRequest(shouldCancel)
+        }
+    }
+
+    private func CompleteDisposalRequest(shouldCancel bool) {
         if shouldCancel {
             TriggerCancelAsync()
         }
         TryDisposeCtsIfIdle()
     }
 
-    private func ThrowIfReentrantShutdown() {
+    public func ThrowIfReentrantShutdown() {
         var frame = activeScopes.Value
         while frame != nil {
             if Object.ReferenceEquals(frame.Owner, this) {

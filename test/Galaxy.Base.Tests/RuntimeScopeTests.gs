@@ -138,6 +138,102 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public async func SynchronousSessionDisposalRevokesAttachmentsButEngineStillJoinsWork() Task {
+        let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection()
+        let session = engine.OpenSession(CancellationToken.None)
+        let attachment = connection.AttachSession(session)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = session.Tasks.Spawn((_ CancellationToken) -> {
+            entered.SetResult()
+            return release.Task
+        })
+        var close Task? = nil
+        try {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            session.Dispose()
+            Assert.False(attachment.IsAttached)
+            Assert.True(session.Tasks.Token.IsCancellationRequested)
+            close = engine.DisposeAsync().AsTask()
+            Assert.False(close.IsCompleted)
+        } finally {
+            let _ = release.TrySetResult()
+        }
+        await close.WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(work.IsCompleted)
+    }
+
+    @Fact
+    public async func ConcurrentEngineDisposersJoinConnectionRequestsAfterRegistryRemoval() Task {
+        let removed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleaning = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finishRequest = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), () -> {
+            removed.SetResult()
+            release.Wait()
+        })
+        let engine = process.OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection()
+        let request = connection.Tasks.Spawn(async (token) -> {
+            started.SetResult()
+            try {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            } finally {
+                cleaning.SetResult()
+                await finishRequest.Task
+            }
+        })
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        let first = Task.Run(() -> engine.DisposeAsync().AsTask())
+        var second Task? = nil
+        try {
+            await removed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Null(process.FindServer(engine.ServerId))
+            Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
+            Assert.False(connection.Tasks.Token.IsCancellationRequested)
+            second = engine.DisposeAsync().AsTask()
+            Assert.False(second.IsCompleted)
+            release.Set()
+            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(first.IsCompleted)
+            Assert.False(second.IsCompleted)
+        } finally {
+            release.Set()
+            let _ = finishRequest.TrySetResult()
+        }
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(request.IsCanceled)
+    }
+
+    @Fact
+    public async func EngineJoinsRequestsFromAnIndependentlyClosedConnection() Task {
+        let process = NewProcess()
+        let engine = process.OpenEngine(Launch("/a"))
+        let connection = engine.OpenConnection()
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let request = connection.Tasks.Spawn((_ CancellationToken) -> {
+            started.SetResult()
+            return release.Task
+        })
+        var close Task? = nil
+        try {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            connection.Dispose()
+            Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
+            close = engine.DisposeAsync().AsTask()
+            Assert.False(close.IsCompleted)
+        } finally {
+            let _ = release.TrySetResult()
+        }
+        await close.WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(request.IsCompleted)
+    }
+
+    @Fact
     public async func CallerCancellationCannotBlockSessionDisposalBeforeItsBudgetStarts() Task {
         using let engine = NewProcess().OpenEngine(Launch("/a"))
         using let caller = CancellationTokenSource()

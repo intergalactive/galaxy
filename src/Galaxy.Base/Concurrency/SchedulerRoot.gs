@@ -21,6 +21,37 @@ public class SchedulerRoot {
         return owner.Spawn(work, Token)
     }
 
+    private class ShutdownWatchdog(
+        owner OwnedTaskScope,
+        budget TimeSpan,
+        clock TimeProvider,
+        reporter Action[BoundedTeardownReport]?
+    ) {
+        private let notification TaskCompletionSource[Task] =
+            TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        private var started int32 = 0
+
+        internal prop Notification Task -> notification.Task.Unwrap()
+
+        internal func RequestShutdown() {
+            if Interlocked.Exchange(ref started, 1) != 0 {
+                return
+            }
+            var watch Task[BoundedTeardownReport]? = nil
+            // Start the P10 deadline outside the owner monitor, before cancellation
+            // is delivered. The latched join includes the still-running delegate.
+            owner.RequestDisposal(join -> { watch = WatchAsync(join, budget, clock) })
+            notification.SetResult(ReportAsync(watch!!))
+        }
+
+        private async func ReportAsync(watch Task[BoundedTeardownReport]) Task {
+            let report = await watch.ConfigureAwait(ConfigureAwaitOptions.ForceYielding)
+            if report.TimedOut {
+                reporter?.Invoke(report)
+            }
+        }
+    }
+
     shared {
         public func RunAsync(caller CancellationToken, work Func[SchedulerRoot, Task]) Task ->
             RunAsync(caller, work, TimeSpan.FromSeconds(30), TimeProvider.System)
@@ -57,15 +88,14 @@ public class SchedulerRoot {
             clock TimeProvider,
             onOverBudget Action[BoundedTeardownReport]?
         ) Task {
-            let fault = await DispatchAsync(owner, caller, work).ConfigureAwait(false)
+            let watchdog = ShutdownWatchdog(owner, cleanupBudget, clock, onOverBudget)
+            let fault = await DispatchAsync(owner, caller, work, watchdog).ConfigureAwait(false)
 
             // P10 is a watchdog, not permission to abandon a structured child.
             // Even a failing reporter cannot bypass the join or mask a child fault.
-            let join = owner.DisposeAsync().AsTask()
-            let watchdogFault = await ObserveFaultAsync(
-                WatchAsync(join, cleanupBudget, clock, onOverBudget)
-            ).ConfigureAwait(false)
-            await join.ConfigureAwait(false)
+            watchdog.RequestShutdown()
+            await owner.DisposeAsync().ConfigureAwait(false)
+            let watchdogFault = await ObserveFaultAsync(watchdog.Notification).ConfigureAwait(false)
             for failure in owner.GetFaults() {
                 // The delegate shares the scope, but a child cleanup fault takes precedence.
                 if !Object.ReferenceEquals(failure, fault?.SourceException) {
@@ -80,7 +110,8 @@ public class SchedulerRoot {
         private async func DispatchAsync(
             owner OwnedTaskScope,
             caller CancellationToken,
-            work Func[SchedulerRoot, Task]
+            work Func[SchedulerRoot, Task],
+            watchdog ShutdownWatchdog
         ) Task[ExceptionDispatchInfo?] {
             let root = SchedulerRoot(owner)
             // Admit the delegate before installing cancellation, so shutdown cannot
@@ -89,7 +120,7 @@ public class SchedulerRoot {
                 caller.ThrowIfCancellationRequested()
                 return work(root)
             })
-            using let registration = caller.Register(() -> owner.RequestShutdown())
+            using let registration = caller.Register(watchdog.RequestShutdown)
             // Never cancel the await: the delegate's finally must run to completion.
             return await ObserveFaultAsync(dispatch.Completion).ConfigureAwait(false)
         }
@@ -106,11 +137,10 @@ public class SchedulerRoot {
         private async func WatchAsync(
             join Task,
             budget TimeSpan,
-            clock TimeProvider,
-            reporter Action[BoundedTeardownReport]?
+            clock TimeProvider
         ) Task[BoundedTeardownReport] {
             return await BoundedTeardown.DrainAsync(
-                "scheduler root", budget, clock, join, reporter, CancellationToken.None
+                "scheduler root", budget, clock, join
             ).ConfigureAwait(false)
         }
     }

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
+import System.Threading.Tasks
 
 internal class SessionAttachment : IDisposable {
     private let connection ConnectionScope
@@ -18,12 +19,21 @@ internal class SessionAttachment : IDisposable {
     public func Dispose() -> connection.DetachSession(Session, this)
 }
 
+internal class ConnectionDrain(owner OwnedTaskScope, completion Task) {
+    internal prop Completion Task -> completion
+
+    internal func ThrowIfReentrantShutdown() -> owner.ThrowIfReentrantShutdown()
+}
+
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope = OwnedTaskScope()
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let drained TaskCompletionSource[Task] =
+        TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let closeDrain ConnectionDrain
     private var closed bool = false
 
     internal init(engine EngineScope, id uint32) {
@@ -32,6 +42,7 @@ internal class ConnectionScope : IDisposable {
         }
         Engine = engine
         ConnectionId = id
+        closeDrain = ConnectionDrain(Tasks, drained.Task.Unwrap())
     }
 
     internal func AttachSession(session SessionScope) SessionAttachment {
@@ -51,7 +62,8 @@ internal class ConnectionScope : IDisposable {
 
     internal func IsAttached(handle SessionAttachment) bool {
         lock Engine.SessionGate {
-            return attachments.TryGetValue(handle.Session, out let current) && Object.ReferenceEquals(current, handle)
+            return !handle.Session.IsClosing &&
+                attachments.TryGetValue(handle.Session, out let current) && Object.ReferenceEquals(current, handle)
         }
     }
 
@@ -70,8 +82,23 @@ internal class ConnectionScope : IDisposable {
             }
             closed = true
             attachments.Clear()
+            Engine.TrackConnectionDrainLocked(closeDrain)
         }
-        Tasks.Dispose()
-        Engine.Process.CloseConnection(this)
+        try {
+            let completion = Tasks.RequestDisposal()
+            Engine.Process.CloseConnection(this)
+            drained.SetResult(completion)
+            if completion.IsCompleted {
+                ForgetDrain()
+            } else {
+                completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(ForgetDrain)
+            }
+        } catch (ex Exception) {
+            drained.SetException(ex)
+            let _ = drained.Task.Exception
+            rethrow
+        }
     }
+
+    private func ForgetDrain() -> Engine.RemoveConnectionDrain(closeDrain)
 }

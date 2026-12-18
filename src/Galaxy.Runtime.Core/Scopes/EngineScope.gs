@@ -32,6 +32,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
+    private let connectionDrains HashSet[ConnectionDrain] = HashSet[ConnectionDrain]()
+    private let connectionClose TaskCompletionSource[[]ConnectionDrain] =
+        TaskCompletionSource[[]ConnectionDrain](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
 
     // Called under the process gate; neither id is observable until both are ready.
@@ -72,7 +75,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         if !Object.ReferenceEquals(session.Engine, this) {
             throw ArgumentException("Session belongs to another engine.", "session")
         }
-        if closed || !sessions.Contains(session) || session.Tasks.IsShuttingDown {
+        if closed || !sessions.Contains(session) || session.IsClosing || session.Tasks.IsShuttingDown {
             throw ObjectDisposedException("SessionScope")
         }
     }
@@ -83,13 +86,40 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
+    internal func TrackConnectionDrainLocked(drain ConnectionDrain) {
+        let _ = connectionDrains.Add(drain)
+    }
+
+    internal func RemoveConnectionDrain(drain ConnectionDrain) {
+        lock SessionGate {
+            let _ = connectionDrains.Remove(drain)
+        }
+    }
+
+    private func SnapshotConnectionDrains() []ConnectionDrain {
+        lock SessionGate {
+            return connectionDrains.ToArray()
+        }
+    }
+
     private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
+        var first bool
         lock SessionGate {
+            first = !closed
             closed = true
             closing.AddRange(sessions)
         }
-        Process.CloseEngine(this)
+        if first {
+            try {
+                Process.CloseEngine(this)
+                connectionClose.SetResult(SnapshotConnectionDrains())
+            } catch (ex Exception) {
+                connectionClose.SetException(ex)
+                let _ = connectionClose.Task.Exception
+                rethrow
+            }
+        }
         return closing
     }
 
@@ -100,6 +130,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public async func DisposeAsync() ValueTask {
-        await Task.WhenAll(BeginClose().Select(session -> session.DisposeAsync().AsTask())).ConfigureAwait(false)
+        let closing = BeginClose()
+        for session in closing {
+            session.Tasks.ThrowIfReentrantShutdown()
+        }
+        for session in closing {
+            session.Dispose()
+        }
+        let connections = await connectionClose.Task.ConfigureAwait(false)
+        for connection in connections {
+            connection.ThrowIfReentrantShutdown()
+        }
+        await Task.WhenAll(
+            Task.WhenAll(connections.Select(connection -> connection.Completion)),
+            Task.WhenAll(closing.Select(session -> session.DisposeAsync().AsTask()))
+        ).ConfigureAwait(false)
     }
 }

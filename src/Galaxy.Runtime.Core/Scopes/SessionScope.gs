@@ -11,6 +11,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope = OwnedTaskScope()
     private let registration CancellationTokenRegistration
+    private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var closing int32 = 0
+    internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
     internal init(engine EngineScope, caller CancellationToken) {
         Engine = engine
@@ -20,10 +23,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     public func Dispose() {
-        let _ = registration.Unregister()
-        Tasks.Dispose()
-        Engine.Process.DetachSession(this)
-        Engine.RemoveSession(this)
+        BeginClose()
     }
 
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), TimeProvider.System)
@@ -33,13 +33,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         if budget < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("budget")
         }
-        let completion = Tasks.DisposeAsync().AsTask()
-        if Tasks.IsShuttingDown {
-            let _ = registration.Unregister()
-            Engine.Process.DetachSession(this)
-        }
+        Tasks.ThrowIfReentrantShutdown()
+        BeginClose()
         let report = await BoundedTeardown.DrainAsync(
-            "session tasks", budget, clock, completion
+            "session tasks", budget, clock, drained.Task
         ).ConfigureAwait(false)
         if report.FaultedSteps.Count != 0 {
             ExceptionDispatchInfo.Capture(report.FaultedSteps[0].Fault!!).Throw()
@@ -47,6 +44,24 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         if report.TimedOut {
             throw TimeoutException(report.FormatSummary())
         }
+    }
+
+    private func BeginClose() {
+        if Interlocked.Exchange(ref closing, 1) != 0 {
+            return
+        }
+        let _ = registration.Unregister()
+        let completion = Tasks.RequestDisposal()
+        Engine.Process.DetachSession(this)
+        if completion.IsCompleted {
+            FinishClose()
+        } else {
+            completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(FinishClose)
+        }
+    }
+
+    private func FinishClose() {
         Engine.RemoveSession(this)
+        drained.SetResult()
     }
 }

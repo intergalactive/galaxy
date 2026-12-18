@@ -2,6 +2,7 @@
 package Galaxy.Contracts
 
 import System
+import System.Collections.Generic
 import System.Globalization
 import System.Text.Json
 
@@ -574,8 +575,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_32(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_50(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_50(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -584,8 +588,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_33(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_51(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_51(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -599,8 +606,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_35(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_53(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_53(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -609,8 +619,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_36(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_54(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_54(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -853,8 +866,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_61(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_70(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_70(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -863,8 +879,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_62(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_71(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_71(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -903,8 +922,11 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_69(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
-                if let err = ValidateNode_74(entry.Value, path + "." + entry.Name) { return err }
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_74(entry.Value, path + "." + name) { return err }
             }
         }
         return nil

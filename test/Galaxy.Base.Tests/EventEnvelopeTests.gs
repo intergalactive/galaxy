@@ -416,6 +416,32 @@ public class EventEnvelopeTests {
     }
 
     @Fact
+    public func TypedMapFallbackRejectsKeyCollisionsBeforeWriterAndReaderIndexing() {
+        let metric = "{\"requests\":{\"count\":1},\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}"
+        let single = "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":0,\"sessionStartTime\":0,\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{\"\\ud800\":$metric},\"\\ud800\":1,\"\\ud801\":2}"
+        let collision = single.Replace("\"modelMetrics\":{\"\\ud800\":$metric}", "\"modelMetrics\":{\"\\ud800\":$metric,\"\\ud801\":$metric}", StringComparison.Ordinal)
+        let tag = "session.shutdown"
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let first = writer.Create("session.run_settled", Json("{}"))
+        let error = Assert.Throws[ArgumentException](() -> writer.Create(tag, Json(collision)))
+        Assert.Contains("Duplicate map key at 'data.modelMetrics'", error.Message, StringComparison.Ordinal)
+        Assert.Equal(first.Id, writer.Create(tag, Json(single)).ParentId)
+
+        let reader = EventEnvelopeReader()
+        let header = "\"type\":\"$tag\",\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null"
+        let invalid = reader.Classify(Json("{$header,\"data\":$collision}"), 10)
+        Assert.Equal(RecordClassification.Invalid, invalid.Classification)
+        Assert.Contains("Duplicate map key at 'data.modelMetrics'", invalid.Reason, StringComparison.Ordinal)
+        let valid = reader.Classify(Json("{$header,\"data\":$single}"), 20)
+        Assert.Equal(RecordClassification.Keep, valid.Classification)
+        Assert.Equal(20L, valid.ForwardCursor)
+        Assert.True(reader.IdsUnique)
+        let shutdown = Assert.IsType[SessionShutdownEvent](valid.Event)
+        Assert.Equal(1L, shutdown.Data.ModelMetrics!!["\uFFFD"].Requests!!.Count)
+        Assert.Equal(single, shutdown.RawData.GetRawText())
+    }
+
+    @Fact
     public func EnvelopeReadsAndTypedClassificationIndexTheSameIdIndependently() {
         let reader = EventEnvelopeReader()
         let fields = "\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null,\"data\":{}"

@@ -17,6 +17,7 @@ internal class EventValidationEmitter {
     internal init(references ApiReferences) {
         this.references = references
         source.Line("import System")
+        source.Line("import System.Collections.Generic")
         source.Line("import System.Globalization")
         source.Line("import System.Text.Json\n")
     }
@@ -354,15 +355,18 @@ internal class EventValidationEmitter {
 
         if hasTypedAdd {
             let addSub = QueueNode(addProps)
+            source.Line("            let keys = HashSet[string](StringComparer.Ordinal)")
             source.Line("            for entry in value.EnumerateObject() {")
+            source.Line("                let name = entry.Name")
+            source.Line("                if !keys.Add(name) { return \"Duplicate map key at '\" + path + \"'.\" }")
             if propOrder.Count > 0 {
                 let guards = List[string]()
                 for known in propOrder {
-                    guards.Add("entry.Name == ${Quote(known)}")
+                    guards.Add("name == ${Quote(known)}")
                 }
                 source.Line("                if ${string.Join(" || ", guards)} { continue }")
             }
-            source.Line("                if let err = $addSub(entry.Value, path + \".\" + entry.Name) { return err }")
+            source.Line("                if let err = $addSub(entry.Value, path + \".\" + name) { return err }")
             source.Line("            }")
         }
 

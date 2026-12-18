@@ -450,6 +450,32 @@ public class SessionEventUnionTests {
         Assert.Equal(expected, edited.RawData.GetRawText())
     }
 
+    @Fact
+    public func NodeTransformMovesOpaqueMembersWhenSwappingVisiblyEqualObjects() {
+        let data = "{\"items\":[{\"\\ud800\":1,\"visible\":true},{\"\\ud801\":2,\"visible\":true}]}"
+        let event = JsonSerializer.Deserialize(EnvelopeJson("future.event", data, nil), SessionEventsJsonContext.Default.SessionEvent)!!
+        let edited = event.TransformDataObject(obj -> {
+            let items = obj["items"]!!.AsArray()
+            let first = items[0]
+            items.RemoveAt(0)
+            items.Add(first)
+        })
+        let expected = "{\"items\":[{\"\\ud801\":2,\"visible\":true},{\"\\ud800\":1,\"visible\":true}]}"
+        Assert.Equal(expected, edited.RawData.GetRawText())
+    }
+
+    @Fact
+    public func NodeTransformDoesNotCopyOpaqueMembersFromAReplacedObject() {
+        let data = "{\"item\":{\"\\ud800\":1,\"internal\":false}}"
+        let event = JsonSerializer.Deserialize(EnvelopeJson("future.event", data, nil), SessionEventsJsonContext.Default.SessionEvent)!!
+        let edited = event.TransformDataObject(obj -> {
+            let replacement = JsonObject()
+            replacement["visible"] = true
+            obj["item"] = replacement
+        })
+        Assert.Equal("{\"item\":{\"visible\":true}}", edited.RawData.GetRawText())
+    }
+
     @Theory
     @InlineData("not-a-date")
     @InlineData("2026-02-29T12:00:00Z")

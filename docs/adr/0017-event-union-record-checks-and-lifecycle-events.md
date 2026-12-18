@@ -71,8 +71,10 @@ whole-record `RawElement` (`JsonElement`):
   lone UTF-16 surrogate escapes replaced by `\ufffd`. The editable node view
   uses replacement characters for string values and leaves undecodable
   member names opaque. Transforms apply changes to the original tokens:
-  untouched members keep their wire spelling, and opaque members remain
-  distinct. `WithDataNode` explicitly replaces the entire payload.
+  untouched members keep their wire spelling, and opaque members follow
+  their original object even when it moves. Replacing an object does not
+  inherit its opaque members. `WithDataNode` explicitly replaces the entire
+  payload.
 
 ### 3. NativeAOT-safe per-type record checks and unified integer parsing
 
@@ -85,6 +87,8 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
   non-nullable required fields -> `Invalid`;
 - duplicate object members, numbers outside the annotated `decimal`
   representation, or malformed RFC 3339 payload `date-time` values -> `Invalid`;
+- keys that collide after surrogate replacement in a typed map -> `Invalid`;
+  distinct opaque members outside typed maps remain in the raw payload;
 - exact `oneOf` single-match counting (`matches == 1`) distinct from `anyOf`
   (`matches >= 1`);
 - unified 64-bit integer acceptance via `ContractValidation.IsInt64`/`IsUInt64`

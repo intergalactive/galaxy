@@ -185,6 +185,57 @@ public class GateStressTests {
         await Task.WhenAll(workers).WaitAsync(budget)
     }
 
+    @Fact
+    public async func IdleRetirementAndAdmissionCannotBothSucceed() Task {
+        let seed = 4_058_004
+        let random = Random(seed)
+        let rounds = if stressEnabled { 512 } else { 16 }
+        try {
+            using let budget = CancellationTokenSource(TestLiveness.Watchdog)
+            await using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
+            for round in 0 ... rounds {
+                await RaceIdleRetirementAgainstAdmission(tasks, random, budget.Token)
+            }
+        } catch (ex Exception) {
+            Assert.Fail("Idle retirement versus admission stress seed=$seed: $ex")
+        }
+    }
+
+    private async func RaceIdleRetirementAgainstAdmission(
+        tasks OwnedTaskScope, random Random, budget CancellationToken
+    ) Task {
+        let gate = AdmissionGate()
+        let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var remaining = 2
+        let meet Func[CancellationToken, Task] = (ct) -> {
+            if Interlocked.Decrement(ref remaining) == 0 {
+                start.SetResult()
+            }
+            return start.Task.WaitAsync(ct)
+        }
+        let beforeAdmission = random.Next(3)
+        let beforeRetirement = random.Next(3)
+        let admission = tasks.Spawn[AdmissionLease?](async (ct) -> {
+            await meet(ct).ConfigureAwait(false)
+            await Pause(beforeAdmission)
+            return gate.TryAdmit()
+        })
+        let retirement = tasks.Spawn[bool](async (ct) -> {
+            await meet(ct).ConfigureAwait(false)
+            await Pause(beforeRetirement)
+            return gate.TryRetireIfIdle()
+        })
+        using let acquired = await admission.Completion.WaitAsync(budget)
+        let retired = await retirement.Completion.WaitAsync(budget)
+        Assert.True(retired != (acquired != nil), "Exactly one of retirement and admission must succeed.")
+        using let subsequent = gate.TryAdmit()
+        if retired {
+            Assert.Null(subsequent)
+        } else {
+            Assert.NotNull(subsequent)
+        }
+    }
+
     private async func Pause(turns int32) Task {
         for i in 0 ... turns {
             await Task.Yield()

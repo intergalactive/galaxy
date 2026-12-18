@@ -356,15 +356,6 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         return completion
     }
 
-    internal func RequestDisposal(beforeCancellation Action[Task]) {
-        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(true)
-        try {
-            beforeCancellation(completion)
-        } finally {
-            CompleteDisposalRequest(shouldCancel)
-        }
-    }
-
     private func CompleteDisposalRequest(shouldCancel bool) {
         if shouldCancel {
             TriggerCancelAsync()

@@ -138,6 +138,31 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public async func ReentrantEngineDisposalLeavesRegistriesAndSiblingSessionsOpen() Task {
+        let process = NewProcess()
+        let engine = process.OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection()
+        let session = engine.OpenSession(CancellationToken.None)
+        let sibling = engine.OpenSession(CancellationToken.None)
+        let attachment = connection.AttachSession(sibling)
+        let attempt = session.Tasks.Spawn(async (_) -> {
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> engine.DisposeAsync().AsTask())
+        })
+        await attempt.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Same(engine, process.FindServer(engine.ServerId))
+        Assert.Same(engine, process.FindHost(engine.HostId))
+        Assert.Same(engine, process.FindConnectionEngine(connection.ConnectionId))
+        Assert.False(connection.Tasks.Token.IsCancellationRequested)
+        Assert.False(sibling.Tasks.IsShuttingDown)
+        Assert.True(attachment.IsAttached)
+        using let newConnection = engine.OpenConnection()
+
+        await engine.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(sibling.Tasks.Token.IsCancellationRequested)
+        Assert.False(attachment.IsAttached)
+    }
+
+    @Fact
     public async func SynchronousSessionDisposalRevokesAttachmentsButEngineStillJoinsWork() Task {
         let engine = NewProcess().OpenEngine(Launch("/a"))
         using let connection = engine.OpenConnection()

@@ -22,6 +22,41 @@ public class SchedulerRootTests {
         }
     }
 
+    private class WatchdogClock(beforeFirstSample Action? = nil) : TimeProvider {
+        private class ArmingTimer(inner ITimer, armed TaskCompletionSource) : ITimer {
+            public func Change(dueTime TimeSpan, period TimeSpan) bool {
+                let changed = inner.Change(dueTime, period)
+                if changed && dueTime != Timeout.InfiniteTimeSpan {
+                    let _ = armed.TrySetResult()
+                }
+                return changed
+            }
+
+            public func Dispose() -> inner.Dispose()
+            public func DisposeAsync() ValueTask -> inner.DisposeAsync()
+        }
+
+        internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        private var samples int32 = 0
+
+        public override prop TimestampFrequency int64 {
+            get -> inner.TimestampFrequency
+        }
+
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Increment(ref samples) == 1 {
+                beforeFirstSample?.Invoke()
+            }
+            return inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            ArmingTimer(inner.CreateTimer(callback, state, dueTime, period), Armed)
+    }
+
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     @Fact
@@ -217,12 +252,47 @@ public class SchedulerRootTests {
     }
 
     @Fact
+    public async func BlockedWatchdogClockCannotStallCallerCancelOrRootCancellation() Task {
+        using let caller = CancellationTokenSource()
+        using let releaseClock = ManualResetEventSlim(false)
+        let clockEntered = Signal()
+        let started = Signal()
+        let cleaning = Signal()
+        let releaseCleanup = Signal()
+        let clock = WatchdogClock(() -> {
+            clockEntered.SetResult()
+            releaseClock.Wait()
+        })
+        let parent = SchedulerRoot.RunAsync(caller.Token, async (root) -> {
+            started.SetResult()
+            try {
+                await Task.Delay(Timeout.InfiniteTimeSpan, root.Token)
+            } finally {
+                cleaning.SetResult()
+                await releaseCleanup.Task
+            }
+        }, TimeSpan.FromSeconds(1), clock)
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        let cancelling = Task.Run(() -> caller.Cancel())
+        try {
+            await clockEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await cancelling.WaitAsync(TimeSpan.FromSeconds(5))
+            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.False(parent.IsCompleted)
+        } finally {
+            releaseClock.Set()
+            let _ = releaseCleanup.TrySetResult()
+        }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> parent.WaitAsync(TimeSpan.FromSeconds(5)))
+    }
+
+    @Fact
     public async func WatchdogReportsWhileDelegateStillAwaitsChildCleanupWithoutMaskingFault() Task {
         using let caller = CancellationTokenSource()
         let started = Signal()
         let cleaning = Signal()
         let release = Signal()
-        let clock = ManualTimeProvider()
+        let clock = WatchdogClock()
         let budget = TimeSpan.FromMilliseconds(20)
         let overrun = TaskCompletionSource[BoundedTeardownReport](TaskCreationOptions.RunContinuationsAsynchronously)
         let events = List[string]()
@@ -254,6 +324,7 @@ public class SchedulerRootTests {
         caller.Cancel()
         try {
             await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(5))
             clock.Advance(budget)
             Assert.False(overrun.Task.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))

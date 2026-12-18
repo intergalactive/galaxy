@@ -102,10 +102,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose() List[SessionScope] {
+    private func BeginClose(checkSessionReentrancy bool = false) List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
         lock SessionGate {
+            if checkSessionReentrancy {
+                for session in sessions {
+                    session.Tasks.ThrowIfReentrantShutdown()
+                }
+            }
             first = !closed
             closed = true
             closing.AddRange(sessions)
@@ -130,10 +135,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public async func DisposeAsync() ValueTask {
-        let closing = BeginClose()
-        for session in closing {
-            session.Tasks.ThrowIfReentrantShutdown()
-        }
+        let closing = BeginClose(true)
         for session in closing {
             session.Dispose()
         }

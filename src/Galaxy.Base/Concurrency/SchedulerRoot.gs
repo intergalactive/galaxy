@@ -37,15 +37,15 @@ public class SchedulerRoot {
             if Interlocked.Exchange(ref started, 1) != 0 {
                 return
             }
-            var watch Task[BoundedTeardownReport]? = nil
-            // Start the P10 deadline outside the owner monitor, before cancellation
-            // is delivered. The latched join includes the still-running delegate.
-            owner.RequestDisposal(join -> { watch = WatchAsync(join, budget, clock) })
-            notification.SetResult(ReportAsync(watch!!))
+            let join = owner.RequestDisposal()
+            notification.SetResult(ObserveAsync(join))
         }
 
-        private async func ReportAsync(watch Task[BoundedTeardownReport]) Task {
-            let report = await watch.ConfigureAwait(ConfigureAwaitOptions.ForceYielding)
+        private async func ObserveAsync(join Task) Task {
+            // A custom clock can block in GetTimestamp or CreateTimer. Neither
+            // sampling nor arming may run on the caller's cancellation callback.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding)
+            let report = await WatchAsync(join, budget, clock).ConfigureAwait(false)
             if report.TimedOut {
                 reporter?.Invoke(report)
             }

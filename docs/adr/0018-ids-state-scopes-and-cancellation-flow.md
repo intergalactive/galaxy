@@ -41,7 +41,8 @@ without waiting for cleanup lets that work race its parent's teardown.
   and cancels all remaining sessions; async shutdown awaits the connection
   request drains and the bounded session drains. Concurrent async engine
   disposers share the connection drain handles, even after the engine and its
-  connections have left the process registries.
+  connections have left the process registries. A session's owned work cannot
+  await engine shutdown; the engine checks this before closing admission.
 - **Session cancellation.** A [session](../../src/Galaxy.Runtime.Core/Scopes/SessionScope.gs)
   owns an independent task scope. Its lifetime caller (not an attachment)
   requests asynchronous shutdown through a tracked registration. Nonblocking
@@ -57,9 +58,10 @@ without waiting for cleanup lets that work race its parent's teardown.
   `CancelAsync` breaks synchronous cancellation recursion at each hop. Child
   tasks receive distinct linked tokens. The parent's await is not raced against
   cancellation: the owner joins the delegate, children, and cancellation
-  callbacks before propagating cancellation. At the shutdown request,
-  [P10](0015-concurrency-patterns-p6-to-p10.md) arms a watchdog (30 seconds
-  by default) for the full structured join. As with the bounded session drain,
+  callbacks before propagating cancellation. Shutdown signals cancellation before
+  a tracked observer samples the clock and arms the
+  [P10](0015-concurrency-patterns-p6-to-p10.md) watchdog (30 seconds by default)
+  for the full structured join. As with the bounded session drain,
   completion observed exactly at the deadline is on time. An overrun can notify a reporter but
   cannot release the parent, even if the reporter throws. A child cleanup fault
   takes precedence over cancellation and is rethrown with `ExceptionDispatchInfo`,

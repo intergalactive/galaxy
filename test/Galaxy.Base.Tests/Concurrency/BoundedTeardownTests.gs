@@ -483,6 +483,32 @@ public class BoundedTeardownTests {
     }
 
     @Fact
+    public async func ConcurrentCompletionSamplesCanFirePeersDeadlineInline() Task {
+        let first = CrossingDeadlineClock()
+        let second = CrossingDeadlineClock()
+        let budget = TimeSpan.FromSeconds(1)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let firstWork = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let secondWork = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let firstDrain = BoundedTeardown.DrainAsync("first", budget, first, firstWork.Task)
+        let secondDrain = BoundedTeardown.DrainAsync("second", budget, second, secondWork.Task)
+        first.Clock.Advance(budget)
+        second.Clock.Advance(budget)
+        using let barrier = Barrier(2)
+        first.CrossNextSample(second, barrier, TimeSpan.FromTicks(1), watchdog)
+        second.CrossNextSample(first, barrier, TimeSpan.FromTicks(1), watchdog)
+        firstWork.SetResult()
+        secondWork.SetResult()
+
+        let reports = await Task.WhenAll(firstDrain, secondDrain).WaitAsync(watchdog)
+        for report in reports {
+            Assert.True(report.Succeeded)
+            Assert.False(report.TimedOut)
+            Assert.Equal(budget, Assert.Single(report.CompletedSteps).Elapsed)
+        }
+    }
+
+    @Fact
     public async func CallerCancellationStopsTheDrainAndDoesNotStartLaterSteps() Task {
         let clock = ManualTimeProvider()
         using let caller = CancellationTokenSource()

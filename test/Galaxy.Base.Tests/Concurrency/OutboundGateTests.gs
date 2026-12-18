@@ -571,6 +571,51 @@ public class OutboundGateTests {
         }
     }
 
+    @Fact
+    public async func ConcurrentLastDispatchSamplesCanFirePeersTimeoutInline() Task {
+        let first = CrossingDeadlineClock()
+        let second = CrossingDeadlineClock()
+        let firstGate = OutboundGate(first)
+        let secondGate = OutboundGate(second)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let budget = TimeSpan.FromSeconds(1)
+        using let release = ManualResetEventSlim(false)
+        using let barrier = Barrier(2)
+        let enteredFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let enteredSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let firstDispatch = StartDispatchForCrossedTimeout(firstGate, enteredFirst, release, watchdog)
+        let secondDispatch = StartDispatchForCrossedTimeout(secondGate, enteredSecond, release, watchdog)
+        try {
+            await Task.WhenAll(enteredFirst.Task, enteredSecond.Task).WaitAsync(watchdog)
+            let firstClose = firstGate.CloseAsync(budget)
+            let secondClose = secondGate.CloseAsync(budget)
+            first.CrossNextSample(second, barrier, budget, watchdog)
+            second.CrossNextSample(first, barrier, budget, watchdog)
+            release.Set()
+
+            let results = await Task.WhenAll(firstClose, secondClose).WaitAsync(watchdog)
+            for result in results {
+                Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
+            }
+            Assert.True(firstDispatch.Join(watchdog))
+            Assert.True(secondDispatch.Join(watchdog))
+        } finally {
+            release.Set()
+        }
+    }
+
+    private func StartDispatchForCrossedTimeout(
+        gate OutboundGate, entered TaskCompletionSource, release ManualResetEventSlim, watchdog TimeSpan
+    ) Thread {
+        let thread = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
+            using let lease = gate.TryBeginDispatch()!!
+            entered.SetResult()
+            let _ = release.Wait(watchdog)
+        })
+        thread.Start()
+        return thread
+    }
+
     private class DelayedTimerTimeProvider : TimeProvider {
         internal let Clock ManualTimeProvider = ManualTimeProvider()
         private let timerClock ManualTimeProvider = ManualTimeProvider()

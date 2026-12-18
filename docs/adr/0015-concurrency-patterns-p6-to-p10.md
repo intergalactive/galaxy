@@ -39,7 +39,8 @@ Place the P6–P10 primitives in
    `OutboundGate.CreateTombstone`) so late closers receive
    `OutboundCloseOutcome.Tombstone` cleanly. The last dispatching lease detaches
    waiters under the gate, records when quiescence occurred, and resolves them
-   against their individual deadlines outside the lock with
+   against their individual deadlines using a timestamp sampled only after
+   detachment, outside the lock. Waiter continuations use
    `TaskCreationOptions.RunContinuationsAsynchronously`.
    A timer delivered before its deadline is rearmed, not treated as expiry.
    Inline deliveries are processed off the arming stack in the timer callback's
@@ -57,9 +58,11 @@ Place the P6–P10 primitives in
    Deduplicate concurrent in-flight invocations per key so all concurrent
    callers await one shared execution and observe its result or fault. Faults
    are shared by the concurrent flight and are not placed in the ready-result
-   cache, allowing subsequent callers to retry cleanly. Successful results are
-   stored in the ready-result cache so later callers return immediately without
-   re-invoking the factory. Caller cancellation registrations are installed
+   cache, allowing subsequent callers to retry cleanly. Key comparers run on
+   snapshots outside the monitor; publication revalidates the snapshot before
+   writing. Successful results are stored in the ready-result cache so later
+   callers return immediately without re-invoking the factory. Caller
+   cancellation registrations are installed
    before starting synchronous factory execution so cancelling the sole caller
    during startup cancels the shared invocation token immediately; cancelling
    one waiter while others remain preserves the shared flight, and the shared
@@ -185,6 +188,9 @@ Place the P6–P10 primitives in
    already-canceled step into a success. A completion or fault observed by the
    worker at or before the deadline is on time; an observation strictly after
    it is late ([#63](https://github.com/intergalactive/galaxy/issues/63)).
+   Reserve the observation before sampling outside the monitor. A budget timer
+   that fires during the sample leaves the decision to that observation;
+   caller cancellation can still claim the step.
    No producer timestamps are used. Timer expiry is strictly after the inclusive
    boundary, and a claimed result survives a delayed reporting continuation.
    Observe orphaned

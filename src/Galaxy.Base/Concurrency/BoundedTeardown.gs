@@ -138,14 +138,12 @@ public shared class BoundedTeardown {
             StartTimestamp = startTimestamp
         }
 
-        internal func TryClaimCompletion(elapsed TimeSpan, fault Exception?) bool {
-            if TryClaimDecision(StepCompleted) {
-                Elapsed = elapsed
-                Fault = fault
-                let _ = DecisionTcs.TrySetResult(StepCompleted)
-                return true
-            }
-            return false
+        internal func TryClaimCompletion() bool -> TryClaimDecision(StepCompleted)
+
+        internal func PublishCompletion(elapsed TimeSpan, fault Exception?) {
+            Elapsed = elapsed
+            Fault = fault
+            let _ = DecisionTcs.TrySetResult(StepCompleted)
         }
 
         internal func TryClaimStartup() bool ->
@@ -178,6 +176,7 @@ public shared class BoundedTeardown {
         internal var CtsDisposed bool = false
         internal var CurrentStep StepExecution? = nil
         internal var CancelTask Task? = nil
+        private var observingCompletion bool = false
 
         internal init(timeProvider TimeProvider) {
             BudgetCts = CancellationTokenSource()
@@ -231,7 +230,7 @@ public shared class BoundedTeardown {
             var active StepExecution? = nil
             let decision = if budgetExpired { StepTimedOut } else { StepCanceled }
             lock Gate {
-                if CancelStarted || CtsDisposed {
+                if CancelStarted || CtsDisposed || (budgetExpired && observingCompletion) {
                     return
                 }
                 if budgetExpired {
@@ -260,13 +259,39 @@ public shared class BoundedTeardown {
 
         internal func ObserveCompletion(step StepExecution, operationStart int64, budget TimeSpan, fault Exception?) {
             lock Gate {
-                let observed = TimeProvider.GetTimestamp()
-                if TimeProvider.GetElapsedTime(operationStart, observed) <= budget {
-                    let _ = step.TryClaimCompletion(TimeProvider.GetElapsedTime(step.StartTimestamp, observed), fault)
+                if CancelStarted || !Object.ReferenceEquals(CurrentStep, step) {
                     return
                 }
+                // A timer firing during the sample must leave arbitration to
+                // that sample, including when the sample fires the timer inline.
+                observingCompletion = true
             }
-            TriggerCancellation(true)
+
+            var late = false
+            var elapsed = TimeSpan.Zero
+            var observedFault = fault
+            try {
+                let observed = TimeProvider.GetTimestamp()
+                late = TimeProvider.GetElapsedTime(operationStart, observed) > budget
+                if !late {
+                    elapsed = TimeProvider.GetElapsedTime(step.StartTimestamp, observed)
+                }
+            } catch (ex Exception) {
+                observedFault = ex
+            }
+
+            var completed = false
+            lock Gate {
+                if !late {
+                    completed = step.TryClaimCompletion()
+                }
+                observingCompletion = false
+            }
+            if completed {
+                step.PublishCompletion(elapsed, observedFault)
+            } else if late {
+                TriggerCancellation(true)
+            }
         }
 
         private async func RunCancelAsync() Task {
@@ -553,7 +578,9 @@ public shared class BoundedTeardown {
         try {
             state.ObserveCompletion(step, started, budget, fault)
         } catch (ex Exception) {
-            let _ = step.TryClaimCompletion(TimeSpan.Zero, ex)
+            if step.TryClaimCompletion() {
+                step.PublishCompletion(TimeSpan.Zero, ex)
+            }
         } finally {
             state.OnStepFinished()
         }

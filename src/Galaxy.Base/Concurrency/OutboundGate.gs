@@ -331,7 +331,6 @@ public class OutboundGate {
 
     internal func EndDispatch(dispatchThreadId int32) {
         var detached WaiterNode? = nil
-        var drainedTimestamp int64 = 0L
         lock gate {
             inFlightCount -= 1
             if primaryThreadId == dispatchThreadId && primaryThreadDepth > 0 {
@@ -352,13 +351,14 @@ public class OutboundGate {
 
             if closed && inFlightCount == 0 {
                 detached = closeWaiters.DetachAllLocked()
-                if detached != nil {
-                    drainedTimestamp = timeProvider.GetTimestamp()
-                }
             }
         }
         // Detachment owns resolution; a delayed timer cannot beat a timely drain.
-        var node = detached
+        if detached == nil {
+            return
+        }
+        let drainedTimestamp = timeProvider.GetTimestamp()
+        var node WaiterNode? = detached
         while node != nil {
             let next = node.Next
             node.Next = nil

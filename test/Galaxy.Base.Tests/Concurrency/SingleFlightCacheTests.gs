@@ -12,11 +12,15 @@ public class SingleFlightCacheTests {
     private class FaultingComparer : IEqualityComparer[string] {
         internal let Fault InvalidOperationException = InvalidOperationException("comparer failed")
         internal var FailureEnabled bool = false
+        internal var OnCompare Action? = nil
 
-        public func Equals(left string?, right string?) bool ->
-            StringComparer.OrdinalIgnoreCase.Equals(left, right)
+        public func Equals(left string?, right string?) bool {
+            OnCompare?.Invoke()
+            return StringComparer.OrdinalIgnoreCase.Equals(left, right)
+        }
 
         public func GetHashCode(key string) int32 {
+            OnCompare?.Invoke()
             if FailureEnabled && Equals(key, "key") {
                 throw Fault
             }
@@ -28,6 +32,8 @@ public class SingleFlightCacheTests {
     public async func ComparerFaultWhilePublishingCompletesEveryWaiterAndEvictsTheFlight() Task {
         let comparer = FaultingComparer()
         let cache = SingleFlightCache[string, int32](comparer)
+        let gate = cache.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(cache)!!
+        comparer.OnCompare = () -> Assert.False(Monitor.IsEntered(gate))
         let work = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
         let first = cache.GetOrRunAsync("key", () -> work.Task)
         let second = cache.GetOrRunAsync("KEY", () -> Task.FromResult(-1))
@@ -43,6 +49,9 @@ public class SingleFlightCacheTests {
         comparer.FailureEnabled = false
         Assert.Equal(2, await cache.GetOrRunAsync("key", () -> Task.FromResult(2)))
         Assert.Equal(2, await cache.GetOrRunAsync("KEY", () -> Task.FromResult(-1)))
+        Assert.True(cache.TryGetCached("key", out let value))
+        Assert.Equal(2, value)
+        Assert.True(cache.Invalidate("KEY"))
     }
 
     private class ReenteringContext : SynchronizationContext {

@@ -131,17 +131,18 @@ public class CompatTests {
     }
 
     @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public func ReplacingOrRemovingExperimentalParentKeepsItsStableDescendantProtected(remove bool) {
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(true, true)
+    @InlineData(false, true)
+    public func ReplacingOrRemovingExperimentalParentKeepsItsStableDescendantProtected(remove bool, referenced bool) {
         using let pair = CompatFixturePair()
-        let parent = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{" +
-            "\"child\":{\"type\":\"string\",\"x-stability\":\"stable\"}}}"
+        let (parent, definitions) = ExperimentalParent("stable", referenced)
         let before = "{\"type\":\"object\",\"properties\":{\"parent\":$parent}}"
         let after = if remove { "{\"type\":\"object\",\"properties\":{}}" } else {
             "{\"type\":\"object\",\"properties\":{\"parent\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}}"
         }
-        pair.Change("api.schema.json", Api("", before), Api("", after))
+        pair.Change("api.schema.json", Api("", before, definitions), Api("", after, definitions))
         let report = pair.Check("schema-break-ok")
         Assert.Empty(report.Errors)
         Assert.NotEmpty(report.Findings)
@@ -152,14 +153,15 @@ public class CompatTests {
     }
 
     @Theory
-    @InlineData("stable", false)
-    @InlineData("experimental", true)
-    public func MakingParentOptionalCannotWaiveLossOfAStableChild(childStability string, canWaive bool) {
+    @InlineData("stable", false, false)
+    @InlineData("experimental", false, true)
+    @InlineData("stable", true, false)
+    @InlineData("experimental", true, true)
+    public func MakingParentOptionalCannotWaiveLossOfAStableChild(childStability string, referenced bool, canWaive bool) {
         using let pair = CompatFixturePair()
-        let record = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"required\":[\"id\"]," +
-            "\"properties\":{\"id\":{\"type\":\"string\",\"x-stability\":\"$childStability\"}}}"
+        let (record, definitions) = ExperimentalParent(childStability, referenced)
         let result = "{\"type\":\"object\",\"required\":[\"record\"],\"properties\":{\"record\":$record}}"
-        let before = Api("", result)
+        let before = Api("", result, definitions)
         pair.Change("api.schema.json", before, before.Replace("\"required\":[\"record\"],", ""))
         let report = pair.Check("schema-break-ok")
         Assert.Empty(report.Errors)
@@ -307,6 +309,16 @@ public class CompatTests {
         Assert.Empty(report.Errors)
         Assert.Equal("api.schema.json", Assert.Single(report.WaivedFindings).File)
         Assert.Equal("session-events.schema.json", Assert.Single(report.BlockingFindings).File)
+    }
+
+    private func ExperimentalParent(childStability string, referenced bool) (string, string) {
+        let cycle = if referenced { "\"loop\":{\"$$ref\":\"#/definitions/Record\"}," } else { "" }
+        let record = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"required\":[\"id\"]," +
+            "\"properties\":{${cycle}\"id\":{\"type\":\"string\",\"x-stability\":\"$childStability\"}}}"
+        if referenced {
+            return ("{\"x-stability\":\"experimental\",\"$$ref\":\"#/definitions/Record\"}", "{\"Record\":$record}")
+        }
+        return (record, "{}")
     }
 
     private func Api(parameters string, result string, definitions string = "{}") string {

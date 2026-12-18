@@ -13,6 +13,10 @@ internal class CompatUseSites {
     private let seen HashSet[(JsonElement, bool, bool, bool, CompatDirection)] =
         HashSet[(JsonElement, bool, bool, bool, CompatDirection)]()
 
+    shared {
+        private let referenceKeywords []string = []string{"$$ref", "$$recursiveRef"}
+    }
+
     internal init(index CompatSchemaIndex) {
         this.index = index
     }
@@ -20,10 +24,26 @@ internal class CompatUseSites {
     internal func Stable(node JsonElement) bool -> stable.Contains(node)
     internal func Opaque(node JsonElement) bool -> opaque.Contains(node)
     internal func HasDirection(node JsonElement, direction CompatDirection) bool -> directions.Contains((node, direction))
-    internal func HasStableUse(node JsonElement) bool {
-        return Stable(node) ||
-            (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(p -> HasStableUse(p.Value))) ||
-            (node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(p -> HasStableUse(p)))
+    internal func HasStableUse(node JsonElement) bool -> HasStableUse(node, HashSet[JsonElement]())
+
+    private func HasStableUse(node JsonElement, visited HashSet[JsonElement]) bool {
+        if !visited.Add(node) {
+            return false
+        }
+        if Stable(node) {
+            return true
+        }
+        if node.ValueKind == JsonValueKind.Object {
+            for keyword in referenceKeywords {
+                if let target = index.Resolve(node, keyword) {
+                    if HasStableUse(target, visited) {
+                        return true
+                    }
+                }
+            }
+            return node.EnumerateObject().Any(p -> HasStableUse(p.Value, visited))
+        }
+        return node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(p -> HasStableUse(p, visited))
     }
 
     internal func AddDeclarationUses(node JsonElement) {
@@ -74,7 +94,7 @@ internal class CompatUseSites {
             return
         }
         let opaqueShape = underOpaque || SchemaDiffEngine.OpaqueShape(node)
-        for keyword in []string{"$$ref", "$$recursiveRef"} {
+        for keyword in referenceKeywords {
             if let target = index.Resolve(node, keyword) {
                 Walk(target, isExperimental, true, opaqueShape || SchemaDiffEngine.HasReferenceSiblings(node), direction)
             }

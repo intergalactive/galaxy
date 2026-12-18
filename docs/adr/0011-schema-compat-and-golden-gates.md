@@ -50,9 +50,10 @@ reference does not hide edits to its target. The resolver tracks local
 references in their authored resource and combines use sites from both
 revisions. A stable path to an experimental target stays stable, including
 references to boolean schemas. Replacing or removing a parent, or changing
-its requiredness, is not waivable if it has a stable descendant. A target
-used in both request and response positions is structurally invariant, even
-when those uses occur in different revisions. References from named
+its requiredness, is not waivable if it has a stable descendant, whether
+inline or reachable through resolved references. A target used in both
+request and response positions is structurally invariant, even when those
+uses occur in different revisions. References from named
 definitions also carry invariance to their targets. A target used by
 composition cannot use the simple edit proofs for that dependency.
 Unresolved, external or dynamic recursive references cannot establish

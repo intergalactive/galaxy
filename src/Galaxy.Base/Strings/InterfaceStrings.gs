@@ -1,0 +1,76 @@
+package Galaxy.Base.Strings
+
+import System
+import System.Collections.Generic
+
+public shared class StringKeys {
+    public let S01_001 string = "S01-001"
+    public prop S18_019 string -> "S18-019"
+}
+
+public shared class InterfaceStrings {
+    private let entries []StringEntry = []StringEntry{
+        StringEntry(StringKeys.S01_001, "Runtime listening on port <port>", "", []SlotBinding{SlotBinding("port", "port")}),
+        StringEntry("S01-027", []string{
+            "Native runtime process file logging disabled: redaction failed: <error>",
+            "Native runtime file logging is unavailable in this build",
+            "Native runtime process file logging disabled: <error>",
+            "Failed to flush native runtime process log: <error>"
+        }, "", []SlotBinding{SlotBinding("error", "error")}),
+        StringEntry.Alias("S02-007", StringKeys.S01_001),
+        StringEntry.Alias("S03-001", StringKeys.S18_019),
+        StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
+        StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry.Alias("S08-013", "S18-027", 2),
+        StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
+            "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
+            "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
+                SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
+            }),
+        StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
+        StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
+            "Preview (first <n> chars):\n<preview>",
+            "Use <grep tool name> (search), head/tail (beginning or end), view with view_range (selected sections), " +
+            "or jq (JSON) to inspect only parts of the saved <kind>", []SlotBinding{
+                SlotBinding("Kind", "Kind"), SlotBinding("size", "size"), SlotBinding("path", "path"),
+                SlotBinding("grep tool name", "grep tool name"), SlotBinding("kind", "kind"),
+                SlotBinding("n", "n"), SlotBinding("preview", "preview")
+            }),
+        StringEntry("S18-035", "{contract}",
+            "Tell the user you're waiting and end this turn without further tool calls. " +
+            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work.")
+    }
+    private let lineAliases Dictionary[string, StringEntry] = Dictionary[string, StringEntry](StringComparer.Ordinal)
+    private let byId Dictionary[string, StringEntry] = Build()
+
+    public prop Entries IReadOnlyList[StringEntry] -> Array.AsReadOnly[StringEntry](entries)
+
+    private func Build() Dictionary[string, StringEntry] {
+        let resources = Dictionary[string, StringEntry](StringComparer.Ordinal)
+        for entry in entries {
+            if entry.AliasOf == "" {
+                resources.Add(entry.Id, entry)
+            }
+        }
+        for entry in entries {
+            if entry.AliasOf != "" {
+                let target = resources[entry.AliasOf]
+                resources.Add(entry.Id, target)
+                if entry.AliasLine != 0 {
+                    lineAliases.Add(entry.Id, target.SelectLine(entry.Id, entry.AliasLine))
+                }
+            }
+        }
+        return resources
+    }
+
+    public func Resolve(id string) StringEntry -> byId[id]
+    public func Format(id string, variant int32, slots []StringSlot) string ->
+        (if lineAliases.TryGetValue(id, out let line) { line } else { Resolve(id) }).Format(variant, slots)
+    public func Format(id string, variant int32) string -> Format(id, variant, Array.Empty[StringSlot]())
+    public func Format(id string, slots []StringSlot) string -> Format(id, 0, slots)
+    public func Format(id string) string -> Format(id, Array.Empty[StringSlot]())
+}

@@ -5,7 +5,7 @@ import System.Collections.Immutable
 import System.Reflection.Metadata
 
 // Resolve tokens to names: private metadata row numbers can change between builds.
-public class SignatureNames : ISignatureTypeProvider[string, int32] {
+public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttributeTypeProvider[string] {
     private let assembly ManagedAssembly
 
     public init(assembly ManagedAssembly) {
@@ -52,6 +52,15 @@ public class SignatureNames : ISignatureTypeProvider[string, int32] {
     }
 
     public func GetPrimitiveType(code PrimitiveTypeCode) string -> code.ToString()
+    public func GetSystemType() string -> "[System.Runtime]System.Type"
+    public func IsSystemType(name string) bool -> name == GetSystemType()
+    public func GetTypeFromSerializedName(name string) string -> name
+    public func GetUnderlyingEnumType(name string) PrimitiveTypeCode {
+        if name == "[Galaxy.Testing.Common]Galaxy.Testing.Common.TestOs" || name == "Galaxy.Testing.Common.TestOs" {
+            return PrimitiveTypeCode.Int32
+        }
+        throw BadImageFormatException("Unknown attribute enum: $name")
+    }
     public func GetGenericTypeParameter(context int32, index int32) string -> "!$index"
     public func GetGenericMethodParameter(context int32, index int32) string -> "!!$index"
     public func GetGenericInstantiation(typeName string, arguments ImmutableArray[string]) string ->

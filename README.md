@@ -10,11 +10,12 @@ Galaxy Agent Runtime.
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
-- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`).
+- `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`, `Galaxy.StringCatalog`).
+- [`strings/`](strings/README.md) — Tier-2 interface string index, pending IDs, and compiled test mappings.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
+- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.StringCatalog.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).

@@ -26,6 +26,7 @@
     <Project Path="tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
+    <Project Path="tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj" Type="C#" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
@@ -34,6 +35,7 @@
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>
 </Solution>

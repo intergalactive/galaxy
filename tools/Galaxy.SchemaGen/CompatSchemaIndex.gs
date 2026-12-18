@@ -55,6 +55,24 @@ internal class CompatSchemaIndex {
             node.EnumerateObject().All(entry -> Text(entry.Value, "rpcMethod") != "" || IsCustomGroup(entry.Value))
 
         internal func IsApiLeaf(node JsonElement) bool -> Text(node, "rpcMethod") != ""
+
+        internal func VisitApiGroup(node JsonElement, path string, visit Action[JsonElement, string]) {
+            for entry in node.EnumerateObject() {
+                if entry.Value.ValueKind != JsonValueKind.Object {
+                    continue
+                }
+                let child = "$path/${SchemaRules.Escape(entry.Name)}"
+                if IsApiLeaf(entry.Value) {
+                    for field in []string{"params", "result"} {
+                        if entry.Value.TryGetProperty(field, out let schema) {
+                            visit(schema, "$child/$field")
+                        }
+                    }
+                } else {
+                    VisitApiGroup(entry.Value, child, visit)
+                }
+            }
+        }
     }
 
     internal init(root JsonElement) {
@@ -71,22 +89,7 @@ internal class CompatSchemaIndex {
 
     internal func RegisterApiGroups(allowCustomGroups bool) {
         for group in ApiGroupNames(root, allowCustomGroups) {
-            RegisterGroup(Field(root, group), "/${SchemaRules.Escape(group)}")
-        }
-    }
-
-    private func RegisterGroup(node JsonElement, path string) {
-        for entry in node.EnumerateObject() {
-            if entry.Value.ValueKind != JsonValueKind.Object {
-                continue
-            }
-            let child = "$path/${SchemaRules.Escape(entry.Name)}"
-            if IsApiLeaf(entry.Value) {
-                Register(Field(entry.Value, "params"), "$child/params")
-                Register(Field(entry.Value, "result"), "$child/result")
-            } else {
-                RegisterGroup(entry.Value, child)
-            }
+            VisitApiGroup(Field(root, group), "/${SchemaRules.Escape(group)}", Register)
         }
     }
 

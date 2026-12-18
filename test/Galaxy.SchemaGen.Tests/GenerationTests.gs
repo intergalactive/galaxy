@@ -64,6 +64,18 @@ public class GenerationTests {
     }
 
     @Fact
+    public func ExtensibleEnumCanExposeOneExplicitConstant() {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!["Mode"] = JsonNode.Parse("{\"enum\":[\"one\",\"two\"],\"x-extensible-enum\":[\"one\"]}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let emitted = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public const One string = \"one\"", emitted, StringComparison.Ordinal)
+        Assert.DoesNotContain("public const Two string = \"two\"", emitted, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ProductionContextsSerializeEmbeddedContractTypes() {
         let rpc = RpcJsonContext.Default
         let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!

@@ -67,7 +67,15 @@ internal class SchemaInputs {
                 let isEvents = name == "session-events.schema.json"
                 let position = ApiPosition(path, path)
                 rules.Check(schema, path, position)
-                if isEvents {
+                if name == "remote.schema.json" {
+                    for group in CompatSchemaIndex.ApiGroupNames(schema, true) {
+                        CompatSchemaIndex.VisitApiGroup(Field(schema, group), "$path/${SchemaRules.Escape(group)}",
+                            (contract, here) -> {
+                                rules.Check(contract, here, position)
+                                References.AddContractRoot(here)
+                            })
+                    }
+                } else if isEvents {
                     if Field(schema, "events").ValueKind == JsonValueKind.Object {
                         for entry in Field(schema, "events").EnumerateObject() {
                             rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)

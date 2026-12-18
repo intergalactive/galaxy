@@ -231,33 +231,35 @@ internal partial class WireEmitter {
         return StringLiteralResolution(StringLiteralState.Absent, nil)
     }
 
-    internal func MemberRepresentation(root JsonElement, wire string, field JsonElement, anchor JsonElement?)
-        (string, bool, string) {
-        let kind = MemberType(root, "EventMemberProjection", wire, field, anchor)
-        let nullable = MemberAllowsNull(kind, WireLiteral(field, anchor), field, anchor)
-        return (kind, nullable, source.Finish())
-    }
-
     private func MemberAllowsNull(kind string, literal StringLiteralResolution, field JsonElement, anchor JsonElement?) bool ->
         kind != "JsonElement" && literal.State != StringLiteralState.Literal && AllowsNull(references, field, anchor)
 
-    private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
+    private func ResolveMember(wire string, field JsonElement, anchor JsonElement?) MemberWireShape {
         let (branch, branchAnchor) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
-        if IsRawJson(schema) {
-            return "JsonElement"
-        }
-        if WireLiteral(branch, branchAnchor).State == StringLiteralState.Literal {
-            return "string"
-        }
-        let representation = NumericRepresentation(references, field, anchor, branch, branchAnchor, wire)
+        let representation = if IsRawJson(schema) { "JsonElement" }
+            else if WireLiteral(branch, branchAnchor).State == StringLiteralState.Literal { "string" }
+            else { NumericRepresentation(references, field, anchor, branch, branchAnchor, wire) }
         if representation != "" {
-            return representation
+            return MemberWireShape(branch, branchAnchor, schema, schemaAnchor, representation, true, false, false, false, nil)
         }
         let types = DeclaredTypes.ForWire(references, branch, branchAnchor)
         let objectShape = types == DeclaredTypes.Object
         let array = (types & ~DeclaredTypes.Null) == DeclaredTypes.Array
         let shape = ObjectShape(references, branch, branchAnchor, opaqueRaw: true)
+        let isMap = objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object
+        let enumeration = Field(schema, "enum").ValueKind == JsonValueKind.Array
+        let kind = if objectShape || array { "" } else { ComposedValueType(branch, schema, types) }
+        return MemberWireShape(branch, branchAnchor, schema, schemaAnchor, kind, false, array, isMap, enumeration, shape)
+    }
+
+    private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
+        let model = ResolveMember(wire, field, anchor)
+        if model.OverrideType {
+            return model.Kind
+        }
+        let branch = model.Branch
+        let branchAnchor = model.BranchAnchor
         let branchReference = ReferenceName(root, branch, branchAnchor)
         let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
         let key = TypeKey(references, branch, branchAnchor)
@@ -267,7 +269,7 @@ internal partial class WireEmitter {
         if inlineNames.TryGetValue(key, out let existing) {
             return existing
         }
-        if array || (objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object) {
+        if model.Array || model.Map {
             // A recursive map/list needs its named wrapper at the recursive
             // edge, not an infinitely expanded generic type.
             if !expandingCollections.Add(key) {
@@ -278,11 +280,11 @@ internal partial class WireEmitter {
                 inlineNames.Add(key, suggested)
                 return suggested
             }
-            let collection = CollectionType(root, suggested, schema, schemaAnchor, shape, array)
+            let collection = CollectionType(root, suggested, model.Schema, model.SchemaAnchor, model.Shape!!, model.Array)
             let _ = expandingCollections.Remove(key)
             return collection
         }
-        if objectShape || Field(schema, "enum").ValueKind == JsonValueKind.Array {
+        if model.Kind == "" || model.Enumeration {
             if reference != "" {
                 return reference
             }
@@ -290,7 +292,66 @@ internal partial class WireEmitter {
             inlineNames.Add(key, suggested)
             return suggested
         }
-        return ComposedValueType(branch, schema, types)
+        return model.Kind
+    }
+
+    internal func SameMemberRepresentation(root JsonElement, wire string, first JsonElement, firstAnchor JsonElement?,
+                                           second JsonElement, secondAnchor JsonElement?) bool {
+        return MatchMember(root, wire, (first, firstAnchor), (second, secondAnchor),
+            HashSet[(string, (JsonElement, JsonElement?), (JsonElement, JsonElement?))]())
+    }
+
+    private func MatchMember(root JsonElement, wire string, first (JsonElement, JsonElement?), second (JsonElement, JsonElement?),
+                             seen HashSet[(string, (JsonElement, JsonElement?), (JsonElement, JsonElement?))]) bool {
+        if first.Equals(second) || !seen.Add((wire, first, second)) { return true }
+        let (leftNode, leftAnchor) = first
+        let (rightNode, rightAnchor) = second
+        let left = ResolveMember(wire, leftNode, leftAnchor)
+        let right = ResolveMember(wire, rightNode, rightAnchor)
+        if left.Kind != right.Kind || left.Array != right.Array || left.Map != right.Map ||
+           left.Enumeration != right.Enumeration ||
+           MemberAllowsNull(left.Kind, WireLiteral(leftNode, leftAnchor), leftNode, leftAnchor) !=
+           MemberAllowsNull(right.Kind, WireLiteral(rightNode, rightAnchor), rightNode, rightAnchor) {
+            return false
+        }
+        if left.Array {
+            return MatchMember(root, "", (Field(left.Schema, "items"), left.SchemaAnchor),
+                (Field(right.Schema, "items"), right.SchemaAnchor), seen)
+        }
+        if left.Map {
+            let a = left.Shape!!
+            let b = right.Shape!!
+            return MatchMember(root, "", (a.Additional, a.AdditionalAnchor), (b.Additional, b.AdditionalAnchor), seen)
+        }
+        if left.Kind != "" { return true }
+        for name in []string{"SessionEvent", "SessionEventEnvelope"} {
+            let (special, _, _) = SpecialEventDefinition(root, name)
+            if special.Equals(left.Schema) || special.Equals(right.Schema) {
+                return left.Schema.Equals(right.Schema)
+            }
+        }
+        let leftUnion = FindKindUnion(left.Branch, left.BranchAnchor)
+        let rightUnion = FindKindUnion(right.Branch, right.BranchAnchor)
+        if leftUnion != nil || rightUnion != nil {
+            if leftUnion == nil || rightUnion == nil || leftUnion.Cases.Count != rightUnion.Cases.Count { return false }
+            for tag, branch in leftUnion.Cases {
+                if !rightUnion.Cases.TryGetValue(tag, out let other) ||
+                   !MatchMember(root, "", (branch, leftUnion.Anchor), (other, rightUnion.Anchor), seen) { return false }
+            }
+            return true
+        }
+        let a = left.Shape!!
+        let b = right.Shape!!
+        let aExtras = a.HasExtensionData || (a.Fields.Count == 0 && a.Additional.ValueKind != JsonValueKind.False)
+        let bExtras = b.HasExtensionData || (b.Fields.Count == 0 && b.Additional.ValueKind != JsonValueKind.False)
+        if aExtras != bExtras || a.Fields.Count != b.Fields.Count { return false }
+        for name, field in a.Fields {
+            if !b.Fields.TryGetValue(name, out let other) || a.Required.Contains(name) != b.Required.Contains(name) ||
+               !MatchMember(root, name, (field, a.Anchors.GetValueOrDefault(name)), (other, b.Anchors.GetValueOrDefault(name)), seen) {
+                return false
+            }
+        }
+        return true
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?,
@@ -366,7 +427,8 @@ internal partial class WireEmitter {
         source.Line("public partial class $name {")
         let openValues = Field(schema, "x-extensible-enum")
         let values = if openValues.ValueKind == JsonValueKind.Array { openValues } else { Field(schema, "enum") }
-        if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() > 1 {
+        let minimumConstants = if openValues.ValueKind == JsonValueKind.Array { 1 } else { 2 }
+        if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() >= minimumConstants {
             let constants = HashSet[string]([]string{"Value", name}, StringComparer.Ordinal)
             let suffixes = Dictionary[string, int32](StringComparer.Ordinal)
             for value in values.EnumerateArray() {
@@ -419,6 +481,11 @@ internal partial class WireEmitter {
         source.Line("        writer.$write\n    }\n}\n")
     }
 }
+
+internal data class MemberWireShape(
+    Branch JsonElement, BranchAnchor JsonElement?, Schema JsonElement, SchemaAnchor JsonElement?, Kind string,
+    OverrideType bool, Array bool, Map bool, Enumeration bool, Shape ObjectShape?
+)
 
 func HasShapeSiblings(schema JsonElement, except string = "") bool {
     if HasPatternProperties(schema) {

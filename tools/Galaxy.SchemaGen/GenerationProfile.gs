@@ -23,7 +23,10 @@ internal shared class GenerationProfile {
         let sites = List[(JsonElement, string)]()
         for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if inputs.Documents.TryGetValue(file, out let root) {
-                Walk(root, "$file#", true, sites, inputs.Errors)
+                let rpcGroups = if file is "api.schema.json" or "remote.schema.json" {
+                    HashSet[string](CompatSchemaIndex.ApiGroupNames(root, file == "remote.schema.json"), StringComparer.Ordinal)
+                } else { nil }
+                Walk(root, "$file#", true, sites, inputs.Errors, rpcGroups: rpcGroups)
             }
         }
         for (root, path) in inputs.References.ContractRoots {
@@ -108,18 +111,20 @@ internal shared class GenerationProfile {
             Error(errors, "session-events.schema.json#$dispatchLocation", "SessionEvent must declare its dispatch choice directly")
         }
         let (envelope, _, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
-        if envelope.ValueKind == JsonValueKind.Undefined {
-            CheckVariantEnvelopes(document, dispatch, envelope,
-                ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true), references, errors)
-            return
-        }
-        let resolved = ResolveSchema(references, envelope)
-        if IsRawJson(resolved) || DeclaredTypes.ForWire(references, envelope, nil) != DeclaredTypes.Object ||
-           (!envelope.Equals(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array) {
-            Error(errors, references.PathOf(resolved), "event envelope must describe objects")
-            return
+        if envelope.ValueKind != JsonValueKind.Undefined {
+            let resolved = ResolveSchema(references, envelope)
+            if IsRawJson(resolved) || DeclaredTypes.ForWire(references, envelope, nil) != DeclaredTypes.Object ||
+               (!envelope.Equals(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array) {
+                Error(errors, references.PathOf(resolved), "event envelope must describe objects")
+                return
+            }
         }
         let common = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
+        let rootShape = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
+        if rootShape.Fields.TryGetValue("data", out let rootData) &&
+           !rootData.Equals(common.Fields.GetValueOrDefault("data")) {
+            Error(errors, references.PathOf(rootData), "root event data declarations are not generated; put the shared data marker on SessionEventEnvelope and payload constraints on each variant")
+        }
         if common.Fields.TryGetValue("type", out let tag) {
             let tagType = ResolveSchema(references, tag, common.Anchors.GetValueOrDefault("type"))
             if IsRawJson(tagType) || Text(tagType, "type") != "string" {
@@ -138,6 +143,7 @@ internal shared class GenerationProfile {
                                        common ObjectShape, references ApiReferences, errors List[string]) {
         let defaults = EventEnvelopeDefaults()
         let reported = HashSet[JsonElement]()
+        let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
         for container in []JsonElement{document, dispatch, envelope} {
             let arms = Field(container, "oneOf")
             if arms.ValueKind != JsonValueKind.Array { continue }
@@ -147,32 +153,22 @@ internal shared class GenerationProfile {
                 for wire, field in variant.Fields {
                     if wire is "type" or "data" { continue }
                     let sharedField = common.Fields.GetValueOrDefault(wire, Field(defaults, wire))
-                    if sharedField.ValueKind == JsonValueKind.Undefined || field.Equals(sharedField) { continue }
+                    if sharedField.ValueKind == JsonValueKind.Undefined { continue }
                     let sharedAnchor = common.Anchors.GetValueOrDefault(wire)
                     let variantAnchor = variant.Anchors.GetValueOrDefault(wire)
                     let pin = wire == "ephemeral" &&
                               DeclaredTypes.ForWire(references, sharedField, sharedAnchor, opaqueRaw: true) == DeclaredTypes.Boolean &&
                               IsBooleanPin(references, field, variantAnchor)
-                    if !pin && !SameEventRepresentation(references, document, wire, sharedField, sharedAnchor, field, variantAnchor) &&
-                       reported.Add(field) {
-                        Error(errors, references.PathOf(field), "variant field must have the same generated representation as the shared event envelope field")
+                    let sharedRequired = common.Required.Contains(wire)
+                    let variantRequired = variant.Required.Contains(wire)
+                    if (sharedRequired != variantRequired && !(pin && variantRequired)) ||
+                       (!pin && !emitter.SameMemberRepresentation(document, wire, sharedField, sharedAnchor, field, variantAnchor)) {
+                        if reported.Add(field) {
+                            Error(errors, references.PathOf(field), "variant field must match the shared envelope's generated representation and requiredness")
+                        }
                     }
                 }
             }
-        }
-    }
-
-    private func SameEventRepresentation(references ApiReferences, document JsonElement, wire string,
-                                         sharedField JsonElement, sharedAnchor JsonElement?,
-                                         field JsonElement, anchor JsonElement?) bool {
-        // Compare isolated projections with the same synthetic stem, including any nested declarations.
-        let sharedEmitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
-        let variantEmitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
-        try {
-            return sharedEmitter.MemberRepresentation(document, wire, sharedField, sharedAnchor) ==
-                   variantEmitter.MemberRepresentation(document, wire, field, anchor)
-        } catch (_ InvalidDataException) {
-            return false
         }
     }
 
@@ -231,7 +227,7 @@ internal shared class GenerationProfile {
     }
 
     private func Walk(node JsonElement, path string, document bool, sites List[(JsonElement, string)],
-                      errors List[string], arm bool = false, compositionMember bool = false) {
+                      errors List[string], arm bool = false, compositionMember bool = false, rpcGroups HashSet[string]? = nil) {
         if node.ValueKind != JsonValueKind.Object {
             Error(errors, path, "bare boolean schema requires an enclosing x-raw-json: true")
             return
@@ -298,8 +294,7 @@ internal shared class GenerationProfile {
                 }
                 continue
             }
-            if document && ((key is "$$schema" or "$$id") ||
-               (path == "api.schema.json#" && (key is "server" or "session" or "clientSession" or "clientGlobal"))) {
+            if document && ((key is "$$schema" or "$$id") || rpcGroups?.Contains(key) == true) {
                 continue
             }
             let definitions = key is "definitions" or "$$defs"

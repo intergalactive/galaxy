@@ -8,6 +8,53 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class AuthoringProfileTests {
+    @Fact
+    public func SharedRootEventDataCannotBypassTheNamedDispatch() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\",\"properties\":{\"notice\":{\"type\":\"string\"}}}}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        root["type"] = JsonValue.Create("object")
+        root["properties"] = JsonNode.Parse("{\"data\":{\"type\":\"object\",\"required\":[\"shared\"]," +
+            "\"properties\":{\"shared\":{\"type\":\"string\"}}}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/properties/data:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("server")
+    @InlineData("remoteGateway")
+    public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "remote.schema.json")
+        let leafPath = "$group/system/ping"
+        let root = JsonNode.Parse("{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+            "\"$group\":{\"system\":{\"ping\":{\"rpcMethod\":\"system.ping\",\"params\":{\"$$ref\":\"#/$leafPath/result\"}," +
+            "\"result\":{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}}}}}}}")!!
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        let leaf = root[group]!!["system"]!!["ping"]!!
+        let original = leaf["params"]!!.DeepClone()
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"not\":{\"required\":[\"count\"]}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 remote.schema.json#/$leafPath/params/not:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        leaf["params"] = original
+        leaf["result"]!!["properties"]!!["count"] = JsonNode.Parse("{\"type\":[\"integer\",\"number\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 remote.schema.json#/$leafPath/result/properties/count/type:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)
@@ -20,13 +67,34 @@ public class AuthoringProfileTests {
             let _ = definitions.Remove("SessionEventEnvelope")
         }
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"agentId\"]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"agentId\":{\"type\":\"integer\"}}}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/agentId:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
 
         definitions["Case"]!!["properties"]!!["agentId"] = JsonNode.Parse("{\"type\":\"string\",\"description\":\"Assigned agent\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Fact
+    public func EventVariantCannotMakeARequiredOpaqueFieldOptional() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        let envelope = definitions["SessionEventEnvelope"]!!
+        envelope["required"]!!.AsArray().Add("metadata")
+        envelope["properties"]!!["metadata"] = JsonNode.Parse("{\"x-raw-json\":true}")
+        definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"metadata\":{\"x-raw-json\":true}}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/metadata:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        definitions["Case"]!!["required"]!!.AsArray().Add("metadata")
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
@@ -39,11 +107,11 @@ public class AuthoringProfileTests {
         let definitions = root["definitions"]!!
         definitions["Count"] = JsonNode.Parse("{\"type\":\"integer\"}")
         definitions["SessionEventEnvelope"]!!["properties"]!!["metrics"] =
-            JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}}}")
+            JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"label\":{\"type\":\"string\"}}}")
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
         definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}," +
-            "\"metrics\":{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\",\"x-raw-json\":true}}}}}")
+            "\"metrics\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"x-raw-json\":true}}}}}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/metrics:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)

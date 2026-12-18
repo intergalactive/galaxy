@@ -9,7 +9,17 @@ import System.Linq
 internal shared class OptionCollections {
     internal prop WindowsEnvironment bool -> Path.DirectorySeparatorChar == '\\'
 
-    internal func EnvKeyComparer(windows bool) StringComparer -> windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal
+    internal func EnvKeyComparer(windows bool) IEqualityComparer[string] ->
+        windows ? AsciiEnvKeyComparer.Instance : StringComparer.Ordinal
+
+    internal func IsAsciiEnvKey(key string) bool {
+        for character in key {
+            if int32(character) > 0x7f {
+                return false
+            }
+        }
+        return true
+    }
 
     internal func CopyList(values IReadOnlyList[string]?) IReadOnlyList[string]? {
         if let source = values {
@@ -35,17 +45,36 @@ internal shared class OptionCollections {
         return ReadOnlyDictionary[string, string](copy)
     }
 
-    private func UppercaseAscii(key string) string {
-        // Unicode uppercasing can collapse keys that Windows ordinal comparison keeps distinct.
-        let chars = key.ToCharArray()
-        for var index = 0; index < chars.Length; index++ {
-            let character = chars[index]
-            if character >= 'a' && character <= 'z' {
-                chars[index] = char(int32(character) - int32('a') + int32('A'))
+    internal func UppercaseAscii(key string) string {
+        for var index = 0; index < key.Length; index++ {
+            if key[index] >= 'a' && key[index] <= 'z' {
+                let chars = key.ToCharArray()
+                for var tail = index; tail < chars.Length; tail++ {
+                    let character = chars[tail]
+                    if character >= 'a' && character <= 'z' {
+                        chars[tail] = char(int32(character) - int32('a') + int32('A'))
+                    }
+                }
+                return String(chars)
             }
         }
-        return String(chars)
+        return key
     }
+}
+
+internal class AsciiEnvKeyComparer : IEqualityComparer[string] {
+    shared {
+        internal let Instance IEqualityComparer[string] = AsciiEnvKeyComparer()
+    }
+
+    public func Equals(left string?, right string?) bool {
+        if left == nil || right == nil {
+            return left == right
+        }
+        return string.Equals(OptionCollections.UppercaseAscii(left), OptionCollections.UppercaseAscii(right), StringComparison.Ordinal)
+    }
+
+    public func GetHashCode(key string) int32 -> StringComparer.Ordinal.GetHashCode(OptionCollections.UppercaseAscii(key))
 }
 
 // Before client validation, expose the copied entries without indexing or normalizing their keys.

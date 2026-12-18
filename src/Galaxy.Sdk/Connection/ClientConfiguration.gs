@@ -220,10 +220,14 @@ internal class ClientConfiguration {
                 if key == nil || key.Length == 0 || key.IndexOf('=') >= 0 || key.IndexOf('\0') >= 0 {
                     problems.Add("$name contains a key that is null, empty, or contains '=' or NUL.")
                 }
-                if key != nil && !seen.Add(key) {
-                    problems.Add(windows
-                        ? "$name contains duplicate keys under ordinal case-insensitive comparison on Windows."
-                        : "$name contains duplicate keys.")
+                if key != nil {
+                    if windows && !OptionCollections.IsAsciiEnvKey(key) {
+                        problems.Add("$name contains a non-ASCII key; Windows environment keys must be ASCII.")
+                    } else if !seen.Add(key) {
+                        problems.Add(windows
+                            ? "$name contains duplicate keys under ASCII case-insensitive comparison on Windows."
+                            : "$name contains duplicate keys.")
+                    }
                 }
                 let value = entry.Value
                 if value == nil || value.IndexOf('\0') >= 0 {

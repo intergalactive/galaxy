@@ -89,13 +89,14 @@ public class ClientOptionsTests {
     @InlineData(0, "Env")
     @InlineData(1, "Connection.Env")
     @InlineData(2, "Connection.Env")
-    public func CollectsNullAndDuplicateEnvKeysAlongsideAnInvalidDataDirectory(source int32, optionName string) {
+    public func CollectsEnvKeyProblemsAlongsideAnInvalidDataDirectory(source int32, optionName string) {
         let distinctKeys = Dictionary[string, string](ReferenceEqualityComparer.Instance)
         distinctKeys.Add(String('K', 3), "first")
         distinctKeys.Add(String('K', 3), "second")
 
         let entries = distinctKeys.ToList()
         entries.Add(KeyValuePair[string, string](nil, "invalid"))
+        entries.Add(KeyValuePair[string, string]("café", "value"))
         let env = EnvironmentEntries(entries)
         let options = GalaxyClientOptions{DataDirectory: "relative"}
         switch source {
@@ -105,47 +106,62 @@ public class ClientOptionsTests {
         }
 
         let error = Assert.Throws[GalaxyClientOptionsException](() -> { let _ = GalaxyClient(options) })
-        Assert.Equal(3, error.Problems.Count)
+        let windows = Path.DirectorySeparatorChar == '\\'
+        Assert.Equal(windows ? 4 : 3, error.Problems.Count)
         Assert.StartsWith("DataDirectory ", error.Problems[0])
         Assert.StartsWith("$optionName contains a key that is null", error.Problems[1])
         Assert.StartsWith("$optionName contains duplicate keys", error.Problems[2])
-    }
-
-    @Theory
-    @InlineData("ſDK_SETTING", "SDK_SETTING", false)
-    @InlineData("sdk_setting", "SDK_SETTING", true)
-    @InlineData("é", "É", true)
-    public func EnvCollisionAndLaunchSnapshotUseTheSamePlatformIdentity(first string, second string, windowsCollision bool) {
-        let env = Dictionary[string, string](StringComparer.Ordinal)
-        env.Add(first, "first")
-        env.Add(second, "second")
-        let entries = OptionCollections.SnapshotEnv(env)
-        for windows in []bool{false, true} {
-            let problems = List[string]()
-            ClientConfiguration.ValidateEnv(entries, "Env", problems, windows)
-            if windows && windowsCollision {
-                Assert.StartsWith("Env contains duplicate keys", Assert.Single(problems))
-            } else {
-                Assert.Empty(problems)
-                let snapshot = OptionCollections.FreezeValidatedEnv(entries, windows)!!
-                Assert.Equal(2, snapshot.Count)
-                Assert.Equal("first", snapshot[first])
-                Assert.Equal("second", snapshot[second])
-            }
+        if windows {
+            Assert.StartsWith("$optionName contains a non-ASCII key", error.Problems[3])
         }
     }
 
     @Fact
-    public func EnvLaunchSpellingUppercasesOnlyAsciiAndSupportsOrdinalIgnoreCaseLookup() {
-        let env = Dictionary[string, string]()
-        env.Add("mIxEd_é", "value")
+    public func EnvAsciiCaseVariantsCollideOnWindowsButStayDistinctOnUnix() {
+        let env = Dictionary[string, string](StringComparer.Ordinal)
+        env.Add("sdk_setting", "first")
+        env.Add("SDK_SETTING", "second")
         let entries = OptionCollections.SnapshotEnv(env)
-        let windows = OptionCollections.FreezeValidatedEnv(entries, true)!!
-        Assert.Equal("MIXED_é", Assert.Single(windows.Keys))
-        Assert.Equal("value", windows["mixed_É"])
+        let windowsProblems = List[string]()
+        ClientConfiguration.ValidateEnv(entries, "Env", windowsProblems, true)
+        Assert.StartsWith("Env contains duplicate keys", Assert.Single(windowsProblems))
+
+        let unixProblems = List[string]()
+        ClientConfiguration.ValidateEnv(entries, "Env", unixProblems, false)
+        Assert.Empty(unixProblems)
         let unix = OptionCollections.FreezeValidatedEnv(entries, false)!!
-        Assert.Equal("mIxEd_é", Assert.Single(unix.Keys))
-        Assert.False(unix.ContainsKey("MIXED_é"))
+        Assert.Equal("first", unix["sdk_setting"])
+        Assert.Equal("second", unix["SDK_SETTING"])
+    }
+
+    @Fact
+    public func EnvNonAsciiKeyIsRejectedOnWindowsAndPreservedOnUnix() {
+        let env = Dictionary[string, string]()
+        env.Add("café", "value")
+        let entries = OptionCollections.SnapshotEnv(env)
+        let windowsProblems = List[string]()
+        ClientConfiguration.ValidateEnv(entries, "Env", windowsProblems, true)
+        Assert.StartsWith("Env contains a non-ASCII key", Assert.Single(windowsProblems))
+
+        let unixProblems = List[string]()
+        ClientConfiguration.ValidateEnv(entries, "Env", unixProblems, false)
+        Assert.Empty(unixProblems)
+        let unix = OptionCollections.FreezeValidatedEnv(entries, false)!!
+        Assert.Equal("café", Assert.Single(unix.Keys))
+        Assert.Equal("value", unix["café"])
+    }
+
+    @Fact
+    public func EnvWindowsLaunchUppercasesTheEntireKeyAndPreservesTheValue() {
+        let env = Dictionary[string, string]()
+        env.Add("mIxEd_09", "café")
+        let entries = OptionCollections.SnapshotEnv(env)
+        let problems = List[string]()
+        ClientConfiguration.ValidateEnv(entries, "Connection.Env", problems, true)
+        Assert.Empty(problems)
+        let windows = OptionCollections.FreezeValidatedEnv(entries, true)!!
+        Assert.Equal("MIXED_09", Assert.Single(windows.Keys))
+        Assert.Equal("café", windows["mixed_09"])
     }
 
     @Theory

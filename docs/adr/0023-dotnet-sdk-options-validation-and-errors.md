@@ -35,10 +35,13 @@ state, or configuration from the application's environment.
   preserve absence versus explicit defaults such as `FileLogging = false`.
   Preserve raw environment entries until validation finishes so null keys and
   key collisions are reported alongside other problems. Windows environment
-  key identity is ordinal case-insensitive in validation and the launch
-  snapshot (SDK §4.2). The snapshot uppercases ASCII letters (SDK §4.5)
-  without folding distinct Unicode keys; Unix keys are case-sensitive and kept
-  as supplied. Path and address checks are lexical only; Windows UNC roots
+  keys must be ASCII as an interim rule while the Unicode casing policy is
+  unresolved ([intergalactive/galaxy#87](https://github.com/intergalactive/galaxy/issues/87)).
+  Non-ASCII keys are reported alongside other option problems. Validation
+  and launch snapshots use ASCII case-insensitive identity (SDK §4.2), and
+  launch keys are uppercased (SDK §4.5), regardless of globalization mode.
+  Unix keys are case-sensitive and kept as supplied, with no ASCII restriction.
+  Path and address checks are lexical only; Windows UNC roots
   require both server and share, and extended drive and canonical volume GUID
   roots require a backslash at the root. Reject DPAPI keys on non-Windows
   systems and descriptor keys on Windows without checking key availability.

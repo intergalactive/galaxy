@@ -29,7 +29,7 @@ Unchanged schemas pass. Changed schemas pass only for explicit safe edits:
 | Edit | Proof required |
 | --- | --- |
 | Descriptive or deprecation annotations | Only established annotations such as `title`, `description`, `examples`, `$comment`, `deprecated`, `x-deprecated-since`, and `x-replaced-by`. |
-| New named surfaces | Definitions, RPC method leaves and named event payloads in the `events` map may be added. Adding a branch to a schema union is not a named-map addition. |
+| New named surfaces | Definitions, RPC method leaves and named event payloads in the `events` map may be added. Adding a branch to a general schema union is not a named-map addition. |
 | Optional property additions | A direct object shape with no restrictive extra-property rule; existing keys retain their relative order and existing fields are checked independently. |
 | Simple scalar edits | Request widening or response narrowing, proven by scalar type-set inclusion, scalar enum-set inclusion or exact integer bounds on the same keyword. Closed enum comparisons do not infer equality from numeric rounding. Definitions and persisted data are invariant; a declared open string enum may add values outside persisted data. |
 | Stability and removals | Promotions are allowed and demotions are never waived. Stable RPC or field removal through the explicit deprecation path requires a protocol bump and an existing `deprecated: true` / `x-deprecated-since` annotation at least two calendar months old. A protocol version decrease is an error. Only an increase at the recognized remote version marker or handshake literal (`const` or singleton `enum`) is exempt from the usual compatibility checks. |
@@ -44,7 +44,7 @@ cannot detect a key removed before the baseline. Do not reuse a retired
 persisted key for a different type.
 
 Any other edit is a finding, including changes under `allOf`, `anyOf`,
-`oneOf` or other opaque applicators, `$ref` retargeting, ref sibling changes,
+general `oneOf` or other opaque applicators, `$ref` retargeting, ref sibling changes,
 and edits to constraint keywords outside the proven profile. An unchanged
 reference does not hide edits to its target. The resolver tracks local
 references in their authored resource and combines use sites from both
@@ -68,8 +68,16 @@ compatibility for changed contracts.
 Findings block by default. `schema-break-ok` can waive a finding only when
 all affected uses are experimental and the finding is neither a stability
 demotion nor a persisted-event change. The gate conservatively protects
-session event schema changes as persisted unless proven additive, even if an
-opaque schema might imply ephemerality. CLI users can supply
+session event schema changes as persisted unless proven otherwise. In the
+[session event containers](0014-event-envelope-persistence-and-stability.md),
+the gate can match `oneOf` branches by distinct, directly declared,
+required string discriminators on objects. It compares retained branches
+independently and accepts new disjoint tags. Index changes are blocked
+if a JSON Pointer addresses any branch or descendant in that union.
+Only directly pinned ephemeral branches can qualify for an experimental
+waiver. Edits to shared schemas or subtrees containing a reference
+target remain protected, including targets in either revision.
+CLI users can supply
 `--waive-experimental`, `--labels` or `GITHUB_PR_LABELS`; `--as-of` controls
 the deprecation clock for reproducibility.
 

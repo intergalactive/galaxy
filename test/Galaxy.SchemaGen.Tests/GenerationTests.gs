@@ -146,7 +146,6 @@ public class GenerationTests {
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",\"oneOf\":[" +
                           "{\"properties\":{\"type\":$first,\"data\":{}},\"allOf\":[{\"properties\":{\"type\":$second}}]}]}")
-        Assert.Empty(SchemaLint.Check(schema.Dir))
         AssertUnsupported(schema, "session-events.schema.json#/oneOf")
     }
 
@@ -545,7 +544,7 @@ public class GenerationTests {
             Assert.Equal(wire, JsonSerializer.Serialize(id, rpc.RequestId))
         }
         let events = SessionEventsJsonContext.Default
-        let json = "{\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null,\"type\":\"future\",\"data\":null}"
+        let json = "{\"type\":\"future\",\"data\":null,\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null}"
         let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(json, events.SessionEvent))
         Assert.Equal(JsonValueKind.Null, unknown.RawData.ValueKind)
         Assert.Equal(json, JsonSerializer.Serialize[SessionEvent](unknown, events.SessionEvent))

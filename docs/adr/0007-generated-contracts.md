@@ -12,10 +12,11 @@ and with full NativeAOT trimming.
 
 ## Decision
 
-[`generate`](../../tools/Galaxy.SchemaGen/ContractGenerator.gs) emits six
+[`generate`](../../tools/Galaxy.SchemaGen/ContractGenerator.gs) emits seven
 standalone G# files in `Galaxy.Contracts`. The generator validates the same
 inputs as `bundle`, orders methods and discriminator cases ordinally, and
-preserves authored property order with `JsonPropertyOrder`. Output is UTF-8
+preserves authored property order with `JsonPropertyOrder`, except for the
+[canonical event envelope order](0014-event-envelope-persistence-and-stability.md). Output is UTF-8
 without BOM, with LF and no timestamps. SG024 reports generation ambiguities
 such as duplicate method keys across scopes, generated type names or callback
 identifiers after converting wire names to G# identifiers. SG025 reports

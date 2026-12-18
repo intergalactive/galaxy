@@ -7,44 +7,50 @@ import System.Text.Json
 import System.Text.Json.Serialization
 
 public partial class SessionEventEnvelope {
-    @JsonPropertyName("id")
-    @JsonPropertyOrder(0)
-    public prop Id string
-
-    @JsonPropertyName("timestamp")
-    @JsonPropertyOrder(1)
-    public prop Timestamp string
-
-    @JsonPropertyName("parentId")
-    @JsonPropertyOrder(2)
-    public prop ParentId string?
-
     @JsonPropertyName("type")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(0)
     public prop Type string
 
     @JsonPropertyName("data")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(1)
     public prop Data JsonElement
 
     @JsonPropertyName("ephemeral")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Ephemeral bool?
 
     @JsonPropertyName("agentId")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop AgentId string?
 
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(4)
+    public prop Id string
+
+    @JsonPropertyName("timestamp")
+    @JsonPropertyOrder(5)
+    public prop Timestamp string
+
+    @JsonPropertyName("parentId")
+    @JsonPropertyOrder(6)
+    public prop ParentId string?
+
+    @JsonPropertyName("checkpoint")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Checkpoint bool?
+
     public init() {
-        Id = ""
-        Timestamp = ""
-        ParentId = nil
         Type = ""
         Data = default(JsonElement)
         Ephemeral = nil
         AgentId = nil
+        Id = ""
+        Timestamp = ""
+        ParentId = nil
+        Checkpoint = nil
     }
 }
 
@@ -77,7 +83,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         let data = switch value {
             case unknown is UnknownSessionEvent: unknown.RawData
         }
-        let wire = SessionEventEnvelope{Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId}
+        let wire = SessionEventEnvelope{Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
         JsonSerializer.Serialize(writer, wire, SessionEventsJsonContext.Default.SessionEventEnvelope)
     }
 }

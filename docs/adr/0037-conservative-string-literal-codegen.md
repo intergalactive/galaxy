@@ -40,7 +40,7 @@ the unsupported keyword and its authored pointer. Production currently
 uses the three draft 2019-09 schema documents: titles and descriptions,
 `definitions`, `type`, `properties`, `required`, `minLength`, and `format`
 (`uuid`, `date-time`). The API's four RPC groups are empty. Production has
-no references, compositions, or representation overrides. Its type arrays
+no references, unions, intersections, or representation overrides. Its type arrays
 are `["string","null"]` and `["string","number","null"]`.
 
 The [compatibility gate](0011-schema-compat-and-golden-gates.md) also uses
@@ -52,6 +52,14 @@ The generator accepts production's schema keywords, not the broader set
 that the emitters know how to consume. A schema using `properties` or
 `required` must itself declare object as its sole non-null type; an
 untyped properties schema admits scalars and cannot safely become a DTO.
+As a narrow exception, the
+[named event writer schema](0014-event-envelope-persistence-and-stability.md)
+can use `pattern` on `id`, `timestamp`, and `parentId`. The writer definition
+can also use `propertyNames` with `not` over a string `enum` to reserve
+top-level names. The full assertion shape of the writer and its properties
+must match the canonical schema; the general allowlist cannot add or relax
+constraints there. Valid annotations and order-independent rearrangements
+do not affect that comparison. These constraints do not define a second DTO.
 Other object keywords (including `additionalProperties`), `$ref` and its
 variants, `allOf`/`anyOf`/`oneOf`, and representation overrides are not in
 the current allowlist. Reject composition before emission: for example,
@@ -68,8 +76,8 @@ SG025 retains the specific diagnostic for applicable `if`/`then`/`else`;
 standalone `if` and orphan `then` or `else` are now excluded by SG028. SG026
 still identifies invalid fragments and forbidden embedded `$id`, `$anchor`,
 and `$dynamicAnchor`. Reference targets must be indexed object or boolean
-schema positions, not metadata or container objects; SG028 rejects even
-a well-formed reference until a slice explicitly enables its form. These
+schema positions, not metadata or container objects; SG028 rejects any
+reference form not explicitly enabled. These
 checks cover unreferenced definitions and recognize known subschema
 locations inside unsupported forms so diagnostics identify the underlying
 problem.

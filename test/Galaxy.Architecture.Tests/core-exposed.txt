@@ -1,3 +1,6 @@
+field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::Envelope:[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
+field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::ForwardCursor:[System.Runtime]System.Nullable`1<Int64>
+field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::Reason:String
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::AhpLauncher:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IAhpLauncher>
@@ -28,6 +31,18 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::SubagentOrchestration:G
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Telemetry:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ITelemetry>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::ToolHandlers:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IToolHandlers>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Vcs:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IVcs>
+field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.Events.EnvelopeStatus::value__:Int32
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Invalid:Galaxy.Runtime.Core.Events.EnvelopeStatus
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Valid:Galaxy.Runtime.Core.Events.EnvelopeStatus
+method Public Galaxy.Runtime.Core.Events.EnvelopeReadResult::get_Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::.ctor():Void
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::Read([System.Text.Json]System.Text.Json.JsonElement, Int64):Galaxy.Runtime.Core.Events.EnvelopeReadResult
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::get_IdsUnique():Boolean
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::.ctor([System.Runtime]System.TimeProvider):Void
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::Bridge([Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope, String):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::Create(String, [System.Text.Json]System.Text.Json.JsonElement):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::Create(String, [System.Text.Json]System.Text.Json.JsonElement, String, [System.Runtime]System.Nullable`1<Boolean>):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
+method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::PrepareForPersistence([Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
 method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
@@ -43,10 +58,16 @@ method Public Galaxy.Runtime.Core.SingleOptional`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.SingleRequired`1::Lookup():!0
 method Public Galaxy.Runtime.Core.SingleRequired`1::Register(!0):Void
 method Public static Galaxy.Runtime.Core.RuntimeCore::CreateDefaultClock():[System.Runtime]System.TimeProvider
+property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
+property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
 property Galaxy.Runtime.Core.IExecutionTarget::Kind():String
 property Galaxy.Runtime.Core.IFeatureHook::FeatureId():String
 property Galaxy.Runtime.Core.SeamLookupResult`1::IsCompiledOut():Boolean
 property Galaxy.Runtime.Core.SeamLookupResult`1::Provider():!0
+type Public Galaxy.Runtime.Core.Events.EnvelopeReadResult : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.Events.EnvelopeStatus : [System.Runtime]System.Enum
+type Public Galaxy.Runtime.Core.Events.EventEnvelopeReader : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.IAhpLauncher : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IAutopilot : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICatalogReader : Galaxy.Runtime.Core.IFeatureHook

@@ -208,6 +208,25 @@ public class GenerationTests {
         Assert.Equal(dispatch, types.Contains("case \"first\": ChoiceFirst(", StringComparison.Ordinal))
     }
 
+    @Fact
+    public func ActiveConditionalFieldsUseRawJsonWithoutChangingUnaffectedFields() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Choice\":{\"properties\":{\"same\":{\"type\":\"string\"},\"patterned\":{\"type\":\"string\"}," +
+            "\"untouched\":{\"type\":\"string\"}},\"if\":{\"required\":[\"marker\"]}," +
+            "\"then\":{\"allOf\":[{\"properties\":{\"same\":{\"type\":\"string\"},\"onlyThen\":{\"type\":\"integer\"}}}," +
+            "{\"patternProperties\":{\"^patterned$\":{\"type\":\"string\"}}}]}," +
+            "\"else\":{\"properties\":{\"onlyElse\":{\"const\":\"other\"}}}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        for member in []string{"Same", "Patterned", "OnlyThen", "OnlyElse"} {
+            Assert.Contains("public prop $member JsonElement", types, StringComparison.Ordinal)
+        }
+        Assert.Contains("public prop Untouched string?", types, StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

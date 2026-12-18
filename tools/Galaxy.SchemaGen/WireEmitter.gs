@@ -149,7 +149,7 @@ internal partial class WireEmitter {
         }
     }
 
-    private func ObjectDto(root JsonElement, name string, shape ObjectShape) {
+    private func ObjectDto(root JsonElement, name string, shape ObjectShape, eventEnvelope bool = false) {
         dtoShapes.Add(name, shape)
         if !shape.Fields.ContainsKey("sessionId") {
             let _ = bindSerialized.Add(name)
@@ -165,9 +165,11 @@ internal partial class WireEmitter {
             }
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
-            let literal = ResolveStringLiteral(references, field, anchor)
-            let allowsNull = literal.State != StringLiteralState.Literal && AllowsNull(references, field, anchor)
-            var kind = if shape.ConflictingFields.Contains(wire) {
+            let rawField = !(eventEnvelope && (wire is "type" or "data")) && shape.RequiresRawField(wire)
+            let literal = if rawField { StringLiteralResolution(StringLiteralState.Absent, nil) }
+                          else { ResolveStringLiteral(references, field, anchor) }
+            let allowsNull = !rawField && literal.State != StringLiteralState.Literal && AllowsNull(references, field, anchor)
+            var kind = if rawField {
                 "JsonElement"
             } else {
                 MemberType(root, name + member, wire, field, anchor, literal)

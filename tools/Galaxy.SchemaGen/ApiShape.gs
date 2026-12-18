@@ -189,7 +189,11 @@ internal class ApiReferences {
            marker.GetString() == "stable" && reported.Add("$nodePath/x-stability") {
             errors.Add("SG023 $path/x-stability: experimental leaves cannot declare stable members.")
         }
+        let conditional = HasApplicableConditional(node)
         for (suffix, child) in schemas[node].Children {
+            if !conditional && (suffix is "/if" or "/then" or "/else") {
+                continue
+            }
             CheckExperimental(child, path + suffix, errors, anchor, seen, reported)
         }
     }
@@ -280,9 +284,10 @@ internal class ApiShape {
         }
 
         // Conditional members affect this object but cannot guarantee a sessionId.
-        for keyword in []string{"then", "else"} {
-            if schema.TryGetProperty(keyword, out let branch) {
-                if Inspect(branch, "$path/$keyword", anchor) == SessionDeclaration.Unresolved {
+        if HasApplicableConditional(schema) {
+            for keyword in []string{"then", "else"} {
+                if schema.TryGetProperty(keyword, out let branch) &&
+                   Inspect(branch, "$path/$keyword", anchor) == SessionDeclaration.Unresolved {
                     unresolved = true
                 }
             }
@@ -412,12 +417,14 @@ internal class ApiShape {
             }
         }
 
-        for keyword in []string{"then", "else"} {
-            if schema.TryGetProperty(keyword, out let branch) {
-                let result = InspectMember(branch, "$path/$keyword", anchor, states)
-                hasExperimental = hasExperimental || result.HasExperimental
-                hasStable = hasStable || result.HasStable
-                unresolved = unresolved || result.Unresolved
+        if HasApplicableConditional(schema) {
+            for keyword in []string{"then", "else"} {
+                if schema.TryGetProperty(keyword, out let branch) {
+                    let result = InspectMember(branch, "$path/$keyword", anchor, states)
+                    hasExperimental = hasExperimental || result.HasExperimental
+                    hasStable = hasStable || result.HasStable
+                    unresolved = unresolved || result.Unresolved
+                }
             }
         }
         for keyword in []string{"dependentSchemas", "dependencies"} {

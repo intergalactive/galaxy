@@ -68,6 +68,18 @@
         { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
       ]
     },
+    "ActiveConditionalChoice": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["kind"],
+          "properties": { "kind": { "const": "first" }, "marker": { "type": "boolean" } },
+          "if": { "required": ["marker"] },
+          "then": { "properties": { "value": { "type": "integer" } } }
+        },
+        { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
+      ]
+    },
     "ConditionalContainer": {
       "properties": {
         "variant": {

@@ -159,12 +159,19 @@ func CheckConditionalTags() {
           "conditional kind is not a mandatory root discriminator")
     let wire = "{\"kind\":\"labelled\",\"note\":\"sample\"}"
     let data = JsonSerializer.Deserialize(wire, rpc.ConditionalTag)
-    Check(data.Kind == "labelled" && data.Note == "sample" && JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
+    Check(data.Note == "sample" && JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
           "conditional kind remains a projected field")
     let orphanWire = "{\"kind\":\"first\",\"value\":\"text\",\"other\":\"also text\"}"
     let orphan = JsonSerializer.Deserialize(orphanWire, rpc.OrphanConditionalChoice)
     Check(orphan is OrphanConditionalChoiceFirst && JsonSerializer.Serialize(orphan, rpc.OrphanConditionalChoice) == orphanWire,
           "orphan then and else do not project fields into a typed arm")
+    for conditional in []string{"{\"kind\":\"first\",\"value\":\"text\"}", "{\"kind\":\"first\",\"value\":17,\"marker\":true}"} {
+        let variant = JsonSerializer.Deserialize(conditional, rpc.ActiveConditionalChoice)
+        using let expected = JsonDocument.Parse(conditional)
+        Check(variant is ActiveConditionalChoiceFirst && JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(variant, rpc.ActiveConditionalChoice), expected.RootElement),
+            "active conditional field retains both constrained numbers and unconstrained strings")
+    }
     for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
         let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
         Check(value.Variant != nil && JsonSerializer.Serialize(value, rpc.ConditionalContainer) == nested,

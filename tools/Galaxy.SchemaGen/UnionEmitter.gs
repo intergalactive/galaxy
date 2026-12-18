@@ -121,7 +121,7 @@ internal partial class WireEmitter {
                 let _ = shape.Fields.TryAdd(field, schema)
             }
         }
-        ObjectDto(root, "SessionEventEnvelope", shape)
+        ObjectDto(root, "SessionEventEnvelope", shape, eventEnvelope: true)
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         let dataAnchors = Dictionary[string, JsonElement?](StringComparer.Ordinal)
@@ -157,7 +157,7 @@ internal partial class WireEmitter {
                     }
                     AddCase(cases, tag, data)
                     let anchor = branchShape.Anchors.GetValueOrDefault("data")
-                    if branchShape.ConflictingFields.Contains("data") || LosesCommonEventData(envelopeCommon, data, anchor) ||
+                    if branchShape.RequiresRawField("data") || LosesCommonEventData(envelopeCommon, data, anchor) ||
                        LosesCommonEventData(rootCommon, data, anchor) ||
                        (candidate.Equals(union) && LosesCommonEventData(unionCommon, data, anchor)) {
                         let _ = rawPayloads.Add(tag)
@@ -247,7 +247,7 @@ internal partial class WireEmitter {
                 if !payload.HasExtensionData {
                     return true
                 }
-            } else if shared.ConflictingFields.Contains(field) ||
+            } else if shared.RequiresRawField(field) ||
                       !shared.EquivalentField(schema, shared.Anchors[field], member, payload.Anchors[field]) {
                 return true
             }
@@ -492,13 +492,7 @@ func HasDiscriminatorMapConstraint(
         if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
             continue
         }
-        let patterns = Field(schema, "patternProperties")
-        let extra = Field(schema, "additionalProperties")
-        // A named property exempts the tag from additionalProperties only at this exact schema site.
-        if (patterns.ValueKind == JsonValueKind.Object &&
-            patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, name) && !AllowsAllPropertyValues(pattern.Value))) ||
-           (!AllowsAllPropertyValues(extra) &&
-            Field(Field(schema, "properties"), name).ValueKind == JsonValueKind.Undefined) {
+        if MapConstrainsProperty(schema, name) {
             return true
         }
         for keyword in []string{"$$ref", "$$recursiveRef"} {
@@ -540,10 +534,6 @@ func HasDiscriminatorMapConstraint(
     }
     return false
 }
-
-func AllowsAllPropertyValues(schema JsonElement) bool ->
-    (schema.ValueKind is JsonValueKind.True or JsonValueKind.Undefined) ||
-    (schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().All(entry -> IsNonAssertingSchemaKeyword(schema, entry.Name)))
 
 func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement, JsonElement?)] {
     if shape.Declarations.TryGetValue(name, out let declarations) {

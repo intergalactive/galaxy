@@ -127,6 +127,19 @@ func IsNonAssertingSchemaKeyword(schema JsonElement, name string) bool {
     }
 }
 
+func AllowsAllPropertyValues(schema JsonElement) bool ->
+    (schema.ValueKind is JsonValueKind.True or JsonValueKind.Undefined) ||
+    (schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().All(entry -> IsNonAssertingSchemaKeyword(schema, entry.Name)))
+
+func MapConstrainsProperty(schema JsonElement, name string) bool {
+    let patterns = Field(schema, "patternProperties")
+    // A named property exempts the key from additionalProperties only at this exact schema site.
+    return (patterns.ValueKind == JsonValueKind.Object &&
+            patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, name) && !AllowsAllPropertyValues(pattern.Value))) ||
+           (!AllowsAllPropertyValues(Field(schema, "additionalProperties")) &&
+            Field(Field(schema, "properties"), name).ValueKind == JsonValueKind.Undefined)
+}
+
 func HasPatternProperties(schema JsonElement) bool {
     let type = Field(schema, "type")
     if (type.ValueKind == JsonValueKind.String && type.GetString() != "object") ||
@@ -191,10 +204,13 @@ internal class ObjectShape {
     internal prop HasExtensionData bool -> Fields.Count > 0 &&
         (RequiresRawAdditional() || Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
     private var conflictingAdditional bool = false
+    private var conditionalAdditional bool = false
     internal var HasPatternValues bool = false
     private let references ApiReferences
     private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let conditionalFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let conditionalMaps HashSet[JsonElement] = HashSet[JsonElement]()
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
@@ -214,7 +230,11 @@ internal class ObjectShape {
     }
 
     internal func RequiresRawAdditional(kind string = "") bool ->
-        conflictingAdditional || (HasPatternValues && (kind == "" || kind == "object"))
+        conflictingAdditional || conditionalAdditional || (HasPatternValues && (kind == "" || kind == "object"))
+
+    internal func RequiresRawField(name string) bool ->
+        ConflictingFields.Contains(name) || conditionalFields.Contains(name) ||
+        conditionalMaps.Any(schema -> MapConstrainsProperty(schema, name))
 
     internal func ExtensionDataMember() string {
         let authored = HashSet[string](Fields.Keys.Select(wire -> Identifier(wire)), StringComparer.Ordinal)
@@ -246,7 +266,15 @@ internal class ObjectShape {
             return (true, false)
         }
         let extra = Field(schema, "additionalProperties")
-        HasPatternValues = HasPatternValues || HasPatternProperties(schema)
+        let hasPatterns = HasPatternProperties(schema)
+        HasPatternValues = HasPatternValues || hasPatterns
+        if conditional {
+            let constrainsExtra = !AllowsAllPropertyValues(extra)
+            if hasPatterns || constrainsExtra {
+                let _ = conditionalMaps.Add(schema)
+            }
+            conditionalAdditional = conditionalAdditional || constrainsExtra
+        }
         var openExtras = extra.ValueKind == JsonValueKind.Undefined || extra.ValueKind == JsonValueKind.True
         var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
@@ -333,8 +361,17 @@ internal class ObjectShape {
                     Declarations.Add(property.Name, List[(JsonElement, JsonElement, JsonElement?)]())
                 }
                 let declarations = Declarations[property.Name]
-                if declarations.Count > 0 &&
-                   !EquivalentField(Fields[property.Name], Anchors[property.Name], property.Value, anchor) {
+                declarations.Add((property.Value, schema, anchor))
+                if conditional {
+                    let _ = conditionalFields.Add(property.Name)
+                    // Track the wire name without adopting a schema that may not apply.
+                    if Fields.TryAdd(property.Name, default(JsonElement)) {
+                        Anchors[property.Name] = nil
+                    }
+                    continue
+                }
+                if Fields.TryGetValue(property.Name, out let previous) && previous.ValueKind != JsonValueKind.Undefined &&
+                   !EquivalentField(previous, Anchors[property.Name], property.Value, anchor) {
                     let _ = ConflictingFields.Add(property.Name)
                 }
                 if ConflictingFields.Contains(property.Name) && (alternative || alternativeFields.Contains(property.Name)) {
@@ -343,7 +380,6 @@ internal class ObjectShape {
                 if alternative {
                     let _ = alternativeFields.Add(property.Name)
                 }
-                declarations.Add((property.Value, schema, anchor))
                 Fields[property.Name] = property.Value
                 Anchors[property.Name] = anchor
             }

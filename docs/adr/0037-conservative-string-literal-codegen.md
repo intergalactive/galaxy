@@ -32,7 +32,14 @@ exempt it from that rule. Allow-all rules (`true`, empty schemas, and
 schemas containing only annotations or inactive conditionals) do not
 restrict the tag. Payload projection and tag analysis use the same test:
 `if` applies only when accompanied by `then` or `else`, and an orphan
-`then` or `else` applies nothing. Unproved choices, including references
+`then` or `else` applies nothing. RPC shape and member-stability checks
+also skip orphan branches; syntax validation remains separate.
+
+An applicable conditional branch cannot provide or narrow a generated field
+type. Keep fields declared or constrained by such a branch as `JsonElement`,
+even when the unconditional declaration has the same type. Unaffected fields
+retain their unconditional types. This also applies to schemas selected by
+property dependencies. Unproved choices, including references
 unresolved only by the inference scan, use the existing DTO or raw JSON
 representation instead of failing generation.
 

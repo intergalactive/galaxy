@@ -8,7 +8,16 @@ import System.Text.Json
 
 public shared class SchemaLint {
     public func Check(schemaDir string) []string {
-        return SchemaInputs(schemaDir, true).Errors.ToArray()
+        return Load(schemaDir).Errors.ToArray()
+    }
+
+    internal func Load(schemaDir string) SchemaInputs {
+        let inputs = SchemaInputs(schemaDir)
+        if inputs.Errors.Count == 0 {
+            GenerationProfile.Check(inputs)
+        }
+        inputs.CheckEvents()
+        return inputs
     }
 }
 
@@ -19,7 +28,7 @@ internal class SchemaInputs {
     internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
-    internal init(schemaDir string, includeRemote bool, indexContracts bool = false) {
+    internal init(schemaDir string) {
         let versionFile = "protocol-version.json"
         Read(schemaDir, versionFile)
         if Documents.TryGetValue(versionFile, out let root) {
@@ -35,9 +44,9 @@ internal class SchemaInputs {
             }
         }
 
-        let rules = SchemaRules(Errors, References, indexContracts)
+        let rules = SchemaRules(Errors, References, true)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
-            if name == "remote.schema.json" && (!includeRemote || !File.Exists(Path.Combine(schemaDir, name))) {
+            if name == "remote.schema.json" && !File.Exists(Path.Combine(schemaDir, name)) {
                 continue
             }
             Read(schemaDir, name)
@@ -55,9 +64,8 @@ internal class SchemaInputs {
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules, path).Check()
             } else {
-                let before = Errors.Count
                 let isEvents = name == "session-events.schema.json"
-                let position = if indexContracts || isEvents { ApiPosition(path, path) } else { nil }
+                let position = ApiPosition(path, path)
                 rules.Check(schema, path, position)
                 if isEvents {
                     if Field(schema, "events").ValueKind == JsonValueKind.Object {
@@ -65,17 +73,20 @@ internal class SchemaInputs {
                             rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
                         }
                     }
-                    if Errors.Count == before {
-                        try {
-                            Events.Check(schema, path, Errors, References)
-                        } catch (e InvalidDataException) {
-                            Errors.Add("SG033 $path: ${e.Message}")
-                        }
-                    }
                 }
             }
         }
         rules.CheckFeatures()
+    }
+
+    internal func CheckEvents() {
+        if Errors.Count == 0 && Documents.TryGetValue("session-events.schema.json", out let events) {
+            try {
+                Events.Check(events, "session-events.schema.json#", Errors, References)
+            } catch (e InvalidDataException) {
+                Errors.Add("SG033 session-events.schema.json#: ${e.Message}")
+            }
+        }
     }
 
     private func Read(dir string, file string) {

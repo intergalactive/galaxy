@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "definitions": {
-    "RequestId": { "type": ["string", "number", "null"] },
+    "RequestId": { "type": ["string", "number", "null"], "x-raw-json": true },
+    "PreviewPayload": { "type": "object", "properties": { "note": { "type": "string" } } },
     "FixtureCosts": {
       "type": "object",
       "required": ["costUsd", "maxSessionCostUsd"],
@@ -11,33 +12,34 @@
       }
     },
     "FixtureRecord": {
-      "type": ["object", "null"],
+      "type": "object",
       "required": ["sequence", "data"],
       "properties": {
         "sequence": { "type": "integer" },
         "status": { "type": ["string", "null"] },
-        "data": {}
+        "data": { "x-raw-json": true },
+        "optionalCount": { "type": ["integer", "null"] }
       }
     }
   },
   "server": {
     "preview": {
       "rpcMethod": "preview", "description": "Preview", "stability": "experimental", "feature": "server",
-      "result": { "type": ["object", "null"], "properties": { "note": { "type": "string" } } }
+      "result": { "anyOf": [{ "$ref": "#/definitions/PreviewPayload" }, { "type": "null" }] }
     },
     "settings.read": {
       "rpcMethod": "settings.read", "description": "Read settings", "stability": "experimental", "feature": "settings",
       "params": { "type": "object", "properties": { "key": { "type": "string" } } },
-      "result": { "type": "object", "properties": { "value": {} } }
+      "result": { "type": "object", "properties": { "value": { "x-raw-json": true } } }
     },
     "outgoing.settingsRead": {
       "rpcMethod": "outgoing.settingsRead", "description": "Prefixed method", "stability": "experimental", "feature": "outgoing",
       "params": { "type": "object", "properties": { "note": { "type": "string" } } },
-      "result": { "type": "object", "properties": { "value": {} } }
+      "result": { "type": "object", "properties": { "value": { "x-raw-json": true } } }
     },
     "$/cancelRequest": {
       "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the server", "stability": "stable", "feature": "core",
-      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"] } } },
+      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"], "x-raw-json": true } } },
       "notification": true, "handling": "engine"
     }
   },
@@ -57,11 +59,11 @@
     "settings.read": {
       "rpcMethod": "settings.read", "description": "Read settings callback", "stability": "experimental", "feature": "settings",
       "params": { "type": "object", "properties": { "index": { "type": "integer" } } },
-      "result": { "type": "object", "properties": { "value": {} } }
+      "result": { "type": "object", "properties": { "value": { "x-raw-json": true } } }
     },
     "$/cancelRequest": {
       "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the client", "stability": "stable", "feature": "core",
-      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"] } } },
+      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"], "x-raw-json": true } } },
       "notification": true, "handling": "engine"
     }
   }

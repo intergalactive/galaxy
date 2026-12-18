@@ -45,7 +45,7 @@ public class EventLintTests {
         let common = "\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true},\"data\":{}},"
         let branch = "\"oneOf\":[{\"stability\":\"stable\",\"properties\":{\"type\":{\"const\":\"session.idle\"}}}]"
         Write(fixture, common + branch)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         Write(fixture, common + branch.Replace("\"type\":", "\"ephemeral\":{\"const\":false},\"type\":"))
         fixture.Reject("SG029", "session.idle")
     }
@@ -58,7 +58,7 @@ public class EventLintTests {
         Write(fixture, schema)
         fixture.Reject("SG030", "encryptedContent")
         Write(fixture, schema.Replace("\"encryptedContent\":{}", "\"encryptedContent\":{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -78,11 +78,11 @@ public class EventLintTests {
             "\"definitions\":{\"Data\":{\"allOf\":[{\"properties\":{"
         let suffix = "}}]}}"
         Write(fixture, prefix + suffix)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         Write(fixture, prefix + "\"$name\":{\"x-stability\":\"stable\"}" + suffix)
         fixture.Reject("SG030", name)
         Write(fixture, prefix + "\"$name\":{\"x-stability\":\"experimental\"}" + suffix)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -105,7 +105,7 @@ public class EventLintTests {
         Write(fixture, schema.Replace("MARKER", "{}"))
         fixture.Reject("SG030", member)
         Write(fixture, schema.Replace("MARKER", "{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -119,7 +119,7 @@ public class EventLintTests {
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")
         Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -131,7 +131,7 @@ public class EventLintTests {
         Write(fixture, schema)
         fixture.Reject("SG030", "websocketFallbackReason")
         Write(fixture, schema.Replace("\"websocketFallbackReason\":{}", "\"websocketFallbackReason\":{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -151,14 +151,13 @@ public class EventLintTests {
             "\"definitions\":{\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/PrivateBranch\"}]}," +
             "\"PrivateBranch\":{\"allOf\":[{\"visibility\":\"internal\"}]," +
             "\"properties\":{\"type\":{\"const\":\"private.branch\"},\"data\":{}}}}")
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         File.WriteAllText(path, File.ReadAllText(path).Replace("\"private.branch\"", "\"session.start\""))
         fixture.Reject("SG033", "session.start")
     }
 
     @Theory
-    @InlineData("alias", "/$$ref")
     @InlineData("sibling", "/additionalProperties")
     @InlineData("pattern", "/properties/data/pattern")
     @InlineData("names", "/propertyNames/type")
@@ -171,10 +170,6 @@ public class EventLintTests {
         let writer = definitions["SessionEventWriterEnvelope"]!!.AsObject()
         var owner = "SessionEventWriterEnvelope"
         switch form {
-            case "alias": {
-                owner = "AnotherAlias"
-                definitions[owner] = JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}")
-            }
             case "sibling": { writer["additionalProperties"] = JsonValue.Create(false) }
             case "pattern": { writer["properties"]!!["data"]!!["pattern"] = JsonValue.Create("^anything") }
             case "names": { writer["propertyNames"]!!["type"] = JsonValue.Create("string") }

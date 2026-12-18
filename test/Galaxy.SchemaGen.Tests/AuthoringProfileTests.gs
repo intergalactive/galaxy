@@ -1,0 +1,135 @@
+package Galaxy.SchemaGen.Tests
+
+import Galaxy.Tools.SchemaGen
+import System
+import System.IO
+import System.Linq
+import System.Text.Json.Nodes
+import Xunit
+
+public class AuthoringProfileTests {
+    @Theory
+    @InlineData("{\"properties\":{}}", "/properties")
+    @InlineData("{\"required\":[]}", "/required")
+    @InlineData("{\"additionalProperties\":false}", "/additionalProperties")
+    @InlineData("{\"type\":\"integer\",\"const\":\"yes\"}", "/const")
+    @InlineData("{\"const\":\"yes\",\"enum\":[\"yes\",\"no\"]}", "/const")
+    @InlineData("{\"const\":false}", "/const")
+    @InlineData("{\"enum\":[\"yes\",false]}", "/enum")
+    @InlineData("{\"enum\":[\"yes\"],\"x-extensible-enum\":[\"yes\"]}", "/x-extensible-enum")
+    @InlineData("{\"type\":[\"object\",\"null\"]}", "/type")
+    @InlineData("{\"type\":[\"string\",\"integer\",\"null\"]}", "/type")
+    @InlineData("{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}", "/anyOf")
+    @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Uuid\"},{\"type\":\"null\"}],\"type\":\"string\"}", "/type")
+    @InlineData("{\"type\":\"string\",\"if\":{\"type\":\"string\"}}", "/if")
+    @InlineData("{\"type\":\"string\",\"then\":{\"type\":\"string\"}}", "/then")
+    @InlineData("{\"type\":\"string\",\"else\":{\"type\":\"string\"}}", "/else")
+    @InlineData("{\"type\":\"string\",\"not\":{\"enum\":[\"yes\"]}}", "/not")
+    @InlineData("{\"type\":\"object\",\"dependentSchemas\":{}}", "/dependentSchemas")
+    @InlineData("{\"type\":\"object\",\"patternProperties\":{}}", "/patternProperties")
+    @InlineData("{\"type\":\"object\",\"unevaluatedProperties\":false}", "/unevaluatedProperties")
+    @InlineData("{\"type\":\"object\",\"x-raw-json\":false}", "/x-raw-json")
+    @InlineData("{}", "")
+    public func UnsupportedUnannotatedMembersReportTheEscapedLocation(json string, suffix string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["wire/shape~"] = JsonNode.Parse(json)
+        fixture.Save()
+        let expected = "api.schema.json#/definitions/wire~1shape~0$suffix:"
+        Assert.Contains(SchemaLint.Check(fixture.Dir), error -> error.Contains(expected, StringComparison.Ordinal))
+    }
+
+    @Theory
+    @InlineData("api.schema.json", "kind", "const")
+    @InlineData("session-events.schema.json", "type", "enum")
+    public func DiscriminatedUnionRequiresOneUniqueDeclaredLiteral(file string, key string, literal string) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, file)
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        let owner = if key == "kind" { "Decision" } else { "SessionEvent" }
+        let first = if literal == "const" { "\"const\":\"first\"" } else { "\"enum\":[\"first\"]" }
+        let marker = if key == "kind" { "" } else { "\"stability\":\"experimental\"," }
+        definitions["BaseCase"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"object\"}}}")
+        definitions["FirstCase"] = JsonNode.Parse("{$marker\"allOf\":[" +
+            "{\"type\":\"object\",\"required\":[\"$key\"],\"properties\":{\"$key\":{$first,\"maxLength\":20}}}," +
+            "{\"$$ref\":\"#/definitions/BaseCase\"}]}")
+        definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[\"$key\"]," +
+            "\"properties\":{\"$key\":{\"const\":\"second\"},\"data\":{\"type\":\"object\"}}}")
+        definitions[owner] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/FirstCase\"},{\"$$ref\":\"#/definitions/SecondCase\"}]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        let output = Path.Combine(fixture.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(fixture.Dir, output))
+        let generated = File.ReadAllText(Path.Combine(output, if key == "kind" { "RpcTypes.g.gs" } else { "SessionEvents.g.gs" }))
+        Assert.Contains("case \"first\":", generated, StringComparison.Ordinal)
+
+        let second = definitions["SecondCase"]!!["properties"]!!
+        let pointer = "$file#/definitions/$owner/oneOf/1:"
+        second[key] = JsonNode.Parse("{\"type\":\"string\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Contains(SchemaLint.Check(fixture.Dir), error -> error.Contains(pointer, StringComparison.Ordinal))
+        second[key] = JsonNode.Parse("{\"const\":\"first\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        let duplicate = Assert.Single(SchemaLint.Check(fixture.Dir))
+        Assert.Contains(pointer, duplicate, StringComparison.Ordinal)
+        Assert.Contains("duplicate", duplicate, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func CompositionCannotRedeclareInheritedProperty() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["Base"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"one\"}}}")
+        fixture.Api["definitions"]!!["Variant"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Base\"}],\"properties\":{\"kind\":{\"const\":\"one\"}}}")
+        fixture.Save()
+        Assert.Contains("api.schema.json#/definitions/Variant/properties/kind:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ValueConstraintsAndNullableMembersStayTyped() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["Record"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":[\"number\",\"null\"],\"minimum\":0,\"format\":\"decimal\"}," +
+            "\"link\":{\"anyOf\":[{\"type\":\"null\"},{\"$$ref\":\"#/definitions/JsonRpcError\"}],\"description\":\"optional link\"}," +
+            "\"mode\":{\"enum\":[\"small\",\"large\"],\"x-extensible-enum\":[\"small\",\"large\"]}," +
+            "\"count\":{\"type\":\"integer\",\"maximum\":10},\"tag\":{\"enum\":[\"fixed\"],\"pattern\":\"^fixed$$\"}}}")
+        fixture.Save()
+        let output = Path.Combine(fixture.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(fixture.Dir, output))
+        let generated = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public let Value float64?", generated, StringComparison.Ordinal)
+        Assert.Contains("public let Value JsonRpcError?", generated, StringComparison.Ordinal)
+        Assert.Contains("public const Small string", generated, StringComparison.Ordinal)
+        Assert.Contains("public prop Count int64?", generated, StringComparison.Ordinal)
+        Assert.Contains("public prop Tag string?", generated, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"hidden\":{\"type\":\"string\"}}}", "/properties/hidden")
+    @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Uuid\"},{\"type\":\"null\"}]}", "/anyOf/1")
+    public func ReferenceCannotUseNonemittableSubschema(target string, suffix string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["Target"] = JsonNode.Parse(target)
+        fixture.Api["definitions"]!!["Ref"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Target$suffix\"}")
+        fixture.Save()
+        Assert.StartsWith("SG026 api.schema.json#/definitions/Ref/$$ref:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("remote.schema.json")
+    @InlineData("lifecycle-diagnostics.schema.json")
+    public func GenerationStopsBeforeWritingIfAnyDocumentFailsLint(file string) {
+        using let fixture = SchemaFixture()
+        File.WriteAllText(Path.Combine(fixture.Dir, file), "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+            "\"definitions\":{\"Bad\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}}}")
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.Contains(errors, error -> error.Contains("$file#/definitions/Bad/oneOf/0:", StringComparison.Ordinal))
+        let output = Path.Combine(fixture.Dir, "generated")
+        Assert.Equal(errors.AsEnumerable(), ContractGenerator.Generate(fixture.Dir, output).AsEnumerable())
+        Assert.False(Directory.Exists(output))
+    }
+}

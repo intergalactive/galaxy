@@ -1,6 +1,6 @@
 # ADR-0037: Conservative String Literal Codegen
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0041](0041-contract-schema-authoring-profile.md)
 - **Date:** 2026-12-17
 
 ## Context

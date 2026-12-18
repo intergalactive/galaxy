@@ -25,10 +25,7 @@ public shared class ContractGenerator {
     }
 
     public func GenerateFiles(schemaDir string) (SortedDictionary[string, []uint8]?, []string) {
-        let inputs = SchemaInputs(schemaDir, false, true)
-        if let error = GenerationProfile.Check(inputs) {
-            return (nil, []string{error})
-        }
+        let inputs = SchemaLint.Load(schemaDir)
         if inputs.Errors.Count != 0 {
             return (nil, inputs.Errors.ToArray())
         }
@@ -229,17 +226,19 @@ internal class ObjectShape {
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
+    private let opaqueRaw bool
     private let legacyCallbacks List[(JsonElement, JsonElement?)]?
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
         selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false,
-        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil
+        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil, opaqueRaw bool = false
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
         this.unconditionalOnly = unconditionalOnly
+        this.opaqueRaw = opaqueRaw
         this.legacyCallbacks = legacyCallbacks
         Include(schema, anchor)
     }
@@ -275,9 +274,12 @@ internal class ObjectShape {
     private func Collect(
         schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false
     ) (bool, bool) {
+        if opaqueRaw && IsRawJson(schema) {
+            return (true, false)
+        }
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         let position = (schema, anchor)
-        if (DeclaredTypes.ForWire(references, schema, anchor, nullableChoice) & DeclaredTypes.Object) == 0 {
+        if (DeclaredTypes.ForWire(references, schema, anchor, nullableChoice, opaqueRaw) & DeclaredTypes.Object) == 0 {
             return (false, false)
         }
         if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
@@ -331,7 +333,7 @@ internal class ObjectShape {
                     mixed = mixed || partMixed
                     if key == "allOf" {
                         openExtras = openExtras && partOpen
-                    } else if (DeclaredTypes.ForWire(references, part, anchor, nullableChoice) & DeclaredTypes.Object) != 0 {
+                    } else if (DeclaredTypes.ForWire(references, part, anchor, nullableChoice, opaqueRaw) & DeclaredTypes.Object) != 0 {
                         openArm = openArm || partOpen
                         constrainedArm = constrainedArm || !partOpen
                         if !conditional {

@@ -249,13 +249,15 @@ internal class ApiShape {
     private let errors List[string]
     private let method string
     private let stableMembers HashSet[string]?
+    private let opaqueRaw bool
     private let references Dictionary[(string, string), SessionDeclaration] = Dictionary[(string, string), SessionDeclaration]()
 
-    internal init(api ApiReferences, errors List[string], method string, stableMembers HashSet[string]?) {
+    internal init(api ApiReferences, errors List[string], method string, stableMembers HashSet[string]?, opaqueRaw bool = false) {
         this.api = api
         this.errors = errors
         this.method = method
         this.stableMembers = stableMembers
+        this.opaqueRaw = opaqueRaw
     }
 
     internal func Check(schema JsonElement, path string, sessionScoped bool) {
@@ -448,6 +450,11 @@ internal class ApiShape {
             } else if marker.GetString() == "stable" {
                 hasStable = true
             }
+        }
+        if opaqueRaw && IsRawJson(schema) {
+            let boundary = MemberStability(hasExperimental, allExperimental, hasStable, false)
+            states[key] = boundary
+            return boundary
         }
 
         for keyword in []string{"$$ref", "$$recursiveRef"} {

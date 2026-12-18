@@ -11,7 +11,7 @@
         "timestamp": { "type": "string", "format": "date-time" },
         "parentId": { "type": ["string", "null"], "format": "uuid" },
         "type": { "type": "string", "minLength": 1 },
-        "data": {},
+        "data": { "x-raw-json": true },
         "ephemeral": { "type": "boolean" },
         "agentId": { "type": "string" },
         "checkpoint": { "type": "boolean", "description": "True only inside a rotated journal's checkpoint prefix. Absent on live events." }
@@ -19,6 +19,7 @@
     },
     "SessionEventWriterEnvelope": {
       "description": "Canonical writer constraints. Historical readers accept a wider range of IDs and timestamps.",
+      "x-raw-json": true,
       "type": "object",
       "required": ["type", "data", "id", "timestamp", "parentId"],
       "properties": {

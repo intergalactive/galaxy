@@ -7,10 +7,8 @@ import System.IO
 import System.Linq
 import System.Text.Json
 
-internal enum ProfileKeyword { Map, Ignored, Single, List, Either, Unknown }
-
 internal shared class GenerationProfile {
-    private const WriterPath string = "/definitions/SessionEventWriterEnvelope"
+    private const WriterPath string = "session-events.schema.json#/definitions/SessionEventWriterEnvelope"
     private let WriterAssertions JsonElement = AssertionShape(JsonElement.Parse(
         "{\"type\":\"object\",\"required\":[\"type\",\"data\",\"id\",\"timestamp\",\"parentId\"]," +
         "\"properties\":{" +
@@ -22,184 +20,430 @@ internal shared class GenerationProfile {
         "\"checkpoint\":{\"type\":\"boolean\"}}," +
         "\"propertyNames\":{\"not\":{\"enum\":[\"galaxyArchive\",\"galaxyTranscript\",\"galaxyTrajectory\"]}}}"))
 
-    internal func Check(inputs SchemaInputs) string? {
-        let pending = Stack[(JsonElement, string, string, bool)]()
-        for file in []string{"lifecycle-diagnostics.schema.json", "session-events.schema.json", "api.schema.json"} {
+    internal func Check(inputs SchemaInputs) {
+        let sites = List[(JsonElement, string)]()
+        for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if inputs.Documents.TryGetValue(file, out let root) {
-                pending.Push((root, file, "", true))
-            }
-        }
-        for (root, path) in inputs.References.ContractRoots.AsEnumerable().Reverse() {
-            let separator = path.IndexOf('#')
-            pending.Push((root, path.Substring(0, separator), path.Substring(separator + 1), true))
-        }
-        let positions = Dictionary[(string, string), JsonElement]()
-        let schemaSites = List[(JsonElement, string, string)]()
-        let objectSites = List[(JsonElement, string, string)]()
-        let references = List[(string, string, string, string)]()
-        while pending.TryPop(out let entry) {
-            let (node, file, path, schemaSlot) = entry
-            if schemaSlot && (node.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(node)) {
-                positions[(file, path)] = node
-                schemaSites.Add((node, file, path))
-            }
-            if node.ValueKind == JsonValueKind.Array {
-                PushArray(pending, node, file, path, false)
-                continue
-            }
-            if node.ValueKind != JsonValueKind.Object {
-                continue
-            }
-            if HasApplicableConditional(node) {
-                return "SG025 $file#$path/if: applicable conditionals are not supported by the interim contract generation profile (#43)."
-            }
-            if schemaSlot {
-                for field in node.EnumerateObject() {
-                    if IsObjectApplicator(field.Name) {
-                        objectSites.Add((node, file, "$path/${SchemaRules.Escape(field.Name)}"))
-                        break
-                    }
-                }
-            }
-            for field in node.EnumerateObject().Reverse() {
-                let key = field.Name
-                let value = field.Value
-                let here = "$path/${SchemaRules.Escape(key)}"
-                if key is "$$ref" or "$$dynamicRef" or "$$recursiveRef" {
-                    if let pointer = Pointer(value) {
-                        references.Add((file, here, key, pointer))
-                    } else {
-                        return "SG026 $file#$here: '$key' must be a same-document JSON Pointer fragment in the interim contract generation profile (#43)."
-                    }
-                    continue
-                }
-                if key is "$$id" or "$$anchor" or "$$dynamicAnchor" {
-                    if path != "" {
-                        return "SG026 $file#$here: nested '$key' is not supported by the interim contract generation profile (#43)."
-                    }
-                    continue
-                }
-                // RPC member roots are already indexed with their authored paths.
-                if file == "api.schema.json" && path == "" &&
-                   (key is "server" or "session" or "clientSession" or "clientGlobal") {
-                    continue
-                }
-                let kind = if key == "events" && path == "" && file == "session-events.schema.json" {
-                    ProfileKeyword.Map
-                } else { Classify(key) }
-                if kind == ProfileKeyword.Map && value.ValueKind == JsonValueKind.Object {
-                    for item in value.EnumerateObject().Reverse() {
-                        pending.Push((item.Value, file, "$here/${SchemaRules.Escape(item.Name)}", schemaSlot))
-                    }
-                } else if (kind is ProfileKeyword.List or ProfileKeyword.Either) && value.ValueKind == JsonValueKind.Array {
-                    PushArray(pending, value, file, here, schemaSlot)
-                } else if kind != ProfileKeyword.Ignored {
-                    // Inspect unknown values conservatively without making them reference targets.
-                    pending.Push((value, file, here, schemaSlot && (kind is ProfileKeyword.Single or ProfileKeyword.Either)))
-                }
-            }
-        }
-        // Check the completed document index, not the contents of a reference target in isolation.
-        for (file, path, key, pointer) in references {
-            if !positions.ContainsKey((file, pointer)) {
-                return "SG026 $file#$path: '$key' target '#$pointer' must resolve to an object or boolean schema position in the interim contract generation profile (#43)."
-            }
-        }
-        for (node, file, path) in objectSites {
-            let effective = DeclaredTypes.Analyze(node, schema -> {
-                if let pointer = Pointer(Field(schema, "$$ref")) {
-                    if positions.TryGetValue((file, pointer), out let target) {
-                        return target
-                    }
-                }
-                return nil
-            })
-            if (effective & DeclaredTypes.Object) == 0 {
-                return "SG027 $file#$path: object keyword requires an effective type that admits objects in the interim contract generation profile (#43)."
-            }
-        }
-        for (node, file, path) in schemaSites {
-            if file == "session-events.schema.json" {
-                if path == WriterPath {
-                    if let mismatch = AssertionDifference(WriterAssertions, AssertionShape(node), path) {
-                        return "SG028 $file#$mismatch: assertions must match the canonical event writer schema."
-                    }
-                    continue
-                }
-                if path.StartsWith("$WriterPath/", StringComparison.Ordinal) {
-                    continue
-                }
-            }
-            if let error = CheckForm(node, file, path) {
-                return error
+                Walk(root, "$file#", true, sites, inputs.Errors)
             }
         }
         for (root, path) in inputs.References.ContractRoots {
-            if path.EndsWith("/params", StringComparison.Ordinal) && AllowsNull(inputs.References, root, nil) {
-                return "SG028 $path/type: nullable RPC parameters are unsupported in the interim contract generation profile (#43)."
-            }
+            Walk(root, path, false, sites, inputs.Errors)
         }
-        return nil
-    }
-
-    private func Unsupported(file string, path string, keyword string) string ->
-        "SG028 $file#$path: '$keyword' is unsupported in the interim contract generation profile (#43)."
-
-    private func CheckForm(node JsonElement, file string, path string) string? {
-        if SchemaRules.IsBoolean(node) {
-            return Unsupported(file, path, "boolean schema")
-        }
-        let objectOnly = DeclaresObjectShape(Field(node, "type"))
-        for field in node.EnumerateObject() {
-            let key = field.Name
-            let here = "$path/${SchemaRules.Escape(key)}"
-            let value = field.Value
-            if path == "" {
-                if (key == "$$schema" && value.ValueKind == JsonValueKind.String &&
-                    value.GetString() == "https://json-schema.org/draft/2019-09/schema") ||
-                   (file == "api.schema.json" && (key is "server" or "session" or "clientSession" or "clientGlobal")) {
-                    continue
+        let visible = HashSet[JsonElement](sites.Select(site -> site.Item1))
+        let references = inputs.References
+        for (node, path) in sites {
+            if path == WriterPath {
+                if let mismatch = AssertionDifference(WriterAssertions, AssertionShape(node), path) {
+                    Error(inputs.Errors, mismatch, "assertions must match the canonical event writer schema")
                 }
             }
-            if IsAllowedAnnotation(field) {
+            if IsRawJson(node) {
+                if path is "session-events.schema.json#/definitions/SessionEventEnvelope" or
+                           "session-events.schema.json#/$$defs/SessionEventEnvelope" or
+                           "session-events.schema.json#/definitions/SessionEvent" or
+                           "session-events.schema.json#/$$defs/SessionEvent" {
+                    Error(inputs.Errors, "$path/x-raw-json", "the protocol event envelope and dispatch union cannot be opaque")
+                }
                 continue
             }
-            if IsObjectApplicator(key) && !objectOnly {
-                return Unsupported(file, here, key)
+            let reference = Field(node, "$$ref")
+            if reference.ValueKind != JsonValueKind.Undefined {
+                let authored = reference.GetString()!!
+                let target = references.Resolve(node, reference)
+                    if !authored.StartsWith('#') || !Uri.UnescapeDataString(authored.Substring(1)).StartsWith('/') ||
+                       target == nil || !visible.Contains(target.Value) {
+                    Error(inputs.Errors, "$path/$$ref", "reference must target a visible same-document JSON Pointer schema", "SG026")
+                    } else if NullArm(target.Value) {
+                        Error(inputs.Errors, "$path/$$ref", "the null arm of a nullable reference is not a standalone type", "SG026")
+                    } else if ReferenceCycle(references, node) {
+                    Error(inputs.Errors, "$path/$$ref", "reference aliases must resolve to a typed schema", "SG026")
+                }
             }
-            let allowed = switch key {
-                case "type": IsType(value)
-                case "properties" or "definitions": IsSchemaMap(value)
-                case "required": IsStringList(value)
-                case "minLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
-                case "format": value.ValueKind == JsonValueKind.String &&
-                               value.GetString() is "date-time" or "uuid"
-                default: false
+            if Field(node, "allOf").ValueKind == JsonValueKind.Array {
+                CheckComposition(references, node, path, inputs.Errors)
             }
-            if !allowed {
-                return Unsupported(file, here, key)
-            }
-            if key == "properties" && value.TryGetProperty("sessionId", out let sessionId) &&
-               Field(sessionId, "type").ValueKind == JsonValueKind.Undefined {
-                return "SG028 $file#$here/sessionId: 'sessionId' must declare a type in the interim contract generation profile (#43)."
+            if Field(node, "oneOf").ValueKind == JsonValueKind.Array {
+                CheckUnion(references, node, path, inputs.Errors)
             }
         }
-        return nil
-    }
-
-    private func IsSchema(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(value)
-
-    private func IsAllowedAnnotation(field JsonProperty) bool {
-        let value = field.Value
-        return switch field.Name {
-            case "title" or "description": value.ValueKind == JsonValueKind.String
-            case "deprecated": SchemaRules.IsBoolean(value)
-            case "x-deprecated-since": IsDeprecationDate(value)
-            case "x-replaced-by": value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
-            default: false
+        if inputs.Errors.Count == 0 {
+            CheckEventEnvelope(inputs.Documents["session-events.schema.json"], references, inputs.Errors)
+            for (root, path) in sites {
+                if !IsRawJson(root) {
+                    CheckRepresentation(references, root, path, inputs.Errors)
+                }
+            }
+            for (root, path) in references.ContractRoots {
+                if !IsRawJson(root) && path.EndsWith("/params", StringComparison.Ordinal) && AllowsNull(references, root, nil) &&
+                   !IsRawJson(ResolveSchema(references, root)) {
+                    Error(inputs.Errors, "$path/type", "nullable RPC parameters are not supported")
+                }
+            }
         }
     }
+
+    private func CheckEventEnvelope(document JsonElement, references ApiReferences, errors List[string]) {
+        let (dispatch, dispatchLocation, _) = SpecialEventDefinition(document, "SessionEvent")
+        if dispatch.ValueKind == JsonValueKind.Object && Field(dispatch, "oneOf").ValueKind != JsonValueKind.Array {
+            Error(errors, "session-events.schema.json#$dispatchLocation", "SessionEvent must declare its dispatch choice directly")
+        }
+        let (envelope, location, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
+        if envelope.ValueKind == JsonValueKind.Undefined {
+            return
+        }
+        let path = "session-events.schema.json#$location"
+        let resolved = ResolveSchema(references, envelope)
+        if IsRawJson(resolved) || DeclaredTypes.ForWire(references, envelope, nil) != DeclaredTypes.Object ||
+           (!envelope.Equals(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array) {
+            Error(errors, path, "event envelope must describe objects")
+            return
+        }
+        let common = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
+        if common.Fields.TryGetValue("type", out let tag) {
+            let tagType = ResolveSchema(references, tag, common.Anchors.GetValueOrDefault("type"))
+            if IsRawJson(tagType) || Text(tagType, "type") != "string" {
+                Error(errors, "$path/properties/type", "the shared event envelope tag must be a non-opaque string")
+            }
+        }
+        if common.Fields.TryGetValue("data", out let data) &&
+           !IsRawJson(ResolveSchema(references, data, common.Anchors.GetValueOrDefault("data"))) {
+            Error(errors, "$path/properties/data", "the shared event envelope's data member must be explicitly opaque")
+        }
+    }
+
+    private func CheckRepresentation(references ApiReferences, node JsonElement, path string, errors List[string]) {
+        let resolved = ResolveSchema(references, node)
+        if !node.Equals(resolved) && !IsRawJson(resolved) && Field(resolved, "anyOf").ValueKind == JsonValueKind.Array {
+            for field in node.EnumerateObject() {
+                if IsValueConstraint(field.Name) {
+                    Error(errors, "$path/${SchemaRules.Escape(field.Name)}", "assertions cannot narrow a nullable reference choice")
+                }
+            }
+        }
+        for key in []string{"x-type", "x-money", "money"} {
+            let marker = Field(node, key)
+            if marker.ValueKind == JsonValueKind.Undefined {
+                continue
+            }
+            if (key == "x-type" && !(Text(node, key) is "int64" or "uint64" or "decimal" or "money")) ||
+               (key != "x-type" && !SchemaRules.IsBoolean(marker)) {
+                Error(errors, "$path/$key", "invalid numeric representation annotation")
+                continue
+            }
+            let (branch, anchor) = ValueBranch(references, node, nil)
+            let target = ResolveSchema(references, branch, anchor)
+            if IsRawJson(target) || !(SchemaType(target) is "integer" or "number") {
+                Error(errors, "$path/$key", "numeric representation requires a numeric schema")
+            }
+        }
+    }
+
+    private func Walk(node JsonElement, path string, document bool, sites List[(JsonElement, string)],
+                      errors List[string], arm bool = false, compositionMember bool = false) {
+        if node.ValueKind != JsonValueKind.Object {
+            Error(errors, path, "bare boolean schema requires an enclosing x-raw-json: true")
+            return
+        }
+        sites.Add((node, path))
+        let raw = Field(node, "x-raw-json")
+        if raw.ValueKind != JsonValueKind.Undefined {
+            if raw.ValueKind != JsonValueKind.True || document || arm || compositionMember {
+                Error(errors, "$path/x-raw-json", "expected true on a member or definition, not on a document or structural branch")
+            }
+            if IsRawJson(node) {
+                return
+            }
+        }
+        let type = Field(node, "type")
+        let constValue = Field(node, "const")
+        let values = Field(node, "enum")
+        let extensible = Field(node, "x-extensible-enum")
+        let nullablePrimitive = type.ValueKind == JsonValueKind.Array
+        let nullableRef = Field(node, "anyOf").ValueKind != JsonValueKind.Undefined
+        let choice = Field(node, "oneOf").ValueKind != JsonValueKind.Undefined
+        let composed = Field(node, "allOf").ValueKind != JsonValueKind.Undefined
+        let refValue = Field(node, "$$ref").ValueKind != JsonValueKind.Undefined
+        if nullablePrimitive && !PrimitiveNullable(type) {
+            Error(errors, "$path/type", "expected one primitive type and null")
+        }
+        if constValue.ValueKind != JsonValueKind.Undefined &&
+           (constValue.ValueKind != JsonValueKind.String ||
+            (values.ValueKind == JsonValueKind.Array &&
+             (values.GetArrayLength() != 1 || !JsonElement.DeepEquals(values[0], constValue)))) {
+            Error(errors, "$path/const", "expected a string literal compatible with enum")
+        }
+        if values.ValueKind == JsonValueKind.Array &&
+           (values.GetArrayLength() == 0 || !values.EnumerateArray().All(item -> item.ValueKind == JsonValueKind.String) ||
+            values.EnumerateArray().Select(item -> item.GetString()).Distinct(StringComparer.Ordinal).Count() != values.GetArrayLength()) {
+            Error(errors, "$path/enum", "expected distinct string enum values")
+        }
+        if (constValue.ValueKind != JsonValueKind.Undefined || values.ValueKind != JsonValueKind.Undefined) &&
+           ((type.ValueKind != JsonValueKind.Undefined && Text(node, "type") != "string") ||
+            nullableRef || choice || composed || refValue) {
+            Error(errors, if constValue.ValueKind != JsonValueKind.Undefined { "$path/const" } else { "$path/enum" },
+                  "string literals and enums cannot combine with another type, reference or choice")
+        }
+        if extensible.ValueKind != JsonValueKind.Undefined &&
+           (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() < 2) {
+            Error(errors, "$path/x-extensible-enum", "requires a string enum with at least two values")
+        }
+        if Text(node, "type") == "null" && !arm {
+            Error(errors, "$path/type", "null is supported only as the null arm of a nullable reference")
+        }
+        if Text(node, "type") == "array" && Field(node, "items").ValueKind != JsonValueKind.Object {
+            Error(errors, "$path/items", "arrays require one item schema (mark opaque items with x-raw-json: true)")
+        }
+        for field in node.EnumerateObject() {
+            let key = field.Name
+            let value = field.Value
+            let here = "$path/${SchemaRules.Escape(key)}"
+            if IsAnnotation(key) || key == "x-raw-json" {
+                if key == "x-deprecated-since" && !IsDeprecationDate(value) {
+                    Error(errors, here, "expected a date in yyyy-MM-dd form")
+                }
+                if key == "x-replaced-by" && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())) {
+                    Error(errors, here, "expected a nonempty replacement name")
+                }
+                continue
+            }
+            if document && ((key is "$$schema" or "$$id") ||
+               (path == "api.schema.json#" && (key is "server" or "session" or "clientSession" or "clientGlobal"))) {
+                continue
+            }
+            let definitions = key is "definitions" or "$$defs"
+            if (nullableRef && key != "anyOf" && !definitions) ||
+               (refValue && key != "$$ref" && !IsValueConstraint(key) && !definitions) ||
+               (choice && !(key is "oneOf" or "type" or "definitions" or "$$defs")) {
+                Error(errors, here, "keyword cannot be combined with this reference or choice")
+                continue
+            }
+            if (key is "properties" or "required" or "additionalProperties") && Text(node, "type") != "object" {
+                Error(errors, here, "'$key' requires type: 'object'", "SG027")
+            }
+            if choice && key == "type" && Text(node, "type") != "object" {
+                Error(errors, here, "discriminated unions admit objects only")
+            }
+            switch key {
+                case "properties" or "definitions" or "$$defs" {
+                    for member in value.EnumerateObject() {
+                        Walk(member.Value, "$here/${SchemaRules.Escape(member.Name)}", false, sites, errors)
+                    }
+                }
+                case "events" {
+                    if path != "session-events.schema.json#" || value.ValueKind != JsonValueKind.Object {
+                        Error(errors, here, "expected the session event payload map")
+                    } else {
+                        for member in value.EnumerateObject() {
+                            Walk(member.Value, "$here/${SchemaRules.Escape(member.Name)}", false, sites, errors)
+                        }
+                    }
+                }
+                case "anyOf" {
+                    if value.GetArrayLength() != 2 || !((RefArm(value[0]) && NullArm(value[1])) ||
+                       (NullArm(value[0]) && RefArm(value[1]))) {
+                        Error(errors, here, "expected one reference and one null arm")
+                    } else {
+                        Walk(value[0], "$here/0", false, sites, errors, arm: true)
+                        Walk(value[1], "$here/1", false, sites, errors, arm: true)
+                    }
+                }
+                case "allOf" or "oneOf" {
+                    var i = 0
+                    for child in value.EnumerateArray() {
+                        Walk(child, "$here/$i", false, sites, errors, compositionMember: key == "allOf", arm: key == "oneOf")
+                        i++
+                    }
+                }
+                case "items" or "additionalProperties" or "contains" or "propertyNames" {
+                    if !SchemaRules.IsBoolean(value) || key != "additionalProperties" {
+                        Walk(value, here, false, sites, errors)
+                    }
+                }
+                case "type" or "$$ref" or "required" or "const" or "enum" or "x-extensible-enum" { }
+                default {
+                    if !IsValueConstraint(key) {
+                        Error(errors, here, "unsupported keyword '$key'; use x-raw-json: true on the enclosing member")
+                    }
+                }
+            }
+        }
+        if !document && type.ValueKind == JsonValueKind.Undefined && !nullableRef && !choice && !composed && !refValue &&
+           constValue.ValueKind == JsonValueKind.Undefined && values.ValueKind == JsonValueKind.Undefined {
+            Error(errors, path, "no supported type; use x-raw-json: true for an opaque member")
+        }
+    }
+
+    private func PrimitiveNullable(type JsonElement) bool {
+        if type.GetArrayLength() != 2 {
+            return false
+        }
+        let first = type[0].GetString()
+        let second = type[1].GetString()
+        let primitive = if first == "null" { second } else { first }
+        return (first == "null" || second == "null") && (primitive is "string" or "boolean" or "integer" or "number")
+    }
+
+    private func RefArm(node JsonElement) bool ->
+        node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 &&
+        Field(node, "$$ref").ValueKind == JsonValueKind.String
+
+    private func NullArm(node JsonElement) bool ->
+        node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 && Text(node, "type") == "null"
+
+    private func ReferenceCycle(references ApiReferences, node JsonElement) bool {
+        let seen = HashSet[JsonElement]()
+        var current = node
+        while !IsRawJson(current) {
+            if !seen.Add(current) {
+                return true
+            }
+            let branches = Field(current, "anyOf")
+            if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 &&
+               (RefArm(branches[0]) || RefArm(branches[1])) {
+                current = NullableReferenceArm(branches)
+            } else if let next = references.Resolve(current, Field(current, "$$ref")) {
+                current = next
+            } else {
+                break
+            }
+        }
+        return false
+    }
+
+    private func CheckComposition(references ApiReferences, node JsonElement, path string, errors List[string]) {
+        let parts = Field(node, "allOf")
+        let hasOwn = Field(node, "properties").ValueKind == JsonValueKind.Object
+        let baseIndex = if !hasOwn && parts.GetArrayLength() == 2 && RefArm(parts[1]) { 1 } else { 0 }
+        let ownIndex = 1 - baseIndex
+        let own = if hasOwn { node } else if parts.GetArrayLength() == 2 { parts[ownIndex] } else { default(JsonElement) }
+        if !IsDefinition(path) || parts.GetArrayLength() != (if hasOwn { 1 } else { 2 }) ||
+           !RefArm(parts[baseIndex]) || Text(own, "type") != "object" || Field(own, "properties").ValueKind != JsonValueKind.Object ||
+           (!hasOwn && Field(node, "required").ValueKind != JsonValueKind.Undefined) ||
+           (Field(node, "type").ValueKind != JsonValueKind.Undefined && Text(node, "type") != "object") ||
+           (!hasOwn && Field(own, "allOf").ValueKind != JsonValueKind.Undefined) {
+            Error(errors, "$path/allOf", "composition requires a definition with one base reference and one own object property map")
+            return
+        }
+        let fields = HashSet[string](StringComparer.Ordinal)
+        let required = HashSet[string](StringComparer.Ordinal)
+        let literals = Dictionary[string, string?](StringComparer.Ordinal)
+        let baseArm = parts[baseIndex]
+        if let baseNode = references.Resolve(baseArm, Field(baseArm, "$$ref")) {
+            if baseNode.ValueKind != JsonValueKind.Object || !IsDefinition(references.PathOf(baseNode)) ||
+               !CollectObject(references, baseNode, fields, required, literals, HashSet[JsonElement]()) {
+                Error(errors, "$path/allOf/$baseIndex/$$ref", "base must be a non-opaque object definition without ambiguous properties")
+                return
+            }
+        } else {
+            return
+        }
+        for field in Field(own, "properties").EnumerateObject() {
+            if fields.Contains(field.Name) {
+                let suffix = if hasOwn { "" } else { "/allOf/$ownIndex" }
+                Error(errors, "$path$suffix/properties/${SchemaRules.Escape(field.Name)}", "property also declared by the base")
+            }
+        }
+    }
+
+    private func IsDefinition(path string) bool {
+        let tokens = path.Split('/')
+        return tokens.Length >= 3 && (tokens[tokens.Length - 2] is "definitions" or "$$defs")
+    }
+
+    private func CollectObject(references ApiReferences, node JsonElement, fields HashSet[string],
+                               required HashSet[string], literals Dictionary[string, string?], seen HashSet[JsonElement]) bool {
+        if !seen.Add(node) || IsRawJson(node) || Field(node, "oneOf").ValueKind != JsonValueKind.Undefined ||
+           Field(node, "anyOf").ValueKind != JsonValueKind.Undefined {
+            return false
+        }
+        let parts = Field(node, "allOf")
+        if parts.ValueKind == JsonValueKind.Array {
+            for part in parts.EnumerateArray() {
+                if !CollectObject(references, part, fields, required, literals, seen) {
+                    return false
+                }
+            }
+        } else if Field(node, "$$ref").ValueKind == JsonValueKind.String {
+            if let target = references.Resolve(node, Field(node, "$$ref")) {
+                return CollectObject(references, target, fields, required, literals, seen)
+            }
+            return false
+        } else if Text(node, "type") != "object" {
+            return false
+        }
+        let properties = Field(node, "properties")
+        if properties.ValueKind == JsonValueKind.Object {
+            for member in properties.EnumerateObject() {
+                if !fields.Add(member.Name) {
+                    return false
+                }
+                let value = Field(member.Value, "const")
+                let values = Field(member.Value, "enum")
+                if !IsRawJson(member.Value) && value.ValueKind == JsonValueKind.String {
+                    literals.Add(member.Name, value.GetString())
+                } else if !IsRawJson(member.Value) && values.ValueKind == JsonValueKind.Array &&
+                          values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
+                    literals.Add(member.Name, values[0].GetString())
+                }
+            }
+        }
+        let names = Field(node, "required")
+        if names.ValueKind == JsonValueKind.Array {
+            for name in names.EnumerateArray() {
+                let _ = required.Add(name.GetString()!!)
+            }
+        }
+        return true
+    }
+
+    private func CheckUnion(references ApiReferences, node JsonElement, path string, errors List[string]) {
+        let eventUnion = path is "session-events.schema.json#" or
+            "session-events.schema.json#/definitions/SessionEvent" or "session-events.schema.json#/$$defs/SessionEvent" or
+            "session-events.schema.json#/definitions/SessionEventEnvelope" or "session-events.schema.json#/$$defs/SessionEventEnvelope"
+        let discriminator = if eventUnion { "type" } else { "kind" }
+        let seen = HashSet[string](StringComparer.Ordinal)
+        var i = 0
+        for arm in Field(node, "oneOf").EnumerateArray() {
+            let here = "$path/oneOf/$i"
+            i++
+            if !RefArm(arm) {
+                Error(errors, here, "union arms must be references to object definitions")
+                continue
+            }
+            let fields = HashSet[string](StringComparer.Ordinal)
+            let required = HashSet[string](StringComparer.Ordinal)
+            let literals = Dictionary[string, string?](StringComparer.Ordinal)
+            if let target = references.Resolve(arm, Field(arm, "$$ref")) {
+                if target.ValueKind != JsonValueKind.Object || !IsDefinition(references.PathOf(target)) ||
+                   Field(target, "$$ref").ValueKind != JsonValueKind.Undefined ||
+                   !CollectObject(references, target, fields, required, literals, HashSet[JsonElement]()) ||
+                   !required.Contains(discriminator) || !literals.TryGetValue(discriminator, out let tag) || string.IsNullOrEmpty(tag) {
+                    Error(errors, here, "variant must declare one required '$discriminator' string literal in its object shape")
+                } else if !seen.Add(tag) {
+                    Error(errors, here, "duplicate '$discriminator' discriminator '$tag'")
+                }
+            }
+        }
+    }
+
+    private func Error(errors List[string], path string, message string, code string = "SG028") {
+        errors.Add("$code $path: $message.")
+    }
+
+    internal func IsValueConstraint(key string) bool ->
+        key is "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum" or "multipleOf" or
+        "minLength" or "maxLength" or "pattern" or "format" or "minItems" or "maxItems" or "uniqueItems" or
+        "minContains" or "maxContains" or "minProperties" or "maxProperties" or "dependentRequired"
+
+    internal func IsAnnotation(key string) bool ->
+        key is "$$comment" or "title" or "description" or "examples" or "example" or "default" or "deprecated" or
+        "readOnly" or "writeOnly" or "contentEncoding" or "contentMediaType" or "visibility" or "stability" or
+        "x-secret" or "x-stability" or "x-feature" or "x-deprecated-since" or "x-replaced-by" or "x-type" or "x-money" or "money"
+
+    internal func IsDeprecationDate(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.String &&
+        DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
 
     private func AssertionShape(node JsonElement) JsonElement {
         using let stream = MemoryStream()
@@ -210,26 +454,22 @@ internal shared class GenerationProfile {
     }
 
     private func WriteAssertions(writer Utf8JsonWriter, node JsonElement) {
-        if node.ValueKind != JsonValueKind.Object {
-            node.WriteTo(writer)
-            return
-        }
         writer.WriteStartObject()
         for field in node.EnumerateObject() {
-            if IsAllowedAnnotation(field) {
+            if (IsAnnotation(field.Name) && field.Name is not "x-type" and not "x-money" and not "money") || field.Name == "x-raw-json" {
                 continue
             }
             writer.WritePropertyName(field.Name)
             if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
                 writer.WriteStartObject()
                 for member in field.Value.EnumerateObject() {
-                    writer.WritePropertyName(member.Name)
-                    WriteAssertions(writer, member.Value)
+                    WriteAssertionMember(writer, member)
                 }
                 writer.WriteEndObject()
-            } else if field.Name is "propertyNames" or "not" {
+            } else if (field.Name is "propertyNames" or "not") && field.Value.ValueKind == JsonValueKind.Object {
                 WriteAssertions(writer, field.Value)
-            } else if (field.Name is "required" or "enum" or "type") && IsStringList(field.Value) {
+            } else if (field.Name is "required" or "enum" or "type") && field.Value.ValueKind == JsonValueKind.Array &&
+                      field.Value.EnumerateArray().All(item -> item.ValueKind == JsonValueKind.String) {
                 writer.WriteStartArray()
                 for value in field.Value.EnumerateArray().Select(item -> item.GetString()!!).Order(StringComparer.Ordinal) {
                     writer.WriteStringValue(value)
@@ -240,6 +480,15 @@ internal shared class GenerationProfile {
             }
         }
         writer.WriteEndObject()
+    }
+
+    private func WriteAssertionMember(writer Utf8JsonWriter, field JsonProperty) {
+        writer.WritePropertyName(field.Name)
+        if field.Value.ValueKind == JsonValueKind.Object {
+            WriteAssertions(writer, field.Value)
+        } else {
+            field.Value.WriteTo(writer)
+        }
     }
 
     private func AssertionDifference(expected JsonElement, actual JsonElement, path string) string? {
@@ -264,96 +513,9 @@ internal shared class GenerationProfile {
         }
         return path
     }
-
-    internal func IsDeprecationDate(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.String &&
-        DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
-
-    private func IsSchemaMap(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.Object && value.EnumerateObject().All(entry -> IsSchema(entry.Value))
-
-    private func IsStringList(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(item -> item.ValueKind == JsonValueKind.String)
-
-    private func IsType(value JsonElement) bool ->
-        if value.ValueKind == JsonValueKind.Array {
-            value.GetArrayLength() > 0 && value.EnumerateArray().All(IsTypeName)
-        } else { IsTypeName(value) }
-
-    private func IsTypeName(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.String &&
-        value.GetString() is "object" or "array" or "string" or "integer" or "number" or "boolean" or "null"
-
-    private func DeclaresObjectShape(type JsonElement) bool {
-        if type.ValueKind == JsonValueKind.String {
-            return type.GetString() == "object"
-        }
-        if type.ValueKind != JsonValueKind.Array {
-            return false
-        }
-        var objects = 0
-        var nulls = 0
-        for name in type.EnumerateArray() {
-            if name.ValueKind != JsonValueKind.String {
-                return false
-            }
-            if name.GetString() == "object" {
-                objects++
-            } else if name.GetString() == "null" {
-                nulls++
-            } else {
-                return false
-            }
-        }
-        return objects == 1 && nulls <= 1
-    }
-
-    private func IsObjectApplicator(name string) bool ->
-        name is "properties" or "patternProperties" or "additionalProperties" or "required" or "propertyNames" or
-                "dependentSchemas" or "dependentRequired" or "dependencies" or "propertyDependencies" or
-                "minProperties" or "maxProperties" or "unevaluatedProperties"
-
-    private func PushArray(pending Stack[(JsonElement, string, string, bool)], node JsonElement,
-                           file string, path string, schemaSlot bool) {
-        for offset in 0 ... node.GetArrayLength() {
-            let index = node.GetArrayLength() - offset - 1
-            pending.Push((node[index], file, "$path/${index.ToString(CultureInfo.InvariantCulture)}", schemaSlot))
-        }
-    }
-
-    private func Classify(name string) ProfileKeyword {
-        return switch name {
-            // Schema maps have names, not schema keywords, at their first level.
-            case "properties" or "patternProperties" or "$$defs" or "definitions" or
-                 "dependentSchemas" or "dependencies" or "callbacks": ProfileKeyword.Map
-            case "allOf" or "anyOf" or "oneOf" or "prefixItems": ProfileKeyword.List
-            case "not" or "if" or "then" or "else" or "additionalItems" or "contains" or "unevaluatedItems" or
-                 "additionalProperties" or "unevaluatedProperties" or "propertyNames" or "contentSchema": ProfileKeyword.Single
-            case "items" or "extends" or "disallow" or "type": ProfileKeyword.Either
-            // These keywords carry instance data or names, not schemas.
-            case "const" or "enum" or "default" or "examples" or
-                 "example" or "required" or "dependentRequired" or "$$vocabulary": ProfileKeyword.Ignored
-            default: ProfileKeyword.Unknown
-        }
-    }
-
-    private func Pointer(node JsonElement) string? {
-        if node.ValueKind != JsonValueKind.String {
-            return nil
-        }
-        let authored = node.GetString()!!
-        if !authored.StartsWith('#') || !UriReference.IsValid(authored) {
-            return nil
-        }
-        let pointer = Uri.UnescapeDataString(authored.Substring(1))
-        if pointer != "" && !pointer.StartsWith('/') {
-            return nil
-        }
-        for i in 0 ... pointer.Length {
-            if pointer[i] == '~' && (i + 1 == pointer.Length || (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
-                return nil
-            }
-        }
-        return pointer
-    }
 }
+
+func IsRawJson(node JsonElement) bool -> Field(node, "x-raw-json").ValueKind == JsonValueKind.True
+
+func NullableReferenceArm(branches JsonElement) JsonElement ->
+    if Field(branches[0], "$$ref").ValueKind == JsonValueKind.String { branches[0] } else { branches[1] }

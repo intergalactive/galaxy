@@ -98,7 +98,8 @@ func SupportedLiteralConstraints(schema JsonElement) bool {
             case "type": AcceptsStringLiteralType(value)
             case "allOf" or "$$ref" or "$$recursiveRef" or "$$id" or "$$schema" or "$$anchor" or "$$recursiveAnchor" or
                  "$$defs" or "definitions": true
-            default: IsNonAssertingSchemaKeyword(schema, property.Name)
+            default: IsNonAssertingSchemaKeyword(schema, property.Name) || GenerationProfile.IsValueConstraint(property.Name) ||
+                     GenerationProfile.IsAnnotation(property.Name)
         }
         if !supported {
             return false

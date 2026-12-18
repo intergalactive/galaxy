@@ -40,9 +40,10 @@ class RecordingTransport : IContractRpcTransport {
 
 func CheckSerialization() {
     let rpc = RpcJsonContext.Default
-    let wire = "{\"sequence\":9007199254740993,\"status\":null,\"data\":{\"count\":18446744073709551615}}"
+    let wire = "{\"sequence\":9007199254740993,\"status\":null,\"data\":{\"count\":18446744073709551615},\"optionalCount\":9007199254740993}"
     let record = JsonSerializer.Deserialize(wire, rpc.FixtureRecord)
-    Check(record.Sequence == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
+    Check(record.Sequence == 9007199254740993 && record.OptionalCount.Present &&
+          record.OptionalCount.Value == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
           "typed and raw integers remain exact")
     let withoutStatus = "{\"sequence\":9007199254740993,\"data\":{\"count\":18446744073709551615}}"
     let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)

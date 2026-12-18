@@ -15,21 +15,24 @@ internal shared class DeclaredTypes {
     private const All int32 = 127
 
     internal func ForWire(references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?,
-                          choice NullableChoice? = nil) int32 {
+                          choice NullableChoice? = nil, opaqueRaw bool = false) int32 {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         return Analyze(schema, node ->
-            TryTarget(references, node, "$$ref", references.UpdateDynamicAnchor(node, anchor)), choice)
+            TryTarget(references, node, "$$ref", references.UpdateDynamicAnchor(node, anchor)), choice, opaqueRaw)
     }
 
     internal func Analyze(schema JsonElement, resolve Func[JsonElement, JsonElement?],
-                          choice NullableChoice? = nil) int32 {
-        return Collect(schema, resolve, choice, HashSet[JsonElement]())
+                          choice NullableChoice? = nil, opaqueRaw bool = false) int32 {
+        return Collect(schema, resolve, choice, HashSet[JsonElement](), opaqueRaw)
     }
 
     // An upper bound from declared types only. Choices union their possible
     // kinds; siblings intersect them. Unknowns (including cycles) cannot narrow it.
     private func Collect(schema JsonElement, resolve Func[JsonElement, JsonElement?],
-                         choice NullableChoice?, active HashSet[JsonElement]) int32 {
+                         choice NullableChoice?, active HashSet[JsonElement], opaqueRaw bool) int32 {
+        if opaqueRaw && IsRawJson(schema) {
+            return All
+        }
         if schema.ValueKind == JsonValueKind.False {
             return 0
         }
@@ -47,7 +50,7 @@ internal shared class DeclaredTypes {
             }
             if Field(schema, "$$ref").ValueKind == JsonValueKind.String {
                 if let target = resolve(schema) {
-                    result = result & Collect(target, resolve, choice, active)
+                    result = result & Collect(target, resolve, choice, active, opaqueRaw)
                 }
             }
             for keyword in []string{"allOf", "anyOf", "oneOf"} {
@@ -57,13 +60,13 @@ internal shared class DeclaredTypes {
                 }
                 if let selected = choice {
                     if selected.Site.Equals(schema) && selected.Keyword == keyword {
-                        result = result & Collect(selected.Branch, resolve, choice, active)
+                        result = result & Collect(selected.Branch, resolve, choice, active, opaqueRaw)
                         continue
                     }
                 }
                 var allowed = if keyword == "allOf" { All } else { 0 }
                 for branch in branches.EnumerateArray() {
-                    let part = Collect(branch, resolve, choice, active)
+                    let part = Collect(branch, resolve, choice, active, opaqueRaw)
                     allowed = if keyword == "allOf" { allowed & part } else { allowed | part }
                 }
                 result = result & allowed

@@ -66,7 +66,7 @@ public class LintTests {
         callback["params"] = JsonNode.Parse("{\"properties\":{\"token\":{\"x-stability\":\"experimental\"}}}")
         callback["result"] = JsonNode.Parse("{\"properties\":{\"preview\":{}}}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
 
         callback["result"] = JsonNode.Parse("{\"properties\":{\"ok\":{\"x-stability\":\"stable\"}}}")
         fixture.Reject("SG023", "clientGlobal/connect/result/properties/ok")
@@ -80,7 +80,7 @@ public class LintTests {
         callback["notification"] = JsonNode.Parse("true")
         let _ = callback.Remove("result")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -190,7 +190,7 @@ public class LintTests {
         fixture.Api["examples"] = JsonNode.Parse("[{\"properties\":{\"sessionId\":{}}}]")
         fixture.Api["definitions"]!!.AsObject()["Example"] = JsonNode.Parse("{\"examples\":[true],\"properties\":{}}")
         fixture.Save()
-        let errors = SchemaLint.Check(fixture.Dir)
+        let errors = fixture.ProtocolErrors()
         Assert.Equal(2, errors.Length)
         Assert.Contains(errors, e -> e.StartsWith("SG011 api.schema.json#/session/abort/params/properties", StringComparison.Ordinal))
         Assert.Contains(errors, e -> e.StartsWith("SG023 api.schema.json#/session/abort/params/$$ref", StringComparison.Ordinal))
@@ -254,7 +254,7 @@ public class LintTests {
             "\"allOf\":[{\"$$ref\":\"$pointer\"}]}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -265,7 +265,7 @@ public class LintTests {
         let later = fixture.Leaf("session", "send", "session.send", "stable", "core")
         later["result"] = JsonNode.Parse("true")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -280,7 +280,7 @@ public class LintTests {
         fixture.Api["definitions"]!!.AsObject()["Params"] = JsonNode.Parse("{\"$$ref\":\"#/$$defs/Session~1~0/anyOf/0\"}")
         fixture.Api["$$defs"] = JsonNode.Parse("{\"Session/~\":{\"anyOf\":[{\"properties\":{\"sessionId\":{}}}]}}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -322,7 +322,7 @@ public class LintTests {
         let status = fixture.Leaf("server", "status.get", "status.get", "stable", "core")
         status["handling"] = JsonNode.Parse("\"engine\"")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         let openSessions = fixture.Leaf("server", "sessions.open", "sessions.open", "stable", "core")
         openSessions["handling"] = JsonNode.Parse("\"engine\"")
         fixture.Reject("SG014", "server/sessions.open/handling")
@@ -335,7 +335,7 @@ public class LintTests {
         definitions["Option"] = JsonNode.Parse("{\"x-feature\":\"session.github\"}")
         definitions["Future"] = JsonNode.Parse("{\"x-feature\":\"session.canvas\"}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         definitions["Unknown"] = JsonNode.Parse("{\"x-feature\":\"bogus.feature\"}")
         fixture.Reject("SG016", "definitions/Unknown/x-feature")
     }
@@ -364,7 +364,7 @@ public class LintTests {
         fixture.Reject("SG023", "$method/$part/properties/$name")
         member["properties"]!!.AsObject()[name] = JsonNode.Parse("{\"x-stability\":\"experimental\"}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -433,7 +433,7 @@ public class LintTests {
         let abort = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
         abort["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionBox/$$defs/Self\"}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
 
         connect["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/PreviewBox/$$defs/Self\"}")
         fixture.Reject("SG023", "properties/preview")
@@ -467,7 +467,7 @@ public class LintTests {
         let preview = fixture.Leaf("server", "preview", "preview", "experimental", "server")
         preview["result"] = JsonNode.Parse("{\"$branchKeyword\":{\"x-stability\":\"stable\"}}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
 
         parameters[branchKeyword] = JsonNode.Parse("17")
         fixture.Reject("SG003", "/session/abort/params/$branchKeyword")
@@ -488,7 +488,7 @@ public class LintTests {
             "\"purpose\":{\"allOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}}}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
 
         leaf["params"] = JsonNode.Parse(
             "{\"properties\":{\"purpose\":{\"anyOf\":[{\"type\":\"string\"},{\"x-stability\":\"experimental\"}]}}}"
@@ -508,7 +508,7 @@ public class LintTests {
             "{\"allOf\":[{\"$$ref\":\"#/definitions/Purpose\"}]}"
         )
         fixture.Save()
-        let errors = SchemaLint.Check(fixture.Dir)
+        let errors = fixture.ProtocolErrors()
         Assert.Single(errors)
         Assert.StartsWith("SG023 api.schema.json#/server/connect/params/properties/purpose", errors[0], StringComparison.Ordinal)
         Assert.Contains("cyclic reference", errors[0], StringComparison.Ordinal)
@@ -576,7 +576,7 @@ public class LintTests {
             "\"properties\":{\"child\":{\"$$recursiveRef\":\"#\"}}}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -592,7 +592,7 @@ public class LintTests {
             "{\"$$id\":\"inner\",\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -645,7 +645,7 @@ public class LintTests {
             "{\"$$vocabulary\":{\"https://json-schema.org/draft/2019-09/vocab/core\":true,\"urn:example:vocab\":false}}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -658,7 +658,7 @@ public class LintTests {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"$$id\":\"relative#\",\"$$ref\":\"$reference\"}")
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -668,7 +668,7 @@ public class LintTests {
             "{\"multipleOf\":1e-500,\"minLength\":-0.0,\"maxItems\":1200.00e-2,\"minItems\":1.23E+2,\"maxLength\":1e99999999999}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -679,7 +679,7 @@ public class LintTests {
             "\"stability\":\"experimental\",\"feature\":\"settings\",\"result\":{}}}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -709,6 +709,6 @@ public class LintTests {
             "\"x-stability\":\"stable\",\"x-extensible-enum\":[\"a\",\"b\"],\"x-feature\":\"core\"}}}"
         )
         fixture.Save()
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 }

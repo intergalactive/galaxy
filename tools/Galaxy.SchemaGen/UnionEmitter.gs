@@ -9,100 +9,45 @@ import System.Text.Json
 internal partial class WireEmitter {
     private func KindUnion(root JsonElement, name string, site JsonElement, anchor JsonElement?) bool {
         if let choice = FindKindUnion(site, anchor) {
-            if choice.ThroughAllOf {
-                // Keep future arms intact when the enclosing intersection cannot be projected as a flat union.
-                Scalar(name, site, "JsonElement")
-            } else {
-                Union(root, name, choice.Cases, nil, site, anchor, choice.Schema, choice.Anchor)
-            }
+            Union(root, name, choice.Cases, nil, caseAnchor: choice.Anchor)
             return true
         }
         return false
     }
 
     private func FindKindUnion(site JsonElement, inheritedAnchor JsonElement?) KindUnionSite? {
-        var found KindUnionSite? = nil
-        var choiceSeen = false
-        let visited = HashSet[(JsonElement, JsonElement?)]()
-        let pending = Stack[(JsonElement, JsonElement?, bool)]()
-        pending.Push((site, inheritedAnchor, false))
-        while pending.TryPop(out let node) {
-            let (schema, inherited, throughAllOf) = node
-            let anchor = references.UpdateDynamicAnchor(schema, inherited)
-            if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
-                continue
-            }
-            if Field(schema, "oneOf").ValueKind == JsonValueKind.Array {
-                if choiceSeen {
-                    return nil
-                }
-                choiceSeen = true
-                if let cases = KindCases(schema, anchor, site, inheritedAnchor) {
-                    found = KindUnionSite(schema, anchor, cases, throughAllOf)
-                }
-            }
-            let parts = Field(schema, "allOf")
-            if parts.ValueKind == JsonValueKind.Array {
-                var index = parts.GetArrayLength()
-                while index > 0 {
-                    index = index - 1
-                    pending.Push((parts[index], anchor, true))
-                }
-            }
-            // Process the direct reference chain before allOf arms.
-            let keyword = ReferenceKeyword(schema)
-            if keyword != "" {
-                pending.Push((Target(references, schema, keyword, anchor), anchor, throughAllOf))
-            }
-        }
-        return found
-    }
-
-    private func KindCases(
-        schema JsonElement, anchor JsonElement?, enclosing JsonElement, enclosingAnchor JsonElement?
-    ) SortedDictionary[string, JsonElement]? {
-        let alternatives = Field(schema, "oneOf")
-        // Required only applies to objects. Nullable wrappers are handled by ValueBranch.
-        if !ExplicitObject(references, enclosing, enclosingAnchor, nil) ||
-           HasDiscriminatorMapConstraint(references, enclosing, enclosingAnchor, "kind", requireReferences: false) {
+        let (schema, anchor) = FollowSchema(references, site, inheritedAnchor)
+        if IsRawJson(schema) {
             return nil
         }
-        let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
+        let alternatives = Field(schema, "oneOf")
+        if alternatives.ValueKind != JsonValueKind.Array {
+            return nil
+        }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for arm in alternatives.EnumerateArray() {
-            if (DeclaredTypes.ForWire(references, arm, anchor) & DeclaredTypes.Object) == 0 ||
-               AnalyzeNull(references, arm, anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
-                return nil
+            let branch = ObjectShape(references, arm, anchor, opaqueRaw: true)
+            let tag = WireLiteral(branch.Fields["kind"], branch.Anchors.GetValueOrDefault("kind")).Value
+            if tag == nil || !cases.TryAdd(tag, arm) {
+                throw InvalidDataException("A discriminator outside the schema authoring profile reached code generation.")
             }
-            let branch = ObjectShape(references, arm, anchor, unconditionalOnly: true)
-            if !common.Required.Contains("kind") && !branch.Required.Contains("kind") {
-                return nil
-            }
-            let result = ResolveDiscriminator(references, common, branch, "kind")
-            if let kind = result.Value {
-                if kind != "" && cases.TryAdd(kind, arm) {
-                    continue
-                }
-            }
-            return nil
         }
-        return if cases.Count > 0 { cases } else { nil }
+        return KindUnionSite(anchor, cases)
     }
 
     internal func Events(root JsonElement, publicCases SortedDictionary[string, PublicEventCase]) {
         Definitions(root)
         let (envelope, _, _) = SpecialEventDefinition(root, "SessionEventEnvelope")
-        let (union, _, _) = SpecialEventDefinition(root, "SessionEvent")
         if (DeclaredTypes.ForWire(references, envelope, nil) & DeclaredTypes.Object) == 0 {
             throw InvalidDataException("SessionEventEnvelope must admit objects.")
         }
         Register("SessionEventEnvelope")
-        let shape = ObjectShape(references, envelope)
+        let shape = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
         // Earlier schema versions declared only type/data. Supply the common
         // envelope members for these documents without making them mandatory.
         using let defaults = JsonDocument.Parse(
             "{\"id\":{\"type\":\"string\"},\"timestamp\":{\"type\":\"string\"}," +
-            "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{}," +
+            "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true}," +
             "\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}}")
         for field in defaults.RootElement.EnumerateObject() {
             let _ = shape.Fields.TryAdd(field.Name, field.Value)
@@ -124,171 +69,25 @@ internal partial class WireEmitter {
         for (field, schema) in fields {
             let _ = shape.Fields.TryAdd(field, schema)
         }
-        ObjectDto(root, "SessionEventEnvelope", shape, eventEnvelope: true)
+        ObjectDto(root, "SessionEventEnvelope", shape)
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         let dataAnchors = Dictionary[string, JsonElement?](StringComparer.Ordinal)
         let rawPayloads = HashSet[string](StringComparer.Ordinal)
-        let envelopeCommon = ObjectShape(references, envelope, unconditionalOnly: true)
-        let rootCommon = ObjectShape(references, root, unconditionalOnly: true)
-        let unionCommon = ObjectShape(references, union, unconditionalOnly: true)
         for tag, found in publicCases {
             cases.Add(tag, found.Payload)
             dataAnchors.Add(tag, found.Anchor)
-            if found.ConflictingData || LosesCommonEventData(envelopeCommon, found.Payload, found.Anchor) ||
-               LosesCommonEventData(rootCommon, found.Payload, found.Anchor) ||
-               (found.Container.ValueKind != JsonValueKind.Undefined && found.Container.Equals(union) &&
-                LosesCommonEventData(unionCommon, found.Payload, found.Anchor)) {
+            let (branch, anchor) = ValueBranch(references, found.Payload, found.Anchor)
+            if IsRawJson(ResolveSchema(references, branch, anchor)) {
                 let _ = rawPayloads.Add(tag)
             }
         }
         Register("SessionEvent")
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads)
     }
-    private func LosesCommonEventData(common ObjectShape, data JsonElement, anchor JsonElement?) bool {
-        if !common.Declarations.TryGetValue("data", out let declarations) {
-            return false
-        }
-        let (branch, branchAnchor, projection) = ValueBranch(references, data, anchor)
-        let payload = if projection == nil { ObjectShape(references, branch, branchAnchor) }
-                      else { ObjectShape(references, data, anchor, nullableChoice: projection) }
-        let tagged = if projection == nil && !MixedAlternatives(references, branch, branchAnchor) {
-            FindKindUnion(branch, branchAnchor)
-        } else { nil }
-        if let discovered = tagged {
-            if discovered.ThroughAllOf {
-                return false
-            }
-        }
-        let closesExtras = ExcludesExtraObjectKeys(data, anchor, HashSet[(JsonElement, JsonElement?)]())
-        for (declared, _, declaredAnchor) in declarations {
-            if common.EquivalentField(declared, declaredAnchor, data, anchor) {
-                continue
-            }
-            let shared = ObjectShape(references, declared, declaredAnchor)
-            let sharedExtras = shared.RequiresRawAdditional() || shared.Additional.ValueKind == JsonValueKind.True ||
-                               shared.Additional.ValueKind == JsonValueKind.Object
-            if shared.Fields.Count == 0 && !sharedExtras {
-                continue
-            }
-            if let union = tagged {
-                for arm in union.Cases.Values {
-                    let shape = SharedUnionPayload(branch, branchAnchor, union.Schema, arm, union.Anchor)
-                    let armClosed = closesExtras ||
-                        ExcludesExtraObjectKeys(arm, union.Anchor, HashSet[(JsonElement, JsonElement?)]())
-                    if let emitted = shape {
-                        if LosesSharedEventData(shared, sharedExtras, emitted, armClosed) {
-                            return true
-                        }
-                    } else {
-                        let (value, valueAnchor, choice) = ValueBranch(references, arm, union.Anchor)
-                        if choice == nil && !MixedAlternatives(references, value, valueAnchor) &&
-                           FindKindUnion(value, valueAnchor) != nil {
-                            // Do not infer preservation from another tagged union's flattened fields.
-                            if shared.Fields.Count > 0 || (sharedExtras && !armClosed) {
-                                return true
-                            }
-                            continue
-                        }
-                        let emitted = if choice == nil { ObjectShape(references, value, valueAnchor) }
-                                      else { ObjectShape(references, arm, union.Anchor, nullableChoice: choice) }
-                        if LosesSharedEventData(shared, sharedExtras, emitted, armClosed) {
-                            return true
-                        }
-                    }
-                }
-            } else if LosesSharedEventData(shared, sharedExtras, payload, closesExtras) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func LosesSharedEventData(shared ObjectShape, sharedExtras bool, payload ObjectShape, closesExtras bool) bool {
-        if sharedExtras && !closesExtras && !payload.HasExtensionData {
-            return true
-        }
-        for field, schema in shared.Fields {
-            if !payload.Fields.TryGetValue(field, out let member) {
-                if !payload.HasExtensionData {
-                    return true
-                }
-            } else if shared.RequiresRawField(field) ||
-                      !shared.EquivalentField(schema, shared.Anchors[field], member, payload.Anchors[field]) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func SharedUnionPayload(
-        site JsonElement, siteAnchor JsonElement?, unionSchema JsonElement, arm JsonElement, armAnchor JsonElement?
-    ) ObjectShape? {
-        if (DeclaredTypes.ForWire(references, arm, armAnchor) & DeclaredTypes.Object) == 0 {
-            return nil
-        }
-        let shared = ObjectShape(references, site, siteAnchor, unionSchema)
-        if shared.Fields.Count == 0 && shared.Required.Count == 0 &&
-           shared.Additional.ValueKind == JsonValueKind.Undefined && !shared.HasPatternValues {
-            return nil
-        }
-        shared.Include(arm, armAnchor)
-        return shared
-    }
-
-    // Prove that no object arm can supply extra keys. An unsupported or cyclic
-    // arm is not evidence of closure; this does not validate the schema.
-    private func ExcludesExtraObjectKeys(
-        schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
-    ) bool {
-        if schema.ValueKind == JsonValueKind.False {
-            return true
-        }
-        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
-        let position = (schema, anchor)
-        if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
-            return false
-        }
-        try {
-            let type = Field(schema, "type")
-            if NonObjectType(type) || (type.ValueKind == JsonValueKind.Array && type.EnumerateArray().All(NonObjectType)) {
-                return true
-            }
-            if Field(schema, "additionalProperties").ValueKind == JsonValueKind.False &&
-               Field(schema, "patternProperties").ValueKind == JsonValueKind.Undefined {
-                return true
-            }
-            let reference = ReferenceKeyword(schema)
-            if reference != "" && ExcludesExtraObjectKeys(Target(references, schema, reference, anchor), anchor, active) {
-                return true
-            }
-            for keyword in []string{"allOf", "anyOf", "oneOf"} {
-                let parts = Field(schema, keyword)
-                if parts.ValueKind != JsonValueKind.Array {
-                    continue
-                }
-                if keyword == "allOf" && parts.EnumerateArray().Any(part -> ExcludesExtraObjectKeys(part, anchor, active)) {
-                    return true
-                }
-                if keyword != "allOf" && parts.EnumerateArray().All(part -> ExcludesExtraObjectKeys(part, anchor, active)) {
-                    return true
-                }
-            }
-            return false
-        } finally {
-            let _ = active.Remove(position)
-        }
-    }
-
-    private func NonObjectType(type JsonElement) bool {
-        return type.ValueKind == JsonValueKind.String &&
-               type.GetString() is "null" or "array" or "string" or "integer" or "number" or "boolean"
-    }
-
     private func Union(
         root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
-        site JsonElement = default(JsonElement), siteAnchor JsonElement? = nil,
-        unionSchema JsonElement = default(JsonElement), caseAnchor JsonElement? = nil,
+        caseAnchor JsonElement? = nil,
         dataAnchors Dictionary[string, JsonElement?]? = nil, rawPayloads HashSet[string]? = nil
     ) {
         Reserve("Unknown$name")
@@ -314,16 +113,11 @@ internal partial class WireEmitter {
             }
             let payload = if raw { "JsonElement" } else if events { stem + "Data" } else { variant + "Payload" }
             if !raw {
-                if let shared = SharedUnionPayload(site, siteAnchor, unionSchema, schema, anchor) {
-                    Register(payload)
-                    ObjectDto(root, payload, shared)
+                let reference = ReferenceName(root, schema, anchor)
+                if reference == "" {
+                    Emit(root, payload, schema, false, anchor)
                 } else {
-                    let reference = ReferenceName(root, schema, anchor)
-                    if reference == "" {
-                        Emit(root, payload, schema, false, anchor)
-                    } else {
-                        payloads[tag] = reference
-                    }
+                    payloads[tag] = reference
                 }
             }
             let _ = payloads.TryAdd(tag, payload)
@@ -433,25 +227,11 @@ internal partial class WireEmitter {
     }
 }
 
-internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
+internal data class KindUnionSite(Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
 
 func ResolveDiscriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string) StringLiteralResolution {
     let sites = DiscriminatorSites(name, common).Concat(DiscriminatorSites(name, branch))
     return IntersectStringLiterals(references, sites, requireLiteral: true)
-}
-
-func RequireEventDiscriminator(result StringLiteralResolution, name string, path string) string {
-    if let tag = result.Value {
-        if tag != "" {
-            return tag
-        }
-    }
-    let reason = switch result.State {
-        case StringLiteralState.Conflict: "conflicting"
-        case StringLiteralState.Unsupported: "unsupported"
-        default: "ambiguous"
-    }
-    throw InvalidDataException("$path: $reason discriminator '$name' (see #43); expected one supported nonempty string literal.")
 }
 
 func HasDiscriminatorMapConstraint(
@@ -510,11 +290,4 @@ func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement
         return declarations.Select(declaration -> (declaration.Item1, declaration.Item3))
     }
     return Enumerable.Empty[(JsonElement, JsonElement?)]()
-}
-
-func AddCase(cases SortedDictionary[string, JsonElement], tag string, node JsonElement) {
-    if cases.ContainsKey(tag) {
-        throw InvalidDataException("Duplicate discriminator '$tag'.")
-    }
-    cases.Add(tag, node)
 }

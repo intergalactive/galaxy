@@ -129,15 +129,17 @@ public class BundleTests {
         let source = Path.Combine(fixture.Dir, "session-events.schema.json")
         let bundle = Path.Combine(output, "bundle.json")
         let draft = "\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\""
-        File.WriteAllText(source, "{$draft,\r\n\"definitions\": {\"b\":true,\"a\":false}}\r\n")
+        let b = "\"b\":{\"type\":\"boolean\"}"
+        let a = "\"a\":{\"type\":\"string\"}"
+        File.WriteAllText(source, "{$draft,\r\n\"definitions\": {$b,$a}}\r\n")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         let first = File.ReadAllBytes(bundle)
-        File.WriteAllText(source, "{$draft,\"definitions\":{\"b\":true,\"a\":false}}")
+        File.WriteAllText(source, "{$draft,\"definitions\":{$b,$a}}")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         Assert.Equal(first, File.ReadAllBytes(bundle))
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.1", output))
         Assert.NotEqual(Digest(first), Digest(File.ReadAllBytes(bundle)))
-        File.WriteAllText(source, "{$draft,\"definitions\":{\"a\":false,\"b\":true}}")
+        File.WriteAllText(source, "{$draft,\"definitions\":{$a,$b}}")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "1.0.0", output))
         Assert.NotEqual(Digest(first), Digest(File.ReadAllBytes(bundle)))
         Assert.DoesNotContain("\r", File.ReadAllText(Path.Combine(output, "ContractInfo.g.gs")), StringComparison.Ordinal)

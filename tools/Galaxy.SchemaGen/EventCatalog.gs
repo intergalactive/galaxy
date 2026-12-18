@@ -26,7 +26,7 @@ func EventTag(references ApiReferences, container JsonElement, branch JsonElemen
 }
 
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
-internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Container JsonElement, ConflictingData bool)
+internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?)
 
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
@@ -41,9 +41,9 @@ internal class EventCatalog {
         let events = Field(root, "events")
         if events.ValueKind == JsonValueKind.Object {
             for item in events.EnumerateObject() {
-                let here = "$path/events/${item.Name}"
+                let here = "$path/events/${SchemaRules.Escape(item.Name)}"
                 CheckCase(references, item.Name, item.Value,
-                    PublicEventCase(item.Value, nil, default(JsonElement), false), nil, here, errors)
+                    PublicEventCase(item.Value, nil), nil, here, errors)
             }
         } else if events.ValueKind != JsonValueKind.Undefined {
             errors.Add("SG031 $path/events: expected an event payload map.")
@@ -67,6 +67,7 @@ internal class EventCatalog {
     }
 
     private func CheckBranches(references ApiReferences, container JsonElement, path string, errors List[string]) {
+        if IsRawJson(container) { return }
         let alternatives = Field(container, "oneOf")
         if alternatives.ValueKind != JsonValueKind.Array { return }
         var index = 0
@@ -85,8 +86,7 @@ internal class EventCatalog {
             }
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
-            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), container,
-                shape.RequiresRawField("data") || branchShape.RequiresRawField("data"))
+            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"))
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
     }

@@ -18,7 +18,8 @@ public shared class AtomicFileWriter {
                             flush Action[FileStream, bool], delay Action[TimeSpan],
                             setUnixGroup Action[SafeFileHandle, uint32]? = nil,
                             syncUnixDirectory Action[SafeFileHandle]? = nil,
-                            setUnixMode Action[SafeFileHandle, UnixFileMode]? = nil) {
+                            setUnixMode Action[SafeFileHandle, UnixFileMode]? = nil,
+                            statUnixStage Func[SafeFileHandle, UnixFileStatus]? = nil) {
         ArgumentException.ThrowIfNullOrEmpty(path)
         if path.Contains('\0') { throw ArgumentException("File paths cannot contain NUL.", "path") }
         let temporary = ".galaxy-${Guid.NewGuid():N}"
@@ -26,7 +27,7 @@ public shared class AtomicFileWriter {
             WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay)
         } else if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
             let absolute = if Path.IsPathRooted(path) { path } else { Path.Combine(Directory.GetCurrentDirectory(), path) }
-            UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode)
+            UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode, statUnixStage)
         } else {
             throw PlatformNotSupportedException("The platform does not provide the required atomic file operations.")
         }

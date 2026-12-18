@@ -278,6 +278,25 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsFact(TestOs.Unix, "Injects a Unix fstat failure immediately after exclusive staging creation.")
+    public func InitialStageStatFailureLeavesOriginalAndRemovesStage() {
+        using let dir = TestTempDirectory("atomic-initial-stat")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let injected = IOException("injected initial staging fstat failure")
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+            _ -> Assert.Fail("Payload must not be written."), (_, _) -> Assert.Fail("Payload must not be flushed."),
+            _ -> Assert.Fail("Unexpected retry."), statUnixStage: _ -> {
+                Assert.StartsWith(".galaxy-", Path.GetFileName(Assert.Single(Directory.GetFiles(dir.Path).Where(entry -> entry != path))))
+                throw injected
+            }))
+
+        Assert.Same(injected, failure)
+        Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
     @OsFact(TestOs.Unix, "A shared Unix directory without sticky-bit protection permits staging-name substitution.")
     public func DoesNotStageInAnUnprotectedSharedDirectory() {
         using let dir = TestTempDirectory("atomic-shared-directory")
@@ -529,6 +548,36 @@ public class AtomicFileWriterTests {
         Assert.Equal(1, retries)
         Assert.Contains("changed before commit", failure.Message)
         Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsTheory(TestOs.Windows, "Windows enforces staging share modes and inherits directory ACEs.")
+    @InlineData(false)
+    @InlineData(true)
+    public func WindowsKeepsInheritedDaclAndDeniesStagingRename(durable bool) {
+        using let dir = TestTempDirectory("atomic-inherited")
+        let path = dir.ChildPath("entry")
+        let other = dir.ChildPath("other")
+        let parent = DirectoryInfo(dir.Path)
+        let parentAccess = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
+        let reader = SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, nil)
+        parentAccess.AddAccessRule(FileSystemAccessRule(reader, FileSystemRights.Read,
+            InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(parent, parentAccess)
+        File.WriteAllText(path, "old")
+        let expected = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+        Assert.Contains("ID;", expected)
+
+        AtomicFileWriter.WriteCore(path, durable, stream -> {
+            let stage = Assert.Single(Directory.GetFiles(dir.Path).Where(entry -> entry != path))
+            let _ = Assert.ThrowsAny[IOException](() -> File.Move(stage, other))
+            stream.WriteByte(42)
+        }, (stream, toDisk) -> stream.Flush(toDisk), _ -> Assert.Fail("Unexpected retry."))
+
+        let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
+        Assert.Equal(expected, actual.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 

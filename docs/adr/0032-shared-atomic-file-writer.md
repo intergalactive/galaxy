@@ -55,9 +55,11 @@ names the caller's link path and the literal stored target of the failing
 hop, without folding `..`.
 
 Windows creates the staging file with the default ACL and a handle that
-denies sharing for data reads and writes. For an existing target it applies
-and verifies the discretionary ACL, including protection and inheritance
-flags, before writing any bytes.
+denies sharing for data reads, writes, and deletion from creation through
+publication. For an existing target, it retains an already matching DACL;
+otherwise it applies the destination ACL and verifies the ordered ACEs,
+protection, and inheritance flags before writing any bytes. Verification
+does not depend on the serialized ACL header or its padding.
 New files keep the default ACL. Owner and system audit ACL preservation are
 out of scope. On filesystems that lack the relevant metadata (for example
 FAT/exFAT), the writer does not apply it. If the metadata is present but
@@ -83,9 +85,9 @@ An initially absent target is always committed with atomic no-replace
 semantics. Linux first uses a descriptor-bound `linkat` through procfs,
 then removes the staging name. Where that operation is unavailable, Linux
 uses `renameat2`/`RENAME_NOREPLACE`; macOS uses `renameatx_np`/`RENAME_EXCL`.
-Non-durable Windows moves use `SetFileInformationByHandle` for handle-bound
-rename; durable Windows moves use `MoveFileExW` without
-`MOVEFILE_REPLACE_EXISTING` for a new name.
+Both Windows modes rename by the original staging handle with
+`SetFileInformationByHandle`; a new name does not set the replace flag.
+The writer never reopens the stage or falls back to a source pathname.
 Name-based commits use a random, exclusively created staging name in the
 pinned directory. Those commits are not a kernel binding to the staged
 handle; mutation of the protected staging name by the same user is out of
@@ -104,10 +106,13 @@ existing destination; revalidation detects changes observed before the
 rename but cannot make the final check and rename indivisible against
 an uncooperative writer.
 
-The durable variant flushes the file before publication and syncs the pinned
-parent directory after publication on Unix. Windows uses `MOVEFILE_WRITE_THROUGH`.
-A directory-sync failure reports an unconfirmed durable commit: the new
-file is already published, and the writer does not attempt to roll it back.
+The durable variant flushes the file before publication. Unix syncs the
+pinned parent directory after publication. Windows opens the staging
+handle in write-through mode and calls `FlushFileBuffers` on the same
+handle again after the rename. Persistence depends on the filesystem's
+write-through and flush guarantees. A post-publication sync or flush
+failure reports an unconfirmed durable commit; the writer does not roll
+back the published file.
 
 On Windows, only access denied, sharing violation, and lock violation during
 replacement are retried, after 50, 100, and 150 ms. Writes and flushes are

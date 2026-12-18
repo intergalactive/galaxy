@@ -46,17 +46,9 @@ internal shared class WindowsAtomicFile {
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action) {
         let rights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
             (if access != nil { FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions } else { FileSystemRights(0) })
-        using let handle = CreateStage(parent, temporary, uint32(rights), if durable { 4u } else { 0u })
+        using let handle = CreateStage(parent, temporary, uint32(rights), durable)
         var published = false
-        var stage SafeFileHandle? = nil
         try {
-            let identity = Identity(handle, temporary)
-            if durable {
-                stage = OpenFile(temporary, access != nil, true)
-                if stage == nil || Identity(stage, temporary) != identity {
-                    throw IOException("The staged file changed before writing: '$temporary'.")
-                }
-            }
             {
                 using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
@@ -64,60 +56,36 @@ internal shared class WindowsAtomicFile {
                 write(stream)
                 flush(stream, durable)
             }
-            // MoveFileEx needs the data handle closed; the separate handle still owns cleanup rights.
-            if durable { handle.Dispose() }
-            let control = stage ?? handle
             AtomicFileWriter.ReplaceWithRetry(true, () -> {
-                if access != nil && !SameDacl(GetDacl(control, temporary), access) {
+                if access != nil && !SameDacl(GetDacl(handle, temporary), access) {
                     throw IOException("The staged DACL changed before commit: '$temporary'.")
                 }
-                if durable {
-                    using let entry = OpenFile(temporary, false)
-                    if entry == nil || Identity(entry, temporary) != identity {
-                        throw IOException("The staged file changed before commit: '$temporary'.")
-                    }
-                }
                 validate()
-                let error = if durable { Move(temporary, target, if exists { 9u } else { 8u }) }
-                    else { RenameHandle(control, target, exists) }
+                let error = RenameHandle(handle, target, exists)
                 if error != 0 {
-                    let moveError = Win32Failure("Cannot commit the atomic write", target, error)
-                    if durable {
-                        var stillStaged = false
-                        try {
-                            using let source = OpenFile(temporary, false)
-                            stillStaged = source != nil && Identity(source, temporary) == identity
-                        } catch (e IOException) {
-                            published = true
-                            throw Unconfirmed(target, AggregateException(moveError, e))
-                        }
-                        if !stillStaged {
-                            published = true
-                            throw Unconfirmed(target, moveError)
-                        }
-                    }
-                    throw moveError
+                    throw Win32Failure("Cannot commit the atomic write", target, error)
                 }
                 published = true
             }, delay)
+            if durable && FlushFile(handle) == 0 {
+                let failure = Win32Failure("Cannot flush the published file", target, Marshal.GetLastPInvokeError())
+                throw IOException("Atomic write published '$target', but its durable commit is unconfirmed.", failure)
+            }
         } catch (failure Exception) {
             if published { rethrow }
             try {
                 var remove = uint8(1)
-                let cleanup = if !handle.IsClosed { handle } else { stage!! }
-                if SetDisposition(cleanup, DeleteInfo, ref remove, 1) == 0 {
+                if SetDisposition(handle, DeleteInfo, ref remove, 1) == 0 {
                     throw Win32Failure("Cannot remove staged file", temporary, Marshal.GetLastPInvokeError())
                 }
             } catch (cleanup Exception) {
                 throw AggregateException("Atomic write and temporary file cleanup both failed.", failure, cleanup)
             }
             rethrow
-        } finally {
-            stage?.Dispose()
         }
     }
 
-    private func CreateStage(parent SafeFileHandle, path string, access uint32, share uint32) SafeFileHandle {
+    private func CreateStage(parent SafeFileHandle, path string, access uint32, durable bool) SafeFileHandle {
         let name = Path.GetFileName(path)
         let characters = Marshal.StringToHGlobalUni(name)
         let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
@@ -126,15 +94,18 @@ internal shared class WindowsAtomicFile {
             Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
                 Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40}
+            let options = OpenReparsePoint | 0x60 | (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH
+            // Deny read, write, and delete sharing from creation until the handle-bound rename completes.
             let status = NtCreateFile(out let handle, access, in attributes, out _, IntPtr.Zero,
-                                      0x80, share, 2, OpenReparsePoint | 0x60, IntPtr.Zero, 0)
+                                      0x80, 0, 2, options, IntPtr.Zero, 0)
             if status < 0 {
                 let error = NtError(status)
                 // Some redirectors cannot open relative to a directory handle.
                 if error == 1 || error == 50 || error == 87 {
                     let absolute = Marshal.StringToHGlobalUni(path)
                     try {
-                        let fallback = CreateFile(absolute, access, share, IntPtr.Zero, 1, OpenReparsePoint | 0x80, IntPtr.Zero)
+                        let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
+                        let fallback = CreateFile(absolute, access, 0, IntPtr.Zero, 1, flags, IntPtr.Zero)
                         if !fallback.IsInvalid { return fallback }
                         let fallbackError = Marshal.GetLastPInvokeError()
                         fallback.Dispose()
@@ -171,9 +142,6 @@ internal shared class WindowsAtomicFile {
             Marshal.FreeHGlobal(buffer)
         }
     }
-
-    private func Unconfirmed(target string, cause Exception) IOException ->
-        IOException("Atomic write to '$target' may have published; its durable commit is unconfirmed.", cause)
 
     private func ValidateTarget(path string, resolved string, target string, parent SafeFileHandle,
                                 identity (int64, int64, int64)?, access RawSecurityDescriptor?) {
@@ -223,10 +191,10 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func OpenFile(path string, readDacl bool, delete bool = false) SafeFileHandle? {
+    private func OpenFile(path string, readDacl bool) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(path)
         try {
-            let access = 0x80u | (if readDacl { 0x20000u } else { 0u }) | (if delete { 0x10000u } else { 0u })
+            let access = 0x80u | (if readDacl { 0x20000u } else { 0u })
             let handle = CreateFile(name, access, 7, IntPtr.Zero, 3,
                                     OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
             if handle.IsInvalid {
@@ -300,6 +268,8 @@ internal shared class WindowsAtomicFile {
     }
 
     private func PreserveDacl(handle SafeFileHandle, temporary string, expected RawSecurityDescriptor) {
+        // Reapplying an already inherited DACL can change its inheritance state.
+        if SameDacl(GetDacl(handle, temporary), expected) { return }
         let bytes = AclBytes(expected.DiscretionaryAcl)
         let dacl = if bytes.Length != 0 { Marshal.AllocHGlobal(bytes.Length) } else { IntPtr.Zero }
         try {
@@ -332,8 +302,18 @@ internal shared class WindowsAtomicFile {
     private func SameDacl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
         let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
             ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired
-        return (expected.ControlFlags & flags) == (actual.ControlFlags & flags) &&
-            AclBytes(expected.DiscretionaryAcl).AsSpan().SequenceEqual(AclBytes(actual.DiscretionaryAcl))
+        if (expected.ControlFlags & flags) != (actual.ControlFlags & flags) { return false }
+        let left = actual.DiscretionaryAcl
+        let right = expected.DiscretionaryAcl
+        if left == nil || right == nil { return left == nil && right == nil }
+        if left.Count != right.Count { return false }
+        // ACE order, types, flags, masks and trustees matter; ACL header revision and padding do not.
+        var i = 0
+        while i < left.Count {
+            if !left[i].Equals(right[i]) { return false }
+            i++
+        }
+        return true
     }
 
     private func ReadDacl(descriptor nint, path string) RawSecurityDescriptor {
@@ -350,17 +330,6 @@ internal shared class WindowsAtomicFile {
         let bytes = [acl.BinaryLength]uint8
         acl.GetBinaryForm(bytes, 0)
         return bytes
-    }
-
-    private func Move(source string, target string, flags uint32) int32 {
-        let from = Marshal.StringToHGlobalUni(source)
-        let to = Marshal.StringToHGlobalUni(target)
-        try {
-            return if MoveFile(from, to, flags) != 0 { 0 } else { Marshal.GetLastPInvokeError() }
-        } finally {
-            Marshal.FreeHGlobal(to)
-            Marshal.FreeHGlobal(from)
-        }
     }
 
     private func Win32Failure(message string, path string, error int32) IOException ->
@@ -388,8 +357,8 @@ internal shared class WindowsAtomicFile {
     private func GetFileInfo(handle SafeFileHandle, kind int32, buffer nint, size uint32) int32;
     @DllImport("kernel32.dll", EntryPoint: "GetFileInformationByHandle", SetLastError: true)
     private func GetBasicInfo(handle SafeFileHandle, buffer nint) int32;
-    @DllImport("kernel32.dll", EntryPoint: "MoveFileExW", SetLastError: true)
-    private func MoveFile(source nint, target nint, flags uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "FlushFileBuffers", SetLastError: true)
+    private func FlushFile(handle SafeFileHandle) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "GetVolumeInformationByHandleW", SetLastError: true)
     private func GetVolumeInformation(handle SafeFileHandle, label nint, labelSize uint32, serial nint,

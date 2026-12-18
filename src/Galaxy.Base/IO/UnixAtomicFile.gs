@@ -10,7 +10,8 @@ import System.Runtime.Versioning
 internal shared class UnixAtomicFile {
     internal func Write(path string, callerPath string, temporary string, durable bool, write Action[FileStream],
                         flush Action[FileStream, bool], setGroup Action[SafeFileHandle, uint32]?,
-                        syncDirectory Action[SafeFileHandle]?, setMode Action[SafeFileHandle, UnixFileMode]?) {
+                        syncDirectory Action[SafeFileHandle]?, setMode Action[SafeFileHandle, UnixFileMode]?,
+                        statStage Func[SafeFileHandle, UnixFileStatus]?) {
         let (target, exists) = AtomicFileWriter.ResolveUnixTarget(path, callerPath)
         let parent = Path.GetDirectoryName(target)!!
         let name = Path.GetFileName(target)
@@ -39,9 +40,11 @@ internal shared class UnixAtomicFile {
         let mode = if metadata != nil { metadata.Value.PermissionBits } else { UnixFileMode(0x180) }
 
         using let stage = OpenRelative(directory, temporary, WriteOnly | Create | Exclusive, if hasPermissions { 0x180 } else { 0x1B6 })
-        let staged = UnixFilePermissions.Read(stage)
+        var staged UnixFileStatus? = nil
         var published = false
         try {
+            let identity = if statStage != nil { statStage(stage) } else { UnixFilePermissions.Read(stage) }
+            staged = identity
             {
                 using let borrowed = SafeFileHandle(stage.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
@@ -60,7 +63,7 @@ internal shared class UnixAtomicFile {
             }
             if hasPermissions { VerifyPermissions(stage, temporary, user, mode, metadata) }
             let entry = UnixFilePermissions.ReadAt(directory, temporary)
-            if entry == nil || !staged.SameIdentity(entry.Value) {
+            if entry == nil || !identity.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
             ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
@@ -86,9 +89,12 @@ internal shared class UnixAtomicFile {
         } catch (failure Exception) {
             if !published {
                 try {
-                    let entry = UnixFilePermissions.ReadAt(directory, temporary)
-                    if entry != nil && staged.SameIdentity(entry.Value) {
+                    if staged == nil {
+                        // The exclusive entry belongs to us even if its first metadata read failed.
                         Remove(directory, temporary)
+                    } else {
+                        let entry = UnixFilePermissions.ReadAt(directory, temporary)
+                        if entry != nil && staged.Value.SameIdentity(entry.Value) { Remove(directory, temporary) }
                     }
                 } catch (cleanup Exception) {
                     throw AggregateException("Atomic write and temporary file cleanup both failed.", failure, cleanup)

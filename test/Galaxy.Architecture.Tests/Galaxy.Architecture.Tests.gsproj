@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Galaxy.Architecture.Metadata\Galaxy.Architecture.Metadata.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+    <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ProjectReference Include="..\..\src\**\*.gsproj" />
   </ItemGroup>
 </Project>

@@ -34,6 +34,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |
 | [0037](0037-conservative-string-literal-codegen.md) | Conservative String Literal Codegen | Accepted | 2026-12-17 |
 | [0038](0038-s7-sidecar-build-form-measurements.md) | Measure both S11 build forms on the same runner | Accepted | 2026-12-17 |
+| [0039](0039-tier2-string-catalog-and-test-map.md) | Tier-2 String Catalog and Test Map | Accepted | 2026-12-17 |
 
 ## Template
 

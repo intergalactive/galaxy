@@ -96,6 +96,92 @@ public static class RethrowFixture
 
     public static void Work(int[,,] array) => _ = Task.Delay(1);
 
+    public static void BlockRank(int[,] _, Task work) => work.Wait();
+    public static void BlockRank(int[,,] _, Task work) => work.Wait();
+
+    public static void PollRank(int[,] _, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested) { }
+    }
+
+    public static void PollRank(int[,,] _, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested) { }
+    }
+
+    public static Task LosesTaskOnFailedTypeTest()
+    {
+        object pending = Task.Delay(1);
+        if (pending is Task<int> typed)
+        {
+            return typed;
+        }
+
+        return null;
+    }
+
+    private static Task ProduceTask() => Task.Delay(1);
+    private static TimeSpan WaitDuration() => TimeSpan.FromSeconds(1);
+
+    public static unsafe void DiscardsIndirectResult()
+    {
+        delegate* managed<Task> call = &ProduceTask;
+        _ = call();
+    }
+
+    public static unsafe Task ReturnsIndirectResult()
+    {
+        delegate* managed<Task> call = &ProduceTask;
+        return call();
+    }
+
+    public static unsafe Task LosesTaskBelowIndirectArguments()
+    {
+        delegate* managed<TimeSpan> duration = &WaitDuration;
+        return Task.Delay(1).WaitAsync(duration());
+    }
+
+    public static void CanSkipWorkWhilePolling(CancellationToken token, bool doWork, Action work)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            if (doWork)
+                work();
+        }
+    }
+
+    public static void WorksInFinallyWhileCheckingCancellation(CancellationToken token, Action work)
+    {
+        while (true)
+        {
+            try
+            {
+                if (token.IsCancellationRequested)
+                    return;
+            }
+            finally
+            {
+                work();
+            }
+        }
+    }
+
+    public static void PollsTaskInFinally(Task work, bool keep)
+    {
+        while (keep)
+        {
+            try
+            {
+                if (work == null)
+                    return;
+            }
+            finally
+            {
+                _ = work!.IsCompleted;
+            }
+        }
+    }
+
     public static class GenericOwner<T> where T : notnull
     {
         public static class Nested<U>

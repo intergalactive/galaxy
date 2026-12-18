@@ -13,6 +13,22 @@ public class AsyncViolationsFixture {
     private var counter int32 = 0
     private var retained Task? = nil
 
+    public func ObservesVoidHandle(taskScope OwnedTaskScope) bool {
+        return taskScope.Spawn((_) -> Task.CompletedTask).IsCompleted
+    }
+
+    public func ObservesResultHandle(taskScope OwnedTaskScope) Exception? {
+        return taskScope.Spawn[int32]((_) -> Task.FromResult(1)).Fault
+    }
+
+    public func DiscardsVoidCompletion(taskScope OwnedTaskScope) {
+        let _ = taskScope.Spawn((_) -> Task.CompletedTask).Completion
+    }
+
+    public func ReturnsResultCompletion(taskScope OwnedTaskScope) Task[int32] {
+        return taskScope.Spawn[int32]((_) -> Task.FromResult(1)).Completion
+    }
+
     public async func ReturnAwaitWithUsingAsync(work Task[int32], token CancellationToken) Task[int32] {
         using let registration = token.Register(() -> GC.KeepAlive(work))
         return await work

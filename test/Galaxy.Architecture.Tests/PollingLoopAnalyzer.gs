@@ -6,107 +6,104 @@ import System.Collections.Generic
 import System.Reflection.Metadata
 
 internal class PollingLoopAnalyzer {
+    private const MaxRoutesPerInstruction int32 = 64
+
+    private class Node {
+        internal let Index int32
+        internal let Unwind []IlDestination
+        internal let Edges List[int32] = List[int32]()
+
+        internal init(index int32, unwind []IlDestination) {
+            Index = index
+            Unwind = unwind
+        }
+    }
+
     private let typeNames UninstantiatedTypeNames
-    private let compilerReadiness HashSet[int32]
+    private let awaits CompilerAwaits
     private let siteKey string
     private let allowlist BlockingAllowlist
     private let matchedAllowlistKeys HashSet[string]
 
     internal init(
         typeNames UninstantiatedTypeNames,
-        compilerReadiness HashSet[int32],
+        awaits CompilerAwaits,
         siteKey string,
         allowlist BlockingAllowlist,
         matchedAllowlistKeys HashSet[string]
     ) {
         this.typeNames = typeNames
-        this.compilerReadiness = compilerReadiness
+        this.awaits = awaits
         this.siteKey = siteKey
         this.allowlist = allowlist
         this.matchedAllowlistKeys = matchedAllowlistKeys
     }
 
-    internal func Analyze(body DecodedMethodBody, violations List[string]) {
+    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, violations List[string]) {
         let ins = body.Instructions
         let count = ins.Length
         if count == 0 {
             return
         }
 
-        let offsetToIndex = Dictionary[int32, int32](count)
+        let targets = [count]CallTarget?
+        var anyPoll = false
         for i in 0 ... count {
-            offsetToIndex[ins[i].Offset] = i
-        }
-
-        let adjacency = BuildControlFlowGraph(ins, offsetToIndex)
-        let sccs = FindStronglyConnectedComponents(count, adjacency)
-
-        for scc in sccs {
-            if !IsCycle(scc, adjacency) {
-                continue
+            if ins[i].IsCall {
+                if let target = typeNames.ResolveCallTarget(ins[i].Token) {
+                    targets[i] = target
+                    anyPoll = anyPoll || IsCancellationPoll(target) || IsStrictPoll(i, target)
+                }
             }
-            InspectCycle(scc, ins, violations)
         }
+        if !anyPoll {
+            return
+        }
+        let nodes = BuildControlFlowGraph(ins, flow)
+        if nodes == nil {
+            violations.Add("PollingLoop: $siteKey cannot prove absence of polling after complex exception routing")
+            return
+        }
+        let adjacency = [nodes.Count][]int32
+        let withoutWork = [nodes.Count][]int32
+        for i in 0 ... nodes.Count {
+            let node = nodes[i]
+            adjacency[i] = node.Edges.ToArray()
+            withoutWork[i] = adjacency[i]
+            if let target = targets[node.Index] {
+                if awaits.Continuations.ContainsKey(node.Index) ||
+                   (!IsCancellationPoll(target) && !IsStrictPoll(node.Index, target) &&
+                    !IsAwaiterIsCompletedPoll(target) && !IsPureMemoryFenceOrVolatileRead(target)) {
+                    withoutWork[i] = Array.Empty[int32]()
+                }
+            }
+        }
+        let reported = HashSet[int32]()
+        ReportCycles(adjacency, nodes, ins, targets, false, reported, violations)
+        ReportCycles(withoutWork, nodes, ins, targets, true, reported, violations)
     }
 
-    private func InspectCycle(scc List[int32], ins []ILInstruction, violations List[string]) {
-        var hasAsyncSuspension = false
-        var hasSubstantiveNonSpinCall = false
-        let cancellationPolls = List[int32]()
-        let reportedOffsets = HashSet[int32]()
-
-        for i in scc {
-            let inst = ins[i]
-            if !inst.IsCall {
-                continue
-            }
-            let target = typeNames.ResolveCallTarget(inst.Token)
-            if target == nil {
-                continue
-            }
-
-            if IsAsyncSuspension(target) {
-                hasAsyncSuspension = true
-                continue
-            }
-
-            if IsSpinWaitCall(target) {
-                ReportOrAllow(inst.Offset, target, reportedOffsets, violations)
-                continue
-            }
-
-            if IsTaskStatusPoll(target) {
-                ReportOrAllow(inst.Offset, target, reportedOffsets, violations)
-                continue
-            }
-
-            if IsAwaiterIsCompletedPoll(target) {
-                if !compilerReadiness.Contains(i) {
-                    ReportOrAllow(inst.Offset, target, reportedOffsets, violations)
-                }
-                continue
-            }
-
-            if IsCancellationPoll(target) {
-                cancellationPolls.Add(i)
-                continue
-            }
-
-            if !IsPureMemoryFenceOrVolatileRead(target) {
-                hasSubstantiveNonSpinCall = true
-            }
-        }
-
-        // Flag tight busy-wait cancellation loops (`while !ct.IsCancellationRequested { }`) that do no
-        // async suspension or substantive blocking/work calls.
-        if !hasAsyncSuspension && !hasSubstantiveNonSpinCall && cancellationPolls.Count > 0 {
-            for idx in cancellationPolls {
-                if let target = typeNames.ResolveCallTarget(ins[idx].Token) {
-                    ReportOrAllow(ins[idx].Offset, target, reportedOffsets, violations)
+    private func ReportCycles(
+        graph [][]int32, nodes List[Node], ins []ILInstruction, targets []CallTarget?,
+        cancellationOnly bool, reported HashSet[int32], violations List[string]
+    ) {
+        for scc in FindStronglyConnectedComponents(nodes.Count, graph) {
+            if IsCycle(scc, graph) {
+                for id in scc {
+                    let index = nodes[id].Index
+                    if let target = targets[index] {
+                        if (if cancellationOnly { IsCancellationPoll(target) } else { IsStrictPoll(index, target) }) {
+                            ReportOrAllow(ins[index].Offset, target, reported, violations)
+                        }
+                    }
                 }
             }
         }
     }
+
+    private func IsStrictPoll(index int32, target CallTarget) bool ->
+        IsSpinWaitCall(target) || IsTaskStatusPoll(target) ||
+        (IsAwaiterIsCompletedPoll(target) && !awaits.Readiness.Contains(index))
 
     private func ReportOrAllow(
         offset int32,
@@ -126,26 +123,54 @@ internal class PollingLoopAnalyzer {
         violations.Add("PollingLoop: $siteKey polls $targetKey in loop at IL_${offset:X4}")
     }
 
-    private func BuildControlFlowGraph(ins []ILInstruction, offsetToIndex Dictionary[int32, int32]) [][]int32 {
+    private func BuildControlFlowGraph(ins []ILInstruction, flow IlExceptionFlow) List[Node]? {
         let count = ins.Length
-        let graph = [count][]int32
-        for i in 0 ... count {
+        let graph = List[Node]()
+        let ids = [count]Dictionary[string, int32]?
+        let _ = AddNode(graph, ids, 0, Array.Empty[IlDestination]())
+        let ignoreHandlers = HashSet[int32]()
+        var k = 0
+        while k < graph.Count {
+            let node = graph[k]
+            k += 1
+            let i = node.Index
             let inst = ins[i]
             let op = inst.OpCode
+            if flow.MayThrow(inst) {
+                for route in flow.Raise(inst.Offset, flow.ThrownType(i), false, ignoreHandlers) {
+                    let (exitsCleanup, staysInCleanup) = flow.CleanupExit(inst.Offset, route)
+                    if exitsCleanup && staysInCleanup && node.Unwind.Length > 0 {
+                        return nil
+                    }
+                    let tail = if !exitsCleanup && staysInCleanup { node.Unwind } else { Array.Empty[IlDestination]() }
+                    if !Follow(graph, ids, node, flow, route, tail) {
+                        return nil
+                    }
+                }
+            }
+            if op == ILOpCode.Leave || op == ILOpCode.Leave_s {
+                if !Follow(graph, ids, node, flow, flow.Leave(inst.Offset, inst.BranchTarget), node.Unwind) {
+                    return nil
+                }
+                continue
+            }
+            if op == ILOpCode.Endfinally || op == ILOpCode.Endfilter {
+                if node.Unwind.Length > 0 && !Follow(graph, ids, node, flow, node.Unwind, Array.Empty[IlDestination]()) {
+                    return nil
+                }
+                continue
+            }
             if op == ILOpCode.Ret || op == ILOpCode.Throw || op == ILOpCode.Rethrow ||
-               op == ILOpCode.Endfinally || op == ILOpCode.Endfilter || op == ILOpCode.Jmp {
-                graph[i] = Array.Empty[int32]()
+               op == ILOpCode.Jmp {
                 continue
             }
 
             let edges = List[int32]()
-            if op == ILOpCode.Br || op == ILOpCode.Br_s || op == ILOpCode.Leave || op == ILOpCode.Leave_s {
-                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
-                    edges.Add(targetIdx)
-                }
+            if awaits.Continuations.TryGetValue(i, out let resume) {
+                edges.Add(resume)
             } else if op == ILOpCode.Switch {
                 for targetOffset in inst.SwitchTargets {
-                    if offsetToIndex.TryGetValue(targetOffset, out let targetIdx) {
+                    if flow.Offsets.TryGetValue(targetOffset, out let targetIdx) {
                         edges.Add(targetIdx)
                     }
                 }
@@ -153,18 +178,60 @@ internal class PollingLoopAnalyzer {
                     edges.Add(i + 1)
                 }
             } else if inst.BranchTarget >= 0 {
-                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
+                if flow.Offsets.TryGetValue(inst.BranchTarget, out let targetIdx) {
                     edges.Add(targetIdx)
                 }
-                if i + 1 < count {
+                if i + 1 < count && op != ILOpCode.Br && op != ILOpCode.Br_s {
                     edges.Add(i + 1)
                 }
             } else if i + 1 < count {
                 edges.Add(i + 1)
             }
-            graph[i] = edges.ToArray()
+            for dest in edges {
+                let id = AddNode(graph, ids, dest, node.Unwind)
+                if id < 0 {
+                    return nil
+                }
+                node.Edges.Add(id)
+            }
         }
+
         return graph
+    }
+
+    private func AddNode(graph List[Node], ids []Dictionary[string, int32]?, index int32, unwind []IlDestination) int32 {
+        let routes = ids[index] ?? Dictionary[string, int32](StringComparer.Ordinal)
+        ids[index] = routes
+        let parts = [unwind.Length]int32
+        for i in 0 ... unwind.Length {
+            parts[i] = unwind[i].Index
+        }
+        let key = string.Join(",", parts)
+        if routes.TryGetValue(key, out let id) {
+            return id
+        }
+        if routes.Count >= MaxRoutesPerInstruction || unwind.Length >= MaxRoutesPerInstruction {
+            return -1
+        }
+        let newId = graph.Count
+        routes.Add(key, newId)
+        graph.Add(Node(index, unwind))
+        return newId
+    }
+
+    private func Follow(
+        graph List[Node], ids []Dictionary[string, int32]?, node Node, flow IlExceptionFlow,
+        route []IlDestination, tail []IlDestination
+    ) bool {
+        let dest = route[0].Index
+        if dest >= 0 {
+            let id = AddNode(graph, ids, dest, flow.ContinueRoute(route, tail))
+            if id < 0 {
+                return false
+            }
+            node.Edges.Add(id)
+        }
+        return true
     }
 
     // Iterative Tarjan SCC algorithm to find all CFG cycles without recursion-depth risk.
@@ -256,11 +323,6 @@ internal class PollingLoopAnalyzer {
             }
         }
         return false
-    }
-
-    private func IsAsyncSuspension(target CallTarget) bool {
-        return (target.MethodName == "AwaitUnsafeOnCompleted" || target.MethodName == "AwaitOnCompleted") &&
-               target.DeclaringType.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal)
     }
 
     private func IsSpinWaitCall(target CallTarget) bool {

@@ -107,6 +107,19 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
             return nil
         }
         let reader = assembly.Metadata
+        if opCode == ILOpCode.Calli {
+            if handle.Kind != HandleKind.StandaloneSignature {
+                return nil
+            }
+            try {
+                let signature = reader.GetStandaloneSignature(StandaloneSignatureHandle(handle))
+                    .DecodeMethodSignature[ResolvedType, GenericTypeContext](this, GenericTypeContext.Empty)
+                let target = CallTarget("indirect", "calli", FormatSignature(signature))
+                return BuildCallInfo(opCode, target, ResolvedType(""), signature)
+            } catch (BadImageFormatException) {
+                return nil
+            }
+        }
         var innerHandle = handle
         var methodArgs = ImmutableArray[ResolvedType].Empty
         if innerHandle.Kind == HandleKind.MethodSpecification {
@@ -258,13 +271,12 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     }
 
     private func FormatSignature(signature MethodSignature[ResolvedType]) string {
-        let arity = if signature.GenericParameterCount == 0 { "" } else { "``${signature.GenericParameterCount}" }
         let paramCount = signature.ParameterTypes.Length
         let params = [paramCount]string
         for i in 0 ... paramCount {
             params[i] = signature.ParameterTypes[i].Format()
         }
-        return "$arity(${string.Join(", ", params)}):${signature.ReturnType.Format()}"
+        return SignatureNames.RenderMethod(signature.GenericParameterCount, params, signature.ReturnType.Format())
     }
 
     private func ResolveParentResolvedType(parent EntityHandle) ResolvedType {
@@ -328,7 +340,7 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         ResolvedType(genericType.Name, arguments)
 
     public func GetArrayType(element ResolvedType, shape ArrayShape) ResolvedType ->
-        ResolvedType("${element.Format()}[]")
+        ResolvedType(SignatureNames.RenderArray(element.Format(), shape))
 
     public func GetSZArrayType(element ResolvedType) ResolvedType ->
         ResolvedType("${element.Format()}[]")

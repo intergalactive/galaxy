@@ -276,17 +276,19 @@ public class OwnedTaskScopeTests {
 
         TaskScheduler.UnobservedTaskException += handler
         try {
-            let recordedFaults = await RunUnawaitedFaultingScopeAsync(sentinelVoid, sentinelResult)
+            let (recordedFaults, voidCompletion, resultCompletion) = await RunUnawaitedFaultingScopeAsync(sentinelVoid, sentinelResult)
             Assert.Equal(2, recordedFaults.Count)
             Assert.Contains(recordedFaults, ex -> ex.Message == sentinelVoid)
             Assert.Contains(recordedFaults, ex -> ex.Message == sentinelResult)
 
-            // Force finalization of the unawaited task handles to verify zero UnobservedTaskException events.
-            for _ in 0 ... 3 {
+            let collected = SpinWait.SpinUntil(() -> {
                 GC.Collect()
                 GC.WaitForPendingFinalizers()
-                GC.Collect()
-            }
+                return !voidCompletion.IsAlive && !resultCompletion.IsAlive
+            }, TimeSpan.FromSeconds(5))
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            Assert.True(collected, "Both faulted completions must be collected for this test to exercise finalization.")
 
             lock gate {
                 Assert.Empty(unobserved)
@@ -296,7 +298,8 @@ public class OwnedTaskScopeTests {
         }
     }
 
-    private async func RunUnawaitedFaultingScopeAsync(sentinelVoid string, sentinelResult string) Task[IReadOnlyList[Exception]] {
+    private async func RunUnawaitedFaultingScopeAsync(sentinelVoid string, sentinelResult string)
+        Task[(IReadOnlyList[Exception], WeakReference, WeakReference)] {
         await using let taskScope = OwnedTaskScope()
         let voidHandle = taskScope.Spawn(async (ct) -> {
             await Task.Yield()
@@ -310,11 +313,8 @@ public class OwnedTaskScopeTests {
         await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.True(voidHandle.IsFaulted)
         Assert.True(resultHandle.IsFaulted)
-        Assert.Equal(sentinelVoid, voidHandle.Fault?.Message)
-        Assert.Equal(sentinelResult, resultHandle.Fault?.Message)
-
-        // Deliberately do NOT await voidHandle.Completion or resultHandle.Completion here.
-        return taskScope.GetFaults()
+        // Reading Fault or awaiting Completion would observe the exception and mask a regression.
+        return (taskScope.GetFaults(), WeakReference(voidHandle.Completion), WeakReference(resultHandle.Completion))
     }
 
     @Fact
@@ -327,8 +327,52 @@ public class OwnedTaskScopeTests {
 
         let ex = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
         Assert.Equal("expected-boom", ex.Message)
+        Assert.Same(ex, handle.Fault)
         await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Single(taskScope.GetFaults())
+    }
+
+    @Fact
+    public async func VoidFaultGetterReturnsOriginalException() Task {
+        await using let taskScope = OwnedTaskScope()
+        let expected = InvalidOperationException("expected void fault")
+        let handle = taskScope.Spawn((_) -> Task.FromException(expected))
+        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Same(expected, handle.Fault)
+    }
+
+    @Fact
+    public async func ShutdownAsync_DecisionCannotOvertakeInFlightTimeoutPublication() Task {
+        let clock = ManualTimeProvider()
+        let timeoutEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let deciding = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let publish = ManualResetEventSlim(false)
+        await using let taskScope = OwnedTaskScope(clock, () -> {
+            let _ = timeoutEntered.TrySetResult()
+            Assert.True(publish.Wait(TimeSpan.FromSeconds(5)))
+        }, () -> {
+            let _ = deciding.TrySetResult()
+        })
+        let _ = taskScope.Spawn((_) -> allowExit.Task)
+        let budget = TimeSpan.FromSeconds(1)
+        let shutdown = taskScope.ShutdownAsync(budget)
+        let advance = Task.Factory.StartNew(() -> clock.Advance(budget), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default)
+        try {
+            await timeoutEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let _ = allowExit.TrySetResult()
+            await deciding.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let first = await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromMilliseconds(150)))
+            Assert.NotSame(shutdown, first)
+        } finally {
+            let _ = allowExit.TrySetResult()
+            publish.Set()
+            await advance.WaitAsync(TimeSpan.FromSeconds(5))
+        }
+        let _ = await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(5)))
+        Assert.True(shutdown.IsCompleted)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown)
     }
 
     @Fact

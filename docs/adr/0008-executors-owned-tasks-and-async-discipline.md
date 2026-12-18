@@ -45,7 +45,9 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
      `TimeProvider` deadline before triggering asynchronous cancellation
      (`CancelAsync`), applies the single remaining budget across both cancellation
      callbacks and task drain, and treats an expired timeout irrevocably (late
-     completion never erases a `TimeoutException`). If timer creation fails,
+     completion never erases a `TimeoutException`). The timer's incomplete
+     check and timeout publication share a lock with the success decision.
+     If timer creation fails,
      shutdown still initiates cancellation; the caller can retry an unbounded
      wait. `DisposeAsync()` waits without a deadline.
    - Reentrant `ShutdownAsync()` / `DisposeAsync()` calls from inside an owned
@@ -86,7 +88,8 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         operations, locals, and hoisted async state-machine fields, rejecting
         popped, unconsumed, or overwritten-before-consumption tasks in both sync
         and `async` methods. Consumption on one path does not satisfy another.
-        Task and awaiter property reads do not transfer ownership.
+        Task, awaiter, and owned-handle status or fault reads do not transfer
+        ownership. `OwnedTaskHandle.Completion` carries its handle's obligation.
         `ConfigureAwait`, `AsTask`, and `GetAwaiter` carry the obligation to their
         result; observing or discarding that result does not consume it.
         `WaitAsync` creates a separately tracked wait: cancellation or timeout
@@ -100,12 +103,16 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         `<Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>`
         entry is listed in
         [`async-blocking-allowlist.txt`](../../test/Galaxy.Architecture.Tests/async-blocking-allowlist.txt).
+        Both signatures keep the array shape from metadata, including rank.
         Stale allowlist entries fail the gate.
      3. **No polling loops outside the allowlist:** Tarjan SCC cycle detection
         rejects control-flow loops that poll `Task`/`ValueTask` readiness or
         status (`IsCompleted`, `IsCompletedSuccessfully`, `IsCanceled`,
         `IsFaulted`, `Status`), invoke `Thread.SpinWait`/`Thread.Yield`/
         `SpinWait.SpinOnce`, or tight-spin on `CancellationToken.IsCancellationRequested`.
+        To detect tight cancellation polling, the graph cuts paths at work
+        or suspension instructions and checks whether any polling cycle remains.
+        Leaves and exceptional routes traverse cleanup before their target.
         Awaiter readiness calls are exempt only at the matched compiler sites.
      4. **No sync lock held across `await`:** `gsc 0.6.85` rejects `await`
         inside `lock` at compile time with `GS0575` (verified by an isolated
@@ -138,11 +145,16 @@ allowlist still records intentional exceptions to those rules.
 
 The gates are intraprocedural; they do not prove that a callee that receives a
 task retains it, or track lock ownership across calls. Both gates route
-`leave` and exceptions through enclosing cleanup before continuing. Task
+`leave` and exceptions through enclosing cleanup before continuing; the
+polling graph uses the same routing and keeps each cleanup continuation
+separate. Task
 analysis follows recognized compiler suspensions and checks obligations at
 normal returns, handler exits, explicit throws that can escape, and implicit
 exceptions that unwind through `finally` or `fault`. An argument transfers to
 a callee only on normal completion; failed dispatch may not reach the callee.
+Indirect calls use their standalone signatures for arguments and returned
+tasks. An unreadable indirect signature is a finding. An `isinst` result of
+null is not proof that the original task was null.
 The analysis does not check direct
 implicit exceptional exits without cleanup. An exception that leaves an inner
 cleanup but stays in an outer one invalidates the pending continuation; the

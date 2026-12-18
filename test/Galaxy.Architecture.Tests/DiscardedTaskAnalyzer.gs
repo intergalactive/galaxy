@@ -147,14 +147,16 @@ internal class DiscardedTaskAnalyzer {
         // Identify all tracked Task / ValueTask / OwnedTaskHandle production instructions first.
         let prodTargets = Dictionary[int32, CallTarget]()
         let callInfos = [count]CallInfo?
+        var unresolvedIndirectCall = false
         for i in 0 ... count {
             let inst = ins[i]
-            if !inst.IsCall {
+            if !inst.IsCall && inst.OpCode != ILOpCode.Calli {
                 continue
             }
             let info = typeNames.ResolveCallInfo(inst.OpCode, inst.Token)
             callInfos[i] = info
             if info == nil {
+                unresolvedIndirectCall = unresolvedIndirectCall || inst.OpCode == ILOpCode.Calli
                 continue
             }
             if IsTrackedProduction(inst.OpCode, info) {
@@ -162,7 +164,7 @@ internal class DiscardedTaskAnalyzer {
             }
         }
 
-        if prodTargets.Count == 0 {
+        if prodTargets.Count == 0 && !unresolvedIndirectCall {
             return
         }
 
@@ -176,6 +178,7 @@ internal class DiscardedTaskAnalyzer {
         let overwrittenProds = HashSet[int32]()
         let uncertainCleanup = HashSet[int32]()
         let uncertainFilters = HashSet[int32]()
+        let uncertainIndirectCalls = HashSet[int32]()
         SeedState(0, FlowState(), inStates, queue, unconsumed)
         for region in body.ExceptionRegions {
             if IsBuilderExceptionHandler(region, ins, callInfos, offsetToIndex) {
@@ -191,6 +194,9 @@ internal class DiscardedTaskAnalyzer {
             }
             let state = snapshot.Clone()
             let op = inst.OpCode
+            if op == ILOpCode.Calli && callInfos[i] == nil {
+                let _ = uncertainIndirectCalls.Add(inst.Offset)
+            }
             let explicitThrow = op == ILOpCode.Throw || op == ILOpCode.Rethrow
             if flow.MayThrow(inst) && !IsCompilerStorage(inst) {
                 for route in flow.Raise(inst.Offset, flow.ThrownType(i), explicitThrow, builderHandlers) {
@@ -309,6 +315,9 @@ internal class DiscardedTaskAnalyzer {
         for offset in uncertainFilters {
             violations.Add("DiscardedTask: $siteKey cannot prove task ownership after exception filter rejection at IL_${offset:X4}")
         }
+        for offset in uncertainIndirectCalls {
+            violations.Add("DiscardedTask: $siteKey cannot prove task ownership at indirect call at IL_${offset:X4}")
+        }
     }
 
     private func StepInstruction(
@@ -322,10 +331,13 @@ internal class DiscardedTaskAnalyzer {
     ) {
         let op = inst.OpCode
 
-        if inst.IsCall {
+        if inst.IsCall || op == ILOpCode.Calli {
             if let info = callInfo {
-                let forwards = info.HasReceiver && ForwardsTask(info.Target)
-                let observes = info.HasReceiver && ObservesTask(info.Target)
+                if op == ILOpCode.Calli {
+                    let _ = state.Pop()
+                }
+                let forwards = op != ILOpCode.Calli && info.HasReceiver && ForwardsTask(info.Target)
+                let observes = op != ILOpCode.Calli && info.HasReceiver && ObservesTask(info.Target)
                 var forwarded HashSet[int32]? = nil
                 for operand in 0 ... info.PopCount {
                     let values = state.Pop()
@@ -416,7 +428,14 @@ internal class DiscardedTaskAnalyzer {
             return
         }
 
-        if op == ILOpCode.Box || op == ILOpCode.Castclass || op == ILOpCode.Isinst ||
+        if op == ILOpCode.Isinst {
+            // A failed type test can produce null even when its operand is a live task.
+            let _ = state.Pop()
+            state.PushEmpty()
+            return
+        }
+
+        if op == ILOpCode.Box || op == ILOpCode.Castclass ||
            op == ILOpCode.Unbox || op == ILOpCode.Unbox_any {
             let v = state.Pop()
             state.Push(v)
@@ -449,13 +468,6 @@ internal class DiscardedTaskAnalyzer {
             MarkConsumed(state.Pop(), state)
             let _ = state.Pop()
             let _ = state.Pop()
-            return
-        }
-
-        if op == ILOpCode.Calli {
-            while state.Stack.Count > 0 {
-                MarkConsumed(state.Pop(), state)
-            }
             return
         }
 
@@ -682,6 +694,9 @@ internal class DiscardedTaskAnalyzer {
 
     private func ForwardsTask(target CallTarget) bool {
         let name = target.MethodName
+        if IsOwnedTaskHandle(target.DeclaringType) {
+            return name == "get_Completion"
+        }
         if IsFrameworkTask(target.DeclaringType) {
             return name == "ConfigureAwait" || name == "AsTask" || name == "GetAwaiter"
         }
@@ -699,7 +714,7 @@ internal class DiscardedTaskAnalyzer {
         if !target.MethodName.StartsWith("get_", StringComparison.Ordinal) {
             return false
         }
-        return IsFrameworkTask(target.DeclaringType) || (switch target.DeclaringType {
+        return IsFrameworkTask(target.DeclaringType) || IsOwnedTaskHandle(target.DeclaringType) || (switch target.DeclaringType {
             case "System.Runtime.CompilerServices.TaskAwaiter" or
                  "System.Runtime.CompilerServices.TaskAwaiter`1" or
                  "System.Runtime.CompilerServices.ValueTaskAwaiter" or
@@ -711,6 +726,9 @@ internal class DiscardedTaskAnalyzer {
             default: false
         })
     }
+
+    private func IsOwnedTaskHandle(typeName string) bool ->
+        typeName == "Galaxy.Base.Concurrency.OwnedTaskHandle" || typeName == "Galaxy.Base.Concurrency.OwnedTaskHandle`1"
 
     private func IsSentinelTaskPropertyGetter(target CallTarget) bool {
         if target.MethodName == "get_CompletedTask" &&
@@ -727,9 +745,7 @@ internal class DiscardedTaskAnalyzer {
             target.DeclaringType == "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1") {
             return true
         }
-        if target.MethodName == "get_Completion" &&
-           (target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskHandle" ||
-            target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskHandle`1") {
+        if target.MethodName == "get_Completion" && IsOwnedTaskHandle(target.DeclaringType) {
             return true
         }
         return false

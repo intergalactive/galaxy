@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Metadata
 
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
 import System.Reflection.Metadata
 
@@ -56,10 +57,18 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
         return reader.GetTypeSpecification(handle).DecodeSignature[string, int32](this, context)
     }
 
-    public func Method(signature MethodSignature[string]) string {
-        let arity = if signature.GenericParameterCount == 0 { "" } else { "``${signature.GenericParameterCount}" }
-        return "$arity(${string.Join(", ", signature.ParameterTypes)}):${signature.ReturnType}"
+    shared {
+        internal func RenderMethod(genericArity int32, parameters IEnumerable[string], result string) string {
+            let arity = if genericArity == 0 { "" } else { "``$genericArity" }
+            return "$arity(${string.Join(", ", parameters)}):$result"
+        }
+
+        internal func RenderArray(element string, shape ArrayShape) string ->
+            "$element[rank=${shape.Rank};sizes=${string.Join(",", shape.Sizes)};lower=${string.Join(",", shape.LowerBounds)}]"
     }
+
+    public func Method(signature MethodSignature[string]) string ->
+        RenderMethod(signature.GenericParameterCount, signature.ParameterTypes, signature.ReturnType)
 
     public func FullMethod(method MethodDefinition) string ->
         FullSignature(method.DecodeSignature[string, int32](this, 0))
@@ -82,7 +91,7 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
     public func GetGenericInstantiation(typeName string, arguments ImmutableArray[string]) string ->
         "$typeName<${string.Join(", ", arguments)}>"
     public func GetArrayType(element string, shape ArrayShape) string ->
-        "$element[rank=${shape.Rank};sizes=${string.Join(",", shape.Sizes)};lower=${string.Join(",", shape.LowerBounds)}]"
+        RenderArray(element, shape)
     public func GetSZArrayType(element string) string -> "$element[]"
     public func GetByReferenceType(element string) string -> "$element&"
     public func GetPointerType(element string) string -> "$element*"

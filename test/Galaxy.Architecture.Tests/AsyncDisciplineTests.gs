@@ -238,6 +238,65 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    public func BlockingAndPollingAllowlistEntriesDistinguishArrayRanks() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let rankTwo = "Int32[rank=2;sizes=;lower=0,0]"
+        let allow = BlockingAllowlist.Parse([]string{
+            "RethrowFixture|RethrowFixture|BlockRank($rankTwo, System.Threading.Tasks.Task):Void|System.Threading.Tasks.Task::Wait():Void|Fixture",
+            "RethrowFixture|RethrowFixture|PollRank($rankTwo, System.Threading.CancellationToken):Void|System.Threading.CancellationToken::get_IsCancellationRequested():Boolean|Fixture"
+        })
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, allow))
+        Assert.DoesNotContain("StaleBlockingAllowlist:", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|BlockRank($rankTwo", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|PollRank($rankTwo", report, StringComparison.Ordinal)
+        Assert.Contains("BlockingWait: RethrowFixture|RethrowFixture|BlockRank(Int32[rank=3;", report, StringComparison.Ordinal)
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|PollRank(Int32[rank=3;", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func FailedTypeTestIsNotProofThatTheOriginalTaskWasNull() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|LosesTaskOnFailedTypeTest():System.Threading.Tasks.Task discards System.Threading.Tasks.Task::Delay", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func IndirectCallsTrackTheirReturnAndDoNotConsumeValuesBelowTheirArguments() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|DiscardsIndirectResult():Void discards indirect::calli", report, StringComparison.Ordinal)
+        Assert.Contains("|LosesTaskBelowIndirectArguments():System.Threading.Tasks.Task discards System.Threading.Tasks.Task::Delay", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|ReturnsIndirectResult(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func OwnedHandleObservationDoesNotConsumeAndCompletionForwardsTheObligation() {
+        using let assembly = fixture.Open()
+        let diagnostics = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+            .Where(item -> item.StartsWith("DiscardedTask:", StringComparison.Ordinal))
+        let report = string.Join("\n", diagnostics)
+        for method in []string{"ObservesVoidHandle", "ObservesResultHandle", "DiscardsVoidCompletion"} {
+            Assert.Contains("|$method(Galaxy.Base.Concurrency.OwnedTaskScope)", report, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|ReturnsResultCompletion(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func OptionalWorkDoesNotExcuseAWorkFreeCancellationCycle() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|CanSkipWorkWhilePolling(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func PollingCyclesTraverseFinallyBeforeTheirLeaveTarget() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|PollsTaskInFinally(", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|WorksInFinallyWhileCheckingCancellation(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitAwaitersAndAsyncVoidDoNotInheritCompilerExemptions() {
         using let assembly = fixture.Open()
         let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))

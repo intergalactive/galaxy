@@ -102,6 +102,8 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private let maxRetainedFaults int32
     private let spawnScheduler TaskScheduler? = nil
     private let beforeFrameInstall Action? = nil
+    private let beforeTimeoutPublication Action? = nil
+    private let beforeBudgetDecision Action? = nil
     private let gate object = Object()
     private let faults Queue[Exception] = Queue[Exception]()
     private var totalFaultCount int64 = 0L
@@ -138,6 +140,15 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         scopeCts = CancellationTokenSource()
         scopeToken = scopeCts.Token
         maxRetainedFaults = DefaultMaxRetainedFaults
+    }
+
+    internal init(timeProvider TimeProvider, beforeTimeoutPublication Action, beforeBudgetDecision Action) {
+        this.timeProvider = timeProvider
+        scopeCts = CancellationTokenSource()
+        scopeToken = scopeCts.Token
+        maxRetainedFaults = DefaultMaxRetainedFaults
+        this.beforeTimeoutPublication = beforeTimeoutPublication
+        this.beforeBudgetDecision = beforeBudgetDecision
     }
 
     public init(parentToken CancellationToken) {
@@ -614,13 +625,17 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             return
         }
 
-        var timedOut int32 = 0
+        var timedOut = false
+        let decisionGate = Object()
         let timeoutTcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let timer = ArmShutdownTimer(
             (_) -> {
-                if !shutdownCompletion.IsCompleted {
-                    let _ = Interlocked.CompareExchange(ref timedOut, 1, 0)
-                    let _ = timeoutTcs.TrySetResult()
+                lock decisionGate {
+                    if !shutdownCompletion.IsCompleted {
+                        beforeTimeoutPublication?.Invoke()
+                        timedOut = true
+                        let _ = timeoutTcs.TrySetResult()
+                    }
                 }
             },
             budget,
@@ -629,7 +644,12 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
         let timeoutTask = timeoutTcs.Task
         let completed = await Task.WhenAny(shutdownCompletion, timeoutTask).ConfigureAwait(false)
-        if Object.ReferenceEquals(completed, timeoutTask) || Volatile.Read(in timedOut) != 0 {
+        beforeBudgetDecision?.Invoke()
+        var expired = false
+        lock decisionGate {
+            expired = timedOut
+        }
+        if expired || Object.ReferenceEquals(completed, timeoutTask) {
             throw TimeoutException("OwnedTaskScope shutdown timed out after $budget while $ActiveTaskCount task(s) remained active.")
         }
         await shutdownCompletion.ConfigureAwait(false)

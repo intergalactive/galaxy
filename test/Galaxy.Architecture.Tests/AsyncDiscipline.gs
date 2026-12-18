@@ -155,8 +155,8 @@ internal class AsyncDiscipline {
 
                 CheckBlockingWaits(siteKey, body, awaits, violations)
 
-                let pollingAnalyzer = PollingLoopAnalyzer(typeNames, awaits.Readiness, siteKey, allowlist, matchedAllowlistKeys)
-                pollingAnalyzer.Analyze(body, violations)
+                let pollingAnalyzer = PollingLoopAnalyzer(typeNames, awaits, siteKey, allowlist, matchedAllowlistKeys)
+                pollingAnalyzer.Analyze(body, flow, violations)
 
                 if isMoveNext {
                     let lockAnalyzer = SyncLockAnalyzer(typeNames, siteKey, rawTypeName)

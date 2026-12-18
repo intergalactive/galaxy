@@ -399,20 +399,138 @@ public class RunnerTests {
         Assert.Equal(3, doc.SelectNodes("//testcase")!!.Count)
         Assert.Equal(1, doc.SelectNodes("//testcase/skipped")!!.Count)
         Assert.Equal(1, doc.SelectNodes("//testcase/failure")!!.Count)
+        let scopes = doc.SelectNodes("//properties/property[@name='galaxy.cleanupScope']")!!
+        Assert.Equal(1, scopes.Count)
+        let expectedScope = if OperatingSystem.IsLinux() { "tree" } else if OperatingSystem.IsWindows() { "job" } else { "group-and-observed" }
+        Assert.Equal(expectedScope, scopes[0]!!.Attributes!!["value"]!!.Value)
+        let limit = doc.SelectSingleNode("//properties/property[@name='galaxy.cleanupLimit']/@value")
+        if OperatingSystem.IsMacOS() {
+            Assert.Contains("before it was observed is outside the cleanup proof", limit!!.Value!!, StringComparison.Ordinal)
+        } else {
+            Assert.Null(limit)
+        }
         Assert.Contains("<&>\"", doc.SelectSingleNode("//failure")!!.InnerText, StringComparison.Ordinal)
         Assert.Contains("A < B & C", doc.SelectSingleNode("//testcase/@name")!!.Value!!, StringComparison.Ordinal)
         Assert.True(XmlConvert.ToDouble(doc.DocumentElement!!.GetAttribute("time")) >= 0)
     }
 
-    @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee early-exit cleanup.")
+    @Fact
     public async func EarlyExitCleansUpLingeringGrandchild() Task {
         using let directory = TestTempDirectory("conformance-tree-exit")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
         let ready = directory.ChildPath("ready")
-        let scenario = TreeScenario(ready, true)
-        let result = await ScenarioRunner("dotnet").RunDriverAsync(DriverPath(), Supervisor(), scenario, directory.Path, watchdog.Token)
-        Assert.Equal("tree (client.ping): driver exited with code 42", result.Failure)
+        let gate = directory.ChildPath("exit")
+        let scenario = TreeScenario(ready, true, gate)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let clock = TimeProvider.System
+        let retained = RetainedDrivers()
+        let driver = DriverProcess(child, clock, waitForExit: token -> ObserveBeforeExitAsync(child, ready, gate, token))
+        let result = await RunFixtureAsync(driver, clock, retained, scenario, directory.Path, watchdog.Token)
+        Assert.Equal("tree (client.ping): driver exited with code 42", result.Error?.Message)
         AssertTreeExited(ready)
+    }
+
+    private async func ObserveBeforeExitAsync(child ProcessContainment, ready string, gate string, token CancellationToken) Task[int32] {
+        using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
+        while !File.Exists(ready) {
+            let _ = await timer.WaitForNextTickAsync(token)
+        }
+        let pid = Int32.Parse(File.ReadAllLines(ready)[2], CultureInfo.InvariantCulture)
+        while true {
+            let members = await child.GetLiveMembersAsync()
+            if System.Linq.Enumerable.Contains(members, pid) {
+                break
+            }
+            let _ = await timer.WaitForNextTickAsync(token)
+        }
+        // On macOS the group escape must already be within the observable set.
+        File.WriteAllText(gate, "")
+        return await child.WaitForExitAsync(token)
+    }
+
+    @Fact
+    public async func MatchingObservationsCannotPassUnconfirmedCleanup() Task {
+        using let directory = TestTempDirectory("conformance-unconfirmed")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let retry = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = TimeProvider.System
+        let retained = RetainedDrivers()
+        let driver = DriverProcess(child, clock, grace -> ConfirmOnRetryAsync(child.TerminateAsync(grace), grace, retry))
+        let scenario = Scenario("{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}")
+        try {
+            let result = await ScenarioRunner("dotnet", clock).RunDriverAsync(driver, scenario, directory.Path,
+                                                                             clock.GetTimestamp(), retained, watchdog.Token)
+            await retry.Task.WaitAsync(watchdog.Token)
+            Assert.Null(result.Failure)
+            Assert.Equal("cleanupUnconfirmed", result.Error?.Kind)
+            let report = ReadReport(directory, result)
+            Assert.Equal("1", report.DocumentElement!!.GetAttribute("errors"))
+            Assert.Equal("0", report.DocumentElement!!.GetAttribute("failures"))
+            let error = report.SelectSingleNode("//testcase/error")!!
+            Assert.Equal("cleanupUnconfirmed", error.Attributes!!["type"]!!.Value)
+            Assert.Contains("unresolved PIDs: [12345]", error.InnerText, StringComparison.Ordinal)
+        } finally {
+            await retained.FinishAsync()
+        }
+    }
+
+    private async func ConfirmOnRetryAsync(termination Task, grace TimeSpan, retry TaskCompletionSource) Task {
+        await termination
+        if grace != TimeSpan.Zero {
+            throw TimeoutException("Observed survivors: []; unresolved PIDs: [12345].")
+        }
+        let _ = retry.TrySetResult()
+    }
+
+    @Fact
+    public async func OutputWaitTimeoutIsAnErrorNotEof() Task {
+        using let directory = TestTempDirectory("conformance-incomplete-output")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
+        let clock = ManualTimeProvider()
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let blocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let driver = DriverProcess(child, clock, waitForOutput: (_, error) -> {
+            let drain = child.DrainOutputAsync(blocked.Task, error, TimeSpan.FromSeconds(5), clock)
+            waiting.SetResult()
+            return drain
+        })
+        let retained = RetainedDrivers()
+        let scenario = Scenario("{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}")
+        let run = RunFixtureAsync(driver, clock, retained, scenario, directory.Path, watchdog.Token)
+        await waiting.Task.WaitAsync(watchdog.Token)
+        Assert.False(run.IsCompleted)
+        clock.Advance(TimeSpan.FromSeconds(5))
+        let result = await run.WaitAsync(watchdog.Token)
+        Assert.Null(result.Failure)
+        Assert.Equal("outputIncomplete", result.Error?.Kind)
+        let report = ReadReport(directory, result)
+        Assert.Contains("output is incomplete", report.SelectSingleNode("//testcase/error")!!.InnerText, StringComparison.Ordinal)
+        let ex = await Assert.ThrowsAsync[IOException](() -> driver.ReadAsync(watchdog.Token))
+        Assert.Contains("output is incomplete", ex.Message, StringComparison.Ordinal)
+    }
+
+    private func ReadReport(directory TestTempDirectory, result ScenarioResult) XmlDocument {
+        let file = directory.ChildPath("result.xml")
+        Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
+        let report = XmlDocument()
+        report.Load(file)
+        return report
+    }
+
+    private func ContainedFixtureAsync(token CancellationToken) Task[ProcessContainment] {
+        let launch = ContainmentLaunch(DriverPath(), []string{"--conformance-protocol", "1"})
+        return ProcessContainment.StartAsync(launch, Supervisor(), token)
+    }
+
+    private async func RunFixtureAsync(driver DriverProcess, clock TimeProvider, retained RetainedDrivers,
+                                      scenario JsonElement, directory string, token CancellationToken) Task[ScenarioResult] {
+        try {
+            return await ScenarioRunner("dotnet", clock).RunDriverAsync(driver, scenario, directory, clock.GetTimestamp(), retained, token)
+        } finally {
+            await retained.FinishAsync()
+        }
     }
 
     @Theory
@@ -439,7 +557,11 @@ public class RunnerTests {
                 clock.Advance(TimeSpan.FromMinutes(5))
             }
             let result = await run
-            Assert.Equal(diagnostic, result.Failure)
+            if cancel {
+                Assert.Equal(diagnostic, result.Error?.Message)
+            } else {
+                Assert.Equal(diagnostic, result.Failure)
+            }
             AssertTreeExited(ready)
         } finally {
             stop.Cancel()
@@ -447,10 +569,11 @@ public class RunnerTests {
         }
     }
 
-    private func TreeScenario(ready string, earlyExit bool) JsonElement {
+    private func TreeScenario(ready string, earlyExit bool, gate string? = nil) JsonElement {
         let args = JsonSerializer.Serialize(ready)
         let exit = if earlyExit { "true" } else { "false" }
-        return Scenario("{\"op\":\"client.ping\",\"id\":\"tree\",\"args\":{\"treeReadyFile\":$args,\"earlyExit\":$exit}}")
+        let extra = if gate == nil { "" } else { ",\"exitGate\":" + JsonSerializer.Serialize(gate) }
+        return Scenario("{\"op\":\"client.ping\",\"id\":\"tree\",\"args\":{\"treeReadyFile\":$args,\"earlyExit\":$exit$extra}}")
     }
 
     private func DriverPath() string {
@@ -502,8 +625,8 @@ public class RunnerTests {
         let payload = String('x', 2 * 1024 * 1024)
         let scenario = Scenario("{\"op\":\"client.ping\",\"args\":{\"payload\":\"$payload\"}}")
         let result = await ScenarioRunner("dotnet").RunDriverAsync(path, Supervisor(), scenario, ".", watchdog.Token)
-        Assert.StartsWith("#1 (client.ping): could not write driver stdin:", result.Failure!!)
-        Assert.EndsWith("; driver exited with code 1", result.Failure!!)
+        Assert.StartsWith("#1 (client.ping): could not write driver stdin:", result.Error!!.Message)
+        Assert.EndsWith("; driver exited with code 1", result.Error!!.Message)
     }
 
     @OsFact(TestOs.Linux | TestOs.MacOS, "A Unix shell fixture closes its stdin before sending a readiness observation.")
@@ -521,8 +644,8 @@ public class RunnerTests {
         let scenario = Scenario("{\"op\":\"client.ping\"}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, directory.Path, watchdog.Token)
         await driver.DisposeAsync()
-        Assert.StartsWith("#1 (client.ping): could not write driver stdin:", result.Failure!!)
-        Assert.DoesNotContain("driver exited with code", result.Failure!!, StringComparison.Ordinal)
+        Assert.StartsWith("#1 (client.ping): could not write driver stdin:", result.Error!!.Message)
+        Assert.DoesNotContain("driver exited with code", result.Error!!.Message, StringComparison.Ordinal)
     }
 
     private func AssertTreeExited(ready string) {

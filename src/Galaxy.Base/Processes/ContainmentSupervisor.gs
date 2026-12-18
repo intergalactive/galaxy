@@ -24,6 +24,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
     private let reader StreamReader
     private let writer StreamWriter
     private let pid int32
+    private var inFlight Task[string]?
     private var released bool
 
     private init(host SupervisorHost, pipe NamedPipeServerStream, input NamedPipeServerStream, output NamedPipeServerStream,
@@ -50,29 +51,38 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
     }
 
-    private func RequestAsync(command string) Task[string] {
-        let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
-        return FinishRequestAsync(ExchangeAsync(command, deadline.Token), deadline)
+    private func RequestAsync(command string, token CancellationToken) Task[string] {
+        let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
+        deadline.CancelAfter(TimeSpan.FromSeconds(5))
+        return FinishRequestAsync(QueueRequestAsync(command, deadline.Token), deadline)
     }
 
-    private async func ExchangeAsync(command string, token CancellationToken) Task[string] {
-        await writer.WriteLineAsync(command.AsMemory(), token)
-        return await ReadReplyAsync(reader, token)
+    private async func QueueRequestAsync(command string, token CancellationToken) Task[string] {
+        // A caller's deadline bounds its wait, not the wire exchange. A later
+        // retry must consume the earlier reply before writing another command.
+        if let prior = inFlight {
+            let _ = await prior.WaitAsync(token)
+        }
+        token.ThrowIfCancellationRequested()
+        let current = ExchangeAsync(command)
+        inFlight = current
+        let reply = await current.WaitAsync(token)
+        inFlight = nil
+        return reply
+    }
+
+    private async func ExchangeAsync(command string) Task[string] {
+        await writer.WriteLineAsync(command.AsMemory(), CancellationToken.None)
+        return await ReadLineAsync(reader, CancellationToken.None)
     }
 
     private async func FinishRequestAsync(request Task[string], timeout CancellationTokenSource) Task[string] {
         using let deadline = timeout
-        try {
-            return await request
-        } catch (Exception) {
-            // EOF tells the isolated supervisor to hard-kill and reap its tree.
-            pipe.Dispose()
-            rethrow
-        }
+        return await request
     }
 
-    public async func SnapshotAsync() Task[ContainmentSnapshot] {
-        let fields = (await RequestAsync("list")).Split(' ')
+    public async func SnapshotAsync(token CancellationToken) Task[ContainmentSnapshot] {
+        let fields = CheckedReply(await RequestAsync("list", token)).Split(' ')
         let members = List[int32]()
         let suspected = List[int32]()
         for i in 1 ... (fields.Length - 1) {
@@ -86,13 +96,13 @@ internal class ContainmentSupervisor : ContainmentBackend {
         return ContainmentSnapshot(exitCode, members, fields[fields.Length - 1] == "+", suspected)
     }
 
-    public async func SignalAsync(hard bool) Task {
+    public async func SignalAsync(hard bool, token CancellationToken) Task {
         if !hard && OperatingSystem.IsWindows() {
             // Windows provides no cooperative, job-scoped process-tree signal.
             input.Dispose()
             return
         }
-        let _ = await RequestAsync(if hard { "kill" } else { "term" })
+        let _ = CheckedReply(await RequestAsync(if hard { "kill" } else { "term" }, token))
     }
 
     public func ReleaseAsync() Task {
@@ -105,7 +115,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
         input.Dispose()
         output.Dispose()
         error.Dispose()
-        return ConfirmReleaseAsync(WaitForSupervisorAsync(host))
+        return ConfirmReleaseAsync(WaitForSupervisorAsync(host), inFlight)
     }
 
     shared {
@@ -241,11 +251,22 @@ internal class ContainmentSupervisor : ContainmentBackend {
             return await exit
         }
 
-        private async func ConfirmReleaseAsync(exit Task[int32]) Task {
+        private async func ConfirmReleaseAsync(exit Task[int32], request Task[string]?) Task {
+            if request != nil {
+                await ObserveClosedRequestAsync(request)
+            }
             let code = await exit
             if code != 0 {
                 throw CleanupFailure(code)
             }
+        }
+
+        private async func ObserveClosedRequestAsync(request Task[string]) Task {
+            try {
+                let _ = await request
+            } catch (IOException) { }
+              catch (ObjectDisposedException) { }
+              catch (OperationCanceledException) { }
         }
 
         private func CleanupFailure(code int32) IOException ->
@@ -256,10 +277,18 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
 
         private async func ReadReplyAsync(reader StreamReader, token CancellationToken) Task[string] {
+            return CheckedReply(await ReadLineAsync(reader, token))
+        }
+
+        private async func ReadLineAsync(reader StreamReader, token CancellationToken) Task[string] {
             let reply = await reader.ReadLineAsync(token)
             if reply == nil {
                 throw IOException("The containment supervisor disconnected.")
             }
+            return reply
+        }
+
+        private func CheckedReply(reply string) string {
             if reply.StartsWith("error:", StringComparison.Ordinal) {
                 throw IOException(reply.Substring(6))
             }
@@ -394,7 +423,19 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 if command == nil {
                     return
                 }
-                writer.WriteLine(observation.Handle(command))
+                writer.WriteLine(HandleCommand(() -> observation.Handle(command)))
+            }
+        }
+
+        internal func HandleCommand(handle Func[string]) string {
+            try {
+                return handle()
+            } catch (ex IOException) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
+            } catch (ex Win32Exception) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
+            } catch (ex UnauthorizedAccessException) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
             }
         }
     }
@@ -458,7 +499,6 @@ internal class UnixObservation : IDisposable {
     private let tree UnixTree
     private let timer Timer
     private var stopped bool
-    private var failure Exception?
 
     internal init(tree UnixTree) {
         this.tree = tree
@@ -467,14 +507,16 @@ internal class UnixObservation : IDisposable {
 
     internal func Handle(command string) string {
         lock gate {
-            if let error = failure {
-                throw IOException("Could not observe the containment tree.", error)
-            }
-            tree.Refresh()
             if command == "list" {
+                tree.Refresh()
                 return tree.FormatSnapshot()
             }
             if command == "term" || command == "kill" {
+                try {
+                    tree.Refresh()
+                } catch (IOException) { }
+                  catch (Win32Exception) { }
+                  catch (UnauthorizedAccessException) { }
                 tree.Signal(if command == "kill" { 9 } else { 15 })
                 return "ok"
             }
@@ -484,14 +526,14 @@ internal class UnixObservation : IDisposable {
 
     private func Observe() {
         lock gate {
-            if stopped || failure != nil {
+            if stopped {
                 return
             }
             try {
                 tree.ObserveIdle()
-            } catch (ex Exception) {
-                failure = ex
-            }
+            } catch (IOException) { }
+              catch (Win32Exception) { }
+              catch (UnauthorizedAccessException) { }
         }
     }
 

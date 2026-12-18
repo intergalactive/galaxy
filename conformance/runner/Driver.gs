@@ -2,12 +2,59 @@ package Galaxy.Conformance
 
 import Galaxy.Base.Processes
 import System
+import System.Collections.Generic
 import System.IO
 import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
+
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Conformance.Tests")
+
+internal class DriverCleanup {
+    internal let Unconfirmed string?
+    internal let OutputError string?
+    internal let InputError string?
+
+    internal init(unconfirmed string?, outputError string?, inputError string?) {
+        Unconfirmed = unconfirmed
+        OutputError = outputError
+        InputError = inputError
+    }
+
+    internal func ToError() ScenarioError? {
+        if let detail = Unconfirmed {
+            return ScenarioError("cleanupUnconfirmed", DriverProcess.Combine(detail, DriverProcess.Combine(OutputError, InputError))!!)
+        }
+        if let detail = OutputError {
+            return ScenarioError("outputIncomplete", DriverProcess.Combine(detail, InputError)!!)
+        }
+        if let detail = InputError {
+            return ScenarioError("driverError", detail)
+        }
+        return nil
+    }
+}
+
+internal class RetainedDrivers {
+    private let stopping CancellationTokenSource = CancellationTokenSource()
+    private let retries List[Task] = List[Task]()
+
+    internal func Keep(driver DriverProcess) {
+        retries.Add(driver.RetryUntilEndAsync(stopping.Token))
+    }
+
+    internal func FinishAsync() Task {
+        stopping.Cancel()
+        return JoinAsync(Task.WhenAll(retries))
+    }
+
+    private async func JoinAsync(retries Task) Task {
+        using let stop = stopping
+        await retries
+    }
+}
 
 public interface IDriver {
     func SendAsync(step JsonElement, token CancellationToken) Task;
@@ -22,7 +69,10 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     private let child ProcessContainment
     private let clock TimeProvider
     private let rootExit Task[int32?]
-    private let lifetime Task[string?]
+    private let lifetime Task[DriverCleanup]
+    private let terminate Func[TimeSpan, Task]
+    private let waitForExit Func[CancellationToken, Task[int32]]
+    private let waitForOutput Func[Task, Task, Task[bool]]
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let pumps CancellationTokenSource = CancellationTokenSource()
     private let stdout Task
@@ -33,9 +83,14 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         UnboundedChannelOptions{SingleReader: true})
     private var disposed bool
 
-    private init(child ProcessContainment, clock TimeProvider) {
+    internal init(child ProcessContainment, clock TimeProvider, terminate Func[TimeSpan, Task]? = nil,
+                  waitForExit Func[CancellationToken, Task[int32]]? = nil,
+                  waitForOutput Func[Task, Task, Task[bool]]? = nil) {
         this.child = child
         this.clock = clock
+        this.terminate = terminate ?? (grace -> child.TerminateAsync(grace))
+        this.waitForExit = waitForExit ?? (token -> child.WaitForExitAsync(token))
+        this.waitForOutput = waitForOutput ?? ((output, error) -> child.DrainOutputAsync(output, error, TimeSpan.FromSeconds(5), clock))
         stdout = PumpOutputAsync(pumps.Token)
         stderr = DiscardAsync(child.StandardError, pumps.Token, "stderr")
         rootExit = CollectRootExitAsync()
@@ -185,24 +240,25 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         }
     }
 
-    private async func ManageAsync() Task[string?] {
+    private async func ManageAsync() Task[DriverCleanup] {
         let code = await rootExit.ConfigureAwait(false)
         let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
         // The lifetime owns lifecycle requests, even if the root exited while
         // a descendant still holds the pipes or the scenario stopped reading.
-        let termination = await TerminateTreeAsync().ConfigureAwait(false)
+        let inputError = CloseDriverInput()
+        let termination = await TerminateTreeAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)
         let drain = await DrainPumpsAsync().ConfigureAwait(false)
         await pumps.CancelAsync().ConfigureAwait(false)
         await stdout.ConfigureAwait(false)
         await stderr.ConfigureAwait(false)
-        let cleanup = Combine(termination, drain)
-        let error = Combine(failure, cleanup)
+        let cleanup = DriverCleanup(termination, drain, inputError)
+        let error = Combine(failure, drain)
         let completion Exception? = if let message = error { IOException(message) } else { nil }
         let _ = observations.Writer.TryComplete(completion)
         return cleanup
     }
 
-    private func WaitForRootAsync() Task[int32?] -> RootResultAsync(child.WaitForExitAsync(stop.Token))
+    private func WaitForRootAsync() Task[int32?] -> RootResultAsync(waitForExit(stop.Token))
 
     private async func CollectRootExitAsync() Task[int32?] {
         let code = await WaitForRootAsync().ConfigureAwait(false)
@@ -234,18 +290,19 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         }
     }
 
-    private func TerminateTreeAsync() Task[string?] -> TerminationResultAsync(child.TerminateAsync(TimeSpan.Zero))
+    private func TerminateTreeAsync(grace TimeSpan) Task[string?] -> TerminationResultAsync(terminate(grace))
 
     private async func TerminationResultAsync(termination Task) Task[string?] {
         try {
             await termination.ConfigureAwait(false)
             return nil
         } catch (e Exception) {
-            return "driver containment cleanup failed: ${e.Message}"
+            return if e is TimeoutException { "driver containment cleanup failed: ${e.Message}" }
+                else { "driver containment cleanup failed; in-scope processes (root PID ${child.RootPid}) not observable: ${e.Message}" }
         }
     }
 
-    private func DrainPumpsAsync() Task[string?] -> DrainResultAsync(child.DrainOutputAsync(stdout, stderr, TimeSpan.FromSeconds(5)))
+    private func DrainPumpsAsync() Task[string?] -> DrainResultAsync(waitForOutput(stdout, stderr))
 
     private async func DrainResultAsync(drain Task[bool]) Task[string?] {
         try {
@@ -269,7 +326,8 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     public func CloseInput() {
-        child.StandardInput.Dispose()
+        // The lifetime snapshots a spontaneous exit before closing stdin and signaling the tree.
+        stop.Cancel()
     }
 
     public func DisposeAsync() ValueTask {
@@ -281,30 +339,55 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     private async func DisposeCoreAsync() Task {
-        let failure = await StopLifetimeAsync().ConfigureAwait(false)
-        let release = await ReleaseAsync().ConfigureAwait(false)
-        if let message = Combine(failure, release) {
-            throw IOException(message)
+        if let error = await FinishCleanupAsync(nil).ConfigureAwait(false) {
+            throw IOException(error.Message)
         }
     }
 
-    private async func StopLifetimeAsync() Task[string?] {
-        var close string? = nil
+    private func CloseDriverInput() string? {
         try {
-            CloseInput()
+            child.StandardInput.Dispose()
+            return nil
         } catch (Exception) {
-            close = "could not close driver stdin"
+            return "could not close driver stdin"
         }
-        stop.Cancel()
-        return Combine(close, await JoinLifetimeAsync().ConfigureAwait(false))
     }
 
-    private async func JoinLifetimeAsync() Task[string?] {
+    internal async func FinishCleanupAsync(retained RetainedDrivers?) Task[ScenarioError?] {
+        stop.Cancel()
+        let cleanup = await JoinLifetimeAsync().ConfigureAwait(false)
+        if cleanup.Unconfirmed != nil && retained != nil {
+            retained.Keep(this)
+            return cleanup.ToError()
+        }
+        let release = await ReleaseAsync().ConfigureAwait(false)
+        return DriverCleanup(Combine(cleanup.Unconfirmed, release), cleanup.OutputError, cleanup.InputError).ToError()
+    }
+
+    private async func JoinLifetimeAsync() Task[DriverCleanup] {
         try {
             return await lifetime.ConfigureAwait(false)
         } catch (e Exception) {
-            return "driver lifetime failed: ${e.Message}"
+            return DriverCleanup("driver lifetime failed; in-scope processes (root PID ${child.RootPid}) not observable: ${e.Message}", nil, nil)
         }
+    }
+
+    internal func RetryUntilEndAsync(token CancellationToken) Task -> FinishRetryAsync(RetryAsync(token))
+
+    private async func RetryAsync(token CancellationToken) Task {
+        while !token.IsCancellationRequested {
+            if await TerminateTreeAsync(TimeSpan.Zero).ConfigureAwait(false) == nil {
+                return
+            }
+            await Task.Delay(100, token).ConfigureAwait(false)
+        }
+    }
+
+    private async func FinishRetryAsync(retry Task) Task {
+        try {
+            await retry.ConfigureAwait(false)
+        } catch (OperationCanceledException) { }
+        let _ = await ReleaseAsync().ConfigureAwait(false)
     }
 
     private func ReleaseAsync() Task[string?] {

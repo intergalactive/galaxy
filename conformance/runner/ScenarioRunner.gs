@@ -33,37 +33,64 @@ public class ScenarioRunner {
     private async func ScenarioResultAsync(run Task, execution Execution, scenario JsonElement, start int64,
                                           token CancellationToken) Task[ScenarioResult] {
         var error string? = nil
+        var infrastructure ScenarioError? = nil
         try {
             await run
         } catch (OperationCanceledException) {
             let reason = if token.IsCancellationRequested { "run cancelled" } else { "driver operation timed out" }
-            error = "${execution.Current}: $reason"
+            if token.IsCancellationRequested {
+                infrastructure = ScenarioError("runCancelled", "${execution.Current}: $reason")
+            } else {
+                error = "${execution.Current}: $reason"
+            }
+        } catch (e IOException) {
+            if e is EndOfStreamException {
+                error = "${execution.Current}: ${e.Message}"
+            } else {
+                infrastructure = ScenarioError("driverError", "${execution.Current}: ${e.Message}")
+            }
         } catch (e Exception) {
             error = "${execution.Current}: ${e.Message}"
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
-                              clock.GetElapsedTime(start), error, nil)
+                              clock.GetElapsedTime(start), error, nil, infrastructure)
     }
 
     public async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement, dataDirectory string,
                                     token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
-        let id = SuiteJson.Text(scenario, "id")
-        let title = SuiteJson.Text(scenario, "title")
+        let retained = RetainedDrivers()
+        return await RunAndReleaseAsync(RunDriverAsync(path, supervisor, scenario, dataDirectory, retained, token), retained)
+    }
+
+    private async func RunAndReleaseAsync(run Task[ScenarioResult], retained RetainedDrivers) Task[ScenarioResult] {
+        try {
+            return await run
+        } finally {
+            await retained.FinishAsync()
+        }
+    }
+
+    internal async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
+                                       dataDirectory string, retained RetainedDrivers, token CancellationToken) Task[ScenarioResult] {
         let start = clock.GetTimestamp()
         let child = await DriverProcess.StartAsync(path, supervisor, clock, token)
+        return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token)
+    }
+
+    internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
+                                       retained RetainedDrivers, token CancellationToken) Task[ScenarioResult] {
+        let id = SuiteJson.Text(scenario, "id")
+        let title = SuiteJson.Text(scenario, "title")
         let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, token), id, title)
-        let cleanup = await DisposeDriverAsync(child)
-        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start),
-                              DriverProcess.Combine(result.Failure, cleanup), result.Skip)
+        let cleanup = await child.FinishCleanupAsync(retained)
+        let error = if let failed = cleanup {
+            ScenarioError(failed.Kind, DriverProcess.Combine(failed.Message, result.Error?.Message)!!)
+        } else { result.Error }
+        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), result.Failure, result.Skip, error)
     }
 
     private async func RunContainedAsync(scenario JsonElement, child DriverProcess, dataDirectory string,
                                         token CancellationToken) Task[ScenarioResult] {
-        if let limitation = child.Limitation {
-            try {
-                Console.Error.WriteLine("Driver containment advisory: $limitation")
-            } catch (IOException) { }
-        }
         return await RunAsync(scenario, child, dataDirectory, token)
     }
 
@@ -71,18 +98,7 @@ public class ScenarioRunner {
         try {
             return await run
         } catch (e Exception) {
-            return ScenarioResult(id, title, TimeSpan.Zero, e.Message, nil)
-        }
-    }
-
-    private func DisposeDriverAsync(child DriverProcess) Task[string?] -> DisposalResultAsync(child.DisposeAsync())
-
-    private async func DisposalResultAsync(release ValueTask) Task[string?] {
-        try {
-            await release
-            return nil
-        } catch (e Exception) {
-            return e.Message
+            return ScenarioResult(id, title, TimeSpan.Zero, nil, nil, ScenarioError("driverError", e.Message))
         }
     }
 }
@@ -189,6 +205,9 @@ internal class Execution {
     private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
         driver.CloseInput()
+        if driver is DriverProcess {
+            return ReadUntilEofAsync(cancellation)
+        }
         let drain = CancellationTokenSource(TimeSpan.FromSeconds(5), clock)
         let linkedDrain = CancellationTokenSource.CreateLinkedTokenSource(drain.Token, cancellation)
         return CheckShutdownAsync(ReadUntilEofAsync(linkedDrain.Token), drain, linkedDrain, cancellation)

@@ -16,8 +16,10 @@ internal class UnixTree : IDisposable {
     internal let RootPid int32
     private let mac MacTreeTracker?
     private let members Dictionary[int32, UnixMember] = Dictionary[int32, UnixMember]()
+    private let linuxUnresolved HashSet[int32] = HashSet[int32]()
     private var exitCode int32?
     private var hasLinuxChildren bool
+    private var macRootReaped bool
 
     private init(pid int32) {
         RootPid = pid
@@ -36,26 +38,36 @@ internal class UnixTree : IDisposable {
 
     internal func Refresh() {
         if let tracker = mac {
+            if macRootReaped {
+                return
+            }
             if exitCode == nil {
                 ObserveMacRoot()
             }
             tracker.Refresh(exitCode != nil)
+            if exitCode != nil && tracker.Live.Count == 0 && !tracker.Unconfirmed {
+                ReapMacRoot()
+                macRootReaped = true
+            }
             return
         }
         ReapLinux()
+        linuxUnresolved.Clear()
 
         let queue = Queue[int32]()
         let expanded = HashSet[int32]()
         Discover(Environment.ProcessId, queue)
         let stale = List[int32]()
         for entry in members {
-            let current = ReadLinuxIdentity(entry.Key)
+            let current = TryReadLinuxIdentity(entry.Key, out let gone)
             if current != nil && !entry.Value.Identity.SameProcess(current) {
                 stale.Add(entry.Key)
             } else if current?.Live == true {
                 queue.Enqueue(entry.Key)
-            } else if entry.Value.PidFd < 0 || PidFdExited(entry.Value.PidFd) {
+            } else if gone || (entry.Value.PidFd >= 0 && PidFdExited(entry.Value.PidFd)) {
                 stale.Add(entry.Key)
+            } else if current == nil {
+                let _ = linuxUnresolved.Add(entry.Key)
             }
         }
         for pid in stale {
@@ -76,7 +88,8 @@ internal class UnixTree : IDisposable {
             return
         }
         for pid in LinuxChildren(parent) {
-            if let identity = ReadLinuxIdentity(pid) {
+            let observed = TryReadLinuxIdentity(pid, out let gone)
+            if let identity = observed {
                 if identity.Parent != parent || !identity.Live {
                     continue
                 }
@@ -90,6 +103,8 @@ internal class UnixTree : IDisposable {
                 if members.ContainsKey(pid) {
                     queue.Enqueue(pid)
                 }
+            } else if !gone {
+                let _ = linuxUnresolved.Add(pid)
             }
         }
     }
@@ -108,11 +123,14 @@ internal class UnixTree : IDisposable {
         let fd = if SupportsPidFdAbi() {
             int32(UnixSpawnNative.Syscall(434, nint(pid), 0, 0, 0)) // pidfd_open
         } else { -1 }
-        let current = ReadLinuxIdentity(pid)
+        let current = TryReadLinuxIdentity(pid, out let gone)
         if current == nil || !observed.SameProcess(current) || current.Parent != observed.Parent ||
             current.Group != observed.Group || current.Session != observed.Session {
             if fd >= 0 {
                 let _ = UnixSpawnNative.Close(fd)
+            }
+            if current == nil && !gone {
+                let _ = linuxUnresolved.Add(pid)
             }
             return
         }
@@ -178,19 +196,26 @@ internal class UnixTree : IDisposable {
             }
         } else {
             for pid in members.Keys {
-                let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+                if !linuxUnresolved.Contains(pid) {
+                    let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+                }
+            }
+            for pid in linuxUnresolved {
+                let _ = result.Append(" ?").Append(pid.ToString(CultureInfo.InvariantCulture))
             }
         }
         // A procfs children read may omit a live child during concurrent exits.
         // Do not acknowledge successful cleanup until waitpid reports ECHILD.
-        let _ = result.Append(if hasLinuxChildren || exitCode == nil || (mac?.Unconfirmed ?? false) { " +" } else { " -" })
+        let _ = result.Append(if hasLinuxChildren || exitCode == nil || (mac != nil && !macRootReaped) { " +" } else { " -" })
         return result.ToString()
     }
 
     internal func Signal(signal int32) {
         if let tracker = mac {
-            let _ = UnixSpawnNative.Kill(-RootPid, signal)
-            tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
+            if !macRootReaped {
+                let _ = UnixSpawnNative.Kill(-RootPid, signal)
+                tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
+            }
             return
         }
         LinuxOwnedSignals.Send(members, Environment.ProcessId, RootPid, ReadLinuxIdentity,
@@ -202,11 +227,8 @@ internal class UnixTree : IDisposable {
         let clock = Stopwatch.StartNew()
         for {
             Refresh()
-            if members.Count == 0 && !hasLinuxChildren && exitCode != nil && (mac?.Live.Count ?? 0) == 0 &&
-                !(mac?.Unconfirmed ?? false) {
-                if mac != nil {
-                    ReapMacRoot()
-                }
+            if members.Count == 0 && linuxUnresolved.Count == 0 && !hasLinuxChildren && exitCode != nil &&
+               (mac == nil || macRootReaped) {
                 return
             }
             Signal(9)
@@ -398,7 +420,11 @@ internal class UnixTree : IDisposable {
                                 result.Add(pid)
                             }
                         }
-                    } catch (IOException) { }
+                    } catch (FileNotFoundException) {
+                        if Directory.Exists(thread) {
+                            rethrow
+                        }
+                    } catch (DirectoryNotFoundException) { }
                 }
             } catch (DirectoryNotFoundException) { }
             return result
@@ -432,7 +458,10 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func ReadLinuxIdentity(pid int32) UnixIdentity? {
+        private func ReadLinuxIdentity(pid int32) UnixIdentity? -> TryReadLinuxIdentity(pid, out _)
+
+        private func TryReadLinuxIdentity(pid int32, out gone bool) UnixIdentity? {
+            gone = false
             try {
                 let stat = File.ReadAllText("/proc/$pid/stat")
                 let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
@@ -446,7 +475,15 @@ internal class UnixTree : IDisposable {
                     Int32.Parse(fields[2], CultureInfo.InvariantCulture),
                     Int32.Parse(fields[3], CultureInfo.InvariantCulture),
                     live)
+            } catch (FileNotFoundException) {
+                gone = true
+                return nil
+            } catch (DirectoryNotFoundException) {
+                gone = true
+                return nil
             } catch (IOException) {
+                return nil
+            } catch (UnauthorizedAccessException) {
                 return nil
             }
         }

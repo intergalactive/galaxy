@@ -10,30 +10,48 @@ import System.Threading
 import System.Threading.Tasks
 import System.Xml
 
+public class ScenarioError {
+    public let Kind string
+    public let Message string
+
+    public init(kind string, message string) {
+        Kind = kind
+        Message = message
+    }
+}
+
 public class ScenarioResult {
     public let Id string
     public let Title string
     public let Duration TimeSpan
     public let Failure string?
     public let Skip string?
+    public let Error ScenarioError?
 
-    public init(id string, title string, duration TimeSpan, failure string?, skip string?) {
+    public init(id string, title string, duration TimeSpan, failure string?, skip string?, error ScenarioError? = nil) {
         Id = id
         Title = title
         Duration = duration
         Failure = failure
         Skip = skip
+        Error = error
     }
 }
 
 public shared class JUnit {
+    public prop CleanupScope string -> if OperatingSystem.IsLinux() { "tree" }
+        else if OperatingSystem.IsWindows() { "job" } else { "group-and-observed" }
+
     public func Write(file string, sdk string, cases List[ScenarioResult]) int32 {
         var failures = 0
+        var errors = 0
         var skipped = 0
         var total = TimeSpan.Zero
         for result in cases {
             total += result.Duration
-            if result.Failure != nil {
+            if result.Error != nil {
+                errors++
+            } else if result.Failure != nil {
                 failures++
             } else if result.Skip != nil {
                 skipped++
@@ -45,16 +63,29 @@ public shared class JUnit {
             xml.WriteAttributeString("name", "conformance.$sdk")
             xml.WriteAttributeString("tests", XmlConvert.ToString(cases.Count))
             xml.WriteAttributeString("failures", XmlConvert.ToString(failures))
-            xml.WriteAttributeString("errors", "0")
+            xml.WriteAttributeString("errors", XmlConvert.ToString(errors))
             xml.WriteAttributeString("skipped", XmlConvert.ToString(skipped))
             xml.WriteAttributeString("time", Seconds(total))
         }
+        xml.WriteStartElement("properties")
+        Property(xml, "galaxy.cleanupScope", CleanupScope)
+        if OperatingSystem.IsMacOS() {
+            Property(xml, "galaxy.cleanupLimit", "A descendant that left the original process group before it was observed is outside the cleanup proof.")
+        }
+        xml.WriteEndElement()
         for result in cases {
             xml.WriteStartElement("testcase")
             xml.WriteAttributeString("classname", sdk)
             xml.WriteAttributeString("name", Clean(result.Id + ": " + result.Title))
             xml.WriteAttributeString("time", Seconds(result.Duration))
-            if let detail = result.Failure {
+            if let error = result.Error {
+                let detail = DriverProcess.Combine(error.Message, result.Failure)!!
+                xml.WriteStartElement("error")
+                xml.WriteAttributeString("type", error.Kind)
+                xml.WriteAttributeString("message", Clean(detail))
+                xml.WriteString(Clean(detail))
+                xml.WriteEndElement()
+            } else if let detail = result.Failure {
                 xml.WriteStartElement("failure")
                 xml.WriteAttributeString("message", Clean(detail))
                 xml.WriteString(Clean(detail))
@@ -68,7 +99,14 @@ public shared class JUnit {
         }
         xml.WriteEndElement()
         xml.WriteEndElement()
-        return failures
+        return failures + errors
+    }
+
+    private func Property(xml XmlWriter, name string, value string) {
+        xml.WriteStartElement("property")
+        xml.WriteAttributeString("name", name)
+        xml.WriteAttributeString("value", value)
+        xml.WriteEndElement()
     }
 
     private func Seconds(value TimeSpan) string -> value.TotalSeconds.ToString("0.0000000", CultureInfo.InvariantCulture)
@@ -89,6 +127,23 @@ async func RunSuite(suite ConformanceSuite, driver string, supervisor Containmen
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
     let runner = ScenarioRunner(sdk, clock)
+    let retained = RetainedDrivers()
+    await RunCasesAsync(CollectCasesAsync(suite, runner, driver, supervisor, sdk, cases, retained, token), retained)
+    let unsuccessful = JUnit.Write(report, sdk, cases)
+    Console.WriteLine("$sdk: ${cases.Count} scenario(s), $unsuccessful unsuccessful; $report")
+    return if unsuccessful == 0 && !token.IsCancellationRequested { 0 } else { 1 }
+}
+
+async func RunCasesAsync(run Task, retained RetainedDrivers) Task {
+    try {
+        await run
+    } finally {
+        await retained.FinishAsync()
+    }
+}
+
+async func CollectCasesAsync(suite ConformanceSuite, runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
+                             sdk string, cases List[ScenarioResult], retained RetainedDrivers, token CancellationToken) Task {
     let scenarios = List[KeyValuePair[string, System.Text.Json.JsonElement]](suite.Scenarios)
     for i in 0 ... scenarios.Count {
         let id = scenarios[i].Key
@@ -102,17 +157,14 @@ async func RunSuite(suite ConformanceSuite, driver string, supervisor Containmen
             continue
         }
         let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
-        let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, token), scenario, clock.GetTimestamp())
+        let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, retained, token), scenario,
+                                             TimeProvider.System.GetTimestamp())
         cases.Add(result)
     }
-
-    let failures = JUnit.Write(report, sdk, cases)
-    Console.WriteLine("$sdk: ${cases.Count} scenario(s), $failures failure(s); $report")
-    return if failures == 0 && !token.IsCancellationRequested { 0 } else { 1 }
 }
 
 async func RunDriver(runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
-                     scenario System.Text.Json.JsonElement, directory string,
+                     scenario System.Text.Json.JsonElement, directory string, retained RetainedDrivers,
                      token CancellationToken) Task[ScenarioResult] {
     if OperatingSystem.IsWindows() {
         let _ = Directory.CreateDirectory(directory)
@@ -120,14 +172,16 @@ async func RunDriver(runner ScenarioRunner, driver string, supervisor Containmen
         let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
     }
     let start = TimeProvider.System.GetTimestamp()
-    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, token), scenario, start)
-    var cleanup string? = nil
+    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, retained, token), scenario, start)
     try {
         Directory.Delete(directory, true)
     } catch (Exception) {
-        cleanup = "could not remove the scenario data directory"
+        if result.Error == nil {
+            return ScenarioResult(result.Id, result.Title, result.Duration, result.Failure, result.Skip,
+                                  ScenarioError("driverError", "could not remove the scenario data directory"))
+        }
     }
-    return ScenarioResult(result.Id, result.Title, result.Duration, DriverProcess.Combine(result.Failure, cleanup), result.Skip)
+    return result
 }
 
 async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json.JsonElement, start int64) Task[ScenarioResult] {
@@ -135,6 +189,6 @@ async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json
         return await run
     } catch (e Exception) {
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
-                              TimeProvider.System.GetElapsedTime(start), e.Message, nil)
+                              TimeProvider.System.GetElapsedTime(start), nil, nil, ScenarioError("driverError", e.Message))
     }
 }

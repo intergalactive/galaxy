@@ -65,13 +65,21 @@ an immutable supervisor command. The CLI reuses its current apphost or native
 executable, or the current `dotnet` executable with the runner DLL when
 invoked as `dotnet <runner.dll>`. An unstartable supervisor or one that exits
 before connecting its control pipe fails startup immediately. The
-supervisor owns driver descendants from launch, even if the driver exits
-before them or they hold its redirected pipes open. A Windows Job Object
-and a Linux per-launch subreaper provide retained ownership; macOS
-best-effort tracking is reported as an advisory, not a scenario failure.
+supervisor owns the whole driver tree from before driver startup, including
+scripted peers and runtimes that create their own process group. The Linux
+launcher is a subreaper and must reap all children and rule out every captured
+identity and orphan. Windows joins a non-breakaway Job Object at creation and
+requires zero active job processes. On macOS the private session owns the original
+group and observed descendants: the root must be reaped, the original group must
+contain no other member, and all observed descendants must be gone, replaced or
+zombies. Unsuccessful in-scope lookups cannot prove exit (08 §10.9). A macOS
+descendant that leaves the original group before it is observed is outside
+that proof. See [the process ownership decision](https://github.com/intergalactive/galaxy/issues/66)
+(16 §12.6).
 The runner merges `client` with `client.new` arguments, fills the private
 data directory for owned connections, and sends compact UTF-8 NDJSON commands
-with IDs. The duplex transport drains stdout into an ordered queue while
+with IDs. The duplex transport pumps stdout and stderr continuously from
+launch and drains stdout into an ordered queue while
 commands are written and discards stderr separately. On an stdin write failure
 the runner also reports a root exit code if observed before any teardown signal.
 The common child test
@@ -96,15 +104,19 @@ using the same exact normalization; zero checks only already-buffered
 notifications. Tests advance the manual clock, while the
 CLI uses system time. Ordinary driver operations have
 a five-minute safety budget. An outcome queued at or after the deadline fails
-even when it is available to a cancelled read. On successful step completion
-the runner closes stdin and allows five seconds for cooperative shutdown and
-final observations.
-Root exit is tracked independently of pipe EOF and triggers containment
-termination. On a step failure, timeout or run cancellation, the owner stops
-waiting for root exit and terminates the containment before releasing it.
-Cleanup does not use the cancelled scenario token. The output pumps get a
-separate bounded drain; a drain timeout cancels them and reports incomplete
-output, not EOF. Cleanup failures are reported alongside scenario failures.
+even when it is available to a cancelled read. After every started scenario
+(including failures, timeouts, cancellation and an already-exited root) the
+owner closes stdin and terminates the tree, independently of pipe EOF. Unix
+sends SIGTERM and allows up to five seconds before SIGKILL; Windows terminates
+the job. Allow up to five seconds to confirm hard termination, then up to
+five seconds for output EOF. Output timeout is an error indicating incomplete
+output, never EOF. A scenario passes only if observations match and cleanup
+is confirmed. Unconfirmed cleanup is a JUnit `error` of type
+`cleanupUnconfirmed` listing survivors and unobservable processes; it remains
+an error even if the retained owner confirms cleanup on a later retry before
+run end. A `failure` is reserved for SDK behavior that does not match the scenario.
+The report includes exactly one `galaxy.cleanupScope` property (`tree`, `job`,
+or `group-and-observed`); the accompanying macOS limit is advisory.
 Unknown observations, duplicate outcomes and `other` errors fail. Never retry.
 Write one JUnit case per scenario, including skips, failure details and
 invariant elapsed seconds. Malformed driver diagnostics identify the protocol

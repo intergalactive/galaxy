@@ -27,7 +27,7 @@ internal shared class WindowsContainment {
                         let pid = int32(Marshal.ReadIntPtr(info, 8 + i * IntPtr.Size))
                         let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
                     }
-                    return result.Append(" -").ToString()
+                    return result.Append(if ActiveProcesses(job) == 0 { " -" } else { " +" }).ToString()
                 }
                 if Marshal.GetLastPInvokeError() != 234 {
                     Check(0)
@@ -145,10 +145,12 @@ internal shared class WindowsContainment {
                 return
             }
             if command == "list" {
-                writer.WriteLine(Snapshot(job, process))
+                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> Snapshot(job, process)))
             } else if command == "kill" {
-                Check(WindowsNative.TerminateJob(job, 1))
-                writer.WriteLine("ok")
+                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> {
+                    Check(WindowsNative.TerminateJob(job, 1))
+                    return "ok"
+                }))
             } else {
                 throw IOException("Unknown containment supervisor request.")
             }

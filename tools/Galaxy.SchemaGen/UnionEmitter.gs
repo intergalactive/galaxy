@@ -68,6 +68,9 @@ internal partial class WireEmitter {
             return nil
         }
         let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
+        if common.HasConditionalShape {
+            return nil
+        }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for arm in alternatives.EnumerateArray() {
             if AnalyzeNull(references, arm, anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
@@ -260,7 +263,7 @@ internal partial class WireEmitter {
     ) ObjectShape? {
         let shared = ObjectShape(references, site, siteAnchor, unionSchema)
         if shared.Fields.Count == 0 && shared.Required.Count == 0 &&
-           shared.Additional.ValueKind == JsonValueKind.Undefined && !shared.HasPatternValues {
+           shared.Additional.ValueKind == JsonValueKind.Undefined && !shared.HasPatternValues && !shared.HasConditionalShape {
             return nil
         }
         shared.Include(arm, armAnchor)
@@ -330,9 +333,15 @@ internal partial class WireEmitter {
         let variants = SortedDictionary[string, string](StringComparer.Ordinal)
         let payloads = Dictionary[string, string](StringComparer.Ordinal)
         let nullablePayloads = HashSet[string](StringComparer.Ordinal)
+        let rawTags = HashSet[string](StringComparer.Ordinal)
         for tag, schema in cases {
             let anchor = if let anchors = dataAnchors { anchors.GetValueOrDefault(tag) } else { caseAnchor }
-            let raw = rawPayloads?.Contains(tag) == true
+            let shared = SharedUnionPayload(site, siteAnchor, unionSchema, schema, anchor)
+            let raw = rawPayloads?.Contains(tag) == true || (shared?.HasConditionalShape ??
+                ObjectShape(references, schema, anchor).HasConditionalShape)
+            if raw {
+                let _ = rawTags.Add(tag)
+            }
             if events && !raw && AllowsNull(references, schema, anchor) {
                 let _ = nullablePayloads.Add(tag)
             }
@@ -345,9 +354,9 @@ internal partial class WireEmitter {
             }
             let payload = if raw { "JsonElement" } else if events { stem + "Data" } else { variant + "Payload" }
             if !raw {
-                if let shared = SharedUnionPayload(site, siteAnchor, unionSchema, schema, anchor) {
+                if let projected = shared {
                     Register(payload)
-                    ObjectDto(root, payload, shared)
+                    ObjectDto(root, payload, projected)
                 } else {
                     let reference = ReferenceName(root, schema, anchor)
                     if reference == "" {
@@ -377,7 +386,7 @@ internal partial class WireEmitter {
             let dataType = if nullablePayloads.Contains(tag) { "$payload?" } else { payload }
             let prefix = if events { "$arg, " } else { "" }
             let value = if events { "envelope, ${Quote(tag)}" } else { Quote(tag) }
-            let assignment = if rawPayloads?.Contains(tag) == true { "data.Clone()" } else { "data" }
+            let assignment = if rawTags.Contains(tag) { "data.Clone()" } else { "data" }
             source.Line("public class $variant : $name {")
             source.Line("    public let Data $dataType")
             source.Line("    public init(${prefix}data $dataType) : base($value) { Data = $assignment }\n}\n")
@@ -406,7 +415,7 @@ internal partial class WireEmitter {
             source.Line("        return switch tag {")
             for tag, variant in variants {
                 let prefix = if events { "envelope, " } else { "" }
-                let read = if rawPayloads?.Contains(tag) == true { "raw" }
+                let read = if rawTags.Contains(tag) { "raw" }
                            else { "ContractWire.Read(raw, $context.Default.${payloads[tag]})" }
                 let data = if nullablePayloads.Contains(tag) { "if raw.ValueKind == JsonValueKind.Null { nil } else { $read }" } else { read }
                 source.Line("            case ${Quote(tag)}: $variant($prefix$data)")
@@ -421,7 +430,7 @@ internal partial class WireEmitter {
             source.Line("        let envelope = value.Envelope")
             source.Line("        let data = switch value {")
             for tag, variant in variants {
-                let data = if rawPayloads?.Contains(tag) == true {
+                let data = if rawTags.Contains(tag) {
                     "item.Data"
                 } else if nullablePayloads.Contains(tag) {
                     "if item.Data == nil { JsonElement.Parse(\"null\") } else { JsonSerializer.SerializeToElement(item.Data!!, $context.Default.${payloads[tag]}) }"

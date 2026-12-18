@@ -35,13 +35,15 @@ restrict the tag. Payload projection and tag analysis use the same test:
 `then` or `else` applies nothing. RPC shape and member-stability checks
 also skip orphan branches; syntax validation remains separate.
 
-An applicable conditional branch cannot provide or narrow a generated field
-type. Keep fields declared or constrained by such a branch as `JsonElement`,
-even when the unconditional declaration has the same type. Unaffected fields
-retain their unconditional types. This also applies to schemas selected by
-property dependencies. Unproved choices, including references
-unresolved only by the inference scan, use the existing DTO or raw JSON
-representation instead of failing generation.
+Do not project an object with an applicable conditional to a DTO. Keep the
+whole object as `JsonElement`, including when the conditional is inherited
+through references or same-object composition. A proved tag can still
+select an arm, but its conditional payload stays raw. This preserves
+members introduced only by `required` and avoids guessing which rules change
+a property's type. Property dependencies without an applicable conditional
+keep their existing conservative projection. Unproved choices, including
+references unresolved only by the inference scan, use the existing DTO or
+raw JSON representation instead of failing generation.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a

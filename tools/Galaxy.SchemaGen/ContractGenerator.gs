@@ -140,15 +140,18 @@ func MapConstrainsProperty(schema JsonElement, name string) bool {
             Field(Field(schema, "properties"), name).ValueKind == JsonValueKind.Undefined)
 }
 
-func HasPatternProperties(schema JsonElement) bool {
+func MayDescribeObject(schema JsonElement) bool {
     let type = Field(schema, "type")
-    if (type.ValueKind == JsonValueKind.String && type.GetString() != "object") ||
-       (type.ValueKind == JsonValueKind.Array && !type.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.String &&
-                                                                                   item.GetString() == "object")) {
-        return false
+    if type.ValueKind == JsonValueKind.String {
+        return type.GetString() == "object"
     }
+    return type.ValueKind != JsonValueKind.Array ||
+           type.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.String && item.GetString() == "object")
+}
+
+func HasPatternProperties(schema JsonElement) bool {
     let patterns = Field(schema, "patternProperties")
-    return patterns.ValueKind == JsonValueKind.Object && patterns.EnumerateObject().Any()
+    return MayDescribeObject(schema) && patterns.ValueKind == JsonValueKind.Object && patterns.EnumerateObject().Any()
 }
 
 func PatternMayMatch(pattern string, wire string) bool {
@@ -206,6 +209,7 @@ internal class ObjectShape {
     private var conflictingAdditional bool = false
     private var conditionalAdditional bool = false
     internal var HasPatternValues bool = false
+    internal var HasConditionalShape bool = false
     private let references ApiReferences
     private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
@@ -214,17 +218,19 @@ internal class ObjectShape {
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
+    private let includeConditionalDeclarations bool
     private let legacyCallbacks List[(JsonElement, JsonElement?)]?
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
         selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false,
-        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil
+        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil, includeConditionalDeclarations bool = false
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
         this.unconditionalOnly = unconditionalOnly
+        this.includeConditionalDeclarations = includeConditionalDeclarations
         this.legacyCallbacks = legacyCallbacks
         Include(schema, anchor)
     }
@@ -266,6 +272,8 @@ internal class ObjectShape {
             return (true, false)
         }
         let extra = Field(schema, "additionalProperties")
+        let applicable = HasApplicableConditional(schema)
+        HasConditionalShape = HasConditionalShape || (applicable && MayDescribeObject(schema))
         let hasPatterns = HasPatternProperties(schema)
         HasPatternValues = HasPatternValues || hasPatterns
         if conditional {
@@ -334,7 +342,8 @@ internal class ObjectShape {
             }
         }
         if !unconditionalOnly {
-            if HasApplicableConditional(schema) {
+            if applicable && includeConditionalDeclarations {
+                // Raw objects still contribute declared member metadata to RPC feature reporting.
                 for key in []string{"then", "else"} {
                     let _ = Collect(Field(schema, key), anchor, false, true, true)
                 }

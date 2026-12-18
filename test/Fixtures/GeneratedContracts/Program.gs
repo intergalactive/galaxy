@@ -159,18 +159,23 @@ func CheckConditionalTags() {
           "conditional kind is not a mandatory root discriminator")
     let wire = "{\"kind\":\"labelled\",\"note\":\"sample\"}"
     let data = JsonSerializer.Deserialize(wire, rpc.ConditionalTag)
-    Check(data.Note == "sample" && JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
-          "conditional kind remains a projected field")
+    Check(JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
+          "the conditional object retains its data without a projected arm")
     let orphanWire = "{\"kind\":\"first\",\"value\":\"text\",\"other\":\"also text\"}"
     let orphan = JsonSerializer.Deserialize(orphanWire, rpc.OrphanConditionalChoice)
     Check(orphan is OrphanConditionalChoiceFirst && JsonSerializer.Serialize(orphan, rpc.OrphanConditionalChoice) == orphanWire,
           "orphan then and else do not project fields into a typed arm")
-    for conditional in []string{"{\"kind\":\"first\",\"value\":\"text\"}", "{\"kind\":\"first\",\"value\":17,\"marker\":true}"} {
+    for conditional in []string{"{\"kind\":\"first\",\"value\":\"text\"}",
+        "{\"kind\":\"first\",\"marker\":true,\"value\":17,\"receipt\":9007199254740993}",
+        "{\"kind\":\"mapped\",\"marker\":true,\"safe\":\"kept\"}"} {
         let variant = JsonSerializer.Deserialize(conditional, rpc.ActiveConditionalChoice)
         using let expected = JsonDocument.Parse(conditional)
-        Check(variant is ActiveConditionalChoiceFirst && JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(variant, rpc.ActiveConditionalChoice), expected.RootElement),
-            "active conditional field retains both constrained numbers and unconstrained strings")
+        let restored = JsonSerializer.SerializeToElement(variant, rpc.ActiveConditionalChoice)
+        Check(!(variant is UnknownActiveConditionalChoice) && JsonElement.DeepEquals(restored, expected.RootElement),
+            "raw tagged payload retains conditionally required and pattern-admitted members")
+        if expected.RootElement.TryGetProperty("receipt", out let receipt) {
+            Check(restored.GetProperty("receipt").GetRawText() == receipt.GetRawText(), "raw arm preserves receipt lexeme")
+        }
     }
     for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
         let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
@@ -580,13 +585,13 @@ func CheckTables() {
     Check(ContractMetadataTable.Lookup("session.send")!!.Access.OwnerOnly, "metadata access")
     Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"badge", "callbacks", "callbacks.onPlan", "choice", "layout", "preview"}), "create fields")
     let create = RpcJsonContext.Default.SessionCreateParams
-    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", create), create) == "{}", "branch-local required is optional in DTO")
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", create), create) == "{}", "inactive branch leaves the empty object intact")
     for (wire, choice) in [](string, JsonValueKind){
         ("{\"model\":\"sample\",\"preview\":true,\"choice\":4,\"layout\":\"plain\",\"badge\":false}", JsonValueKind.Number),
         ("{\"choice\":\"default\"}", JsonValueKind.String)
     } {
         let value = JsonSerializer.Deserialize(wire, create)
-        Check(value.Choice.ValueKind == choice, "overlapping conditional declaration")
+        Check(value.Value.GetProperty("choice").ValueKind == choice, "raw params retain either conditional value")
         let roundTrip = JsonSerializer.SerializeToElement(value, create)
         let actualChoice = roundTrip.GetProperty("choice")
         if choice == JsonValueKind.Number {

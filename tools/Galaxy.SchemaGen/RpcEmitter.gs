@@ -78,7 +78,7 @@ internal class RpcEmitter {
         let fields = SortedSet[string](StringComparer.Ordinal)
         let parameters = Field(leaf.Schema, "params")
         let legacyCallbacks = List[(JsonElement, JsonElement?)]()
-        let shape = ObjectShape(references, parameters, legacyCallbacks: legacyCallbacks)
+        let shape = ObjectShape(references, parameters, legacyCallbacks: legacyCallbacks, includeConditionalDeclarations: true)
         let stability = ApiShape(references, List[string](), leaf.Method, nil)
         for wire, declarations in shape.Declarations {
             for (field, _, anchor) in declarations {
@@ -88,7 +88,7 @@ internal class RpcEmitter {
                 if wire != "callbacks" {
                     continue
                 }
-                for callback, specs in ObjectShape(references, field, anchor).Declarations {
+                for callback, specs in ObjectShape(references, field, anchor, includeConditionalDeclarations: true).Declarations {
                     if specs.Any(entry -> stability.HasExperimentalMember(entry.Item1, entry.Item3)) {
                         let _ = fields.Add(Quote("callbacks.$callback"))
                     }

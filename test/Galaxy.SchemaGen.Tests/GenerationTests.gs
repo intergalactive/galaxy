@@ -209,22 +209,26 @@ public class GenerationTests {
     }
 
     @Fact
-    public func ActiveConditionalFieldsUseRawJsonWithoutChangingUnaffectedFields() {
+    public func ConditionalObjectsAreRawAcrossReferencesAndSameInstanceComposition() {
         using let schema = SchemaFixture()
         schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"properties\":{\"same\":{\"type\":\"string\"},\"patterned\":{\"type\":\"string\"}," +
-            "\"untouched\":{\"type\":\"string\"}},\"if\":{\"required\":[\"marker\"]}," +
-            "\"then\":{\"allOf\":[{\"properties\":{\"same\":{\"type\":\"string\"},\"onlyThen\":{\"type\":\"integer\"}}}," +
-            "{\"patternProperties\":{\"^patterned$\":{\"type\":\"string\"}}}]}," +
-            "\"else\":{\"properties\":{\"onlyElse\":{\"const\":\"other\"}}}}}")
+            "{\"Choice\":{\"type\":\"object\",\"properties\":{\"safe\":{\"type\":\"string\"}}," +
+            "\"allOf\":[{\"$$ref\":\"#/$$defs/Rules\"}]}," +
+            "\"Rules\":{\"if\":{\"required\":[\"marker\"]},\"then\":{\"required\":[\"receipt\"]}}," +
+            "\"Tagged\":{\"type\":\"object\",\"required\":[\"kind\"],\"oneOf\":[" +
+            "{\"$$ref\":\"#/$$defs/Choice\",\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
+            "{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}," +
+            "\"Holder\":{\"properties\":{\"nested\":{\"$$ref\":\"#/$$defs/Choice\"},\"untouched\":{\"type\":\"string\"}}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        for member in []string{"Same", "Patterned", "OnlyThen", "OnlyElse"} {
-            Assert.Contains("public prop $member JsonElement", types, StringComparison.Ordinal)
-        }
+        Assert.Contains("public partial class Choice {\n    public prop Value JsonElement", types, StringComparison.Ordinal)
+        Assert.Contains("public prop Nested JsonElement", types, StringComparison.Ordinal)
+        Assert.DoesNotContain("public prop Safe ", types, StringComparison.Ordinal)
         Assert.Contains("public prop Untouched string?", types, StringComparison.Ordinal)
+        Assert.Contains("public class TaggedFirst : Tagged {\n    public let Data JsonElement", types, StringComparison.Ordinal)
+        Assert.Contains("public class TaggedSecond : Tagged {\n    public let Data TaggedSecondPayload", types, StringComparison.Ordinal)
     }
 
     @Theory

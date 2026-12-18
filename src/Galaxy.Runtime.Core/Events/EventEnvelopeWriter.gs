@@ -65,20 +65,11 @@ public class EventEnvelopeWriter {
     }
 
     private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
-        ArgumentException.ThrowIfNullOrEmpty(tag)
-        if data.ValueKind != JsonValueKind.Object { throw ArgumentException("Event data must be an object.", "data") }
+        ContractValidation.RequireWriterPayload(tag, data, "data")
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
-        }
-        // Validate known event payloads before emitting or advancing the parent chain.
-        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
-        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
-            throw ArgumentException(
-                "Invalid payload for event '$tag': ${payloadValidation.Reason ?? "schema validation failed"}",
-                "data"
-            )
         }
         return SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
@@ -90,6 +81,7 @@ public class EventEnvelopeWriter {
     private func Admit(envelope SessionEventEnvelope) {
         let occurrence = EventOccurrence(envelope.Id, latest)
         emissions.Add(envelope, occurrence)
+        envelope.persistenceOrigin = envelope
         if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
             latest = occurrence.Link
         }
@@ -99,8 +91,13 @@ public class EventEnvelopeWriter {
     // a transformed copy retains its origin, but a reused UUID does not.
     public func PrepareForPersistence(event SessionEventEnvelope) SessionEventEnvelope? {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
-        if !emissions.TryGetValue(event.persistenceOrigin ?? event, out let occurrence) { return event }
+        let origin = event.persistenceOrigin ?? event
+        if !emissions.TryGetValue(origin, out let occurrence) { return event }
         if occurrence.Omitted { return nil }
+        if !Object.ReferenceEquals(event, origin) {
+            // The public envelope can be changed after the transform validated it.
+            ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
+        }
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" && omissionCount < LinkLimit &&
            TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {

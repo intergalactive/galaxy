@@ -383,9 +383,12 @@ internal partial class WireEmitter {
                 copy.Add("AdditionalProperties: Envelope.AdditionalProperties")
             }
             source.Line("    public func WithRawData(rawData JsonElement) $name {")
+            source.Line("        if Envelope.persistenceOrigin != nil {")
+            source.Line("            ContractValidation.RequireWriterPayload(Type, rawData, \"rawData\")")
+            source.Line("        }")
             source.Line("        let cloned = rawData.Clone()")
             source.Line("        let nextEnvelope = SessionEventEnvelope{${string.Join(", ", copy)}}")
-            source.Line("        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin ?? Envelope")
+            source.Line("        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin")
             source.Line("        return switch this {")
             for tag, variant in variants {
                 let read = if rawPayloads?.Contains(tag) == true { "cloned" }

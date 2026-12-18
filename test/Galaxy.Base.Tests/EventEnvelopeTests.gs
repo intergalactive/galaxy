@@ -156,6 +156,43 @@ public class EventEnvelopeTests {
         }
     }
 
+    @Fact
+    public func AdmittedKnownEventCannotLoseARequiredFieldInATransform() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
+        let next = writer.Create("user.message", Json("{}"))
+        let error = Assert.Throws[ArgumentException](() -> original.TransformDataObject(obj -> {
+            let _ = obj.Remove("message")
+        }))
+        Assert.Contains("data.message", error.Message, StringComparison.Ordinal)
+        let persisted = writer.PrepareForPersistence(original.Envelope)!!
+        Assert.Equal("before", persisted.Data.GetProperty("message").GetString())
+        Assert.Equal(original.Envelope.Id, writer.PrepareForPersistence(next)!!.ParentId)
+    }
+
+    @Fact
+    public func AdmittedPromptCannotBeReplacedWithNonObjectData() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let original = writer.Create("system.message", Json("{\"content\":\"prompt\"}"))
+        let next = writer.Create("user.message", Json("{}"))
+        let event = SessionEvent.FromEnvelope(original)
+        let error = Assert.Throws[ArgumentException](() -> event.WithRawData(Json("null")))
+        Assert.Contains("must be an object", error.Message, StringComparison.Ordinal)
+        Assert.Same(original, writer.PrepareForPersistence(original))
+        Assert.Equal(original.Id, writer.PrepareForPersistence(next)!!.ParentId)
+    }
+
+    @Fact
+    public func PrepareForPersistenceRejectsMutationOfAnAdmittedCopy() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
+        let edited = original.TransformDataObject(obj -> { obj["message"] = "after" })
+        edited.Envelope.Data = Json("{}")
+        let error = Assert.Throws[ArgumentException](() -> writer.PrepareForPersistence(edited.Envelope))
+        Assert.Contains("data.infoType", error.Message, StringComparison.Ordinal)
+        Assert.Same(original.Envelope, writer.PrepareForPersistence(original.Envelope))
+    }
+
     @Theory
     @InlineData("role")
     @InlineData("name")

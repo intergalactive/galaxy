@@ -1303,9 +1303,12 @@ public sealed partial class SessionEvent {
         })
     }
     public func WithRawData(rawData JsonElement) SessionEvent {
+        if Envelope.persistenceOrigin != nil {
+            ContractValidation.RequireWriterPayload(Type, rawData, "rawData")
+        }
         let cloned = rawData.Clone()
         let nextEnvelope = SessionEventEnvelope{Type: Type, Data: cloned, Ephemeral: Envelope.Ephemeral, AgentId: Envelope.AgentId, Id: Envelope.Id, Timestamp: Envelope.Timestamp, ParentId: Envelope.ParentId, Checkpoint: Envelope.Checkpoint}
-        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin ?? Envelope
+        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)

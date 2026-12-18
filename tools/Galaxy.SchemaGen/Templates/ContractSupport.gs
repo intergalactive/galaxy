@@ -51,6 +51,20 @@ internal shared class ContractValidation {
         RegexOptions.CultureInvariant
     )
 
+    internal func RequireWriterPayload(tag string, data JsonElement, parameter string) {
+        ArgumentException.ThrowIfNullOrEmpty(tag)
+        if data.ValueKind != JsonValueKind.Object {
+            throw ArgumentException("Event data must be an object.", parameter)
+        }
+        let validation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw ArgumentException(
+                "Invalid payload for event '$tag': ${validation.Reason ?? "schema validation failed"}",
+                parameter
+            )
+        }
+    }
+
     internal func IsDateTime(value JsonElement) bool {
         if value.ValueKind != JsonValueKind.String { return true }
         let text = value.GetString()!!

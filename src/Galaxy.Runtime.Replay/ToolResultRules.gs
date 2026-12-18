@@ -130,7 +130,9 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
 
     public func Apply(state ReplayNormalizationState) {
         let canonical = CatalogRecognizers.InterruptedToolText()
-        state.TransformToolTexts(nil, text -> if CatalogRecognizers.IsInterruption(text) { canonical } else { text }, soleText: true)
+        for msg in state.OriginalToolInterruptions {
+            state.TransformMessageTextParts(msg, _ -> canonical, soleText: true)
+        }
     }
 }
 
@@ -152,7 +154,7 @@ internal class BackgroundAgentStartSentenceRule : IReplayNormalizationRule {
     public prop Order int32 -> 40
 
     public func Apply(state ReplayNormalizationState) {
-        if state.AgentIdsAreNormalized {
+        if state.IsNormalizedReplay {
             return
         }
         for item in state.Messages {
@@ -364,7 +366,7 @@ internal shared class ReadAgentStatusHeader {
     private let statusFields Regex = Regex(
         "\\A(?<identity>agent_id: (?<id>[^,]+), agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
-        "(?:, model: [^,\\s\"']+)?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
+        "(?:, model: [^,\\s\"']+?(?=[,\\s]|\\.\\z|\\z))?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
         "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
         RegexOptions.CultureInvariant

@@ -19,6 +19,18 @@ internal class MessagesComparisonRule : IReplayNormalizationRule {
         } else {
             throw InvalidOperationException("Cloning the replay messages did not produce an array.")
         }
+        if !state.IsNormalizedReplay {
+            for item in state.Messages {
+                if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
+                    state.TransformMessageTextParts(msg, text -> {
+                        if CatalogRecognizers.IsInterruption(text) {
+                            let _ = state.OriginalToolInterruptions.Add(msg)
+                        }
+                        return text
+                    }, soleText: true)
+                }
+            }
+        }
     }
 }
 

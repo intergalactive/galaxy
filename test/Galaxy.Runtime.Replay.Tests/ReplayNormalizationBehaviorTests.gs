@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Replay.Tests
 
 import Galaxy.Runtime.Replay
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -8,6 +9,77 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class ReplayNormalizationBehaviorTests {
+    @Fact
+    public func NativeStructuredMcpPartsAliasInCanonicalOrderWithoutTouchingExcludedParts() {
+        let excluded = HashlessMcpBlock("excluded")
+        let excludedJson = JsonValue.Create(excluded).ToJsonString()
+        let a = JsonValue.Create(HashlessMcpBlock("first")).ToJsonString()
+        let z = JsonValue.Create(HashlessMcpBlock("second")).ToJsonString()
+        let skill = JsonValue.Create(HashlessMcpBlock("third")).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"tool\",\"content\":[" +
+            "{\"type\":\"image\",\"text\":$excludedJson},{\"type\":\"file\",\"text\":$excludedJson}," +
+            "{\"type\":\"tool_reference\",\"text\":$excludedJson},[{\"z\":$z,\"a\":$a}],{\"skill\":$skill}]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        let renamed = input.Replace("first", "other-a", StringComparison.Ordinal)
+            .Replace("second", "other-b", StringComparison.Ordinal).Replace("third", "other-c", StringComparison.Ordinal)
+        Assert.True(ReplayRequestComparer.CompareRaw(input, renamed).IsEqual)
+        Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["first"])
+        Assert.Equal("mcp-server-1", normalized.Mappings.McpServerIds["second"])
+        Assert.Equal("mcp-server-2", normalized.Mappings.McpServerIds["third"])
+        Assert.False(normalized.Mappings.McpServerIds.ContainsKey("excluded"))
+        for idx in 0 ... 3 {
+            Assert.Equal(excluded, normalized.Messages[0]!!["content"]!![idx]!!["text"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
+    public func UnixTypedPathsAndPatchHeadersPreserveLiteralRelativeBackslashes() {
+        let options = ReplayNormalizationOptions(workingDirectory: "/repo")
+        for tool in []string{"view", "apply_patch"} {
+            let a = TypedPathFixture(tool, "dir\\file")
+            let b = TypedPathFixture(tool, "dir/file")
+            Assert.False(ReplayRequestComparer.CompareRaw(a, b, options).IsEqual)
+        }
+    }
+
+    private func TypedPathFixture(tool string, path string) string {
+        let args = JsonObject()
+        if tool == "apply_patch" {
+            args["input"] = JsonValue.Create("*** Begin Patch\n*** Update File: $path\n*** End Patch")
+        } else {
+            args["path"] = JsonValue.Create(path)
+        }
+        return "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call\",\"type\":\"function\"," +
+            "\"function\":{\"name\":\"$tool\",\"arguments\":${JsonValue.Create(args.ToJsonString()).ToJsonString()}}}]}]}"
+    }
+
+    @Fact
+    public func AgentAliasingDoesNotManufactureAnInterruption() {
+        let aborted = InterfaceStrings.Format(StringKeys.S05_033)
+        let args = JsonValue.Create("{\"name\":${JsonValue.Create(aborted).ToJsonString()}}").ToJsonString()
+        let prefix = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"task\",\"type\":\"function\"," +
+            "\"function\":{\"name\":\"task\",\"arguments\":$args}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"task\",\"content\":\"agent_id: raw-agent\"},"
+        let request = prefix + "{\"role\":\"tool\",\"content\":\"raw-agent\"}]}"
+        let interrupted = prefix + "{\"role\":\"tool\",\"content\":${JsonValue.Create(aborted).ToJsonString()}}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+        Assert.Equal(aborted, normalized.Messages[2]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.CompareRaw(request, interrupted).IsEqual)
+        Assert.Equal(normalized.ToJson(), ReplayRequestNormalizer.Normalize(normalized.ToReplayInput()).ToJson())
+    }
+
+    @Fact
+    public func RunningReadAgentSentencePreservesItsPeriodAfterRemovingADottedModel() {
+        let fields = "agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
+        let bare = InterfaceStrings.Format(StringKeys.SX_045, 2, []StringSlot{StringSlot("status_text", fields)})
+        let withModel = InterfaceStrings.Format(StringKeys.SX_045, 2, []StringSlot{
+            StringSlot("status_text", fields + ", model: example-4.6")
+        })
+        let normalized = NormalizeReadAgentFixture(withModel, "", false)
+        Assert.True(ReplayRequestComparer.Compare(NormalizeReadAgentFixture(bare, "", false), normalized).IsEqual)
+        Assert.EndsWith(", elapsed: 0s, total_turns: 0.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
     @Theory
     @InlineData("{}")
     @InlineData("{\"messages\":null}")

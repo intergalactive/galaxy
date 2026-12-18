@@ -262,7 +262,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
     private let quotedAgentId Regex = Regex("\\bagent_id\\s+\"([^\"]+)\"", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
-        if state.AgentIdsAreNormalized {
+        if state.IsNormalizedReplay {
             return
         }
         for item in state.Messages {

@@ -64,7 +64,8 @@ reflection.
      adjacent paths in lists, and Unicode path components. Relative-path
      rules leave absolute paths and canonical workdir tokens alone. Match
      Windows drive and backslash UNC paths case-insensitively and Unix paths
-     case-sensitively, with literal backslashes, on every host. A bare drive
+     case-sensitively, with literal backslashes, on every host. With an
+     explicit Unix workdir this also applies to relative typed paths. A bare drive
      designator (`C:`) is relative, not the drive root. Treat a
      `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
@@ -82,7 +83,9 @@ reflection.
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
      JSON boundaries still apply to notice stripping after flattening. Whole
-     tool interruption forms require a scalar or one text part. Per
+     tool interruption forms require a scalar or one text part. Classify
+     the original result, before rewriting; `ToReplayInput()` does not
+     reclassify already-normalized results. Per
      [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the
      exact set is `S18-019` (alias `S03-001`), `S05-033`, `S08-012` with a
      complete JSON argument and `S05-033` as its message, both `S05-006`

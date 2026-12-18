@@ -31,7 +31,8 @@ public class CatalogRecognizerTests {
                 StringSlot("tool", "view"), StringSlot("json", "{\"path\":\"a.gs\"}"),
                 StringSlot("message value", sessionAborted)
             }),
-            HandlerFailure("{\n  \"note\": \"é due to error: Error: $sessionAborted\"\n}", sessionAborted)
+            HandlerFailure("{\n  \"note\": \"é due to error: Error: $sessionAborted\"\n}", sessionAborted),
+            HandlerFailure(" \t{}\r\n", sessionAborted)
         }
         for form in interruptionForms {
             let candidate = ReplayRequestNormalizer.NormalizeJson(
@@ -64,6 +65,7 @@ public class CatalogRecognizerTests {
             HandlerFailure("{}", InterfaceStrings.Format(StringKeys.S05_006, 0)),
             HandlerFailure("{}", "Permission denied due to error: Error: $aborted"),
             HandlerFailure("not JSON", aborted),
+            HandlerFailure("{} {}", aborted),
             "Cannot run command while shell context is reconfiguring.",
             "shellId: 42 not found or was never created. Please supply a valid shell ID.",
             "Unknown attached-shell handle: sh-9",

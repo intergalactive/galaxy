@@ -36,18 +36,13 @@ internal shared class CatalogRecognizers {
         }
         let (prefix, suffix) = handlerAborted
         let match = prefix.Match(text)
-        if !match.Success {
+        let argumentEnd = text.Length - suffix.Length
+        if !match.Success || argumentEnd <= match.Length || !text.EndsWith(suffix, StringComparison.Ordinal) {
             return false
         }
-        let bytes = Encoding.UTF8.GetBytes(text.Substring(match.Length))
         try {
-            var reader = Utf8JsonReader(bytes.AsSpan())
-            if !reader.Read() {
-                return false
-            }
-            reader.Skip()
-            let end = Convert.ToInt32(reader.BytesConsumed)
-            return string.Equals(Encoding.UTF8.GetString(bytes, end, bytes.Length - end), suffix, StringComparison.Ordinal)
+            using let _ = JsonDocument.Parse(text.AsMemory(match.Length, argumentEnd - match.Length))
+            return true
         } catch (JsonException) {
             return false
         }

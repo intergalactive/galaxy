@@ -380,7 +380,9 @@ internal shared class ReplayJson {
         let windows = IsWindowsDirectory(workingDirectory, windowsPathFlavor) || IsWindowsDrivePath(workdir)
         let unixAbsolute = !windows && path.StartsWith('/')
         let unixCanonical = !windows && path.StartsWith(ReplayPlaceholders.Workdir + "/", StringComparison.Ordinal)
-        let normalized = if unixAbsolute || unixCanonical { path } else { path.Replace('\\', '/') }
+        let normalized = if unixAbsolute || unixCanonical || (!windows && workdir.StartsWith('/')) {
+            path
+        } else { path.Replace('\\', '/') }
         if workdir.Length == 0 {
             return normalized
         }

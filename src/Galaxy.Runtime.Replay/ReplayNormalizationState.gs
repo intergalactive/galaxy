@@ -20,7 +20,8 @@ public class ReplayNormalizationState {
     internal let SourceBody JsonObject
     internal let Headers IReadOnlyDictionary[string, string]?
     internal let Endpoint string?
-    internal let AgentIdsAreNormalized bool
+    internal let IsNormalizedReplay bool
+    internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
     internal var ResponseFormat JsonNode? = nil
@@ -58,7 +59,7 @@ public class ReplayNormalizationState {
         SourceBody = if cloned is JsonObject obj { obj } else { JsonObject() }
         Headers = input.Headers
         Endpoint = input.Endpoint
-        AgentIdsAreNormalized = input.AgentIdsAreNormalized
+        IsNormalizedReplay = input.IsNormalizedReplay
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
         CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory, options.WindowsPathFlavor)
@@ -204,9 +205,14 @@ public class ReplayNormalizationState {
 
     internal func CloneMessage(node JsonNode?) JsonNode? {
         let clone = ReplayJson.Clone(node)
-        if node is JsonObject original && clone is JsonObject msg && UserParts.TryGetValue(original, out let parts) {
-            UserParts[msg] = parts
-            let _ = UserParts.Remove(original)
+        if node is JsonObject original && clone is JsonObject msg {
+            if UserParts.TryGetValue(original, out let parts) {
+                UserParts[msg] = parts
+                let _ = UserParts.Remove(original)
+            }
+            if OriginalToolInterruptions.Remove(original) {
+                let _ = OriginalToolInterruptions.Add(msg)
+            }
         }
         return clone
     }

@@ -58,6 +58,19 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    public func EventDispatchRejectsBooleanTargetsAtTheUnionArm() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
+        definitions["Case"] = JsonValue.Create(true)
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Contains("SG028 session-events.schema.json#/definitions/SessionEvent/oneOf/0: union arms must reference object definitions.",
+            SchemaLint.Check(fixture.Dir))
+    }
+
+    @Fact
     public func EventVariantMustInheritTheWireSchemaNotJustListRequiredNames() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")

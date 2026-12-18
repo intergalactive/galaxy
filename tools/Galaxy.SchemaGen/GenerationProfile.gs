@@ -534,11 +534,15 @@ internal shared class GenerationProfile {
             let required = HashSet[string](StringComparer.Ordinal)
             let literals = Dictionary[string, string?](StringComparer.Ordinal)
             if let target = references.Resolve(arm, Field(arm, "$$ref")) {
+                if target.ValueKind != JsonValueKind.Object {
+                    Error(errors, here, "union arms must reference object definitions")
+                    continue
+                }
                 if eventUnion && EventVariantProperties(references, target, envelope).ValueKind == JsonValueKind.Undefined {
                     Error(errors, references.PathOf(target), "event dispatch variant must compose SessionEventEnvelope through its single allOf base reference")
                     continue
                 }
-                let valid = target.ValueKind == JsonValueKind.Object && IsDefinition(references.PathOf(target)) &&
+                let valid = IsDefinition(references.PathOf(target)) &&
                     Field(target, "$$ref").ValueKind == JsonValueKind.Undefined &&
                     CollectObject(references, target, fields, required, literals, HashSet[JsonElement](), eventUnion)
                 let effectiveRequired = if valid && eventUnion {

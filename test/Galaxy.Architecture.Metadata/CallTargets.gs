@@ -8,6 +8,7 @@ import System.Reflection.Metadata
 public class ResolvedType {
     public let Name string
     public let GenericArgs ImmutableArray[ResolvedType]
+    public let ByRefElement ResolvedType? = nil
 
     public init(name string, genericArgs ImmutableArray[ResolvedType]) {
         Name = name
@@ -17,6 +18,12 @@ public class ResolvedType {
     public init(name string) {
         Name = name
         GenericArgs = ImmutableArray[ResolvedType].Empty
+    }
+
+    internal init(element ResolvedType) {
+        Name = "${element.Format()}&"
+        GenericArgs = ImmutableArray[ResolvedType].Empty
+        ByRefElement = element
     }
 
     public func Format() string {
@@ -66,14 +73,22 @@ public class CallInfo {
     public let PopCount int32
     public let PushesResult bool
     public let HasReceiver bool
+    private let parameterTypes ImmutableArray[ResolvedType]
 
-    public init(target CallTarget, producedType ResolvedType?, popCount int32, pushesResult bool, hasReceiver bool) {
+    public init(
+        target CallTarget, producedType ResolvedType?, popCount int32, pushesResult bool, hasReceiver bool,
+        parameterTypes ImmutableArray[ResolvedType]
+    ) {
         Target = target
         ProducedType = producedType
         PopCount = popCount
         PushesResult = pushesResult
         HasReceiver = hasReceiver
+        this.parameterTypes = parameterTypes
     }
+
+    public func ByRefParameterFromTop(operand int32) ResolvedType? ->
+        if operand < parameterTypes.Length { parameterTypes[parameterTypes.Length - 1 - operand].ByRefElement } else { nil }
 }
 
 // Resolves TypeDefinition, TypeReference, TypeSpecification, and MethodSpecification handles
@@ -266,13 +281,13 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         sig MethodSignature[ResolvedType]
     ) CallInfo {
         if opCode == ILOpCode.Newobj {
-            return CallInfo(target, ownerType, sig.ParameterTypes.Length, true, false)
+            return CallInfo(target, ownerType, sig.ParameterTypes.Length, true, false, sig.ParameterTypes)
         }
         let hasThis = sig.Header.IsInstance && !sig.Header.HasExplicitThis
         let popCount = sig.ParameterTypes.Length + (if hasThis { 1 } else { 0 })
         let pushes = sig.ReturnType.Name != "Void"
         let produced = if pushes { sig.ReturnType } else { nil }
-        return CallInfo(target, produced, popCount, pushes, hasThis)
+        return CallInfo(target, produced, popCount, pushes, hasThis, sig.ParameterTypes)
     }
 
     private func FormatSignature(signature MethodSignature[ResolvedType]) string {
@@ -350,8 +365,7 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     public func GetSZArrayType(element ResolvedType) ResolvedType ->
         ResolvedType("${element.Format()}[]")
 
-    public func GetByReferenceType(element ResolvedType) ResolvedType ->
-        ResolvedType("${element.Format()}&")
+    public func GetByReferenceType(element ResolvedType) ResolvedType -> ResolvedType(element)
 
     public func GetPointerType(element ResolvedType) ResolvedType ->
         ResolvedType("${element.Format()}*")

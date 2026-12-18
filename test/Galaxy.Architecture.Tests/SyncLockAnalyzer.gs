@@ -57,6 +57,7 @@ internal class SyncLockAnalyzer {
     private let writes Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let unstable HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let aliasedGuards HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let aliasedScopes HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let scopeReceivers Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private let branchTargets HashSet[int32] = HashSet[int32]()
     private let seen Dictionary[int32, List[State]] = Dictionary[int32, List[State]]()
@@ -87,6 +88,9 @@ internal class SyncLockAnalyzer {
             }
             if let storage = AddressedStorage(ins[i]) {
                 let _ = unstable.Add(storage)
+                if ins[i].IsLocalAddressLoad && !IsScopeDisposeAddress(ins, i) {
+                    let _ = aliasedScopes.Add(storage)
+                }
             }
             hasIndirectStore = hasIndirectStore || IsIndirectStore(ins[i].OpCode)
         }
@@ -344,17 +348,34 @@ internal class SyncLockAnalyzer {
         }
         if name == "EnterScope" && receiver != nil && i + 1 < ins.Length && ins[i + 1].IsLocalStore {
             let slot = Local(ins[i + 1])
-            if writes[slot] == 1 {
+            if writes[slot] == 1 && !aliasedScopes.Contains(slot) {
                 scopeReceivers[slot] = receiver
             }
         } else if t.DeclaringType == "System.Threading.Lock+Scope" && name == "Dispose" {
-            if receiver != nil && scopeReceivers.TryGetValue(receiver, out let owner) {
+            let address = Previous(ins, i)
+            if address >= 0 && ins[address].IsLocalAddressLoad && receiver != nil &&
+               scopeReceivers.TryGetValue(receiver, out let owner) {
                 receiver = owner
             } else {
                 receiver = nil
             }
         }
         return LockCall(mode, receiver, acquire, tryAcquire, guardKey)
+    }
+
+    private func IsScopeDisposeAddress(ins []ILInstruction, address int32) bool {
+        var call = address + 1
+        while call < ins.Length && ins[call].OpCode == ILOpCode.Nop {
+            call += 1
+        }
+        if call >= ins.Length || ins[call].OpCode != ILOpCode.Call || HasAlternateEntry(ins, address, call) {
+            return false
+        }
+        if let info = names.ResolveCallInfo(ins[call].OpCode, ins[call].Token) {
+            return info.HasReceiver && info.PopCount == 1 &&
+                   info.Target.DeclaringType == "System.Threading.Lock+Scope" && info.Target.MethodName == "Dispose"
+        }
+        return false
     }
 
     private func BranchGuard(ins []ILInstruction, calls []LockCall?, index int32) string? {

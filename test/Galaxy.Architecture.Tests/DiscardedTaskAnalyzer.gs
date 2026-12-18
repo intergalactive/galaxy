@@ -229,11 +229,19 @@ internal class DiscardedTaskAnalyzer {
             }
             let state = snapshot.Clone()
             let op = inst.OpCode
+            let callInfo = callInfos[i]
+            let awaiterHandoff = awaits.Continuations.ContainsKey(i) || IsFrameworkAwaiterHandoff(callInfo)
+            let mayWriteArguments = (inst.IsCall || op == ILOpCode.Calli) && !awaiterHandoff
+            if mayWriteArguments {
+                InvalidateCallAddresses(state, callInfo, op == ILOpCode.Calli)
+            }
             if op == ILOpCode.Calli && callInfos[i] == nil {
                 let _ = uncertainIndirectCalls.Add(inst.Offset)
             }
             let explicitThrow = op == ILOpCode.Throw || op == ILOpCode.Rethrow
             if flow.MayThrow(inst) && !IsCompilerStorage(inst) {
+                // A callee may overwrite a ref/out slot even when it throws before returning.
+                let fault = if mayWriteArguments { state } else { snapshot }
                 for route in flow.Raise(inst.Offset, flow.ThrownType(i), explicitThrow, builderHandlers) {
                     let (exitsCleanup, staysInCleanup) = flow.CleanupExit(inst.Offset, route)
                     if exitsCleanup && staysInCleanup && snapshot.Unwind.Length > 0 {
@@ -241,7 +249,7 @@ internal class DiscardedTaskAnalyzer {
                     }
                     let tail = if !exitsCleanup && staysInCleanup { snapshot.Unwind } else { Array.Empty[IlDestination]() }
                     // Dispatch can throw before the callee accepts its operands.
-                    Follow(snapshot, route, tail, flow, inStates, queue, unconsumed)
+                    Follow(fault, route, tail, flow, inStates, queue, unconsumed)
                 }
             }
             if explicitThrow {
@@ -259,7 +267,7 @@ internal class DiscardedTaskAnalyzer {
                 let compared = state.Pop()
                 state.Push(compared)
             } else {
-                StepInstruction(i, inst, callInfos[i], prodTargets, state, unconsumed, overwrittenProds)
+                StepInstruction(i, inst, callInfo, awaiterHandoff, prodTargets, state, unconsumed, overwrittenProds)
             }
 
             if awaits.Continuations.TryGetValue(i, out let continuation) {
@@ -359,6 +367,7 @@ internal class DiscardedTaskAnalyzer {
         index int32,
         inst ILInstruction,
         callInfo CallInfo?,
+        awaiterHandoff bool,
         prodTargets Dictionary[int32, CallTarget],
         state FlowState,
         unconsumed HashSet[int32],
@@ -375,6 +384,11 @@ internal class DiscardedTaskAnalyzer {
                 let observes = op != ILOpCode.Calli && info.HasReceiver && ObservesTask(info.Target)
                 var forwarded HashSet[int32]? = nil
                 for operand in 0 ... info.PopCount {
+                    if !awaiterHandoff && (info.ByRefParameterFromTop(operand) != nil ||
+                       (op == ILOpCode.Calli && state.Stack.Count > 0 && state.Stack[state.Stack.Count - 1].Address != nil)) {
+                        let _ = state.PopValue()
+                        continue
+                    }
                     let values = state.Pop()
                     if operand == info.PopCount - 1 && (forwards || observes) {
                         if forwards {
@@ -582,6 +596,21 @@ internal class DiscardedTaskAnalyzer {
                 // Unary operations: Neg, Not, Conv_*, Ldind_*, Ldobj, Ldlen, Newarr, Ckfinite, Localloc, Refany*, Mkrefany, Ldvirtftn.
                 let _ = state.Pop()
                 state.PushEmpty()
+            }
+        }
+    }
+
+    private func InvalidateCallAddresses(state FlowState, info CallInfo?, indirect bool) {
+        let stackCount = state.Stack.Count
+        let pointer = if indirect { 1 } else { 0 }
+        let count = if info != nil { Math.Min(info.PopCount, Math.Max(0, stackCount - pointer)) } else { stackCount }
+        for operand in 0 ... count {
+            let address = state.Stack[stackCount - 1 - operand - (if info != nil { pointer } else { 0 })].Address
+            let byRef = info != nil && info.ByRefParameterFromTop(operand) != nil
+            if address != nil && (info == nil || byRef || indirect) {
+                let _ = state.Slots.Remove(address)
+            } else if byRef {
+                state.Slots.Clear()
             }
         }
     }
@@ -797,7 +826,27 @@ internal class DiscardedTaskAnalyzer {
         if !target.MethodName.StartsWith("get_", StringComparison.Ordinal) {
             return false
         }
-        return IsFrameworkTask(target.DeclaringType) || IsOwnedTaskHandle(target.DeclaringType) || (switch target.DeclaringType {
+        return IsFrameworkTask(target.DeclaringType) || IsOwnedTaskHandle(target.DeclaringType) || IsFrameworkAwaiter(target.DeclaringType)
+    }
+
+    private func IsFrameworkAwaiterHandoff(info CallInfo?) bool {
+        if info == nil || !info.HasReceiver || info.PopCount != 3 ||
+           (info.Target.MethodName != "AwaitOnCompleted" && info.Target.MethodName != "AwaitUnsafeOnCompleted") ||
+           info.ByRefParameterFromTop(0) == nil {
+            return false
+        }
+        let builder = info.Target.DeclaringType
+        let awaiter = info.ByRefParameterFromTop(1)
+        // The framework builder registers a continuation with the framework awaiter.
+        return awaiter != nil && IsFrameworkAwaiter(awaiter.Name) &&
+               (builder == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder" ||
+                builder == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1" ||
+                builder == "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder" ||
+                builder == "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1")
+    }
+
+    private func IsFrameworkAwaiter(typeName string) bool {
+        return switch typeName {
             case "System.Runtime.CompilerServices.TaskAwaiter" or
                  "System.Runtime.CompilerServices.TaskAwaiter`1" or
                  "System.Runtime.CompilerServices.ValueTaskAwaiter" or
@@ -807,7 +856,7 @@ internal class DiscardedTaskAnalyzer {
                  "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable+ConfiguredValueTaskAwaiter" or
                  "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter": true
             default: false
-        })
+        }
     }
 
     private func IsOwnedTaskHandle(typeName string) bool ->

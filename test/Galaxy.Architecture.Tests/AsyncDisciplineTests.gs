@@ -305,6 +305,27 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    public func MutatedOrEscapedLockScopeCannotProveRelease() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|ResetLockScopeDoesNotReleaseAsync():System.Threading.Tasks.Task holds System.Threading.Lock", report, StringComparison.Ordinal)
+        Assert.Contains("|OverwrittenLockScopeDoesNotReleaseAsync(Boolean):System.Threading.Tasks.Task holds System.Threading.Lock", report, StringComparison.Ordinal)
+        Assert.Contains("|EscapedLockScopeDoesNotReleaseAsync():System.Threading.Tasks.Task holds System.Threading.Lock", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|UnmodifiedLockScopeReleasesAsync(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func RefOrOutArgumentsDoNotConsumeTheOldSlotValue() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"OverwritesTaskWithOutArgument", "OverwritesArgumentSlotWithOutArgument", "OverwritesTaskBeforeThrowing"} {
+            let diagnostic = Assert.Single(report.Split('\n').Where(item -> item.Contains("|$method(", StringComparison.Ordinal)))
+            Assert.Contains("discards System.Threading.Tasks.Task::Run", diagnostic, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|ReturnsTaskAliasedBeforeOutWrite(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func WritingATaskToAnArgumentSlotIsNotAHandoff() {
         using let assembly = fixture.Open("RethrowFixture")
         let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))

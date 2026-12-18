@@ -28,6 +28,89 @@ public static class RethrowFixture
         await Task.Yield();
     }
 
+    private static readonly Lock ScopeLock = new();
+
+    public static async Task ResetLockScopeDoesNotReleaseAsync()
+    {
+        {
+            Lock.Scope acquired = ScopeLock.EnterScope();
+            acquired = default;
+            try { acquired.Dispose(); }
+            catch (SynchronizationLockException) { }
+        }
+        await Task.Yield();
+    }
+
+    public static async Task OverwrittenLockScopeDoesNotReleaseAsync(bool replace)
+    {
+        {
+            Lock.Scope acquired = ScopeLock.EnterScope(), other = default;
+            ref Lock.Scope alias = ref (replace ? ref acquired : ref other);
+            alias = other;
+            try { acquired.Dispose(); }
+            catch (SynchronizationLockException) { }
+        }
+        await Task.Yield();
+    }
+
+    private static void ResetScope(ref Lock.Scope acquired) => acquired = default;
+
+    public static async Task EscapedLockScopeDoesNotReleaseAsync()
+    {
+        {
+            Lock.Scope acquired = ScopeLock.EnterScope();
+            ResetScope(ref acquired);
+            try { acquired.Dispose(); }
+            catch (SynchronizationLockException) { }
+        }
+        await Task.Yield();
+    }
+
+    public static async Task UnmodifiedLockScopeReleasesAsync()
+    {
+        {
+            Lock.Scope acquired = ScopeLock.EnterScope();
+            acquired.Dispose();
+        }
+        await Task.Yield();
+    }
+
+    public static Task OverwritesTaskWithOutArgument(Dictionary<string, Task> map)
+    {
+        Task pending = Task.Run(static () => { });
+        _ = map.TryGetValue("key", out pending);
+        return pending;
+    }
+
+    public static Task OverwritesArgumentSlotWithOutArgument(Dictionary<string, Task> map, Task pending)
+    {
+        pending = Task.Run(static () => { });
+        _ = map.TryGetValue("key", out pending);
+        return pending;
+    }
+
+    public static Task ReturnsTaskAliasedBeforeOutWrite(Dictionary<string, Task> map)
+    {
+        Task pending = Task.Run(static () => { });
+        Task original = pending;
+        _ = map.TryGetValue("key", out pending);
+        return original;
+    }
+
+    private static void OverwriteThenThrow(out Task value)
+    {
+        value = Task.CompletedTask;
+        throw new InvalidOperationException();
+    }
+
+    public static Task OverwritesTaskBeforeThrowing()
+    {
+        Task pending = Task.Run(static () => { });
+        try { OverwriteThenThrow(out pending); }
+        catch (InvalidOperationException) { }
+        return pending;
+    }
+
     public static bool DropsTaskStoredInArgument(Task argument, bool replace)
     {
         if (replace)

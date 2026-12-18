@@ -161,6 +161,10 @@ addresses retain ownership in their slots. `initobj` overwrites the slot.
 An indirect write only transfers ownership when its destination is proven to
 escape, such as a static field address; an unknown destination retains the
 obligation and invalidates slot provenance.
+Passing a writable address to a call preserves the old task's obligation and
+invalidates the addressed slot on both normal and exceptional returns.
+Compiler await scheduling and framework builders registering framework
+awaiters still transfer the awaiter obligation on normal completion.
 The analysis does not check direct
 implicit exceptional exits without cleanup. An exception that leaves an inner
 cleanup but stays in an outer one invalidates the pending continuation; the
@@ -176,6 +180,8 @@ acceptance-only graph does not put the poll in that cycle. Lock analysis treats
 unclassified IL as potentially throwing, treats guard values at joins as
 unknown, and credits release only while the same receiver remains provable
 along the path. Field receiver keys include the constructed declaring type.
+For `Lock.Scope`, only a direct `Dispose` receiver may take the scope slot's
+address without invalidating the release proof.
 A guard addressed outside a proven direct `ref lockTaken`
 argument to `Monitor` or `SpinLock` `Enter` / `TryEnter` is unknown throughout
 the method.

@@ -11,6 +11,20 @@ The run's separate verdict check failed because this evidence file was not
 yet present. The [Windows-only workflow](../../.github/workflows/spike-s4.yml)
 excludes the other six targets.
 
+```p00-exit
+{
+  "spike": "S4",
+  "p00Acceptance": "pass",
+  "targets": {
+    "linux-x64": "excluded", "linux-arm64": "excluded",
+    "linux-musl-x64": "excluded", "linux-musl-arm64": "excluded",
+    "osx-x64": "excluded", "osx-arm64": "excluded",
+    "win-x64": "pass", "win-arm64": "pass"
+  },
+  "blocks": []
+}
+```
+
 ## Target verdicts
 
 | RID | Verdict | CI Run | Notes |

@@ -5,6 +5,7 @@ import Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
 
@@ -1048,31 +1049,51 @@ public class SpikeCheckTests {
         Assert.Contains("cross-build-only", failRes.StderrUtf8, StringComparison.Ordinal)
     }
 
+    @Fact
+    public func P00ExitInventory_HasSortedWellFormedPhaseAndSliceIds() {
+        let inventory = Path.Combine(RepoPaths.FindRepoRoot(), "tools", "Galaxy.SpikeCheck", "plan-ids.txt")
+        let lines = File.ReadAllLines(inventory)
+        Assert.Equal(28, lines.Length)
+        for i in 0 ... lines.Length {
+            let phase = "P" + i.ToString("D2")
+            let ids = lines[i].Split(' ')
+            Assert.Equal(phase, ids[0])
+            Assert.True(ids.Length > 1, "Missing slices for '$phase'.")
+            var previous = 0
+            for j in 1 ... ids.Length {
+                let id = ids[j]
+                Assert.True(Regex.IsMatch(id, "\\A${phase}\\.[0-9]{2,3}\\z"), "Invalid slice '$id' for '$phase'.")
+                let number = int32.Parse(id.Substring(4))
+                let canonical = "$phase." + number.ToString("D2")
+                Assert.True(number > previous && id == canonical, "Unsorted or invalid slice '$id'.")
+                previous = number
+            }
+        }
+    }
+
     @Theory
-    @InlineData("S3", "fail", "P00.06 macOS acceptance", "", "", "Blocked Phases includes P00")
-    @InlineData("S3", "fail", "`P07.22`, `P18`", "", "", "")
-    @InlineData("S3", "fail", "P07.22 and unresolved acceptance", "", "", "must list only later phase or slice IDs")
-    @InlineData("S3", "pass", "", "open", "", "P00 acceptance is unresolved")
-    @InlineData("S3", "not-run", "", "", "", "native 'osx-arm64' in OS scope 'unix'")
-    @InlineData("S1", "not-run", "", "", "", "native 'osx-arm64' in OS scope 'all'")
-    @InlineData("S3", "pass", "", "", "", "")
-    @InlineData("S3", "fail", "P00.06", "", "- **Blocked Slices:** P22.10", "duplicate blocked phases")
-    @InlineData("S3", "pass", "", "open", "- **P00 Acceptance:** pass", "duplicate p00 acceptance")
-    @InlineData("S3", "pass", "", "open", "## Acceptance status\npass", "duplicate p00 acceptance")
-    @InlineData("S3", "fail", "P22.10,\n  P00.06", "", "", "Blocked Phases includes P00")
-    @InlineData("S3", "fail", "P22.10\n  P00: macOS pending", "", "", "Blocked Phases includes P00")
-    @InlineData("S3", "pass", "", "pass\n  open", "", "P00 acceptance is unresolved")
-    @InlineData("S3", "fail", "P99.99", "", "", "unknown phase or slice ID 'P99.99'")
-    @InlineData("S3", "fail", "P22.99", "", "", "unknown phase or slice ID 'P22.99'")
-    @InlineData("S3", "fail", "P22.10,\n  P03.100", "", "", "")
-    public async func P00Exit_EnforcesAcceptanceAndScope(
-        spikeId string,
-        macVerdict string,
-        blocked string,
-        acceptance string,
-        extraMetadata string,
-        expectedError string
-    ) Task {
+    @InlineData("valid", "")
+    @InlineData("prose-ignored", "")
+    @InlineData("malformed", "malformed p00-exit JSON")
+    @InlineData("unclosed", "Unclosed fenced 'p00-exit' block")
+    @InlineData("duplicate-block", "Found multiple fenced 'p00-exit' blocks")
+    @InlineData("duplicate-key", "Duplicate key 'p00Acceptance'")
+    @InlineData("duplicate-target", "Duplicate key 'osx-arm64'")
+    @InlineData("unknown-key", "Unknown key 'extra'")
+    @InlineData("missing-key", "Missing key 'blocks'")
+    @InlineData("missing-block", "Missing fenced 'p00-exit' block")
+    @InlineData("nested-example", "Missing fenced 'p00-exit' block")
+    @InlineData("commented", "Missing fenced 'p00-exit' block")
+    @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
+    @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
+    @InlineData("later-only", "")
+    @InlineData("p27", "")
+    @InlineData("unknown-slice", "unknown phase or slice ID 'P99.99'")
+    @InlineData("open", "'p00Acceptance' must be 'pass'")
+    @InlineData("in-scope-not-run", "in-scope native target 'osx-arm64'")
+    @InlineData("excluded-pass", "excluded target 'win-x64'")
+    @InlineData("unexplained-failure", "a failed target requires 'blocks'")
+    public async func P00Exit_OnlyUsesStrictStructuredEvidence(scenario string, expectedError string) Task {
         using let temp = TestTempDirectory("p00-exit")
         let _ = Directory.CreateDirectory(temp.ChildPath("ci"))
         File.WriteAllText(temp.ChildPath("ci/runners.md"), FixtureRunnersMarkdown)
@@ -1082,28 +1103,9 @@ public class SpikeCheckTests {
             let id = "S$n"
             let dir = temp.ChildPath("spikes/$id-fixture")
             let _ = Directory.CreateDirectory(dir)
-            var verdict = if id == "S7" { BuildS7Verdict() } else { BuildBaseVerdict(id, "not-run") }
-            if id == "S3" {
-                verdict = ChangeFixturePass(verdict, "win-x64", "not-run")
-            } else if id == "S4" {
-                for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
-                    verdict = ChangeFixturePass(verdict, rid, "not-run")
-                }
-            }
-            if id == spikeId {
-                verdict = ChangeFixturePass(verdict, "osx-arm64", macVerdict)
-                if extraMetadata != "" {
-                    verdict += "\n$extraMetadata\n"
-                }
-                if blocked != "" {
-                    verdict += "\n- **Owner Decision:** Retain current support until the listed work is complete.\n" +
-                               "- **Blocked Phases:** $blocked\n"
-                }
-                if acceptance != "" {
-                    verdict += "\n- **P00 Acceptance:** $acceptance\n"
-                }
-            }
-            File.WriteAllText(Path.Combine(dir, "VERDICT.md"), verdict)
+            let block = BuildP00ExitBlock(id)
+            let verdict = if id == "S3" { ChangeP00ExitBlock(block, scenario) } else { block }
+            File.WriteAllText(Path.Combine(dir, "VERDICT.md"), "# $id fixture\n\n$verdict")
         }
 
         let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -1120,9 +1122,41 @@ public class SpikeCheckTests {
         }
     }
 
-    private func ChangeFixturePass(markdown string, rid string, verdict string) string {
-        let ci = if verdict == "not-run" { "—" } else { SampleCiRun }
-        return markdown.Replace("| `$rid` | `pass` | $SampleCiRun |", "| `$rid` | `$verdict` | $ci |")
+    private func BuildP00ExitBlock(id string) string {
+        let unix = if id == "S4" { "excluded" } else { "pass" }
+        let windows = if id == "S3" { "excluded" } else { "pass" }
+        return "```p00-exit\n{\"spike\":\"$id\",\"p00Acceptance\":\"pass\",\"targets\":{" +
+            "\"linux-x64\":\"$unix\",\"linux-arm64\":\"not-run\",\"linux-musl-x64\":\"$unix\"," +
+            "\"linux-musl-arm64\":\"not-run\",\"osx-x64\":\"$unix\",\"osx-arm64\":\"$unix\"," +
+            "\"win-x64\":\"$windows\",\"win-arm64\":\"not-run\"},\"blocks\":[]}\n```\n"
+    }
+
+    private func ChangeP00ExitBlock(block string, scenario string) string {
+        let failed = block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"fail\"")
+        return switch scenario {
+            case "valid": block
+            case "prose-ignored": "## **P00 Acceptance:**\nopen\n\n- Blocked Phases: __P00__\nmacOS: _P00.06_\n\n$block"
+            case "malformed": block.Replace("\"blocks\":[]", "\"blocks\":[],")
+            case "unclosed": block.Replace("\n```\n", "\n")
+            case "duplicate-block": "${block}\n$block"
+            case "duplicate-key": block.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"pass\",\"p00Acceptance\":\"open\"")
+            case "duplicate-target": block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"pass\",\"osx-arm64\":\"fail\"")
+            case "unknown-key": block.Replace("\"blocks\":[]", "\"blocks\":[],\"extra\":true")
+            case "missing-key": block.Replace(",\"blocks\":[]", "")
+            case "missing-block": "No structured evidence."
+            case "nested-example": "````markdown\n${block}````\n"
+            case "commented": "<!--\n${block}-->\n"
+            case "p00-slice": failed.Replace("[]", "[\"P22.10\",\"P00.06\"]")
+            case "p00-phase": failed.Replace("[]", "[\"P00\"]")
+            case "later-only": failed.Replace("[]", "[\"P22.10\",\"P03.100\"]")
+            case "p27": failed.Replace("[]", "[\"P27\",\"P27.122\"]")
+            case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
+            case "open": block.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
+            case "in-scope-not-run": block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
+            case "excluded-pass": block.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
+            case "unexplained-failure": failed
+            default: throw ArgumentException("Unknown test scenario '$scenario'.")
+        }
     }
 
     private func BuildBaseVerdict(spikeId string, linuxArm64Verdict string) string {

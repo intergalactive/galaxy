@@ -26,7 +26,7 @@ internal shared class P00ExitValidator {
         using let reader = StreamReader(inventory)
         let planIds = HashSet[string](
             reader.ReadToEnd().Split([]char{' ', '\r', '\n'}, StringSplitOptions.RemoveEmptyEntries),
-            StringComparer.OrdinalIgnoreCase
+            StringComparer.Ordinal
         )
 
         var count = 0
@@ -41,11 +41,9 @@ internal shared class P00ExitValidator {
                 continue
             }
             count += 1
-            let verdict = VerdictValidator.ParseAndValidateFile(verdictFiles[0], runners, planIds)
-            errors.AddRange(verdict.Errors)
             // P00 requires S3 on Unix, S4 on Windows, and every other spike on all targets.
             let osScope = if id == "S3" { "unix" } else if id == "S4" { "windows" } else { "all" }
-            SpikeCheckRunner.ValidateScopedVerdicts(verdict.Rows, id, osScope, runners, errors)
+            P00ExitBlock.ValidateFile(verdictFiles[0], id, osScope, runners, planIds, errors)
         }
 
         return SpikeCheckReport(runnersFile, count, 0, errors.ToArray())

@@ -27,6 +27,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0003](0003-build-identity-and-ci-matrix.md) | Central Version Source, Compile-Time Build Identity, OS-Matrix CI, and Spike Governance | Accepted | 2026-12-16 |
 | [0004](0004-ci-minute-discipline-and-pr-gating.md) | CI Minute Discipline and PR Gating | Accepted | 2026-12-17 |
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
+| [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |
 
 ## Template
 

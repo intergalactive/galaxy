@@ -5,6 +5,20 @@
 - **Toolchain:** `.NET SDK 11.0.101`, `Gsharp.NET.Sdk 0.6.85` (`PublishAot=true`, `NativeLib=Shared`)
 - **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50003422881/attempts/1
 
+```p00-exit
+{
+  "spike": "S6",
+  "p00Acceptance": "pass",
+  "targets": {
+    "linux-x64": "pass", "linux-arm64": "pass",
+    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
+    "osx-x64": "pass", "osx-arm64": "pass",
+    "win-x64": "pass", "win-arm64": "pass"
+  },
+  "blocks": []
+}
+```
+
 ## Summary
 
 Pure G# NativeAOT shared libraries (`PublishAot=true`, `NativeLib=Shared`) built with `Gsharp.NET.Sdk 0.6.85` compile `@UnmanagedCallersOnly(EntryPoint: "...", CallConvs: []Type{typeof(CallConvCdecl)})`, `unsafe class`, `fixed` pinning, and `unmanaged[Cdecl] (nint, *uint8, nuint) -> void` direct `calli` invocation with zero warnings, zero C# wrappers, and zero compiler workarounds across all 8 native targets.

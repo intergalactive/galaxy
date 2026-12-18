@@ -336,7 +336,7 @@ public shared class SpikeCheckConstants {
         return mask
     }
 
-    private func TryParseOpeningFence(trimmedLine string, out fenceChar char, out fenceLen int32) bool {
+    internal func TryParseOpeningFence(trimmedLine string, out fenceChar char, out fenceLen int32) bool {
         fenceChar = '`'
         fenceLen = 0
         if trimmedLine.Length < 3 {
@@ -364,7 +364,7 @@ public shared class SpikeCheckConstants {
         return true
     }
 
-    private func IsClosingFence(trimmedLine string, fenceChar char, minFenceLen int32) bool {
+    internal func IsClosingFence(trimmedLine string, fenceChar char, minFenceLen int32) bool {
         if trimmedLine.Length < minFenceLen || trimmedLine[0] != fenceChar {
             return false
         }

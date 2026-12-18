@@ -5,6 +5,20 @@
 - **Toolchain:** `.NET SDK 11.0.101`, `Gsharp.NET.Sdk 0.6.85`, `tree-sitter v0.27.3`, `tree-sitter-bash v0.25.1`, `tree-sitter-powershell v0.26.6`
 - **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50096508218
 
+```p00-exit
+{
+  "spike": "S8",
+  "p00Acceptance": "pass",
+  "targets": {
+    "linux-x64": "pass", "linux-arm64": "pass",
+    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
+    "osx-x64": "pass", "osx-arm64": "pass",
+    "win-x64": "pass", "win-arm64": "pass"
+  },
+  "blocks": []
+}
+```
+
 ## Summary
 
 Use direct `@LibraryImport` bindings against pinned C sources for the shell parser: a shared sidecar (`libs8_tree_sitter.{so,dylib}` / `s8_tree_sitter.dll`) for JIT and static linkage (`DirectPInvoke` + `NativeLibrary`) for NativeAOT. All eight native targets passed in CI (`50096508218`): 23/23 tests on all six glibc, macOS, and Windows targets, and 22/22 runtime tests on both Alpine musl targets (where only the optional packaged `TreeSitter.DotNet` 1.3.0 JIT tag-query helper test is skipped because the NuGet package has no musl native binaries).

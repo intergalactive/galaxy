@@ -91,8 +91,8 @@ public shared class SpikeCheckRunner {
         return SpikeCheckReport(runnersFile, verdictCount, resultFiles.Length, errors.ToArray())
     }
 
-    internal func ValidateScopedVerdicts(
-        rows IEnumerable[VerdictTargetRow],
+    private func ValidateScopedVerdicts(
+        rows List[VerdictTargetRow],
         spikeId string,
         osScope string,
         runners RunnerRecord,

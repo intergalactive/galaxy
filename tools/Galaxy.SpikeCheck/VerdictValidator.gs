@@ -33,10 +33,6 @@ public shared class VerdictValidator {
     }
 
     public func ParseAndValidateFile(verdictPath string, runners RunnerRecord) ParsedVerdict {
-        return ParseAndValidateFile(verdictPath, runners, nil)
-    }
-
-    internal func ParseAndValidateFile(verdictPath string, runners RunnerRecord, planIds HashSet[string]?) ParsedVerdict {
         if !File.Exists(verdictPath) {
             return ParsedVerdict(
                 Array.Empty[VerdictTargetRow](),
@@ -45,7 +41,7 @@ public shared class VerdictValidator {
         }
         let content = File.ReadAllText(verdictPath)
         let dirName = Path.GetFileName(Path.GetDirectoryName(verdictPath) ?? "")
-        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners, planIds)
+        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners)
     }
 
     public func ValidateMarkdown(
@@ -62,16 +58,6 @@ public shared class VerdictValidator {
         sourceName string,
         parentDirName string,
         runners RunnerRecord
-    ) ParsedVerdict {
-        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners, nil)
-    }
-
-    private func ParseAndValidateMarkdown(
-        markdown string,
-        sourceName string,
-        parentDirName string,
-        runners RunnerRecord,
-        planIds HashSet[string]?
     ) ParsedVerdict {
         let errors = List[string]()
         let parsedRows = List[VerdictTargetRow]()
@@ -109,12 +95,7 @@ public shared class VerdictValidator {
         var anyFail = false
         var anyNonNotRun = false
 
-        let overallNames = []string{"overall verdict", "verdict"}
-        let overallField = if planIds != nil {
-            P00ExitMetadata.ReadField(lines, fencedMask, sourceName, overallNames, errors)
-        } else {
-            ExtractFieldOrSectionValue(lines, fencedMask, overallNames)
-        }
+        let overallField = ExtractFieldOrSectionValue(lines, fencedMask, []string{"overall verdict", "verdict"})
         if overallField != nil && IsFailVerdictValue(overallField) {
             anyFail = true
         }
@@ -216,9 +197,7 @@ public shared class VerdictValidator {
         }
 
         // 3. Validate fail-verdict governance (Owner Decision + Blocked Phases).
-        if planIds != nil {
-            P00ExitMetadata.Validate(lines, fencedMask, sourceName, anyFail, planIds, errors)
-        } else if anyFail {
+        if anyFail {
             let ownerDecision = ExtractFieldOrSectionValue(lines, fencedMask, []string{"owner decision"})
             if ownerDecision == nil || SpikeCheckConstants.IsPlaceholder(ownerDecision) {
                 errors.Add("$sourceName: fail verdict must record a non-empty Owner Decision.")

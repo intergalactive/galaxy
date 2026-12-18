@@ -506,21 +506,22 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         }
         let server = if fields.TryGetValue("server-id", out let id) { id } else { "" }
         let serverAlias = if server.Length > 0 { state.MapMcpServerId(server) } else { "" }
+        let name = if fields.TryGetValue("name", out let rawName) { rawName } else { "" }
         let hashes = Dictionary[string, string](StringComparer.Ordinal)
-        if fields.TryGetValue("name", out let name) {
-            for hash in contentHashSegment.Matches(name) {
-                if !hashes.ContainsKey(hash.Value) {
-                    hashes.Add(hash.Value, state.MapMcpSkillHash(hash.Value))
-                }
+        for hash in contentHashSegment.Matches(name) {
+            if !hashes.ContainsKey(hash.Value) {
+                hashes.Add(hash.Value, state.MapMcpSkillHash(hash.Value))
             }
         }
+        let root = if fields.TryGetValue("root-uri", out let rootUri) { rootUri } else { "" }
+        let (rootPath, aliasedRootPath) = ResolveSkillRoot(root, server, name, hashes)
         return attributes.Replace(header, attribute -> {
             let value = attribute.Groups["value"]
             let updated = switch attribute.Groups["key"].Value {
                 case "server-id": serverAlias
                 case "manifest": if value.Length > 0 { state.MapMcpManifest(value.Value) } else { value.Value }
                 case "name": ReplaceSkillHashes(value.Value, hashes)
-                case "uri" or "root-uri": NormalizeResourceUri(value.Value, server, serverAlias, hashes)
+                case "uri" or "root-uri": NormalizeResourceUri(value.Value, server, serverAlias, rootPath, aliasedRootPath)
                 default: value.Value
             }
             let offset = value.Index - attribute.Index
@@ -533,17 +534,38 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             if hashes.TryGetValue(hash.Value, out let alias) { alias } else { hash.Value })
     }
 
-    private func NormalizeResourceUri(value string, server string, alias string, hashes Dictionary[string, string]) string {
+    private func IsServerUri(uri Match, server string) bool ->
+        uri.Success && server.Length > 0 && uri.Groups["scheme"].Value.Equals("mcp://", StringComparison.OrdinalIgnoreCase) &&
+        uri.Groups["authority"].Value == server
+
+    private func ResolveSkillRoot(value string, server string, name string, hashes Dictionary[string, string]) (string, string) {
+        let root = resourceUri.Match(value)
+        if hashes.Count == 0 || !IsServerUri(root, server) {
+            return ("", "")
+        }
+        let path = root.Groups["path"].Value
+        if path.Length <= 1 || !path.EndsWith('/') {
+            return ("", "")
+        }
+        let start = path.LastIndexOf('/', path.Length - 2) + 1
+        let directory = path.Substring(start, path.Length - start - 1)
+        if directory != name && directory != name.Substring(name.IndexOf(':') + 1) {
+            return ("", "")
+        }
+        return (path, path.Substring(0, start) + ReplaceSkillHashes(directory, hashes) + "/")
+    }
+
+    private func NormalizeResourceUri(value string, server string, alias string, rootPath string, aliasedRootPath string) string {
         let uri = resourceUri.Match(value)
-        if !uri.Success {
+        if !IsServerUri(uri, server) {
             return value
         }
-        let scheme = uri.Groups["scheme"].Value
-        var authority = uri.Groups["authority"].Value
-        if scheme.Equals("mcp://", StringComparison.OrdinalIgnoreCase) && authority == server {
-            authority = alias
+        var path = uri.Groups["path"].Value
+        // The declared root identifies the skill directory; matching descendants are resource names.
+        if rootPath.Length > 0 && path.StartsWith(rootPath, StringComparison.Ordinal) {
+            path = aliasedRootPath + path.Substring(rootPath.Length)
         }
-        return scheme + authority + ReplaceSkillHashes(uri.Groups["path"].Value, hashes) + uri.Groups["tail"].Value
+        return uri.Groups["scheme"].Value + alias + path + uri.Groups["tail"].Value
     }
 }
 

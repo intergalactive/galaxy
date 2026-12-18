@@ -43,6 +43,12 @@ public class RuleCoverageAndGoldenTests {
         private func BuildGoldenCases() []RuleGoldenCase {
         let workdirOpts = ReplayNormalizationOptions(workingDirectory: "C:\\Users\\Dev\\Project")
         let unixWorkdirOpts = ReplayNormalizationOptions(workingDirectory: "/home/dev/project")
+        let uncWorkdirOpts = ReplayNormalizationOptions(workingDirectory: "\\\\HOST\\Share\\repo")
+        let uncPath = "\\\\host\\SHARE\\Repo\\src\\App.gs"
+        let uncOtherPath = "//host/SHARE/Repo-other/src/App.gs"
+        let uncUrl = "https://host/share/repo/src/App.gs"
+        let uncArguments = "{\"path\":${JsonString(uncPath)}}"
+        let uncPatch = "*** Begin Patch\r\n*** Update File: //HOST/share/REPO/src/App.gs\r\n*** End Patch"
         let sessionOpts = ReplayNormalizationOptions(sessionDirectory: "/var/data/session-state/sess-42")
         let extraOpts = ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{
             ReplayToolResultNormalizer.ForTool("strip-port", "custom_probe", s -> s.Replace("port=9443", "port=PORT"))
@@ -83,9 +89,17 @@ public class RuleCoverageAndGoldenTests {
         let payloadDigest = "sha256:4978811710c0b0cd9c788b17b285f25002355ed022ed473372d07d2fa76625de"
         let mcpBody = "\nKeep srv-uuid-1234 and 9f8e7d6c5b4a in these instructions.\n</skill-context>\n"
         let mcpHeader = "<skill-context source=\"mcp\" name=\"docs:guide-9f8e7d6c5b4a\" server-id=\"srv-uuid-1234\" server-name=\"srv-uuid-1234\" " +
-            "uri=\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/\" manifest=\"abcdef0123456789\">"
+            "uri=\"mcp://srv-uuid-1234/work/guide-9f8e7d6c5b4a/guide-9f8e7d6c5b4a/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://srv-uuid-1234/work/guide-9f8e7d6c5b4a/\" manifest=\"abcdef0123456789\">"
         let mcpExpectedHeader = "<skill-context source=\"mcp\" name=\"docs:guide-mcp-hash-0\" server-id=\"mcp-server-0\" server-name=\"srv-uuid-1234\" " +
-            "uri=\"mcp://mcp-server-0/guide-mcp-hash-0/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://mcp-server-0/guide-mcp-hash-0/\" manifest=\"mcp-manifest-0\">"
+            "uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0/guide-9f8e7d6c5b4a/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0/\" manifest=\"mcp-manifest-0\">"
+        let mcpIdentity = "<skill-context source=\"mcp\" name=\"docs:guide-9f8e7d6c5b4a\" server-id=\"srv-uuid-1234\""
+        let mcpExpectedIdentity = "<skill-context source=\"mcp\" name=\"docs:guide-mcp-hash-0\" server-id=\"mcp-server-0\""
+        let skillRoot = " root-uri=\"mcp://srv-uuid-1234/work/guide-9f8e7d6c5b4a/\">"
+        let expectedSkillRoot = " root-uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0/\">"
+        let wrongAuthority = " uri=\"mcp://other-server/work/guide-9f8e7d6c5b4a/SKILL.md\""
+        let wrongScheme = " uri=\"https://srv-uuid-1234/work/guide-9f8e7d6c5b4a/SKILL.md\""
+        let outsideRoot = " uri=\"mcp://srv-uuid-1234/other/guide-9f8e7d6c5b4a/SKILL.md\""
+        let expectedOutsideRoot = " uri=\"mcp://mcp-server-0/other/guide-9f8e7d6c5b4a/SKILL.md\""
         let innerJson = "{\"z\":1,\"a\":{\"b\":2,\"a\":3}}"
         let sortedInnerJson = "{\"a\":{\"a\":3,\"b\":2},\"z\":1}"
         let successJson = "{\"resultType\":\"success\",\"textResultForLlm\":${JsonString(innerJson)}}"
@@ -234,6 +248,16 @@ public class RuleCoverageAndGoldenTests {
                 "MCP aliases are limited to identity attributes and URI components, not instructions or URI queries and fragments",
                 "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpHeader + mcpBody + "<reminder>drop</reminder>\nPrompt")}}]}",
                 "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpExpectedHeader + mcpBody + "Prompt")}}]}"
+            ),
+            RuleGoldenCase(
+                "S2.16",
+                "MCP skill hashes do not change in URIs with a different authority, scheme, or root path",
+                "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpIdentity + wrongAuthority + skillRoot + mcpBody)}}," +
+                   "{\"role\":\"user\",\"content\":${JsonString(mcpIdentity + wrongScheme + skillRoot + mcpBody)}}," +
+                   "{\"role\":\"user\",\"content\":${JsonString(mcpIdentity + outsideRoot + skillRoot + mcpBody)}}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + wrongAuthority + expectedSkillRoot + mcpBody.TrimEnd())}}," +
+                   "{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + wrongScheme + expectedSkillRoot + mcpBody.TrimEnd())}}," +
+                   "{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + expectedOutsideRoot + expectedSkillRoot + mcpBody.TrimEnd())}}]}"
             ),
             RuleGoldenCase(
                 "S2.17",
@@ -405,13 +429,23 @@ public class RuleCoverageAndGoldenTests {
                 "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"function\",\"function\":{\"name\":\"custom_probe\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"toolcall_0\",\"content\":\"listening port=PORT\"}]}",
                 extraOpts
             ),
-            // Extra Unix working-directory golden pair for S3.01
             RuleGoldenCase(
                 "S3.01",
                 "Unix working directory matches exact case in message text and tool path arguments",
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"Open /home/dev/project/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"/home/dev/project/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"Open ${ReplayPlaceholders.Workdir}/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"${ReplayPlaceholders.Workdir}/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
                 unixWorkdirOpts
+            ),
+            RuleGoldenCase(
+                "S3.01",
+                "UNC workdirs ignore case in free text, arguments, and patch headers without matching URLs or adjacent directories",
+                "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString("Open $uncPath not $uncOtherPath or $uncUrl")}},{\"role\":\"assistant\",\"tool_calls\":[" +
+                   "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":${JsonString(uncArguments)}}}," +
+                   "{\"id\":\"c2\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":${JsonString(uncPatch)}}}]}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Open ${ReplayPlaceholders.Workdir}/src/App.gs not $uncOtherPath or $uncUrl\"},{\"role\":\"assistant\",\"tool_calls\":[" +
+                   "{\"id\":\"toolcall_0\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"path\\\":\\\"${ReplayPlaceholders.Workdir}/src/App.gs\\\"}\"}}," +
+                   "{\"id\":\"toolcall_1\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\r\\n*** Update File: ${ReplayPlaceholders.Workdir}/src/App.gs\\r\\n*** End Patch\"}}]}]}",
+                uncWorkdirOpts
             )
         }
         }

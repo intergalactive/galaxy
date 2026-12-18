@@ -7,6 +7,7 @@ Galaxy Agent Runtime.
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), and controllable clock (`ManualTimeProvider`, `RuntimeClock`).
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core and typed seam registry (references `Galaxy.Base` only).
+- `src/Galaxy.Runtime.Replay/` — Replay request normalization and exact comparison of canonical requests ([ADR-0010](docs/adr/0010-replay-request-normalizers.md)).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).

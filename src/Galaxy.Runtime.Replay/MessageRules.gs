@@ -1,0 +1,850 @@
+package Galaxy.Runtime.Replay
+
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text
+import System.Text.Json.Nodes
+import System.Text.RegularExpressions
+
+internal shared class MessageBlockHelper {
+    internal func StripXmlBlock(text string, tagName string) string {
+        let pattern = Regex("<" + tagName + "(?:\\s[^>]*)?>[\\s\\S]*?</" + tagName + ">", RegexOptions.CultureInvariant)
+        var current = text
+        while true {
+            let match = pattern.Match(current)
+            if !match.Success {
+                break
+            }
+            let start = match.Index
+            let end = match.Index + match.Length
+            let hasDoubleBefore = start >= 2 && current[start - 1] == '\n' && current[start - 2] == '\n'
+            let hasDoubleAfter = end + 1 < current.Length && current[end] == '\n' && current[end + 1] == '\n'
+            let hasSingleBefore = start >= 1 && current[start - 1] == '\n'
+            let hasSingleAfter = end < current.Length && current[end] == '\n'
+            if hasDoubleBefore && hasDoubleAfter {
+                current = current.Substring(0, start) + current.Substring(end + 2)
+            } else if hasSingleBefore && hasSingleAfter {
+                current = current.Substring(0, start) + current.Substring(end + 1)
+            } else {
+                current = current.Substring(0, start) + current.Substring(end)
+            }
+        }
+        return current
+    }
+}
+
+internal class SystemMessagePlaceholderRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.01"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "system-message-placeholder"
+    public prop Order int32 -> 7
+
+    public func Apply(state ReplayNormalizationState) {
+        for i in 0 ... state.Messages.Count {
+            if state.Messages[i] is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "system" {
+                let canonical = JsonObject()
+                canonical["role"] = JsonValue.Create("system")
+                canonical["content"] = JsonValue.Create(ReplayPlaceholders.System)
+                state.Messages[i] = canonical
+            }
+        }
+    }
+}
+
+internal class UserContentPartsRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.02"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "user-content-parts"
+    public prop Order int32 -> 8
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
+                if msg.TryGetPropertyValue("content", out let content) && content is JsonArray partsArray {
+                    let parts = List[UserPartState]()
+                    for element in partsArray {
+                        if element is JsonObject partObj {
+                            let partType = ReplayJson.GetStringOrEmpty(partObj, "type")
+                            if partType == "image_url" || partType == "image" {
+                                parts.Add(UserPartState(ReplayPlaceholders.Image, true))
+                            } else if partObj.TryGetPropertyValue("text", out let textNode) &&
+                                      ReplayJson.TryGetString(textNode, out let text) {
+                                parts.Add(UserPartState(text, false))
+                            } else {
+                                parts.Add(UserPartState(ReplayJson.WriteSortedCompact(partObj), false))
+                            }
+                        } else if ReplayJson.TryGetString(element, out let rawText) {
+                            parts.Add(UserPartState(rawText, false))
+                        }
+                    }
+                    state.UserParts[msg] = parts
+                    msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+                }
+            }
+        }
+    }
+}
+
+internal class StripCurrentDatetimeRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.03"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-current-datetime"
+    public prop Order int32 -> 9
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "current_datetime"), true)
+    }
+}
+
+internal class StripReminderRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.04"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-reminder"
+    public prop Order int32 -> 10
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "reminder"), true)
+    }
+}
+
+internal class StripSystemReminderRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.05"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-system-reminder"
+    public prop Order int32 -> 11
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "system_reminder"), true)
+    }
+}
+
+internal class StripAgentInstructionsRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.06"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-agent-instructions"
+    public prop Order int32 -> 12
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "agent_instructions"), true)
+    }
+}
+
+internal class StripModeChangedNoticeRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.07"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-mode-changed-notice"
+    public prop Order int32 -> 13
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "mode_changed_notice"), true)
+    }
+}
+
+internal class StripGithubStatusRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.08"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-github-status"
+    public prop Order int32 -> 14
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "github_status"), true)
+    }
+}
+
+internal class StripLeadingPlanMarkerRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.09"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "strip-leading-plan-marker"
+    public prop Order int32 -> 15
+
+    private let planPrefix Regex = Regex("^\\s*\\[\\[PLAN\\]\\]\\s*", RegexOptions.CultureInvariant)
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
+                if state.UserParts.TryGetValue(msg, out let parts) {
+                    var changed = false
+                    for part in parts {
+                        if part.IsImage {
+                            break
+                        }
+                        if string.IsNullOrWhiteSpace(part.Text) {
+                            continue
+                        }
+                        let updated = planPrefix.Replace(part.Text, "")
+                        if updated != part.Text {
+                            part.Text = updated
+                            part.HadRemoval = true
+                            let _ = state.UserMessageHadRemovals.Add(msg)
+                            changed = true
+                        }
+                        break
+                    }
+                    if changed {
+                        msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+                    }
+                    continue
+                }
+                if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
+                    let updated = planPrefix.Replace(text, "")
+                    if updated != text {
+                        msg["content"] = JsonValue.Create(updated)
+                        let _ = state.UserMessageHadRemovals.Add(msg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal class MemoriesBlockPreservationRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.10"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "memories-block-exact-and-ignore-metadata"
+    public prop Order int32 -> 16
+
+    public func Apply(state ReplayNormalizationState) {
+        // Memory lines inside <memories>...</memories> stay verbatim; only memory-id metadata is ignored.
+        for item in state.Messages {
+            if item is JsonObject msg {
+                let _ = msg.Remove("memoryIds")
+                let _ = msg.Remove("memory_ids")
+                let _ = msg.Remove("memorySnapshotId")
+                let _ = msg.Remove("metadata")
+            }
+        }
+    }
+}
+
+internal class NativeCompactionPayloadDigestRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.11"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "native-compaction-payload-digest"
+    public prop Order int32 -> 17
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && msg.TryGetPropertyValue("__galaxyNativeCompaction", out let payload) && payload != nil {
+                msg["__galaxyNativeCompaction"] = JsonValue.Create(ReplayJson.Sha256Digest(payload))
+            }
+        }
+    }
+}
+
+internal class CompactionPromptRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.12"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "compaction-prompt-placeholder"
+    public prop Order int32 -> 18
+
+    public func Apply(state ReplayNormalizationState) {
+        let opening = CatalogRecognizers.CompactionOpeningPrefix()
+        state.TransformUserTexts(text -> {
+            let trimmedStart = text.TrimStart()
+            if !trimmedStart.StartsWith(opening, StringComparison.Ordinal) {
+                return text
+            }
+            return ReplayPlaceholders.CompactionPrompt
+        }, false)
+    }
+}
+
+internal class BackgroundAgentNotificationRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.13"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "background-agent-notification-state"
+    public prop Order int32 -> 19
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> CatalogRecognizers.NormalizeAgentNotifications(text), false)
+    }
+}
+
+internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.14"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "skill-context-strip-frontmatter"
+    public prop Order int32 -> 20
+
+    private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
+    private let frontmatter Regex = Regex(
+        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?\\r?\\n---(?:\\r?\\n)?",
+        RegexOptions.CultureInvariant
+    )
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> skillBlock.Replace(text, m ->
+            frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false)
+    }
+}
+
+internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.15"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "skill-context-sort-additional-files"
+    public prop Order int32 -> 21
+
+    private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
+    private let additionalFiles Regex = Regex(
+        "(Additional skill files[^\\r\\n]*:\\r?\\n)((?:[ \\t]*- [^\\r\\n]+(?:\\r?\\n|$))+)",
+        RegexOptions.CultureInvariant
+    )
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformUserTexts(text -> skillBlock.Replace(text, block -> additionalFiles.Replace(block.Value, section -> {
+            let header = section.Groups[1].Value
+            let rawLines = section.Groups[2].Value
+            let hadTrailingNewline = rawLines.EndsWith('\n')
+            let lines = rawLines.Replace("\r\n", "\n").Split('\n').Where(l -> l.Length > 0).ToList()
+            lines.Sort((a, b) -> StringComparer.Ordinal.Compare(a.Replace('\\', '/'), b.Replace('\\', '/')))
+            let joined = string.Join("\n", lines)
+            return if hadTrailingNewline { header + joined + "\n" } else { header + joined }
+        })), false)
+    }
+}
+
+internal class McpSkillContextAliasRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.16"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "mcp-skill-context-alias"
+    public prop Order int32 -> 22
+
+    private let mcpBlock Regex = Regex(
+        "<skill-context\\b(?=[^>]*\\bsource=\"mcp\")[^>]*>[\\s\\S]*?</skill-context>",
+        RegexOptions.CultureInvariant
+    )
+    private let openTag Regex = Regex("<skill-context\\b[^>]*>", RegexOptions.CultureInvariant)
+    private let serverIdAttr Regex = Regex("(\\bserver-id=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
+    private let manifestAttr Regex = Regex("(\\bmanifest=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
+    private let nameAttr Regex = Regex("(\\bname=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
+    private let contentHashSegment Regex = Regex(
+        "(?<=[:/_-]|^)(?:sha256:[0-9a-fA-F]{6,}|(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{8,})(?=$|[:/_.-])",
+        RegexOptions.CultureInvariant
+    )
+
+    public func Apply(state ReplayNormalizationState) {
+        var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
+        var i = 0
+        while i < state.Messages.Count {
+            if state.Messages[i] is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "assistant" {
+                    lastCallOrder = ReadCallOrder(msg)
+                    i += 1
+                    continue
+                }
+                if role == "user" {
+                    NormalizeUserMessage(state, msg)
+                    i += 1
+                    continue
+                }
+                if role == "tool" {
+                    let run = List[(int32, int32, JsonObject)]()
+                    var offset = 0
+                    while i < state.Messages.Count &&
+                          state.Messages[i] is JsonObject toolMsg &&
+                          ReplayJson.GetStringOrEmpty(toolMsg, "role") == "tool" {
+                        let id = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
+                        let rank = if lastCallOrder.TryGetValue(id, out let r) { r } else { int32.MaxValue }
+                        run.Add((rank, offset, toolMsg))
+                        offset += 1
+                        i += 1
+                    }
+                    // Visit parallel tool results in assistant tool_calls order so aliases are arrival-order independent.
+                    run.Sort((a, b) -> {
+                        let byRank = a.Item1.CompareTo(b.Item1)
+                        return if byRank != 0 { byRank } else { a.Item2.CompareTo(b.Item2) }
+                    })
+                    for entry in run {
+                        NormalizeToolMessage(state, entry.Item3)
+                    }
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+
+    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, int32] {
+        let order = Dictionary[string, int32](StringComparer.Ordinal)
+        if assistantMsg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
+            for idx in 0 ... calls.Count {
+                if calls[idx] is JsonObject callObj {
+                    let id = ReplayJson.GetStringOrEmpty(callObj, "id")
+                    if id.Length > 0 && !order.ContainsKey(id) {
+                        order[id] = idx
+                    }
+                }
+            }
+        }
+        return order
+    }
+
+    private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
+        if state.UserParts.TryGetValue(msg, out let parts) {
+            var changed = false
+            for part in parts {
+                if part.IsImage {
+                    continue
+                }
+                let updated = NormalizeMcpBlocks(state, part.Text)
+                if updated != part.Text {
+                    part.Text = updated
+                    changed = true
+                }
+            }
+            if changed {
+                msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+            }
+            return
+        }
+        state.TransformMessageTextParts(msg, text -> NormalizeMcpBlocks(state, text))
+    }
+
+    private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
+        if msg.TryGetPropertyValue("content", out let content) && content is JsonObject envelopeObj {
+            if NormalizeSuccessEnvelopeObject(state, envelopeObj) {
+                return
+            }
+        }
+        state.TransformMessageTextParts(msg, text -> NormalizeToolTextOrEnvelope(state, text))
+    }
+
+    private func NormalizeToolTextOrEnvelope(state ReplayNormalizationState, text string) string {
+        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
+            if NormalizeSuccessEnvelopeObject(state, obj) {
+                return ReplayJson.WriteCompact(obj)
+            }
+        }
+        return NormalizeMcpBlocks(state, text)
+    }
+
+    private func NormalizeSuccessEnvelopeObject(state ReplayNormalizationState, obj JsonObject) bool {
+        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
+           obj.TryGetPropertyValue("textResultForLlm", out let inner) &&
+           ReplayJson.TryGetString(inner, out let innerText) {
+            let updated = NormalizeMcpBlocks(state, innerText)
+            if updated != innerText {
+                obj["textResultForLlm"] = JsonValue.Create(updated)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func NormalizeMcpBlocks(state ReplayNormalizationState, text string) string {
+        if !text.Contains("<skill-context", StringComparison.Ordinal) {
+            return text
+        }
+        return mcpBlock.Replace(text, m -> NormalizeBlock(state, m.Value))
+    }
+
+    private func NormalizeBlock(state ReplayNormalizationState, block string) string {
+        var result = block
+        let tagMatch = openTag.Match(result)
+        if !tagMatch.Success {
+            return result
+        }
+        let header = tagMatch.Value
+        let serverMatch = serverIdAttr.Match(header)
+        if serverMatch.Success {
+            let rawServerId = serverMatch.Groups[2].Value
+            let alias = state.MapMcpServerId(rawServerId)
+            result = result.Replace(rawServerId, alias, StringComparison.Ordinal)
+        }
+        let manifestMatch = manifestAttr.Match(openTag.Match(result).Value)
+        if manifestMatch.Success {
+            let rawManifest = manifestMatch.Groups[2].Value
+            let alias = state.MapMcpManifest(rawManifest)
+            result = manifestAttr.Replace(result, mm -> mm.Groups[1].Value + alias + mm.Groups[3].Value, 1)
+        }
+        let updatedHeader = openTag.Match(result).Value
+        let nameMatch = nameAttr.Match(updatedHeader)
+        if nameMatch.Success {
+            let rawName = nameMatch.Groups[2].Value
+            let hashes = List[string]()
+            for h in contentHashSegment.Matches(rawName) {
+                hashes.Add(h.Value)
+            }
+            for rawHash in hashes.OrderByDescending(s -> s.Length) {
+                let alias = state.MapMcpSkillHash(rawHash)
+                result = result.Replace(rawHash, alias, StringComparison.Ordinal)
+            }
+        }
+        return result
+    }
+}
+
+internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.17"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "user-trim-and-drop-empty"
+    public prop Order int32 -> 23
+
+    public func Apply(state ReplayNormalizationState) {
+        let kept = JsonArray()
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
+                let hadRemoval = state.UserMessageHadRemovals.Contains(msg)
+                if state.UserParts.TryGetValue(msg, out let parts) {
+                    let rendered = List[string]()
+                    for part in parts {
+                        if part.IsImage {
+                            rendered.Add(part.Text)
+                        } else {
+                            let trimmedPart = part.Text.Trim()
+                            if trimmedPart.Length == 0 && part.HadRemoval {
+                                continue
+                            }
+                            if trimmedPart.Length > 0 {
+                                rendered.Add(trimmedPart)
+                            }
+                        }
+                    }
+                    let _ = state.UserParts.Remove(msg)
+                    let joined = string.Join("\n", rendered).Trim()
+                    if joined.Length == 0 && hadRemoval {
+                        continue
+                    }
+                    msg["content"] = JsonValue.Create(joined)
+                    kept.Add(ReplayJson.Clone(msg))
+                    continue
+                }
+                if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
+                    let trimmed = text.Trim()
+                    if trimmed.Length == 0 && hadRemoval {
+                        continue
+                    }
+                    msg["content"] = JsonValue.Create(trimmed)
+                }
+                kept.Add(ReplayJson.Clone(msg))
+                continue
+            }
+            kept.Add(ReplayJson.Clone(item))
+        }
+        state.Messages = kept
+    }
+}
+
+internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.18"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "tool-json-envelope-and-sort"
+    public prop Order int32 -> 24
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
+                if !msg.TryGetPropertyValue("content", out let content) || content == nil {
+                    continue
+                }
+                if ReplayJson.TryGetString(content, out let text) {
+                    if !ReplayJson.TryParseJsonContainer(text, out let parsed) || parsed == nil {
+                        continue
+                    }
+                    msg["content"] = JsonValue.Create(NormalizeParsedToolJson(parsed))
+                } else if content is JsonObject obj {
+                    if TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
+                        msg["content"] = JsonValue.Create(unwrapped)
+                    } else {
+                        msg["content"] = ReplayJson.CanonicalizeSorted(obj)
+                    }
+                } else if content is JsonArray parts {
+                    let canonical = ReplayJson.CanonicalizeSorted(parts)
+                    if canonical is JsonArray sortedParts {
+                        for idx in 0 ... sortedParts.Count {
+                            if sortedParts[idx] is JsonObject partObj &&
+                               ReplayJson.GetStringOrEmpty(partObj, "type") == "text" &&
+                               partObj.TryGetPropertyValue("text", out let textNode) &&
+                               ReplayJson.TryGetString(textNode, out let partText) &&
+                               ReplayJson.TryParseJsonContainer(partText, out let parsedPart) &&
+                               parsedPart != nil {
+                                partObj["text"] = JsonValue.Create(NormalizeParsedToolJson(parsedPart))
+                            }
+                        }
+                        msg["content"] = sortedParts
+                    }
+                }
+            }
+        }
+    }
+
+    private func NormalizeParsedToolJson(parsed JsonNode) string {
+        if parsed is JsonObject obj && TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
+            return unwrapped
+        }
+        return ReplayJson.WriteSortedCompact(parsed)
+    }
+
+    private func TryUnwrapSuccessEnvelope(obj JsonObject, out value string) bool {
+        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
+           obj.TryGetPropertyValue("textResultForLlm", out let inner) {
+            if ReplayJson.TryGetString(inner, out let innerText) {
+                value = innerText
+                return true
+            }
+            value = ReplayJson.WriteSortedCompact(inner)
+            return true
+        }
+        value = ""
+        return false
+    }
+}
+
+internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.19"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "tool-non-json-trim"
+    public prop Order int32 -> 25
+
+    public func Apply(state ReplayNormalizationState) {
+        state.TransformToolTexts(nil, text -> {
+            if ReplayJson.TryParseJsonContainer(text, out _) {
+                return text
+            }
+            return text.Trim()
+        })
+    }
+}
+
+internal class ConsecutiveToolRunOrderRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.20"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "tool-run-sort-by-call-order"
+    public prop Order int32 -> 26
+
+    public func Apply(state ReplayNormalizationState) {
+        let messages = List[JsonNode?]()
+        for item in state.Messages {
+            messages.Add(ReplayJson.Clone(item))
+        }
+        var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
+        var i = 0
+        while i < messages.Count {
+            if messages[i] is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "assistant" {
+                    lastCallOrder = ReadCallOrder(msg)
+                    i += 1
+                    continue
+                }
+                if role == "tool" {
+                    let runStart = i
+                    while i < messages.Count &&
+                          messages[i] is JsonObject candidate &&
+                          ReplayJson.GetStringOrEmpty(candidate, "role") == "tool" {
+                        i += 1
+                    }
+                    let runLength = i - runStart
+                    if runLength > 1 && lastCallOrder.Count > 0 {
+                        let indexed = List[(int32, int32, JsonNode?)]()
+                        for offset in 0 ... runLength {
+                            let node = messages[runStart + offset]
+                            var callRank = int32.MaxValue
+                            if node is JsonObject toolObj {
+                                let id = ReplayJson.GetStringOrEmpty(toolObj, "tool_call_id")
+                                if lastCallOrder.TryGetValue(id, out let rank) {
+                                    callRank = rank
+                                }
+                            }
+                            indexed.Add((callRank, offset, node))
+                        }
+                        indexed.Sort((a, b) -> {
+                            let byRank = a.Item1.CompareTo(b.Item1)
+                            return if byRank != 0 { byRank } else { a.Item2.CompareTo(b.Item2) }
+                        })
+                        for offset in 0 ... runLength {
+                            messages[runStart + offset] = indexed[offset].Item3
+                        }
+                    }
+                    continue
+                }
+            }
+            i += 1
+        }
+        let rebuilt = JsonArray()
+        for item in messages {
+            rebuilt.Add(item)
+        }
+        state.Messages = rebuilt
+    }
+
+    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, int32] {
+        let order = Dictionary[string, int32](StringComparer.Ordinal)
+        if assistantMsg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
+            for idx in 0 ... calls.Count {
+                if calls[idx] is JsonObject callObj {
+                    let id = ReplayJson.GetStringOrEmpty(callObj, "id")
+                    if id.Length > 0 && !order.ContainsKey(id) {
+                        order[id] = idx
+                    }
+                }
+            }
+        }
+        return order
+    }
+}
+
+internal class ToolCallIdNormalizationRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.21"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "tool-call-ids-sequential"
+    public prop Order int32 -> 27
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "assistant" && msg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
+                    for callNode in calls {
+                        if callNode is JsonObject callObj {
+                            let rawId = ReplayJson.GetStringOrEmpty(callObj, "id")
+                            if rawId.Length > 0 {
+                                let mappedId = state.MapToolCallId(rawId)
+                                callObj["id"] = JsonValue.Create(mappedId)
+                                let toolName = ExtractToolCallName(callObj)
+                                state.RecordToolCallNames(mappedId, toolName)
+                                if toolName == "task" {
+                                    let configured = ExtractTaskConfiguredName(callObj)
+                                    if configured.Length > 0 {
+                                        state.TaskConfiguredNameByCallId[mappedId] = configured
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if role == "tool" {
+                    let rawId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
+                    if rawId.Length > 0 {
+                        let mappedId = state.MapToolCallId(rawId)
+                        msg["tool_call_id"] = JsonValue.Create(mappedId)
+                    }
+                }
+            }
+        }
+    }
+
+    private func ExtractToolCallName(callObj JsonObject) string {
+        if callObj.TryGetPropertyValue("function", out let fnNode) && fnNode is JsonObject fnObj {
+            let name = ReplayJson.GetStringOrEmpty(fnObj, "name")
+            if name.Length > 0 {
+                return name
+            }
+        }
+        if callObj.TryGetPropertyValue("custom", out let customNode) && customNode is JsonObject customObj {
+            let name = ReplayJson.GetStringOrEmpty(customObj, "name")
+            if name.Length > 0 {
+                return name
+            }
+        }
+        return ""
+    }
+
+    private func ExtractTaskConfiguredName(callObj JsonObject) string {
+        if callObj.TryGetPropertyValue("function", out let fnNode) && fnNode is JsonObject fnObj {
+            let argsText = ReplayJson.GetStringOrEmpty(fnObj, "arguments")
+            if argsText.Length > 0 && ReplayJson.TryParseJson(argsText, out let parsed) && parsed is JsonObject argsObj {
+                return ReplayJson.GetStringOrEmpty(argsObj, "name").Trim()
+            }
+        }
+        return ""
+    }
+}
+
+internal class ToolCallArgumentsCompactRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.22"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "tool-call-arguments-compact"
+    public prop Order int32 -> 28
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "assistant" {
+                if msg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
+                    for callNode in calls {
+                        if callNode is JsonObject callObj &&
+                           callObj.TryGetPropertyValue("function", out let fnNode) &&
+                           fnNode is JsonObject fnObj {
+                            if !fnObj.TryGetPropertyValue("arguments", out let argsNode) || argsNode == nil {
+                                fnObj["arguments"] = JsonValue.Create("{}")
+                                continue
+                            }
+                            if ReplayJson.TryGetString(argsNode, out let rawArgs) {
+                                let trimmed = rawArgs.Trim()
+                                if trimmed.Length == 0 {
+                                    fnObj["arguments"] = JsonValue.Create("{}")
+                                } else if ReplayJson.TryParseJson(trimmed, out let parsed) && parsed != nil {
+                                    // Preserve original JSON property order per 19 §2.
+                                    fnObj["arguments"] = JsonValue.Create(ReplayJson.WriteCompact(parsed))
+                                } else {
+                                    fnObj["arguments"] = JsonValue.Create(trimmed)
+                                }
+                            } else {
+                                fnObj["arguments"] = JsonValue.Create(ReplayJson.WriteCompact(argsNode))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal class AssistantReasoningIgnoreRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.23"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "assistant-reasoning-ignored"
+    public prop Order int32 -> 29
+
+    private let ignoredFields []string = []string{
+        "reasoning_text", "reasoning_content", "reasoning_opaque", "reasoningBlocks",
+        "reasoning", "thinking", "thinking_blocks", "reasoning_details",
+        "apiCallId", "providerId", "phase", "responses_message_status", "encrypted_content",
+        "cache_control"
+    }
+
+    public func Apply(state ReplayNormalizationState) {
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "assistant" {
+                for key in ignoredFields {
+                    let _ = msg.Remove(key)
+                }
+                if msg.TryGetPropertyValue("content", out let content) && content is JsonArray blocks {
+                    let filtered = JsonArray()
+                    var removedThinking = false
+                    for block in blocks {
+                        if block is JsonObject blockObj {
+                            let kind = ReplayJson.GetStringOrEmpty(blockObj, "type")
+                            if kind == "thinking" || kind == "redacted_thinking" {
+                                removedThinking = true
+                                continue
+                            }
+                        }
+                        filtered.Add(ReplayJson.Clone(block))
+                    }
+                    if removedThinking {
+                        msg["content"] = filtered
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal class AssistantContentExactRule : IReplayNormalizationRule {
+    public prop Id string -> "S2.24"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
+    public prop Name string -> "assistant-content-exact"
+    public prop Order int32 -> 30
+
+    public func Apply(state ReplayNormalizationState) {
+        // Assistant visible content is compared verbatim; strip only runtime-only message annotations.
+        for item in state.Messages {
+            if item is JsonObject msg {
+                let _ = msg.Remove("truncatorLatestUserPrompt")
+                let _ = msg.Remove("cache_control")
+            }
+        }
+    }
+}

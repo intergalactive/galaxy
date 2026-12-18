@@ -48,9 +48,8 @@ public class StringSlot {
             }
         }
 
-        internal func ValidateSpelling(name string) {
-            // The catalog's time format uses this exact spelling, not a public slot name.
-            if name != "m:ss" {
+        internal func ValidateSpelling(id string, name string) {
+            if name != "m:ss" && !(id == StringKeys.S08_001 && name == "names joined by \", \"") {
                 ValidateAsciiName(name)
             }
         }
@@ -95,7 +94,7 @@ public class StringEntry {
         let declared = Dictionary[string, string](StringComparer.Ordinal)
         Bindings = Array.AsReadOnly[SlotBinding](if bindings == nil { Array.Empty[SlotBinding]() } else { bindings.ToArray() })
         for binding in Bindings {
-            StringSlot.ValidateSpelling(binding.Spelling)
+            StringSlot.ValidateSpelling(id, binding.Spelling)
             StringSlot.ValidateName(binding.Name)
             declared.Add(binding.Spelling, binding.Name)
         }

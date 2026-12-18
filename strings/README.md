@@ -89,9 +89,10 @@ exact exceptions, such as the `Autopilot` seam name in Core only.
   literal XML.
 - Public names start with an ASCII letter and use only ASCII letters, digits,
   spaces, `_`, `-` and `.`. Active spellings follow the same grammar except
-  the exact `<m:ss>` token (`minutesSeconds`). Nonconforming source descriptors
-  in pending rows retain their reviewed intent and require a supported spelling
-  before promotion.
+  the exact `<m:ss>` token (`minutesSeconds`) and the exact
+  `<names joined by ", ">` token in `S08-001` (`joined names`). Other
+  nonconforming source descriptors in pending rows retain their reviewed
+  intent and require a supported spelling before promotion.
 - Public slot names cannot use reserved model tags. To preserve exact source
   spellings such as `<name>` in non-model strings, map them to distinct public
   names, e.g. `SlotBinding("name", "suggestion")` for `S15-068`.

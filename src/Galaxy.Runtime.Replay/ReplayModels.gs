@@ -1,0 +1,156 @@
+package Galaxy.Runtime.Replay
+
+import System
+import System.Collections.Generic
+import System.Collections.ObjectModel
+import System.Linq
+import System.Text.Json.Nodes
+
+public enum ReplayRuleSection {
+    RequestComparison,
+    MessageLevel,
+    EnvironmentValues,
+    ToolResults
+}
+
+public interface IReplayNormalizationRule {
+    prop Id string { get; }
+    prop Section ReplayRuleSection { get; }
+    prop Name string { get; }
+    prop Order int32 { get; }
+    func Apply(state ReplayNormalizationState);
+}
+
+public class ReplayToolResultNormalizer {
+    public let Name string
+    public let ToolName string?
+    private let transform Func[string, string]
+
+    public init(name string, toolName string?, transform Func[string, string]) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name)
+        ArgumentNullException.ThrowIfNull(transform)
+        Name = name
+        ToolName = if string.IsNullOrWhiteSpace(toolName) { nil } else { toolName }
+        this.transform = transform
+    }
+
+    public func MatchesTool(normalizedToolName string?, rawToolName string?) bool {
+        if ToolName == nil {
+            return true
+        }
+        return string.Equals(ToolName, normalizedToolName, StringComparison.Ordinal) ||
+               string.Equals(ToolName, rawToolName, StringComparison.Ordinal)
+    }
+
+    public func Apply(content string) string -> transform(content)
+
+    shared {
+        public func ForAllTools(name string, transform Func[string, string]) ReplayToolResultNormalizer ->
+            ReplayToolResultNormalizer(name, nil, transform)
+
+        public func ForTool(name string, toolName string, transform Func[string, string]) ReplayToolResultNormalizer {
+            ArgumentException.ThrowIfNullOrWhiteSpace(toolName)
+            return ReplayToolResultNormalizer(name, toolName, transform)
+        }
+    }
+}
+
+public class ReplayNormalizationOptions {
+    public let WorkingDirectory string
+    public let SessionDirectory string
+    public let ExtraToolNormalizers IReadOnlyList[ReplayToolResultNormalizer]
+
+    public init(
+        workingDirectory string = "",
+        sessionDirectory string = "",
+        extraToolNormalizers IEnumerable[ReplayToolResultNormalizer]? = nil
+    ) {
+        WorkingDirectory = workingDirectory ?? ""
+        SessionDirectory = sessionDirectory ?? ""
+        ExtraToolNormalizers = if extraToolNormalizers == nil {
+            Array.AsReadOnly[ReplayToolResultNormalizer](Array.Empty[ReplayToolResultNormalizer]())
+        } else {
+            Array.AsReadOnly[ReplayToolResultNormalizer](extraToolNormalizers.ToArray())
+        }
+    }
+
+    shared {
+        public let Default ReplayNormalizationOptions = ReplayNormalizationOptions()
+    }
+}
+
+public class ReplayRequestInput {
+    public let Body JsonObject
+    public let Headers IReadOnlyDictionary[string, string]?
+    public let Endpoint string?
+
+    public init(
+        body JsonObject,
+        headers IReadOnlyDictionary[string, string]? = nil,
+        endpoint string? = nil
+    ) {
+        ArgumentNullException.ThrowIfNull(body)
+        Body = body
+        Headers = headers
+        Endpoint = endpoint
+    }
+
+    shared {
+        public func Parse(
+            requestJson string,
+            headers IReadOnlyDictionary[string, string]? = nil,
+            endpoint string? = nil
+        ) ReplayRequestInput {
+            ArgumentException.ThrowIfNullOrWhiteSpace(requestJson)
+            if ReplayJson.TryParseJson(requestJson, out let node) && node is JsonObject obj {
+                return ReplayRequestInput(obj, headers, endpoint)
+            }
+            throw ArgumentException("Canonical replay request body must be a JSON object.", "requestJson")
+        }
+    }
+}
+
+public class ReplayNormalizationMappings {
+    public let ToolCallIds IReadOnlyDictionary[string, string]
+    public let AgentIds IReadOnlyDictionary[string, string]
+    public let McpServerIds IReadOnlyDictionary[string, string]
+    public let McpSkillHashes IReadOnlyDictionary[string, string]
+    public let McpManifests IReadOnlyDictionary[string, string]
+
+    internal init(
+        toolCallIds Dictionary[string, string],
+        agentIds Dictionary[string, string],
+        mcpServerIds Dictionary[string, string],
+        mcpSkillHashes Dictionary[string, string],
+        mcpManifests Dictionary[string, string]
+    ) {
+        ToolCallIds = ReadOnlyDictionary[string, string](Dictionary[string, string](toolCallIds, StringComparer.Ordinal))
+        AgentIds = ReadOnlyDictionary[string, string](Dictionary[string, string](agentIds, StringComparer.Ordinal))
+        McpServerIds = ReadOnlyDictionary[string, string](Dictionary[string, string](mcpServerIds, StringComparer.Ordinal))
+        McpSkillHashes = ReadOnlyDictionary[string, string](Dictionary[string, string](mcpSkillHashes, StringComparer.Ordinal))
+        McpManifests = ReadOnlyDictionary[string, string](Dictionary[string, string](mcpManifests, StringComparer.Ordinal))
+    }
+}
+
+public class NormalizedReplayRequest {
+    public let Messages JsonArray
+    public let ResponseFormat JsonNode?
+    public let Mappings ReplayNormalizationMappings
+
+    internal init(messages JsonArray, responseFormat JsonNode?, mappings ReplayNormalizationMappings) {
+        Messages = messages
+        ResponseFormat = responseFormat
+        Mappings = mappings
+    }
+
+    public func ToJsonObject() JsonObject {
+        let obj = JsonObject()
+        obj["messages"] = ReplayJson.Clone(Messages)
+        if ResponseFormat != nil {
+            obj["response_format"] = ReplayJson.Clone(ResponseFormat)
+        }
+        return obj
+    }
+
+    public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
+}

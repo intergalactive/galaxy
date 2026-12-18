@@ -5,7 +5,21 @@ import System.Collections.Generic
 
 public shared class StringKeys {
     public let S01_001 string = "S01-001"
+    public let S03_001 string = "S03-001"
+    public let S05_001 string = "S05-001"
+    public let S05_006 string = "S05-006"
+    public let S07_001 string = "S07-001"
+    public let S08_001 string = "S08-001"
+    public let S08_012 string = "S08-012"
+    public let S08_031 string = "S08-031"
+    public let S11_006 string = "S11-006"
+    public let S11_027 string = "S11-027"
+    public let S11_028 string = "S11-028"
+    public let S11_029 string = "S11-029"
+    public let S11_030 string = "S11-030"
     public prop S18_019 string -> "S18-019"
+    public let S18_029 string = "S18-029"
+    public let SX_045 string = "SX-045"
 }
 
 public shared class InterfaceStrings {
@@ -18,13 +32,46 @@ public shared class InterfaceStrings {
             "Failed to flush native runtime process log: <error>"
         }, "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
-        StringEntry.Alias("S03-001", StringKeys.S18_019),
+        StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
+            []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S07_001,
+            "Please create a detailed summary of the conversation so far. The history is being compacted{contract}",
+            " and earlier conversation history will be dropped from this point, leaving only your summary to continue from."),
+        StringEntry(StringKeys.S08_001,
+            []string{"Tool '<name>' does not exist. Available tools that can be called are <names joined by \", \">."},
+            "",
+            []SlotBinding{
+                SlotBinding("name", "name value"),
+                SlotBinding("names joined by \", \"", "joined names")
+            }),
+        StringEntry(StringKeys.S08_012, []string{
+            "Failed to execute `<tool>` tool with arguments: <json> due to error: Error: <message>",
+            "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
+        }, "", []SlotBinding{SlotBinding("tool", "tool"), SlotBinding("json", "json"), SlotBinding("message", "message value")}),
         StringEntry.Alias("S08-013", "S18-027", 2),
+        StringEntry(StringKeys.S08_031, "shellId: <id> not found or was never created. Please supply a valid shell ID.",
+            "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry(StringKeys.S11_006, []string{
+            "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",
+            " The agent supports multi-turn conversations. <S11-020> <S11-021>"
+        }, "", []SlotBinding{SlotBinding("id", "id"), SlotBinding("S11-020", "S11-020"), SlotBinding("S11-021", "S11-021")}),
+        StringEntry(StringKeys.S11_027, []string{
+            "Agent \"<display name>\" (<agent type>) has completed successfully.",
+            "Agent \"<display name>\" (<agent type>) has failed."
+        }, "", []SlotBinding{SlotBinding("display name", "display name"), SlotBinding("agent type", "agent type")}),
+        StringEntry(StringKeys.S11_028, "Agent \"<display name>\" (<agent type>) has finished processing and is now idle.",
+            "", []SlotBinding{SlotBinding("display name", "display name"), SlotBinding("agent type", "agent type")}),
+        StringEntry(StringKeys.S11_029, " Use read_agent with agent_id \"<agent id>\" to retrieve the full results.",
+            "", []SlotBinding{SlotBinding("agent id", "agent id")}),
+        StringEntry(StringKeys.S11_030, " Use read_agent with agent_id \"<agent id>\" to read the results. <S11-020> <S11-021>",
+            "", []SlotBinding{SlotBinding("agent id", "agent id"), SlotBinding("S11-020", "S11-020"), SlotBinding("S11-021", "S11-021")}),
         StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
@@ -39,9 +86,23 @@ public shared class InterfaceStrings {
                 SlotBinding("grep tool name", "grep tool name"), SlotBinding("kind", "kind"),
                 SlotBinding("n", "n"), SlotBinding("preview", "preview")
             }),
+        StringEntry(StringKeys.S18_029, "Agent started in background with agent_id: <agent id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",
+            "", []SlotBinding{SlotBinding("agent id", "agent id")}),
         StringEntry("S18-035", "{contract}",
             "Tell the user you're waiting and end this turn without further tool calls. " +
-            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work.")
+            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work."),
+        StringEntry(StringKeys.SX_045, []string{
+            "(timed out waiting for completion)",
+            "No turns starting at turn <n>.",
+            "Agent is still running. <status_text>.",
+            "Agent is still running after waiting <timeout>s. <status_text>",
+            "Agent is idle (waiting for messages). <status_text>",
+            " <n> message(s) queued.",
+            "Agent completed. <status_text>",
+            "No result available",
+            "Agent <label>. <status_text>"
+        }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
+            SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")})
     }
     private let lineAliases Dictionary[string, StringEntry] = Dictionary[string, StringEntry](StringComparer.Ordinal)
     private let byId Dictionary[string, StringEntry] = Build()

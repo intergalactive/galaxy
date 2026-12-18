@@ -85,6 +85,56 @@ public class FramedJsonRpcConnectionTests {
     @InlineData(FramingKind.Ndjson, false, true)
     @InlineData(FramingKind.Ndjson, true, false)
     @InlineData(FramingKind.Ndjson, true, true)
+    public async func OversizeIdUsesRawWireLengthForEveryScalar(framing FramingKind, scan bool, split bool) Task {
+        let length = Limits.MaxRawRequestIdBytes + 1
+        let ids = []string{IdOfLength(length), String('9', length), String('9', length - 2) + ".1"}
+        for id in ids {
+            await AssertOversizeIdAsync(framing, scan, split, id)
+        }
+    }
+
+    private async func AssertOversizeIdAsync(framing FramingKind, scan bool, split bool, id string) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = split ? Pipe(PipeOptions(pauseWriterThreshold: 1L, resumeWriterThreshold: 1L)) : Pipe()
+        let sink = RecordingSink(false)
+        let budget = RetainedBytesBudget(scan ? 4300L : Limits.MaxRetainedRequestBytesPerConnection)
+        var closed = 0
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> { closed += 1 }, budget,
+            retainedControlBytes: 4300)
+        let running = connection.RunAsync(_ -> Assert.Fail("Oversize ID dispatched."), CancellationToken.None)
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":"
+        let wire = FrameText(framing, prefix + id + "}")
+        if split {
+            let midpoint = wire.Length / 2
+            await WriteText(pipe, wire.Substring(0, midpoint))
+            await WriteText(pipe, wire.Substring(midpoint))
+        } else {
+            await WriteText(pipe, wire)
+        }
+        pipe.Writer.Complete()
+        await running
+        Assert.True(sink.Frames.Reader.TryPeek(out _))
+        using let reply = await ReadReply(sink, framing)
+        AssertError(reply, -32600)
+        let error = reply.RootElement.GetProperty("error")
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S02_021, 1), error.GetProperty("message").GetString())
+        let data = error.GetProperty("data")
+        Assert.Equal("id", data.GetProperty("limit").GetString())
+        Assert.Equal(Limits.MaxRawRequestIdBytes, data.GetProperty("max").GetInt32())
+        Assert.Equal(1, closed)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength, false, false)
+    @InlineData(FramingKind.ContentLength, false, true)
+    @InlineData(FramingKind.ContentLength, true, false)
+    @InlineData(FramingKind.ContentLength, true, true)
+    @InlineData(FramingKind.Ndjson, false, false)
+    @InlineData(FramingKind.Ndjson, false, true)
+    @InlineData(FramingKind.Ndjson, true, false)
+    @InlineData(FramingKind.Ndjson, true, true)
     public async func OversizeIdWinsOverLaterInvalidEscape(framing FramingKind, scan bool, split bool) Task {
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)

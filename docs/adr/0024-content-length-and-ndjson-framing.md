@@ -45,11 +45,27 @@ dependency. Both framings use the envelope rules, writer and limits from
   in at least one pool. Larger frames use the bounded overflow scanner. Both
   paths validate UTF-8 and enforce protocol limits in the same order: invalid
   UTF-8 takes precedence over JSON errors; a completed JSON token that exceeds
-  a limit takes precedence over later JSON syntax errors. A refused request
+  a limit takes precedence over later JSON syntax errors. The overflow scanner
+  tracks the start and end of each token on the wire, independently of the
+  compact representation it passes to the JSON reader. A refused request
   releases any staged body before writing `-32603` with only its bounded raw
   ID. Refusal does not close the connection. The writer owns at most one
   queued refusal from the reader through write and flush, so a peer can
   backpressure subsequent refusals.
+
+### Open admission constraint
+
+The current control pool is not a protocol limit. In particular,
+it can deny valid callback payloads or let held notifications starve
+cancellation. Replacing it with admission after classification requires a
+replayable byte source or a change to the wire contract. A response may put
+`result` before `id`, and a later field can invalidate the envelope. On a
+non-seekable pipe, advancing to find those fields releases the earlier
+bytes. Leaving them unconsumed can instead block the producer at the pipe's
+pause threshold. Retaining them elsewhere makes classification possible,
+but would also stage the prefix of a response that has not been claimed, or
+of a request that may be refused. No replay storage or field-order restriction
+is introduced here.
 
 ## Alternatives considered
 

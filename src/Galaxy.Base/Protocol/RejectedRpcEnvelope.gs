@@ -13,7 +13,9 @@ internal class RejectedRpcEnvelope {
     private let bytes []uint8 = [2 * RejectedJsonScalar.CaptureBytes + 16]uint8
     private let utf8 Decoder = UTF8Encoding(false, true).GetDecoder()
     private let chars []char = [4096]char
-    private let positions []int64 = [2 * RejectedJsonScalar.CaptureBytes + 16]int64
+    // Keep both wire offsets even when an entire scalar becomes one byte.
+    private data struct WireRange(Start int64, End int64)
+    private let positions []WireRange = [2 * RejectedJsonScalar.CaptureBytes + 16]WireRange
     private var sourceOffset int64
     private var scalarStart int64
     private var idStart int64 = -1L
@@ -141,8 +143,10 @@ internal class RejectedRpcEnvelope {
         if used + span.Length > bytes.Length { Parse(false) }
         if Limit != nil { return }
         span.CopyTo(bytes.AsSpan(used))
-        for i in 0 ... span.Length { positions[used + i] = scalarStart + i }
-        positions[used + span.Length - 1] = sourceOffset - 1L
+        let last = span.Length - 1
+        for i in 0 ... span.Length {
+            positions[used + i] = WireRange(scalarStart + i, i == last ? sourceOffset : scalarStart + i + 1L)
+        }
         used += span.Length
         scalar.Reset()
     }
@@ -151,7 +155,7 @@ internal class RejectedRpcEnvelope {
         if used == bytes.Length { Parse(false) }
         if Limit != nil { return }
         bytes[used] = value
-        positions[used] = sourceOffset
+        positions[used] = WireRange(sourceOffset, sourceOffset + 1L)
         used += 1
     }
 
@@ -179,7 +183,7 @@ internal class RejectedRpcEnvelope {
         if root == JsonTokenType.None { root = token }
         if root != JsonTokenType.StartObject { return }
         if idStart >= 0L && reader.CurrentDepth == 1 && (token == JsonTokenType.EndObject || token == JsonTokenType.EndArray) {
-            if positions[int32(reader.BytesConsumed) - 1] + 1L - idStart > Limits.MaxRawRequestIdBytes {
+            if positions[int32(reader.BytesConsumed) - 1].End - idStart > Limits.MaxRawRequestIdBytes {
                 Limit = JsonRpcClassifier.IdLimit
             }
             idStart = -1L
@@ -198,8 +202,8 @@ internal class RejectedRpcEnvelope {
                     let start = int32(reader.TokenStartIndex)
                     let end = int32(reader.BytesConsumed)
                     if opener {
-                        idStart = positions[start]
-                    } else if positions[end - 1] + 1L - positions[start] > Limits.MaxRawRequestIdBytes {
+                        idStart = positions[start].Start
+                    } else if positions[end - 1].End - positions[start].Start > Limits.MaxRawRequestIdBytes {
                         Limit = JsonRpcClassifier.IdLimit
                         return
                     } else if !idSeen && (token == JsonTokenType.String || token == JsonTokenType.Number || token == JsonTokenType.Null) {

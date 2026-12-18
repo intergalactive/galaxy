@@ -106,13 +106,29 @@ public class SpikeCheckTests {
     }
 
     @Fact
-    public func RejectsGsharpGapMissingWaitingSlice() {
+    public func AcceptsTrackedGsharpGapWithNoWaitingSlice() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run") +
+            "\n## G# Gaps\n\n" +
+            "| Gap | Upstream Issue | First Waiting Slice | Workaround |\n" +
+            "| --- | --- | --- | --- |\n" +
+            "| Generator load failure | DavidObando/gsharp#7002 | None | Use a plain delegate. |\n"
+
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
+        Assert.Empty(errors)
+    }
+
+    @Theory
+    @InlineData("soon")
+    @InlineData("none")
+    @InlineData("nOnE")
+    public func RejectsGsharpGapInvalidWaitingSlice(slice string) {
         let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
         let verdict = BuildBaseVerdict("S1", "not-run") +
             "\n## G# Gaps\n\n" +
             "| Gap | Upstream Issue | First Waiting Slice |\n" +
             "| --- | --- | --- |\n" +
-            "| Missing waiting slice | https://github.com/DavidObando/gsharp/issues/7002 | soon |\n"
+            "| Invalid waiting slice | https://github.com/DavidObando/gsharp/issues/7002 | $slice |\n"
 
         let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/s1/VERDICT.md", "s1", runners)
         Assert.Contains(errors, e -> e.Contains("Pnn.mm", StringComparison.Ordinal))

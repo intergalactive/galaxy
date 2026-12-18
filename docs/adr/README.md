@@ -28,6 +28,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0004](0004-ci-minute-discipline-and-pr-gating.md) | CI Minute Discipline and PR Gating | Accepted | 2026-12-17 |
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
+| [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |
 
 ## Template
 

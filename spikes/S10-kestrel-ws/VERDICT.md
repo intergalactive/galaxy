@@ -41,4 +41,8 @@ P22/P23 must not blindly enable `Network.framework` globally where intermediate 
 
 ## G# Gaps
 
-None. Zero blocking G# toolchain gaps. Kestrel slim with a plain `RequestDelegate` builds and publishes under NativeAOT with 0 warnings and 0 errors (zero `IL2xxx`/`IL3xxx` diagnostics). As recorded in [FINDINGS.md](FINDINGS.md#listener-and-generator-comparison), `gsgen 0.6.85` cannot load C# ASP.NET Core Roslyn source generators (`GS9203`), so typed minimal API `MapGet` delegates requiring the Request Delegate Generator are avoided and the two unused C# generators (`Microsoft.AspNetCore.App.SourceGenerators`, `Microsoft.Extensions.Validation.ValidationsGenerator`) are excluded in the project file.
+No blocking G# toolchain gaps. Kestrel slim with a plain `RequestDelegate` builds and publishes under NativeAOT with 0 warnings and 0 errors (zero `IL2xxx`/`IL3xxx` diagnostics).
+
+| Gap | Upstream issue | First waiting slice | S10 workaround |
+|---|---|---|---|
+| `gsgen 0.6.85` fails to load the .NET 11 ASP.NET Core source generators (`GS9203`). Without interception by the Request Delegate Generator, typed minimal API `MapGet` fails NativeAOT with `IL2026` and `IL3050`. | [DavidObando/gsharp#6593](https://github.com/DavidObando/gsharp/issues/6593) | `P23.01` | Use a plain `RequestDelegate` with `RunExtensions.Run`, disable the Request Delegate Generator, and exclude `Microsoft.AspNetCore.App.SourceGenerators` and `Microsoft.Extensions.Validation.ValidationsGenerator` in the project file. See the [generator comparison](FINDINGS.md#listener-and-generator-comparison). |

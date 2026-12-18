@@ -10,8 +10,8 @@ import System.Text.Json
 internal class EventValidationEmitter {
     private let references ApiReferences
     private let source Source = Source()
-    private let queued Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
-    private let pendingNodes Queue[(string, JsonElement, JsonElement?)] = Queue[(string, JsonElement, JsonElement?)]()
+    private let queued Dictionary[(JsonElement, JsonElement?, string), string] = Dictionary[(JsonElement, JsonElement?, string), string]()
+    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string)] = Queue[(string, JsonElement, JsonElement?, string)]()
     private var nextNodeId int32 = 0
     private var activeAnchor JsonElement? = nil
 
@@ -100,20 +100,32 @@ internal class EventValidationEmitter {
                 }
                 source.Line("        return nil\n    }\n")
             } else {
-                EmitValidator(name, found.Payload, found.Anchor)
+                EmitValidator(name, found.Payload, found.Anchor, EffectiveNumericRepresentation(found.Payload, found.Anchor))
             }
         }
 
         while pendingNodes.TryDequeue(out let next) {
-            EmitValidator(next.Item1, next.Item2, next.Item3)
+            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4)
         }
 
         source.Line("}")
         return source.Finish()
     }
 
-    private func QueueNode(schema JsonElement) string {
-        let key = (schema, references.UpdateDynamicAnchor(schema, activeAnchor))
+    private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {
+        let (branch, branchAnchor, projection) = ValueBranch(references, schema, anchor)
+        if projection != nil {
+            let (target, _) = FollowSchema(references, branch, branchAnchor)
+            return ProjectedNumericRepresentation(references, schema, anchor, branch, branchAnchor, target, wire)
+        }
+        return if MixedAlternatives(references, branch, branchAnchor) { "" }
+               else { NumericRepresentation(references, schema, anchor, branch, branchAnchor, wire) }
+    }
+
+    private func QueueNode(schema JsonElement, representation string = "") string {
+        let anchor = references.UpdateDynamicAnchor(schema, activeAnchor)
+        let effective = if representation == "" { EffectiveNumericRepresentation(schema, anchor) } else { representation }
+        let key = (schema, anchor, effective)
         if queued.TryGetValue(key, out let existing) {
             return existing
         }
@@ -121,11 +133,11 @@ internal class EventValidationEmitter {
         nextNodeId++
         let name = "ValidateNode_${id.ToString(CultureInfo.InvariantCulture)}"
         queued.Add(key, name)
-        pendingNodes.Enqueue((name, schema, key.Item2))
+        pendingNodes.Enqueue((name, schema, anchor, effective))
         return name
     }
 
-    private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?) {
+    private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string) {
         activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
         source.Line("    private func $funcName(value JsonElement, path string) string? {")
         if schema.ValueKind == JsonValueKind.True {
@@ -146,7 +158,7 @@ internal class EventValidationEmitter {
 
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Text(schema, keyword) != "" {
-                let refFn = QueueNode(Target(references, schema, keyword, activeAnchor))
+                let refFn = QueueNode(Target(references, schema, keyword, activeAnchor), representation)
                 source.Line("        if let err = $refFn(value, path) { return err }")
             }
         }
@@ -154,7 +166,7 @@ internal class EventValidationEmitter {
         let allOf = Field(schema, "allOf")
         if allOf.ValueKind == JsonValueKind.Array {
             for part in allOf.EnumerateArray() {
-                let sub = QueueNode(part)
+                let sub = QueueNode(part, representation)
                 source.Line("        if let err = $sub(value, path) { return err }")
             }
         }
@@ -163,7 +175,7 @@ internal class EventValidationEmitter {
         if oneOfBranches.ValueKind == JsonValueKind.Array && oneOfBranches.GetArrayLength() > 0 {
             source.Line("        var oneOfMatches = 0")
             for branch in oneOfBranches.EnumerateArray() {
-                let sub = QueueNode(branch)
+                let sub = QueueNode(branch, representation)
                 source.Line("        if $sub(value, path) == nil { oneOfMatches++ }")
             }
             source.Line("        if oneOfMatches != 1 {")
@@ -175,7 +187,7 @@ internal class EventValidationEmitter {
         if anyOfBranches.ValueKind == JsonValueKind.Array && anyOfBranches.GetArrayLength() > 0 {
             let checks = List[string]()
             for branch in anyOfBranches.EnumerateArray() {
-                let sub = QueueNode(branch)
+                let sub = QueueNode(branch, representation)
                 checks.Add("$sub(value, path) != nil")
             }
             source.Line("        if ${string.Join(" && ", checks)} {")
@@ -183,7 +195,7 @@ internal class EventValidationEmitter {
             source.Line("        }")
         }
 
-        EmitTypeCheck(schema)
+        EmitTypeCheck(schema, representation)
         if Text(schema, "format") == "date-time" {
             source.Line("        if !ContractValidation.IsDateTime(value) { return \"Expected RFC 3339 date-time at '\" + path + \"'.\" }")
         }
@@ -197,12 +209,11 @@ internal class EventValidationEmitter {
         source.Line("    }\n")
     }
 
-    private func EmitTypeCheck(schema JsonElement) {
-        let isUnsigned = Text(schema, "format") == "uint64" || Text(schema, "x-type") == "uint64"
+    private func EmitTypeCheck(schema JsonElement, representation string) {
         let typeProp = Field(schema, "type")
         if typeProp.ValueKind == JsonValueKind.String {
             let expected = typeProp.GetString()!!
-            let check = TypePredicate(expected, "value", isUnsigned, Text(schema, "x-type") == "decimal")
+            let check = TypePredicate(expected, "value", representation)
             if check != "" {
                 source.Line("        if !($check) { return \"Expected $expected at '\" + path + \"'.\" }")
             }
@@ -214,7 +225,7 @@ internal class EventValidationEmitter {
             for item in typeProp.EnumerateArray() {
                 if item.ValueKind == JsonValueKind.String {
                     let t = item.GetString()!!
-                    let pred = TypePredicate(t, "value", isUnsigned, Text(schema, "x-type") == "decimal")
+                    let pred = TypePredicate(t, "value", representation)
                     if pred != "" {
                         preds.Add("($pred)")
                         names.Add(t)
@@ -242,15 +253,18 @@ internal class EventValidationEmitter {
         }
     }
 
-    private func TypePredicate(schemaType string, expr string, isUnsigned bool, isDecimal bool) string {
+    private func TypePredicate(schemaType string, expr string, representation string) string {
         return switch schemaType {
             case "object": "$expr.ValueKind == JsonValueKind.Object"
             case "array": "$expr.ValueKind == JsonValueKind.Array"
             case "string": "$expr.ValueKind == JsonValueKind.String"
-            case "integer": if isDecimal { "$expr.ValueKind == JsonValueKind.Number && ContractValidation.TryIntegralDecimal($expr, out _)" }
-                            else if isUnsigned { "ContractValidation.IsUInt64($expr)" } else { "ContractValidation.IsInt64($expr)" }
-            case "number": if isDecimal { "$expr.ValueKind == JsonValueKind.Number && $expr.TryGetDecimal(out _)" }
-                           else { "$expr.ValueKind == JsonValueKind.Number" }
+            case "integer" or "number": switch representation {
+                case "uint64": "ContractValidation.IsUInt64($expr)"
+                case "int64": "ContractValidation.IsInt64($expr)"
+                case "decimal": if schemaType == "integer" { "$expr.ValueKind == JsonValueKind.Number && ContractValidation.TryIntegralDecimal($expr, out _)" }
+                                else { "$expr.ValueKind == JsonValueKind.Number && $expr.TryGetDecimal(out _)" }
+                default: if schemaType == "integer" { "ContractValidation.IsInt64($expr)" } else { "$expr.ValueKind == JsonValueKind.Number" }
+            }
             case "boolean": "ContractValidation.IsBoolean($expr)"
             case "null": "$expr.ValueKind == JsonValueKind.Null"
             default: ""
@@ -399,11 +413,11 @@ internal class EventValidationEmitter {
         if propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0 {
             return
         }
-        let (branch, anchor, _) = ValueBranch(references, propSchema, activeAnchor)
-        let isDecimal = NumericRepresentation(references, propSchema, activeAnchor, branch, anchor, wire) == "decimal"
+        let representation = EffectiveNumericRepresentation(propSchema, activeAnchor, wire)
         // Inline simple leaf primitive checks for concise, fast NativeAOT code.
         if propSchema.ValueKind == JsonValueKind.Object &&
            Text(propSchema, "$$ref") == "" &&
+           Text(propSchema, "$$recursiveRef") == "" &&
            Field(propSchema, "allOf").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "oneOf").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "anyOf").ValueKind == JsonValueKind.Undefined &&
@@ -418,8 +432,7 @@ internal class EventValidationEmitter {
             let typeProp = Field(propSchema, "type")
             if typeProp.ValueKind == JsonValueKind.String {
                 let t = typeProp.GetString()!!
-                let isUnsigned = Text(propSchema, "format") == "uint64" || Text(propSchema, "x-type") == "uint64"
-                let pred = TypePredicate(t, valueVar, isUnsigned, isDecimal)
+                let pred = TypePredicate(t, valueVar, representation)
                 if pred != "" {
                     source.Line("${indent}if !($pred) { return \"Expected $t at '\" + $pathExpr + \"'.\" }")
                     if Text(propSchema, "format") == "date-time" {
@@ -429,10 +442,7 @@ internal class EventValidationEmitter {
                 }
             }
         }
-        if isDecimal {
-            source.Line("${indent}if $valueVar.ValueKind == JsonValueKind.Number && !$valueVar.TryGetDecimal(out _) { return \"Expected decimal at '\" + $pathExpr + \"'.\" }")
-        }
-        let sub = QueueNode(propSchema)
+        let sub = QueueNode(propSchema, representation)
         source.Line("${indent}if let err = $sub($valueVar, $pathExpr) { return err }")
     }
 

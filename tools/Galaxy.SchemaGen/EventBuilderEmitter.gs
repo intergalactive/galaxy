@@ -56,7 +56,7 @@ internal class EventBuilderEmitter {
                 EmitObjectBuilder(ev, objInfo, envelopeShape, nestedBuilders)
             } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
                 session.Reserve("${ev.VariantName}Builder")
-                EmitScalarBuilder(ev, scalarKind, envelopeShape)
+                EmitScalarBuilder(ev, scalarKind, envelopeShape, knownObjects, session.OptionalReferenceKinds)
             }
         }
         return source.Finish().TrimEnd('\n') + "\n"
@@ -313,10 +313,14 @@ internal class EventBuilderEmitter {
         }
     }
 
-    private func EmitScalarBuilder(ev EmittedEventInfo, scalarKind string, envelopeShape ObjectShape?) {
+    private func EmitScalarBuilder(
+        ev EmittedEventInfo, scalarKind string, envelopeShape ObjectShape?,
+        knownObjects SortedDictionary[string, EmittedObjectInfo], optionalReferences Dictionary[string, string]
+    ) {
         let builderName = "${ev.VariantName}Builder"
         let alwaysEph = if ev.AlwaysEphemeral { "true" } else { "false" }
         let defaultExpr = if scalarKind == "JsonElement" { "JsonElement.Parse(\"{}\")" } else { "default($scalarKind)" }
+        let checksNested = HasNestedDto(scalarKind, knownObjects, optionalReferences)
 
         source.Line("public partial class $builderName : SessionEventBuilder {")
         source.Line("    private var payload $scalarKind = $defaultExpr\n")
@@ -331,6 +335,11 @@ internal class EventBuilderEmitter {
         source.Line("    }\n")
 
         source.Line("    public func BuildData() ${ev.PayloadName} {")
+        if checksNested {
+            source.Line("        if let missing = ValidatePayloadAssigned() {")
+            source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
+            source.Line("        }")
+        }
         source.Line("        let built = ${ev.PayloadName}(payload)")
         source.Line("        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
         source.Line("        let validation = SessionEventRecordValidator.ValidatePayload(${Quote(ev.Tag)}, raw)")
@@ -339,6 +348,11 @@ internal class EventBuilderEmitter {
         source.Line("        }")
         source.Line("        return built")
         source.Line("    }\n")
+        if checksNested {
+            source.Line("    private func ValidatePayloadAssigned() string? {")
+            EmitNestedAssignmentCheck(scalarKind, "payload", "\"data\"", "        ", 0, false, knownObjects, optionalReferences)
+            source.Line("        return nil\n    }\n")
+        }
 
         source.Line("    public override func BuildRawData() JsonElement {")
         source.Line("        let built = BuildData()")

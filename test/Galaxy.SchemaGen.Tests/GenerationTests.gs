@@ -689,6 +689,10 @@ public class GenerationTests {
     @InlineData("Task")
     @InlineData("JsonPropertyNameAttribute")
     @InlineData("Stream")
+    @InlineData("Regex")
+    @InlineData("JsonNode")
+    @InlineData("ReferenceEqualityComparer")
+    @InlineData("JsonTypeInfo")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
@@ -702,7 +706,7 @@ public class GenerationTests {
     @Fact
     public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
         using let schema = SchemaFixture()
-        let names = []string{"Func", "Dictionary", "IReadOnlyList", "JsonTypeInfo", "List", "InvalidOperationException"}
+        let names = []string{"Uri", "TimeZoneInfo"}
         let definitions = JsonObject()
         for name in names {
             definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")

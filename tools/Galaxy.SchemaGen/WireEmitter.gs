@@ -314,6 +314,9 @@ internal partial class WireEmitter {
         // Ordinary classes inherit Object.ToString and have no DebuggerDisplay:
         // neither diagnostics path can enumerate x-secret properties.
         source.Line("public partial class $name {")
+        if eventEnvelope {
+            source.Line("    internal var persistenceOrigin SessionEventEnvelope? = nil")
+        }
         for line in members {
             source.Line(line)
         }
@@ -521,8 +524,8 @@ internal partial class WireEmitter {
             case "string": "reader.GetString() ?? throw JsonException()"
             case "bool": "reader.GetBoolean()"
             case "decimal": "reader.GetDecimal()"
-            case "int64": "reader.GetInt64()"
-            case "uint64": "reader.GetUInt64()"
+            case "int64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
+            case "uint64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
             case "float64": "reader.GetDouble()"
             case "JsonElement": "JsonElement.ParseValue(ref reader)"
             default: "JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)) ?? throw JsonException()"

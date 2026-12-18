@@ -74,7 +74,8 @@ whole-record `RawElement` (`JsonElement`):
   untouched members keep their wire spelling, and opaque members follow
   their original object even when it moves. Replacing an object does not
   inherit its opaque members. `WithDataNode` explicitly replaces the entire
-  payload.
+  payload. Edits retain the original envelope's admission identity (not its
+  UUID) so the admitting writer can repair queued parent links after deduplication.
 
 ### 3. NativeAOT-safe per-type record checks and unified integer parsing
 
@@ -97,6 +98,8 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
   paired with `ContractInt64Converter`/`ContractUInt64Converter` on the
   source-generated JSON contexts, so integral JSON numbers such as `1.0` both
   validate and bind consistently without altering `RawData`;
+- a numeric representation chosen for an event value carries through
+  references and branches, including signed and unsigned overrides of `number`;
 - unknown extra fields at every level -> ignored (`Valid`);
 - explicit `null` for optional fields -> treated as absent (`Valid`);
 - unknown `x-extensible-enum` string values -> `Valid`;
@@ -119,8 +122,9 @@ to emit `SessionEventBuilders.g.gs` containing:
   flags on every generated `SessionEvents` DTO so omitted nested required value
   or string fields (such as `SessionShutdownCodeChanges.linesAdded` or
   `ModelMetricUsage.input`) are rejected instead of silently zero-filled while
-  explicit `0` succeeds. Checks follow nested lists and maps. A required
-  nullable field must be assigned, but may be assigned `null`;
+  explicit `0` succeeds. Checks follow nested lists and maps, including root
+  collection payloads. A required nullable field must be assigned, but may
+  be assigned `null`;
 - fluent `<DtoName>Builder` classes for every nested object DTO (such as
   `SessionShutdownCodeChangesBuilder`, `ModelMetricBuilder`,
   `ModelMetricUsageBuilder`, `WorkingDirectoryContextBuilder`);

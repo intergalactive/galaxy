@@ -1204,6 +1204,7 @@ public partial class SessionInfoData {
 }
 
 public partial class SessionEventEnvelope {
+    internal var persistenceOrigin SessionEventEnvelope? = nil
     @JsonPropertyName("type")
     @JsonPropertyOrder(0)
     public prop Type string
@@ -1304,6 +1305,7 @@ public sealed partial class SessionEvent {
     public func WithRawData(rawData JsonElement) SessionEvent {
         let cloned = rawData.Clone()
         let nextEnvelope = SessionEventEnvelope{Type: Type, Data: cloned, Ephemeral: Envelope.Ephemeral, AgentId: Envelope.AgentId, Id: Envelope.Id, Timestamp: Envelope.Timestamp, ParentId: Envelope.ParentId, Checkpoint: Envelope.Checkpoint}
+        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin ?? Envelope
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
@@ -1383,7 +1385,7 @@ public class SessionWarningEvent : SessionEvent {
 public class UnknownSessionEvent : SessionEvent {
     public let RawElement JsonElement
     public init(envelope SessionEventEnvelope, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }
-    public init(envelope SessionEventEnvelope, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = rawElement.Clone() }
+    public init(envelope SessionEventEnvelope, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = if rawElement.ValueKind == JsonValueKind.Undefined { rawElement } else { rawElement.Clone() } }
 }
 
 public class SessionEventConverter : JsonConverter[SessionEvent] {

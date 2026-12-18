@@ -96,10 +96,10 @@ public class EventEnvelopeWriter {
     }
 
     // Null means no disk record. Resolve the parent occurrence, not its UUID:
-    // another event can reuse the same UUID without inheriting the omission.
+    // a transformed copy retains its origin, but a reused UUID does not.
     public func PrepareForPersistence(event SessionEventEnvelope) SessionEventEnvelope? {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
-        if !emissions.TryGetValue(event, out let occurrence) { return event }
+        if !emissions.TryGetValue(event.persistenceOrigin ?? event, out let occurrence) { return event }
         if occurrence.Omitted { return nil }
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" && omissionCount < LinkLimit &&

@@ -165,14 +165,7 @@ internal shared class ContractValidation {
         return exponent + trailingZeroes >= places && value.TryGetDecimal(out number)
     }
 
-    internal func IsBoolean(value JsonElement) bool ->
-        value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
-}
-
-// Accept integral JSON numbers (including forms such as 1.0 or 1e2) consistently
-// with JSON Schema integer validation while staying lossless over 64-bit bounds.
-public class ContractInt64Converter : JsonConverter[int64] {
-    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) int64 {
+    internal func ReadInt64(ref reader Utf8JsonReader) int64 {
         if reader.TokenType != JsonTokenType.Number {
             throw JsonException("Expected 64-bit signed integer JSON number.")
         }
@@ -188,13 +181,7 @@ public class ContractInt64Converter : JsonConverter[int64] {
         throw JsonException("Expected 64-bit signed integer value.")
     }
 
-    public override func Write(writer Utf8JsonWriter, value int64, options JsonSerializerOptions) {
-        writer.WriteNumberValue(value)
-    }
-}
-
-public class ContractUInt64Converter : JsonConverter[uint64] {
-    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) uint64 {
+    internal func ReadUInt64(ref reader Utf8JsonReader) uint64 {
         if reader.TokenType != JsonTokenType.Number {
             throw JsonException("Expected 64-bit unsigned integer JSON number.")
         }
@@ -209,6 +196,25 @@ public class ContractUInt64Converter : JsonConverter[uint64] {
         }
         throw JsonException("Expected 64-bit unsigned integer value.")
     }
+
+    internal func IsBoolean(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
+}
+
+// Accept integral JSON numbers (including forms such as 1.0 or 1e2) consistently
+// with JSON Schema integer validation while staying lossless over 64-bit bounds.
+public class ContractInt64Converter : JsonConverter[int64] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) int64 ->
+        ContractValidation.ReadInt64(ref reader)
+
+    public override func Write(writer Utf8JsonWriter, value int64, options JsonSerializerOptions) {
+        writer.WriteNumberValue(value)
+    }
+}
+
+public class ContractUInt64Converter : JsonConverter[uint64] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) uint64 ->
+        ContractValidation.ReadUInt64(ref reader)
 
     public override func Write(writer Utf8JsonWriter, value uint64, options JsonSerializerOptions) {
         writer.WriteNumberValue(value)

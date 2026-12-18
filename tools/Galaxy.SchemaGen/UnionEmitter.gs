@@ -385,6 +385,7 @@ internal partial class WireEmitter {
             source.Line("    public func WithRawData(rawData JsonElement) $name {")
             source.Line("        let cloned = rawData.Clone()")
             source.Line("        let nextEnvelope = SessionEventEnvelope{${string.Join(", ", copy)}}")
+            source.Line("        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin ?? Envelope")
             source.Line("        return switch this {")
             for tag, variant in variants {
                 let read = if rawPayloads?.Contains(tag) == true { "cloned" }
@@ -416,7 +417,7 @@ internal partial class WireEmitter {
         if events {
             source.Line("    public let RawElement JsonElement")
             source.Line("    public init($arg, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }")
-            source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = rawElement.Clone() }\n}\n")
+            source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = if rawElement.ValueKind == JsonValueKind.Undefined { rawElement } else { rawElement.Clone() } }\n}\n")
         } else {
             source.Line("    public let RawData JsonElement")
             source.Line("    public init($arg, rawData JsonElement) : base(kind) { RawData = rawData.Clone() }\n}\n")

@@ -137,6 +137,25 @@ public class EventEnvelopeTests {
         Assert.Equal(queued.Id, writer.Create("assistant.message", Json("{}")).ParentId)
     }
 
+    @Fact
+    public func TransformedQueuedEventRepairsItsOmittedParentByOccurrence() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let prompt = Json("{\"role\":\"system\",\"name\":\"bootstrap\",\"content\":\"first\"}")
+        let first = writer.Create("system.message", prompt)
+        Assert.NotNull(writer.PrepareForPersistence(first))
+        let omitted = writer.Create("system.message", prompt)
+        let queued = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
+        let edited = queued.TransformDataObject(obj -> { obj["message"] = "after" })
+        let copied = edited.WithRawData(edited.RawData)
+        Assert.Equal(omitted.Id, copied.Envelope.ParentId)
+        Assert.Null(writer.PrepareForPersistence(omitted))
+        for event in []SessionEvent{edited, copied} {
+            let persisted = writer.PrepareForPersistence(event.Envelope)!!
+            Assert.Equal(first.Id, persisted.ParentId)
+            Assert.Equal("after", persisted.Data.GetProperty("message").GetString())
+        }
+    }
+
     @Theory
     @InlineData("role")
     @InlineData("name")

@@ -325,6 +325,18 @@ public class SessionEventUnionTests {
     }
 
     @Fact
+    public func UnknownEventCanBindAndSerializeWithoutAnOriginalRawRecord() {
+        let context = SessionEventsJsonContext.Default
+        let wire = EnvelopeJson("future.event", "{\"hint\":1}", nil)
+        let envelope = JsonSerializer.Deserialize(wire, context.SessionEventEnvelope)!!
+        let event = Assert.IsType[UnknownSessionEvent](SessionEvent.FromEnvelope(envelope))
+        Assert.Equal(JsonValueKind.Undefined, event.RawElement.ValueKind)
+        Assert.Equal("{\"hint\":1}", event.RawData.GetRawText())
+        Assert.Equal(JsonSerializer.Serialize(envelope, context.SessionEventEnvelope),
+            JsonSerializer.Serialize[SessionEvent](event, context.SessionEvent))
+    }
+
+    @Fact
     public func UnknownEventPreservesRawElementAndJsonNodeTransformsWorkOnKnownAndUnknown() {
         let context = SessionEventsJsonContext.Default
         let rawPayload = "{\"nested\":[18446744073709551615,\"\\ud800\",true],\"flag\":false}"
@@ -607,12 +619,24 @@ public class SessionEventUnionTests {
                 "      \"groups\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Child\"}}}},\n" +
                 "      \"label\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":2},\n" +
                 "      \"costUsd\":{\"type\":\"number\"},\n" +
-                "      \"nullableCost\":{\"type\":[\"number\",\"null\"],\"x-type\":\"decimal\"}\n" +
+                "      \"nullableCost\":{\"type\":[\"number\",\"null\"],\"x-type\":\"decimal\"},\n" +
+                "      \"signedRef\":{\"$$ref\":\"#/definitions/IntValue\"},\n" +
+                "      \"unsignedRef\":{\"$$ref\":\"#/definitions/IntValue\",\"x-type\":\"uint64\"},\n" +
+                "      \"unsignedNumber\":{\"type\":\"number\",\"x-type\":\"uint64\"},\n" +
+                "      \"signedNumber\":{\"type\":\"number\",\"x-type\":\"int64\"}\n" +
                 "    }},\n" +
                 "    \"BuilderCheckRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
                 "      \"type\":{\"type\":\"string\",\"const\":\"test.builder_check\"},\"data\":{\"$$ref\":\"#/definitions/BuilderCheckData\"}\n" +
                 "    }},\n" +
-                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }] }\n" +
+                "    \"RootMap\":{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/definitions/Child\"}},\n" +
+                "    \"RootMapRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.root_map\"},\"data\":{\"$$ref\":\"#/definitions/RootMap\"}\n" +
+                "    }},\n" +
+                "    \"UnsignedRoot\":{\"type\":\"number\",\"x-type\":\"uint64\"},\n" +
+                "    \"UnsignedRootRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.unsigned_root\"},\"data\":{\"$$ref\":\"#/definitions/UnsignedRoot\"}\n" +
+                "    }},\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }] }\n" +
                 "  }\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
@@ -675,6 +699,29 @@ public class SessionEventUnionTests {
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀xy\\\"}\")).IsValid, \"maxLength counts code points\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"costUsd\\\":1e100}\")).IsValid, \"inferred decimal rejects overflow\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"nullableCost\\\":1e100}\")).IsValid, \"queued nullable decimal rejects overflow\")\n" +
+                "    let maximum = \"18446744073709551615.0\"\n" +
+                "    let prefix = \"{\\\"count\\\":null,\\\"child\\\":null,\"\n" +
+                "    let counters = JsonElement.Parse(prefix + \"\\\"signedRef\\\":-1,\\\"unsignedRef\\\":\" + maximum + \",\\\"unsignedNumber\\\":\" + maximum + \"}\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(tag, counters).IsValid, \"different integer representations of one schema\")\n" +
+                "    let typed = cast[TestBuilderCheckEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: tag, Data: counters}))\n" +
+                "    Check(typed.Data.UnsignedRef == uint64.MaxValue && typed.Data.UnsignedNumber == uint64.MaxValue, \"bind unsigned maximum\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(prefix + \"\\\"signedRef\\\":\" + maximum + \"}\")).IsValid, \"signed ref rejects unsigned maximum\")\n" +
+                "    for pair in []string{\"\\\"unsignedNumber\\\":-1\", \"\\\"unsignedNumber\\\":1.5\", \"\\\"signedNumber\\\":-1.5\"} {\n" +
+                "        Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(prefix + pair + \"}\")).IsValid, \"invalid integer override \" + pair)\n" +
+                "    }\n" +
+                "    let unsigned = JsonElement.Parse(maximum)\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.unsigned_root\", unsigned).IsValid, \"root override\")\n" +
+                "    let root = cast[TestUnsignedRootEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: \"test.unsigned_root\", Data: unsigned}))\n" +
+                "    Check(root.Data.Value == uint64.MaxValue, \"root converter accepts integral decimal\")\n" +
+                "    let entries = Dictionary[string, Child]{[\"g\"] = Child()}\n" +
+                "    try {\n" +
+                "        let _ = TestRootMapEventBuilder().WithValue(entries).BuildRawData()\n" +
+                "        throw Exception(\"accepted omitted required map value field\")\n" +
+                "    } catch (e InvalidOperationException) {\n" +
+                "        Check(e.Message.Contains(\"data.g.amount\", StringComparison.Ordinal), \"root map error path\")\n" +
+                "    }\n" +
+                "    entries[\"g\"].Amount = 0\n" +
+                "    Check(TestRootMapEventBuilder().WithValue(entries).BuildRawData().GetProperty(\"g\").GetProperty(\"amount\").GetInt64() == 0, \"explicit zero in root map\")\n" +
                 "    Console.WriteLine(\"authored-constraints-ok\")\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)

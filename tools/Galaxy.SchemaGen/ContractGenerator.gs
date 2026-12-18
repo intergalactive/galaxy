@@ -43,15 +43,18 @@ public shared class ContractGenerator {
                 "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport",
                 "OptionalMoney", "SessionEventBuilder", "SessionEventPayloadStatus", "SessionEventPersistence",
                 "SessionEventRecordValidator", "SessionEventValidationResult",
-                // Unqualified non-generic framework names used by the emitters or ContractSupport.gs.
-                "Array", "CancellationToken", "Encoding", "Experimental", "ExperimentalAttribute",
-                "Guid", "JsonConverter", "JsonConverterAttribute", "JsonElement",
+                // Unqualified framework types referenced by ContractSupport.gs and emitted sources.
+                "Action", "ArgumentException", "ArgumentNullException", "Array", "CancellationToken", "CultureInfo",
+                "DateOnly", "DateTime", "DateTimeStyles", "Dictionary", "Encoding", "Experimental",
+                "ExperimentalAttribute", "Func", "Guid", "HashSet", "InvalidOperationException", "IReadOnlyList",
+                "JsonArray", "JsonConverter", "JsonConverterAttribute", "JsonDocument", "JsonElement",
                 "JsonEncodedText", "JsonException", "JsonExtensionData", "JsonExtensionDataAttribute", "JsonIgnore",
                 "JsonIgnoreAttribute", "JsonIgnoreCondition", "JsonPropertyName", "JsonPropertyNameAttribute",
-                "JsonPropertyOrder", "JsonPropertyOrderAttribute", "JsonSerializable", "JsonSerializableAttribute",
+                "JsonNode", "JsonObject", "JsonProperty", "JsonPropertyOrder", "JsonPropertyOrderAttribute", "JsonSerializable", "JsonSerializableAttribute",
                 "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
                 "JsonSourceGenerationOptions", "JsonSourceGenerationOptionsAttribute", "JsonTokenType",
-                "JsonValueKind", "MemoryStream", "Stream", "StringComparer", "Task", "Type",
+                "JsonTypeInfo", "JsonValueKind", "List", "MemoryStream", "Object", "ReferenceEqualityComparer",
+                "Regex", "RegexOptions", "Stack", "Stream", "StringBuilder", "StringComparer", "StringComparison", "Task", "Type",
                 "Utf8JsonReader", "Utf8JsonWriter"
             }, StringComparer.Ordinal)
             let rpc = WireEmitter("RpcJsonContext", types, references)

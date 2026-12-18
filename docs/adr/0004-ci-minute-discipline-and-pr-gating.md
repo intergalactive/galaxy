@@ -65,6 +65,9 @@ even when the product matrix is skipped.
 
 ### Spike scope
 
+[ADR-0042](0042-spike-workflows-run-on-toolchain-changes.md) limits spike
+workflow triggers to spike and toolchain paths.
+
 Callers may set `os_scope` to `all` (default, eight RIDs), `unix` (Linux,
 musl and macOS, six RIDs; e.g. S3), or `windows` (two RIDs; e.g. S4).
 Preflight rejects any other input before fan-out. The `spike` matrix keeps

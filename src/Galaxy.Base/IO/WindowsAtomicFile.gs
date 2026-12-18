@@ -269,7 +269,22 @@ internal shared class WindowsAtomicFile {
 
     private func PreserveDacl(handle SafeFileHandle, temporary string, expected RawSecurityDescriptor) {
         // Reapplying an already inherited DACL can change its inheritance state.
-        if SameDacl(GetDacl(handle, temporary), expected) { return }
+        let inherited = GetDacl(handle, temporary)
+        if SameDacl(inherited, expected) { return }
+        // Supply the descriptor, not just its ACL, so the kernel receives the inheritance control bits.
+        let descriptor = [expected.BinaryLength]uint8
+        expected.GetBinaryForm(descriptor, 0)
+        let buffer = Marshal.AllocHGlobal(descriptor.Length)
+        var status = 0
+        try {
+            Marshal.Copy(descriptor, 0, buffer, descriptor.Length)
+            status = NtSetSecurityObject(handle, DaclInformation, buffer)
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+        let native = GetDacl(handle, temporary)
+        if status >= 0 && SameDacl(native, expected) { return }
+
         let bytes = AclBytes(expected.DiscretionaryAcl)
         let dacl = if bytes.Length != 0 { Marshal.AllocHGlobal(bytes.Length) } else { IntPtr.Zero }
         try {
@@ -280,8 +295,11 @@ internal shared class WindowsAtomicFile {
             let applied = SetSecurityInfo(handle, FileObject, DaclInformation | protection,
                                           IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero)
             if applied != 0 { throw Win32Failure("Cannot preserve the target DACL", temporary, applied) }
-            if !SameDacl(GetDacl(handle, temporary), expected) {
-                throw IOException("Staged file '$temporary' does not have the target DACL and inheritance flags.")
+            let actual = GetDacl(handle, temporary)
+            if !SameDacl(actual, expected) {
+                throw IOException("Staged file '$temporary' does not have the target DACL and inheritance flags. " +
+                    "Expected ${DaclSummary(expected)}; inherited ${DaclSummary(inherited)}; " +
+                    "native ${DaclSummary(native)} (NTSTATUS 0x${status:X8}); applied ${DaclSummary(actual)}.")
             }
         } finally {
             Marshal.FreeHGlobal(dacl)
@@ -300,9 +318,7 @@ internal shared class WindowsAtomicFile {
     }
 
     private func SameDacl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
-        let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
-            ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired
-        if (expected.ControlFlags & flags) != (actual.ControlFlags & flags) { return false }
+        if (expected.ControlFlags & DaclFlags) != (actual.ControlFlags & DaclFlags) { return false }
         let left = actual.DiscretionaryAcl
         let right = expected.DiscretionaryAcl
         if left == nil || right == nil { return left == nil && right == nil }
@@ -315,6 +331,9 @@ internal shared class WindowsAtomicFile {
         }
         return true
     }
+
+    private func DaclSummary(descriptor RawSecurityDescriptor) string ->
+        "${descriptor.ControlFlags & DaclFlags}, ${descriptor.DiscretionaryAcl?.Count ?? -1} ACEs"
 
     private func ReadDacl(descriptor nint, path string) RawSecurityDescriptor {
         // GetSecurityInfo returns a self-relative descriptor, including the ACE inheritance bits.
@@ -338,6 +357,8 @@ internal shared class WindowsAtomicFile {
     private const DeleteInfo int32 = 4
     private const FileObject int32 = 1
     private const DaclInformation uint32 = 4
+    private const DaclFlags ControlFlags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
+        ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired
     private const DirectoryFlags uint32 = 0x02000000
     private const OpenReparsePoint uint32 = 0x00200000
 
@@ -347,6 +368,8 @@ internal shared class WindowsAtomicFile {
                               disposition uint32, options uint32, extendedAttributes nint, extendedSize uint32) int32;
     @DllImport("ntdll.dll", EntryPoint: "RtlNtStatusToDosError")
     private func NtError(status int32) int32;
+    @DllImport("ntdll.dll")
+    private func NtSetSecurityObject(handle SafeFileHandle, info uint32, descriptor nint) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,

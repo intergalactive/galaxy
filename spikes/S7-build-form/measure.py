@@ -42,17 +42,52 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def main():
+def prepare_output(output):
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise ValueError(f"S7 evidence directory must be empty: {output}")
+    work = output / "build"
+    work.mkdir()  # Claim the directory before writing evidence.
+    return work
+
+
+def verify_aot_manifest(publish_root, executable, commit, rid):
+    content = (publish_root / "aot-manifest.json").read_bytes()
+    manifest = json.loads(content)
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid NativeAOT publish manifest: expected an object")
+    for field, expected in {"commit": commit, "rid": rid, "form": "aot"}.items():
+        if manifest.get(field) != expected:
+            raise ValueError(f"NativeAOT publish manifest {field} does not match this run")
+    with executable.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if manifest.get("executableSha256") != digest:
+        raise ValueError("NativeAOT publish manifest executableSha256 does not match the executable")
+    return content
+
+
+def publish_completion(output, completion, evidence):
+    payload = (json.dumps(completion, indent=2) + "\n").encode("utf-8")
+    digests = {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in evidence}
+    digests["completion.json"] = hashlib.sha256(payload).hexdigest()
+    (output / "SHA256SUMS").write_text("".join(
+        f"{digest}  {name}\n" for name, digest in sorted(digests.items())
+    ), encoding="ascii", newline="\n")
+
+    pending = output / "build" / "completion.pending"
+    pending.write_bytes(payload)
+    pending.replace(output / "completion.json")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rid", required=True)
     parser.add_argument("--runner-label", default="local")
     parser.add_argument("--output", type=Path, default=Path("out/p00-13-s7"))
     parser.add_argument("--reuse-aot", type=Path, help="S11 fixture's composed Release publish root")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    work = output / "build"
-    work.mkdir()  # Never mix stale publish files into a measurement.
+    work = prepare_output(output)
     quickjs = (args.reuse_aot.resolve() if args.reuse_aot else work) / "s9-native"
     commit = os.environ.get("GITHUB_SHA") or subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -71,10 +106,16 @@ def main():
         publish = work / form
         layout_name = f"{form}-layout.json"
         stage = "publish"
+        exe_name = "Spike.S7.Combined.exe" if os.name == "nt" else "Spike.S7.Combined"
         try:
             if form == "aot" and args.reuse_aot:
-                publish = args.reuse_aot.resolve() / "aot"
-                log.write_bytes((publish.parent / log.name).read_bytes())
+                stage = "provenance"
+                publish_root = args.reuse_aot.resolve()
+                publish = publish_root / "aot"
+                manifest = verify_aot_manifest(publish_root, publish / exe_name, commit, args.rid)
+                (output / "aot-manifest.json").write_bytes(manifest)
+                evidence.append("aot-manifest.json")
+                log.write_bytes((publish_root / log.name).read_bytes())
             else:
                 run([
                     "dotnet", "publish", PROJECT, "-c", "Release", "-r", args.rid, "--nologo", "-nr:false",
@@ -83,7 +124,7 @@ def main():
                     f"-p:ArtifactsPath={work / (form + '-obj')}", "-o", str(publish), *properties,
                 ], log)
 
-            executable = publish / ("Spike.S7.Combined.exe" if os.name == "nt" else "Spike.S7.Combined")
+            executable = publish / exe_name
             stage = "asset smoke"
             checks = smoke(executable, os.environ | target_env | {
                 "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(work / "smoke-cache"),
@@ -128,16 +169,11 @@ def main():
         ], output / f"{form}-bench.log")
         evidence.extend([report_name, f"{form}-bench.log"])
 
-    write_json(output / "completion.json", {
+    publish_completion(output, {
         "commit": commit, "rid": args.rid,
         "verifiedCombinedBytes": sizes,
         "runUrl": os.environ.get("RUN_URL"),
-    })
-    evidence.append("completion.json")
-    (output / "SHA256SUMS").write_text("".join(
-        f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n"
-        for name in sorted(evidence)
-    ), encoding="ascii", newline="\n")
+    }, evidence)
 
 
 if __name__ == "__main__":

@@ -39,8 +39,10 @@ throughput. Each form has one discarded warm-up and ten recorded trials.
 Process starts are fresh; disk caches and the warmed ReadyToRun bundle
 extraction directory are not cleared between trials. Evidence artifacts
 `s7-build-form-<rid>` contain per-form reports, layouts, publish/bench logs,
-`completion.json` and `SHA256SUMS`. Use `verifiedCombinedBytes` from the exact
-run's completion record, not entry-point bytes or names in this document.
+`completion.json` and `SHA256SUMS`. When the S11 NativeAOT publish is reused,
+the artifact also includes its verified `aot-manifest.json`. Use
+`verifiedCombinedBytes` from the exact run's completion record, not entry-point
+bytes or names in this document.
 The [package check](package_assets.py) verifies the deployed inventory, the
 required assets and the combined size before the record is written.
 
@@ -57,7 +59,7 @@ required assets and the combined size before the record is written.
 
 Ubuntu 26.04, .NET SDK 11.0.101, .NET runtime 11.0.1. The files under
 `out/p00-13-s7/` are local evidence from the composition worktree based on
-`565669c`, not CI results. Reproduce in a fresh output directory from the
+`19bd18d`, not CI results. Reproduce in a fresh output directory from the
 repository root:
 
 ```bash
@@ -66,11 +68,11 @@ python3 spikes/S7-build-form/measure.py --rid linux-x64 --output out/p00-13-s7
 
 - **AOT binary size:** 18,239,781 bytes for the verified combined publish tree
   excluding debug symbols (16,710,416 bytes for the executable alone).
-- **R2R binary size:** 66,549,264 bytes for the verified combined publish tree
-  excluding debug symbols (62,712,075 bytes for the executable alone).
-- **Start:** 7.11 ms AOT / 322.76 ms R2R (median).
-- **RSS:** 20.10 MiB idle and 20.19 MiB loaded AOT / 114.62 MiB idle and
-  114.74 MiB loaded R2R (medians).
+- **R2R binary size:** 66,549,272 bytes for the verified combined publish tree
+  excluding debug symbols (62,712,083 bytes for the executable alone).
+- **Start:** 6.12 ms AOT / 287.06 ms R2R (median).
+- **RSS:** 20.21 MiB idle and 20.31 MiB loaded AOT / 114.65 MiB idle and
+  114.79 MiB loaded R2R (medians).
 - **Included assets:** S8–S10 plus S11. S8 tree-sitter core, bash and
   PowerShell grammars; S9 QuickJS, shim and sandbox; S10 Kestrel slim with
   TLS/WebSocket and its runtime dependencies; S11 SQLite/YAML. Includes
@@ -88,13 +90,13 @@ python3 spikes/S7-build-form/measure.py --rid linux-x64 --output out/p00-13-s7
 
 | Local metric | AOT median | R2R median |
 | --- | ---: | ---: |
-| Start to first response | 7.11 ms | 322.76 ms |
-| Crash to first response | 79.36 ms | 388.23 ms |
-| Stdio round trip | 0.070 ms | 0.081 ms |
-| Idle RSS | 20.10 MiB | 114.62 MiB |
-| Loaded RSS | 20.19 MiB | 114.74 MiB |
-| OS threads under load | 8 | 11 |
-| Shutdown latency | 0.315 ms | 11.41 ms |
+| Start to first response | 6.12 ms | 287.06 ms |
+| Crash to first response | 69.03 ms | 341.88 ms |
+| Stdio round trip | 0.049 ms | 0.058 ms |
+| Idle RSS | 20.21 MiB | 114.65 MiB |
+| Loaded RSS | 20.31 MiB | 114.79 MiB |
+| OS threads under load | 8 | 11.5 |
+| Shutdown latency | 0.25 ms | 13.57 ms |
 
 ### Target asset gaps
 

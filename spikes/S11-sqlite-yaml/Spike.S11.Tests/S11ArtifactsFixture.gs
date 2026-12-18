@@ -3,6 +3,8 @@ package Spike.S11.Tests
 import Galaxy.Testing.Common
 import System
 import System.IO
+import System.Security.Cryptography
+import System.Text.Json
 import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
@@ -161,7 +163,10 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         } else { nil }
         let outDir = if evidenceDir != nil {
             Directory.CreateDirectory(evidenceDir)
-            Path.Combine(evidenceDir, "aot")
+            let publishDir = Path.Combine(evidenceDir, "aot")
+            Assert.False(Directory.Exists(publishDir) || File.Exists(Path.Combine(evidenceDir, "aot-manifest.json")),
+                "S7 NativeAOT handoff requires a fresh publish directory.")
+            publishDir
         } else {
             Path.Combine(artifactsDir, "out")
         }
@@ -208,7 +213,40 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         let exeName = if OperatingSystem.IsWindows() { assemblyName + ".exe" } else { assemblyName }
         let exePath = Path.Combine(outDir, exeName)
         Assert.True(File.Exists(exePath), "Expected NativeAOT executable at '$exePath'.")
+        if let evidence = evidenceDir {
+            await WriteAotManifestAsync(evidence, exePath)
+        }
         return exePath
+    }
+
+    private async func WriteAotManifestAsync(evidenceDir string, executable string) Task {
+        var commit = Environment.GetEnvironmentVariable("GITHUB_SHA")
+        if string.IsNullOrWhiteSpace(commit) {
+            let git = ChildProcessOptions("git")
+            git.WorkingDirectory = RepoRoot
+            git.Arguments.Add("rev-parse")
+            git.Arguments.Add("HEAD")
+            let result = await ChildProcessRunner.RunAsync(git)
+            Assert.True(result.ExitCode == 0, "Could not resolve the commit for the S7 NativeAOT publish: ${result.StderrUtf8}")
+            commit = result.StdoutUtf8.Trim()
+        }
+        Assert.False(string.IsNullOrWhiteSpace(commit), "Expected a commit for the S7 NativeAOT publish.")
+        let pending = Path.Combine(evidenceDir, "aot-manifest.pending")
+        WriteAotManifest(pending, commit, executable)
+        File.Move(pending, Path.Combine(evidenceDir, "aot-manifest.json"))
+    }
+
+    private func WriteAotManifest(path string, commit string, executable string) {
+        using let binary = File.OpenRead(executable)
+        let hash = Convert.ToHexStringLower(SHA256.HashData(binary))
+        using let output = File.Create(path)
+        using let writer = Utf8JsonWriter(output)
+        writer.WriteStartObject()
+        writer.WriteString("commit", commit)
+        writer.WriteString("rid", CurrentRid)
+        writer.WriteString("form", "aot")
+        writer.WriteString("executableSha256", hash)
+        writer.WriteEndObject()
     }
 
     private func AssertNoIlWarnings(buildOutput string, context string) {

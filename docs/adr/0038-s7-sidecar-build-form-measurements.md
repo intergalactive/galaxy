@@ -22,6 +22,8 @@ matrix and a second NativeAOT publish. The existing S8–S10 workflow artifacts
 contain result JSON, not reusable packages. S7 imports their build inputs and
 does not run their test suites. The two forms share the pinned tree-sitter
 source archives and QuickJS's native build, which produces both link forms.
+The S11 fixture records the commit, RID, form and executable SHA-256 after
+publishing. S7 checks all four before reusing that executable.
 
 [Galaxy.Bench](../../bench/README.md) supports `Content-Length` frames in
 addition to lines, so it can time the actual executable without a proxy or a
@@ -50,9 +52,11 @@ Inventory all published files before extraction except separate debug symbols.
 The completion check runs both grammars and QuickJS, verifies an HTTPS
 WebSocket upgrade, requires the shipping sidecars and licenses, and checks
 every file's length and hash against the publish tree. It recomputes the
-combined total from that tree and writes `completion.json` only after both
-forms verify and both metric reports exist. The timed metrics are still
-report-only. A missing asset, failed smoke or wrong size is an evidence error.
+combined total from that tree. Each run requires a new or empty evidence
+directory. It publishes `completion.json` by atomic rename only after both
+forms verify and their reports and `SHA256SUMS` are ready. The timed metrics
+are still report-only. A missing asset, failed smoke or wrong size is an
+evidence error.
 
 ## Alternatives considered
 

@@ -683,16 +683,14 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
-    @Theory
-    @InlineData("{\"type\":\"object\",\"required\":[\"data\",\"dataValue\"],\"properties\":{\"data\":{\"type\":\"string\"},\"dataValue\":{\"type\":\"string\"}}}", "Duplicate generated parameter 'dataValue'")
-    @InlineData("{\"type\":\"object\",\"properties\":{\"validateRequiredAssigned\":{\"type\":\"string\"}}}", "Duplicate generated member 'ProbePayload.ValidateRequiredAssigned'")
-    public func EventWriterNamesRejectCollisionsBeforeEmittingCode(payload string, reason string) {
+    @Fact
+    public func EventWriterNamesRejectCollisionsBeforeEmittingCode() {
         using let schema = SchemaFixture()
-        AddEventWriterProbe(schema, payload, "{}")
+        AddEventWriterProbe(schema, "{\"type\":\"object\",\"properties\":{\"validateRequiredAssigned\":{\"type\":\"string\"}}}", "{}")
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
         Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
-        Assert.Contains(reason, error, StringComparison.Ordinal)
+        Assert.Contains("Duplicate generated member 'ProbePayload.ValidateRequiredAssigned'", error, StringComparison.Ordinal)
         Assert.False(Directory.Exists(output))
     }
 

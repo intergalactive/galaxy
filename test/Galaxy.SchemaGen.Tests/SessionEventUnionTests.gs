@@ -636,7 +636,12 @@ public class SessionEventUnionTests {
                 "    \"UnsignedRootRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
                 "      \"type\":{\"type\":\"string\",\"const\":\"test.unsigned_root\"},\"data\":{\"$$ref\":\"#/definitions/UnsignedRoot\"}\n" +
                 "    }},\n" +
-                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }] }\n" +
+                "    \"KeywordRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.keyword\"},\"data\":{\"type\":\"object\",\"required\":[\"range\",\"unmanaged\",\"data\",\"dataValue\"],\"properties\":{\n" +
+                "        \"range\":{\"type\":\"string\"},\"unmanaged\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"dataValue\":{\"type\":\"string\"}\n" +
+                "      }}\n" +
+                "    }},\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }, { \"$$ref\": \"#/definitions/KeywordRecord\" }] }\n" +
                 "  }\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
@@ -664,6 +669,9 @@ public class SessionEventUnionTests {
                 "import System.Text.Json\n\n" +
                 "func Check(ok bool, msg string) { if !ok { throw InvalidOperationException(msg) } }\n\n" +
                 "func Main() {\n" +
+                "    let keywords = TestKeywordEventBuilder(\"range\", \"unmanaged\", \"data\", \"dataValue\").BuildData()\n" +
+                "    Check(keywords.Range == \"range\" && keywords.Unmanaged == \"unmanaged\", \"keyword constructor parameters\")\n" +
+                "    Check(keywords.Data == \"data\" && keywords.DataValue == \"dataValue\", \"distinct logical constructor parameters\")\n" +
                 "    // oneOf: [integer, number] -> integer 2 matches BOTH branches (2 != 1) -> Invalid!\n" +
                 "    let oneOfInt = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2}\"))\n" +
                 "    Check(oneOfInt.Status == SessionEventPayloadStatus.Invalid, \"oneOf must reject overlapping integer\")\n" +

@@ -435,9 +435,9 @@ public partial class ModelMetricBuilder {
 
     public init() { }
 
-    public init(requests ModelMetricRequests, usage ModelMetricUsage) {
-        let _ = WithRequests(requests)
-        let _ = WithUsage(usage)
+    public init($requests ModelMetricRequests, $usage ModelMetricUsage) {
+        let _ = WithRequests($requests)
+        let _ = WithUsage($usage)
     }
 
     public func WithRequests(value ModelMetricRequests) ModelMetricBuilder {
@@ -485,8 +485,8 @@ public partial class ModelMetricRequestsBuilder {
 
     public init() { }
 
-    public init(count int64) {
-        let _ = WithCount(count)
+    public init($count int64) {
+        let _ = WithCount($count)
     }
 
     public func WithCount(value int64) ModelMetricRequestsBuilder {
@@ -521,11 +521,11 @@ public partial class ModelMetricUsageBuilder {
 
     public init() { }
 
-    public init(input int64, output int64, cacheRead int64, cacheWrite int64) {
-        let _ = WithInput(input)
-        let _ = WithOutput(output)
-        let _ = WithCacheRead(cacheRead)
-        let _ = WithCacheWrite(cacheWrite)
+    public init($input int64, $output int64, $cacheRead int64, $cacheWrite int64) {
+        let _ = WithInput($input)
+        let _ = WithOutput($output)
+        let _ = WithCacheRead($cacheRead)
+        let _ = WithCacheWrite($cacheWrite)
     }
 
     public func WithInput(value int64) ModelMetricUsageBuilder {
@@ -586,10 +586,10 @@ public partial class ResponsesReasoningBuilder {
 
     public init() { }
 
-    public init(model string, initialEffort string, effort string) {
-        let _ = WithModel(model)
-        let _ = WithInitialEffort(initialEffort)
-        let _ = WithEffort(effort)
+    public init($model string, $initialEffort string, $effort string) {
+        let _ = WithModel($model)
+        let _ = WithInitialEffort($initialEffort)
+        let _ = WithEffort($effort)
     }
 
     public func WithModel(value string) ResponsesReasoningBuilder {
@@ -639,10 +639,10 @@ public partial class SessionShutdownCodeChangesBuilder {
 
     public init() { }
 
-    public init(linesAdded int64, linesRemoved int64, filesModified List[string]) {
-        let _ = WithLinesAdded(linesAdded)
-        let _ = WithLinesRemoved(linesRemoved)
-        let _ = WithFilesModified(filesModified)
+    public init($linesAdded int64, $linesRemoved int64, $filesModified List[string]) {
+        let _ = WithLinesAdded($linesAdded)
+        let _ = WithLinesRemoved($linesRemoved)
+        let _ = WithFilesModified($filesModified)
     }
 
     public func WithLinesAdded(value int64) SessionShutdownCodeChangesBuilder {
@@ -688,8 +688,8 @@ public partial class WorkingDirectoryContextBuilder {
 
     public init() { }
 
-    public init(cwd string) {
-        let _ = WithCwd(cwd)
+    public init($cwd string) {
+        let _ = WithCwd($cwd)
     }
 
     public func WithCwd(value string) WorkingDirectoryContextBuilder {
@@ -802,9 +802,9 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
 
     public init() : base("session.error", false) { }
 
-    public init(errorType SessionErrorType, message string) : base("session.error", false) {
-        let _ = WithErrorType(errorType)
-        let _ = WithMessage(message)
+    public init($errorType SessionErrorType, $message string) : base("session.error", false) {
+        let _ = WithErrorType($errorType)
+        let _ = WithMessage($message)
     }
 
     public func WithErrorType(value SessionErrorType) SessionErrorEventBuilder {
@@ -924,9 +924,9 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
 
     public init() : base("session.holder_registered", false) { }
 
-    public init(runtimeInstanceId string, sharedValue bool) : base("session.holder_registered", false) {
-        let _ = WithRuntimeInstanceId(runtimeInstanceId)
-        let _ = WithShared(sharedValue)
+    public init($runtimeInstanceId string, $shared bool) : base("session.holder_registered", false) {
+        let _ = WithRuntimeInstanceId($runtimeInstanceId)
+        let _ = WithShared($shared)
     }
 
     public func WithRuntimeInstanceId(value string) SessionHolderRegisteredEventBuilder {
@@ -1035,9 +1035,9 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
 
     public init() : base("session.info", false) { }
 
-    public init(infoType SessionInfoType, message string) : base("session.info", false) {
-        let _ = WithInfoType(infoType)
-        let _ = WithMessage(message)
+    public init($infoType SessionInfoType, $message string) : base("session.info", false) {
+        let _ = WithInfoType($infoType)
+        let _ = WithMessage($message)
     }
 
     public func WithInfoType(value SessionInfoType) SessionInfoEventBuilder {
@@ -1122,9 +1122,9 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
 
     public init() : base("session.resume", false) { }
 
-    public init(resumeTime string, eventCount int64) : base("session.resume", false) {
-        let _ = WithResumeTime(resumeTime)
-        let _ = WithEventCount(eventCount)
+    public init($resumeTime string, $eventCount int64) : base("session.resume", false) {
+        let _ = WithResumeTime($resumeTime)
+        let _ = WithEventCount($eventCount)
     }
 
     public func WithResumeTime(value string) SessionResumeEventBuilder {
@@ -1322,12 +1322,12 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
 
     public init() : base("session.shutdown", false) { }
 
-    public init(shutdownType string, totalApiDurationMs int64, sessionStartTime int64, codeChanges SessionShutdownCodeChanges, modelMetrics Dictionary[string, ModelMetric]) : base("session.shutdown", false) {
-        let _ = WithShutdownType(shutdownType)
-        let _ = WithTotalApiDurationMs(totalApiDurationMs)
-        let _ = WithSessionStartTime(sessionStartTime)
-        let _ = WithCodeChanges(codeChanges)
-        let _ = WithModelMetrics(modelMetrics)
+    public init($shutdownType string, $totalApiDurationMs int64, $sessionStartTime int64, $codeChanges SessionShutdownCodeChanges, $modelMetrics Dictionary[string, ModelMetric]) : base("session.shutdown", false) {
+        let _ = WithShutdownType($shutdownType)
+        let _ = WithTotalApiDurationMs($totalApiDurationMs)
+        let _ = WithSessionStartTime($sessionStartTime)
+        let _ = WithCodeChanges($codeChanges)
+        let _ = WithModelMetrics($modelMetrics)
     }
 
     public func WithShutdownType(value string) SessionShutdownEventBuilder {
@@ -1493,12 +1493,12 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
 
     public init() : base("session.start", false) { }
 
-    public init(sessionId string, version int64, producer string, galaxyVersion string, startTime string) : base("session.start", false) {
-        let _ = WithSessionId(sessionId)
-        let _ = WithVersion(version)
-        let _ = WithProducer(producer)
-        let _ = WithGalaxyVersion(galaxyVersion)
-        let _ = WithStartTime(startTime)
+    public init($sessionId string, $version int64, $producer string, $galaxyVersion string, $startTime string) : base("session.start", false) {
+        let _ = WithSessionId($sessionId)
+        let _ = WithVersion($version)
+        let _ = WithProducer($producer)
+        let _ = WithGalaxyVersion($galaxyVersion)
+        let _ = WithStartTime($startTime)
     }
 
     public func WithSessionId(value string) SessionStartEventBuilder {
@@ -1662,9 +1662,9 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
 
     public init() : base("session.warning", false) { }
 
-    public init(warningType SessionWarningType, message string) : base("session.warning", false) {
-        let _ = WithWarningType(warningType)
-        let _ = WithMessage(message)
+    public init($warningType SessionWarningType, $message string) : base("session.warning", false) {
+        let _ = WithWarningType($warningType)
+        let _ = WithMessage($message)
     }
 
     public func WithWarningType(value SessionWarningType) SessionWarningEventBuilder {

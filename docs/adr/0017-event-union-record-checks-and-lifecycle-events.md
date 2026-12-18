@@ -136,7 +136,9 @@ to emit `SessionEventBuilders.g.gs` containing:
   builder and string overloads), full payload validation, and pinned-ephemeral
   envelope enforcement. Generated builder names share the contract type
   registry; conflicting type, member, parameter, and normalized validator names
-  fail generation with `SG024`. Event builders do not support kind-discriminated
+  fail generation with `SG024`. Schema-derived constructor parameters use
+  G# escaped identifiers; collision checks compare their unescaped names.
+  Event builders do not support kind-discriminated
   unions: generation rejects them at the payload root or in nested payload
   schemas, including within collections.
 

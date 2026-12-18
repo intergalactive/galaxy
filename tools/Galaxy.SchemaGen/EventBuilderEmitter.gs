@@ -389,7 +389,8 @@ internal class EventBuilderEmitter {
         let ctorParams = List[string]()
         let ctorCalls = List[string]()
         for req in requiredProps {
-            let paramName = symbols.Parameter("init", SafeParam(req.Wire))
+            let logicalName = char.ToLowerInvariant(req.Member[0]).ToString() + req.Member.Substring(1)
+            let paramName = "$$" + symbols.Parameter("init", logicalName)
             ctorParams.Add("$paramName ${BuilderParamType(req)}")
             ctorCalls.Add("        let _ = With${req.Member}($paramName)")
         }
@@ -403,21 +404,5 @@ internal class EventBuilderEmitter {
             return prop.BaseKind
         }
         return prop.TypeName
-    }
-
-    private func SafeParam(wire string) string {
-        let id = Identifier(wire)
-        let camel = char.ToLowerInvariant(id[0]).ToString() + id.Substring(1)
-        return switch camel {
-            case "async" or "await" or "base" or "bool" or "break" or "case" or "cast" or "catch" or "char" or
-                 "class" or "const" or "continue" or "data" or "decimal" or "default" or "defer" or "else" or
-                 "enum" or "event" or "false" or "finally" or "for" or "func" or "guard" or "if" or "import" or
-                 "in" or "init" or "interface" or "internal" or "is" or "let" or "nil" or "object" or "open" or
-                 "out" or "override" or "package" or "params" or "private" or "prop" or "public" or "ref" or
-                 "rethrow" or "return" or "scope" or "sealed" or "shared" or "string" or "struct" or "switch" or "this" or
-                 "throw" or "true" or "try" or "type" or "typeof" or "using" or "var" or "while" or "with":
-                camel + "Value"
-            default: camel
-        }
     }
 }

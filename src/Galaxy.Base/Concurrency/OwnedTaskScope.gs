@@ -456,8 +456,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             var linkedCts CancellationTokenSource? = nil
             var effectiveToken = scopeToken
             if callerToken.CanBeCanceled {
-                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
-                effectiveToken = linkedCts.Token
+                let child = if callerToken == scopeToken {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken)
+                } else {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
+                }
+                linkedCts = child
+                effectiveToken = child.Token
             }
             activeCount += 1
             return (effectiveToken, linkedCts)

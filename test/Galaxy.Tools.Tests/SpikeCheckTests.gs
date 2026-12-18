@@ -1090,8 +1090,12 @@ public class SpikeCheckTests {
     @InlineData("duplicate-table", "multiple visible target verdict tables")
     @InlineData("hidden-only-table", "raw HTML (including HTML comments) is not allowed")
     @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
+    @InlineData("table-header-whitespace", "")
     @InlineData("block-mismatch", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-continuation", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-soft-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-hard-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-soft-wrapped-heading", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
     @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
@@ -1186,6 +1190,8 @@ public class SpikeCheckTests {
                 verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
             } else if scenario == "missing-row" {
                 verdict = verdict.Replace("| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n", "")
+            } else if scenario == "table-header-whitespace" {
+                verdict = verdict.Replace("| RID | Verdict | CI Run |", "| Target   RID | Verdict | CI   Run |")
             }
         } else if id == "S3" {
             verdict = ChangePassingRow(verdict, "win-x64", "not-run")
@@ -1195,6 +1201,12 @@ public class SpikeCheckTests {
                 verdict += "\n```p00-exit\n$json\n```\n"
             } else if scenario == "hidden-blocks" {
                 verdict += "\n```markdown\nBlocked Phases: P00.04\n```\n"
+            } else if scenario == "block-soft-wrapped-label" {
+                verdict += "\n- **Blocked\n  Phases:** P00.03\n"
+            } else if scenario == "block-hard-wrapped-label" {
+                verdict += "\n**Blocked  \nPhases:** P00.03\n"
+            } else if scenario == "block-soft-wrapped-heading" {
+                verdict += "\nBlocked\nPhases\n------\n\nP00.03\n"
             } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
                 let blocked = switch scenario {
                     case "p00-slice": "P22.10, P00.06"

@@ -13,6 +13,7 @@ import System.Text.RegularExpressions
 internal shared class P00ExitMarkdown {
     private let pipeline MarkdownPipeline = MarkdownPipelineBuilder().UsePipeTables().UsePreciseSourceLocation().Build()
     private let blockedId Regex = Regex("(?<![A-Za-z0-9])P[0-9]{2}(?:\\.[0-9]+)?(?![A-Za-z0-9]|\\.[0-9])", RegexOptions.IgnoreCase)
+    private let whitespace Regex = Regex("\\s+")
 
     internal func Parse(
         markdown string, sourceName string, lineCount int32, blockedNames []string, ids HashSet[string],
@@ -39,7 +40,7 @@ internal shared class P00ExitMarkdown {
         var sectionLevel = 0
         var headingText = inheritedHeading
         let inBlockerItem = inheritedScope ||
-            (blocks is ListItemBlock && blocks.OfType[ParagraphBlock]().Any(p -> BlockedFieldValue(InlineText(p.Inline, false), blockedNames) != nil))
+            (blocks is ListItemBlock && blocks.OfType[ParagraphBlock]().Any(p -> BlockedFieldValue(InlineText(p.Inline, false, true), blockedNames) != nil))
         for block in blocks {
             switch block {
                 case heading is HeadingBlock: {
@@ -57,14 +58,13 @@ internal shared class P00ExitMarkdown {
                     lines[heading.Line] = headingText
                 }
                 case paragraph is ParagraphBlock: {
-                    let text = InlineText(paragraph.Inline, false)
                     if inBlockerItem || sectionLevel != 0 {
-                        AddBlockedIds(text, ids)
-                    } else if let value = BlockedFieldValue(text, blockedNames) {
+                        AddBlockedIds(InlineText(paragraph.Inline, false), ids)
+                    } else if let value = BlockedFieldValue(InlineText(paragraph.Inline, false, true), blockedNames) {
                         AddBlockedIds(value, ids)
                     }
                     // The shared metadata and gap validators still consume line-oriented input.
-                    let legacyLines = InlineText(paragraph.Inline, true).Split('\n')
+                    let legacyLines = InlineText(paragraph.Inline, true, true).Split('\n')
                     if paragraph.Parent is ListItemBlock {
                         legacyLines[0] = "- " + legacyLines[0]
                     }
@@ -82,10 +82,17 @@ internal shared class P00ExitMarkdown {
 
     private func BlockedFieldValue(text string, names []string) string? {
         var start = 0
+        var colon = text.IndexOf(':')
+        // A field may start on a new line or wrap its label across several lines.
         for line in text.Split('\n') {
-            let colon = line.IndexOf(':')
-            if colon >= 0 && IsBlockedName(line.Substring(0, colon), names) {
-                return text.Substring(start + colon + 1)
+            if colon >= 0 && colon < start {
+                colon = text.IndexOf(':', start)
+            }
+            if colon < 0 {
+                break
+            }
+            if IsBlockedName(text.Substring(start, colon - start), names) {
+                return NormalizeWhitespace(text.Substring(colon + 1))
             }
             start += line.Length + 1
         }
@@ -127,7 +134,11 @@ internal shared class P00ExitMarkdown {
     }
 
     private func IsBlockedName(text string, names []string) bool {
-        return names.Contains(text.Trim().TrimEnd(':').TrimEnd(), StringComparer.OrdinalIgnoreCase)
+        return names.Contains(NormalizeWhitespace(text).TrimEnd(':').TrimEnd(), StringComparer.OrdinalIgnoreCase)
+    }
+
+    private func NormalizeWhitespace(text string) string {
+        return whitespace.Replace(text, " ").Trim()
     }
 
     private func AddBlockedIds(text string, ids HashSet[string]) {
@@ -136,15 +147,15 @@ internal shared class P00ExitMarkdown {
         }
     }
 
-    private func InlineText(inline ContainerInline?, includeUrls bool) string {
+    private func InlineText(inline ContainerInline?, includeUrls bool, preserveBreaks bool = false) string {
         let text = StringBuilder()
         if inline != nil {
-            AppendChildren(inline, includeUrls, text)
+            AppendChildren(inline, includeUrls, preserveBreaks, text)
         }
-        return text.ToString()
+        return if preserveBreaks { text.ToString() } else { NormalizeWhitespace(text.ToString()) }
     }
 
-    private func AppendChildren(container ContainerInline, includeUrls bool, text StringBuilder) {
+    private func AppendChildren(container ContainerInline, includeUrls bool, preserveBreaks bool, text StringBuilder) {
         var child = container.FirstChild
         while child != nil {
             switch child {
@@ -158,11 +169,11 @@ internal shared class P00ExitMarkdown {
                     let _ = text.Append(entity.Transcoded.ToString())
                 }
                 case _ is LineBreakInline: {
-                    let _ = text.Append('\n')
+                    let _ = text.Append(if preserveBreaks { '\n' } else { ' ' })
                 }
                 case link is LinkInline: {
                     if !link.IsImage {
-                        AppendChildren(link, includeUrls, text)
+                        AppendChildren(link, includeUrls, preserveBreaks, text)
                         if includeUrls && !string.IsNullOrEmpty(link.Url) {
                             let _ = text.Append(' ').Append(link.Url).Append(' ')
                         }
@@ -172,7 +183,7 @@ internal shared class P00ExitMarkdown {
                     let _ = text.Append(auto.Url)
                 }
                 case nested is ContainerInline:
-                    AppendChildren(nested, includeUrls, text)
+                    AppendChildren(nested, includeUrls, preserveBreaks, text)
             }
             child = child.NextSibling
         }

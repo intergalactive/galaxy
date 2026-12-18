@@ -35,6 +35,8 @@ Use `blocks` for the same set of phase and slice IDs recorded in the visible
 `Blocked Phases` or `Blocked Slices` field or section of the verdict, or `[]`
 if none. A section includes subheadings until a heading of the same or higher
 level. A field in a list covers its item and nested content, not siblings.
+Line wraps and repeated whitespace in field labels and headings are treated
+as single spaces.
 Put IDs in visible text, link labels, or autolinks, not just in hidden link
 destinations.
 For exit, every failed target needs a recorded later-phase deferral:

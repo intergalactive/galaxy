@@ -259,22 +259,11 @@ public class OutboundGate {
         startTimestamp int64,
         cancellationToken CancellationToken
     ) Task[OutboundCloseResult] {
-        var timer ITimer? = nil
+        let deadline = BudgetDeadline(timeProvider, startTimestamp, budget, () -> TimeoutWaiter(waiter))
         var cancelReg = default(CancellationTokenRegistration)
 
         try {
-            let elapsedBeforeWait = timeProvider.GetElapsedTime(startTimestamp)
-            let remaining = budget - elapsedBeforeWait
-            if remaining <= TimeSpan.Zero {
-                TimeoutWaiter(waiter)
-            } else {
-                timer = timeProvider.CreateTimer(
-                    (_) -> TimeoutWaiter(waiter),
-                    nil,
-                    remaining,
-                    Timeout.InfiniteTimeSpan
-                )
-            }
+            deadline.Arm()
 
             if cancellationToken.CanBeCanceled {
                 cancelReg = cancellationToken.Register(() -> {
@@ -299,7 +288,7 @@ public class OutboundGate {
             return FinalizeQuiesced(startTimestamp)
         } finally {
             cancelReg.Dispose()
-            timer?.Dispose()
+            deadline.Dispose()
             lock gate {
                 closeWaiters.RemoveLocked(waiter)
             }

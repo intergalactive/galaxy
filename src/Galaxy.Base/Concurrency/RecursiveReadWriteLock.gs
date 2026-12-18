@@ -83,7 +83,7 @@ internal shared class LockAcquisition {
 internal class LockWaitRegistration : IDisposable {
     private let unlink Action
     private var cancellation CancellationTokenRegistration
-    private var timer ITimer? = nil
+    private var deadline BudgetDeadline? = nil
 
     internal init(
         clock TimeProvider, startTimestamp int64, timeout TimeSpan, token CancellationToken,
@@ -96,12 +96,9 @@ internal class LockWaitRegistration : IDisposable {
                 cancellation = token.Register(() -> finish(true))
             }
             if timeout != Timeout.InfiniteTimeSpan && !token.IsCancellationRequested {
-                let remaining = timeout - clock.GetElapsedTime(startTimestamp)
-                if remaining <= TimeSpan.Zero {
-                    finish(false)
-                } else {
-                    timer = clock.CreateTimer((_) -> finish(false), nil, remaining, Timeout.InfiniteTimeSpan)
-                }
+                let budgetDeadline = BudgetDeadline(clock, startTimestamp, timeout, () -> finish(false))
+                deadline = budgetDeadline
+                budgetDeadline.Arm()
             }
             armed = true
         } finally {
@@ -113,7 +110,7 @@ internal class LockWaitRegistration : IDisposable {
 
     public func Dispose() {
         cancellation.Dispose()
-        timer?.Dispose()
+        deadline?.Dispose()
         unlink()
     }
 

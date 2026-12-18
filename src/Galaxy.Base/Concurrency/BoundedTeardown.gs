@@ -295,53 +295,6 @@ public shared class BoundedTeardown {
         }
     }
 
-    private class BudgetDeadline(state BudgetState, operationStart int64, budget TimeSpan) : IDisposable {
-        private let gate object = Object()
-        private var timer ITimer? = nil
-
-        internal func Arm(allowBoundary bool = false) {
-            lock gate {
-                let beforeCreation = budget - state.TimeProvider.GetElapsedTime(operationStart)
-                if beforeCreation > TimeSpan.Zero || (allowBoundary && beforeCreation == TimeSpan.Zero) {
-                    let active = state.TimeProvider.CreateTimer((_) -> OnTimer(), nil,
-                        Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
-                    timer = active
-                    let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
-                    if remaining > TimeSpan.Zero || (allowBoundary && remaining == TimeSpan.Zero) {
-                        let due = if remaining == TimeSpan.MaxValue { remaining } else { remaining + TimeSpan.FromTicks(1) }
-                        let _ = active.Change(due, Timeout.InfiniteTimeSpan)
-                        return
-                    }
-                }
-            }
-            state.TriggerCancellation(true)
-        }
-
-        private func OnTimer() {
-            lock gate {
-                if let active = timer {
-                    let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
-                    if remaining >= TimeSpan.Zero {
-                        // Timer resolution can round down to the inclusive boundary.
-                        let due = if remaining < TimeSpan.FromMilliseconds(1) { TimeSpan.FromMilliseconds(1) } else { remaining }
-                        let _ = active.Change(due, Timeout.InfiniteTimeSpan)
-                        return
-                    }
-                } else {
-                    return
-                }
-            }
-            state.TriggerCancellation(true)
-        }
-
-        public func Dispose() {
-            lock gate {
-                timer?.Dispose()
-                timer = nil
-            }
-        }
-    }
-
     public func DrainAsync(
         operationName string,
         budget TimeSpan,
@@ -547,7 +500,7 @@ public shared class BoundedTeardown {
         let state = BudgetState(timeProvider)
         let execution = StepExecution(started)
         let _ = state.RegisterCurrentStep(execution)
-        let deadline = BudgetDeadline(state, started, budget)
+        let deadline = BudgetDeadline(timeProvider, started, budget, () -> state.TriggerCancellation(true), true)
         var registration = default(CancellationTokenRegistration)
         try {
             try {
@@ -622,7 +575,7 @@ public shared class BoundedTeardown {
 
         let state = BudgetState(timeProvider)
         // Arm the budget deadline timer BEFORE starting any step delegate.
-        let deadline = BudgetDeadline(state, startTimestamp, budget)
+        let deadline = BudgetDeadline(timeProvider, startTimestamp, budget, () -> state.TriggerCancellation(true), true)
         var callerReg = default(CancellationTokenRegistration)
         var currentStep StepExecution? = nil
         try {

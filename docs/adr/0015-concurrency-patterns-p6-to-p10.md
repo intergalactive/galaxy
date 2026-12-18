@@ -41,6 +41,7 @@ Place the P6–P10 primitives in
    waiters under the gate, records when quiescence occurred, and resolves them
    against their individual deadlines outside the lock with
    `TaskCreationOptions.RunContinuationsAsynchronously`.
+   A timer delivered before its deadline is rearmed, not treated as expiry.
 2. **Set-once / first writer wins (`SetOnce[T]`).** Implement an atomic
    lock-free cell via `Interlocked.CompareExchange` and `Volatile.Read` over a
    private immutable box reference. Boxing into a private cell supports value
@@ -122,7 +123,9 @@ Place the P6–P10 primitives in
      cancellation before recording a grant or waiter. Clock and timer calls
      never run under either monitor. Waits use `TimeProvider` timers
      (defaulting to 30 s for `CreateSessionLock`), and recompute the remaining
-     budget from the original start immediately before arming each timer.
+     budget from the original start immediately before arming each timer and
+     after each early delivery. Clock sampling and rearming stay outside both
+     monitors.
      Queued acquisitions arm cancellation and their deadline before calling a
      report-only order reporter. Cancellation and expiry withdraw the pending
      claim before its continuation resumes, even if the reporter is blocked.

@@ -1639,6 +1639,42 @@ public class RecursiveReadWriteLockTests {
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer)
     }
 
+    @Theory
+    @InlineData("read")
+    @InlineData("write")
+    @InlineData("mutex")
+    public async func EarlyQuantizedTimerDoesNotWithdrawPendingAcquisition(mode string) Task {
+        let clock = QuantizedTimerClock()
+        let timeout = TimeSpan.FromMilliseconds(2.5)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
+        let mutex = OrderedMutex.CreateEventInterestMutex(clock, LockOrderChecker(false))
+        using let holderScope = LockOwnerScope.Enter()
+        using let holder IDisposable = if mode == "mutex" {
+            (mutex.TryAcquire() as IDisposable)!!
+        } else {
+            (rw.TryAcquireWrite() as IDisposable)!!
+        }
+        using let cancel = CancellationTokenSource()
+        using let worker = SingleThreadSyncContext("p9-early-timer")
+        let pending = worker.RunAsync[bool](async () -> {
+            await AcquireFromFreshOwnerForRankTest(rw, mutex, mode, timeout, cancel.Token, (_) -> { })
+            return true
+        })
+        try {
+            let _ = await worker.RunAsync[bool](() -> Task.FromResult(true)).WaitAsync(watchdog)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(2))
+            Assert.Equal(1, clock.Deliveries)
+            Assert.Equal(1, rw.PendingWaiterCount + mutex.PendingWaiterCount)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            let ex = await Assert.ThrowsAsync[TimeoutException](() -> pending.WaitAsync(watchdog))
+            Assert.Contains("Timed out acquiring", ex.Message, StringComparison.Ordinal)
+            Assert.Equal(0, rw.PendingWaiterCount + mutex.PendingWaiterCount)
+        } finally {
+            cancel.Cancel()
+        }
+    }
+
     private class ExpiryWhileArmingClock : TimeProvider {
         private let inner ManualTimeProvider = ManualTimeProvider()
         private var reads int32 = 0

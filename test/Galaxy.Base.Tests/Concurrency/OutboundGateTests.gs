@@ -426,7 +426,6 @@ public class OutboundGateTests {
         private let inner ManualTimeProvider
         private let driftOnSecondTimestamp TimeSpan
         private var timestampReads int32 = 0
-        public var RecordedTimerDueTime TimeSpan? = nil
 
         internal init(inner ManualTimeProvider, driftOnSecondTimestamp TimeSpan) {
             this.inner = inner
@@ -446,10 +445,8 @@ public class OutboundGateTests {
             return inner.GetTimestamp()
         }
 
-        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            RecordedTimerDueTime = dueTime
-            return inner.CreateTimer(callback, state, dueTime, period)
-        }
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            inner.CreateTimer(callback, state, dueTime, period)
     }
 
     @Fact
@@ -486,20 +483,59 @@ public class OutboundGateTests {
 
         // 5 s budget with 2 s already elapsed before arming the timer => timer must be armed for 3 s.
         let closeTask = gate.CloseAsync(TimeSpan.FromSeconds(5))
-        Assert.Equal(TimeSpan.FromSeconds(3), driftingClock.RecordedTimerDueTime)
         Assert.False(closeTask.IsCompleted)
 
         baseClock.Advance(TimeSpan.FromMilliseconds(2999))
         Assert.False(closeTask.IsCompleted)
 
         baseClock.Advance(TimeSpan.FromMilliseconds(1))
-        let result = await closeTask
+        let result = await closeTask.WaitAsync(TimeSpan.FromSeconds(10))
         Assert.Equal(OutboundCloseOutcome.TimedOut, result.Outcome)
         Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed)
 
         release.Set()
         worker.Join()
         Assert.Null(threadFault)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func EarlyQuantizedTimerDoesNotTimeOutClose(drainBeforeDeadline bool) Task {
+        let clock = QuantizedTimerClock()
+        let gate = OutboundGate(clock)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        let exited = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let dispatch = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
+            var released = false
+            let ran = gate.TryDispatch(() -> {
+                entered.SetResult()
+                released = release.Wait(watchdog)
+            })
+            exited.SetResult(ran && released)
+        })
+        dispatch.Start()
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(2.5))
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(2))
+            Assert.Equal(1, clock.Deliveries)
+            Assert.Equal(1, gate.PendingWaiterCount)
+            if drainBeforeDeadline {
+                release.Set()
+            } else {
+                clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            }
+            let result = await close.WaitAsync(watchdog)
+            Assert.Equal(if drainBeforeDeadline { OutboundCloseOutcome.Quiesced } else { OutboundCloseOutcome.TimedOut },
+                result.Outcome)
+            Assert.Equal(0, gate.PendingWaiterCount)
+        } finally {
+            release.Set()
+            Assert.True(await exited.Task.WaitAsync(watchdog))
+        }
     }
 
     private class DelayedTimerTimeProvider : TimeProvider {

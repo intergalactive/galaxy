@@ -20,7 +20,7 @@ internal shared class UnixFilePermissions {
 
     internal func Read(handle SafeFileHandle) UnixFileStatus {
         if FStat(handle, out let status) != 0 {
-            throw IOException("Cannot read staged file permissions (fstat errno ${Marshal.GetLastPInvokeError()}).")
+            throw IOException("Cannot read open file metadata (fstat errno ${Marshal.GetLastPInvokeError()}).")
         }
         return status
     }
@@ -28,46 +28,62 @@ internal shared class UnixFilePermissions {
     internal func EffectiveUser() uint32 ->
         if OperatingSystem.IsMacOS() { DarwinGetEuid() } else { LinuxGetEuid() }
 
-    internal func SupportsPermissions(directory string) bool {
-        let input = Marshal.StringToCoTaskMemUTF8(directory)
-        let name = Marshal.AllocHGlobal(64)
+    internal func SupportsPermissions(directory SafeFileHandle) bool {
+        let status = Marshal.AllocHGlobal(4096)
         try {
-            if GetFileSystemType(input, name, 64, out let kind) != 0 {
-                throw IOException("Cannot identify the file system for '$directory' (errno ${Marshal.GetLastPInvokeError()}).")
+            let result = if OperatingSystem.IsMacOS() {
+                if RuntimeInformation.ProcessArchitecture == Architecture.X64 { DarwinFStatFsInode64(directory, status) }
+                else { DarwinFStatFs(directory, status) }
+            } else { LinuxFStatFs(directory, status) }
+            if result != 0 {
+                throw IOException("Cannot identify the pinned file system (errno ${Marshal.GetLastPInvokeError()}).")
             }
             if OperatingSystem.IsMacOS() {
-                let format = Marshal.PtrToStringUTF8(name)
+                // f_fstypename follows the fixed 72-byte Darwin statfs header.
+                let format = Marshal.PtrToStringUTF8(IntPtr.Add(status, 72))
                 return format != "msdos" && format != "exfat"
             }
-            return kind != 0x4D44 && kind != 0x2011BAB0 // Linux FAT and exFAT magic values.
+            let kind = Marshal.ReadIntPtr(status).ToInt64()
+            return kind != 0x4D44 && kind != 0x2011BAB0
         } finally {
-            Marshal.FreeHGlobal(name)
-            Marshal.FreeCoTaskMem(input)
+            Marshal.FreeHGlobal(status)
         }
     }
 
-    internal func RemoveInheritedAcl(handle SafeFileHandle) {
+    internal func RequirePrivateParent(handle SafeFileHandle, path string) {
+        if OperatingSystem.IsMacOS() && DarwinHasAcl(handle, true) {
+            throw IOException("Cannot stage an atomic write in '$path': the directory has inheritable ACL entries.")
+        }
+    }
+
+    internal func RejectTargetAcl(handle SafeFileHandle, path string) {
         if OperatingSystem.IsMacOS() {
-            let acl = DarwinGetAcl(handle)
-            if acl == IntPtr.Zero {
-                let error = Marshal.GetLastPInvokeError()
-                if error != 2 && error != 45 && error != 93 { throw AclError(error) } // ENOENT, ENOTSUP, ENOATTR
-                return
-            }
-            let _ = DarwinFreeAcl(acl)
-            let empty = DarwinInitAcl(0)
-            if empty == IntPtr.Zero { throw AclError(Marshal.GetLastPInvokeError()) }
-            try {
-                if DarwinSetAcl(handle, empty) != 0 { throw AclError(Marshal.GetLastPInvokeError()) }
-            } finally {
-                let _ = DarwinFreeAcl(empty)
-            }
+            if DarwinHasAcl(handle, false) { throw ExtendedAcl(path) }
         } else {
+            let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
+            try {
+                if LinuxGetXattr(handle, name, IntPtr.Zero, UIntPtr.Zero) != IntPtr(-1) {
+                    throw ExtendedAcl(path)
+                }
+                let error = Marshal.GetLastPInvokeError()
+                if error != 61 && error != 95 { throw AclError("Cannot inspect the extended ACL", error) }
+            } finally {
+                Marshal.FreeCoTaskMem(name)
+            }
+        }
+    }
+
+    internal func PrepareStageAcl(handle SafeFileHandle, path string) {
+        if OperatingSystem.IsMacOS() {
+            // If an ACL was inherited despite the parent check, an open may already exist.
+            RejectTargetAcl(handle, path)
+        } else {
+            // With a 0600 create mode, the Linux ACL mask cannot grant access before this removal.
             let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
             try {
                 if LinuxRemoveXattr(handle, name) != 0 {
                     let error = Marshal.GetLastPInvokeError()
-                    if error != 61 && error != 95 { throw AclError(error) } // ENODATA, ENOTSUP
+                    if error != 61 && error != 95 { throw AclError("Cannot remove the staging ACL", error) }
                 }
             } finally {
                 Marshal.FreeCoTaskMem(name)
@@ -75,7 +91,35 @@ internal shared class UnixFilePermissions {
         }
     }
 
-    private func AclError(error int32) IOException -> IOException("Cannot remove the staged file's inherited ACL (errno $error).")
+    private func DarwinHasAcl(handle SafeFileHandle, inheritableOnly bool) bool {
+        let acl = DarwinGetAcl(handle)
+        if acl == IntPtr.Zero {
+            let error = Marshal.GetLastPInvokeError()
+            if error == 2 || error == 45 || error == 93 { return false } // ENOENT, ENOTSUP, ENOATTR
+            throw AclError("Cannot inspect the extended ACL", error)
+        }
+        if acl == IntPtr(1) { return false } // Darwin _FILESEC_REMOVE_ACL
+        try {
+            var selector = 0 // ACL_FIRST_ENTRY
+            while DarwinGetEntry(acl, selector, out let entry) == 0 {
+                if !inheritableOnly { return true }
+                if DarwinGetFlags(entry, out let flags) != 0 {
+                    throw AclError("Cannot inspect ACL inheritance", Marshal.GetLastPInvokeError())
+                }
+                if DarwinGetFlag(flags, (1 << 5) | (1 << 6)) != 0 { return true } // FILE_INHERIT | DIRECTORY_INHERIT
+                selector = -1 // ACL_NEXT_ENTRY
+            }
+            let error = Marshal.GetLastPInvokeError()
+            if error != 22 { throw AclError("Cannot enumerate the ACL", error) } // EINVAL at end of ACL
+            return false
+        } finally {
+            let _ = DarwinFreeAcl(acl)
+        }
+    }
+
+    private func ExtendedAcl(path string) IOException -> IOException("Cannot atomically write '$path': an extended ACL is present.")
+
+    private func AclError(message string, error int32) IOException -> IOException("$message (errno $error).")
 
     internal func SetGroup(handle SafeFileHandle, group uint32) {
         if Read(handle).Group != group {
@@ -93,8 +137,14 @@ internal shared class UnixFilePermissions {
     @DllImport("System.Native", EntryPoint: "SystemNative_FStat", SetLastError: true)
     private func FStat(fd SafeFileHandle, out status UnixFileStatus) int32;
 
-    @DllImport("System.Native", EntryPoint: "SystemNative_GetFileSystemTypeNameForMountPoint", SetLastError: true)
-    private func GetFileSystemType(path nint, format nint, length int32, out kind int64) int32;
+    @DllImport("libc", EntryPoint: "fstatfs", SetLastError: true)
+    private func LinuxFStatFs(fd SafeFileHandle, status nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fstatfs", SetLastError: true)
+    private func DarwinFStatFs(fd SafeFileHandle, status nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fstatfs\u0024INODE64", SetLastError: true)
+    private func DarwinFStatFsInode64(fd SafeFileHandle, status nint) int32;
 
     @DllImport("libc", EntryPoint: "geteuid")
     private func LinuxGetEuid() uint32;
@@ -111,26 +161,45 @@ internal shared class UnixFilePermissions {
     @DllImport("libc", EntryPoint: "fremovexattr", SetLastError: true)
     private func LinuxRemoveXattr(fd SafeFileHandle, name nint) int32;
 
+    @DllImport("libc", EntryPoint: "fgetxattr", SetLastError: true)
+    private func LinuxGetXattr(fd SafeFileHandle, name nint, value nint, size nuint) nint;
+
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd", SetLastError: true)
     private func DarwinGetAcl(fd SafeFileHandle) nint;
 
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_init", SetLastError: true)
-    private func DarwinInitAcl(count int32) nint;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_entry", SetLastError: true)
+    private func DarwinGetEntry(acl nint, selector int32, out entry nint) int32;
 
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_set_fd", SetLastError: true)
-    private func DarwinSetAcl(fd SafeFileHandle, acl nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_flagset_np", SetLastError: true)
+    private func DarwinGetFlags(entry nint, out flags nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_flag_np")
+    private func DarwinGetFlag(flags nint, mask int32) int32;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_free")
     private func DarwinFreeAcl(acl nint) int32;
 }
 
 // .NET 11 System.Native FileStatus: use the portable header and reserve the full native record.
-@StructLayout(LayoutKind.Sequential, Size: 120)
+@StructLayout(LayoutKind.Explicit, Size: 120)
 internal struct UnixFileStatus {
+    @FieldOffset(0)
     public var Flags int32
+    @FieldOffset(4)
     public var Mode int32
+    @FieldOffset(8)
     public var User uint32
+    @FieldOffset(12)
     public var Group uint32
+    @FieldOffset(88)
+    public var Device int64
+    @FieldOffset(104)
+    public var Inode int64
 
     internal prop PermissionBits UnixFileMode { get { return UnixFileMode(Mode & 0x1FF) } }
+
+    internal func SameIdentity(other UnixFileStatus) bool -> Inode != 0 && Device == other.Device && Inode == other.Inode
+
+    internal func SamePermissions(other UnixFileStatus) bool ->
+        User == other.User && Group == other.Group && (Mode & 0xFFF) == (other.Mode & 0xFFF)
 }

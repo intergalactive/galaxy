@@ -4,6 +4,7 @@ import Galaxy.Base.IO
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Linq
 import System.Runtime.InteropServices
@@ -75,9 +76,8 @@ public class AtomicFileWriterTests {
         let _ = File.CreateSymbolicLink(link, relative)
 
         AtomicFileWriter.WriteCore(link, true, stream -> {
-            Assert.Contains(Directory.GetFiles(referentDir), entry -> Path.GetFileName(entry) == Path.GetFileName(stream.Name))
-            Assert.NotEqual(path, stream.Name)
-            Assert.Equal(originalMode, File.GetUnixFileMode(stream.Name))
+            Assert.StartsWith(".galaxy-", Path.GetFileName(Assert.Single(Directory.GetFiles(referentDir).Where(entry -> entry != path))))
+            Assert.Equal(originalMode, File.GetUnixFileMode(stream.SafeFileHandle))
             stream.Write(Encoding.UTF8.GetBytes("after").AsSpan())
         }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
 
@@ -238,7 +238,8 @@ public class AtomicFileWriterTests {
         let _ = Directory.CreateSymbolicLink(alias, "parent")
         let link = Path.Combine(realParent, "link")
         let callerPath = Path.Combine(alias, "link")
-        let _ = File.CreateSymbolicLink(link, "missing")
+        let literal = "missing-parent/../missing"
+        let _ = File.CreateSymbolicLink(link, literal)
 
         let failure = Assert.Throws[FileNotFoundException](() -> AtomicFileWriter.WriteCore(callerPath, false,
             _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
@@ -246,12 +247,144 @@ public class AtomicFileWriterTests {
 
         Assert.Contains(callerPath, failure.Message)
         let missing = Path.Combine(realParent, "missing")
-        Assert.Contains("/parent/missing' does not exist", failure.Message)
+        Assert.Contains("'$literal' does not exist", failure.Message)
         Assert.Equal(callerPath, failure.FileName)
-        Assert.Equal("missing", FileInfo(link).LinkTarget)
+        Assert.Equal(literal, FileInfo(link).LinkTarget)
         Assert.False(File.Exists(missing))
         let _ = Assert.Throws[FileNotFoundException](() -> File.ReadAllText(link))
         Assert.Equal(link, Assert.Single(Directory.GetFileSystemEntries(realParent)))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func DoesNotOverwriteAFileThatAppearsDuringStaging(existed bool) {
+        using let dir = TestTempDirectory("atomic-concurrent-file")
+        let path = dir.ChildPath("entry")
+        if existed { File.WriteAllText(path, "old") }
+        let incoming = dir.ChildPath("incoming")
+        let previous = dir.ChildPath("previous")
+        File.WriteAllText(incoming, "concurrent replacement")
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false, stream -> {
+            stream.WriteByte(42)
+            if existed { File.Move(path, previous) }
+            File.Move(incoming, path)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Contains("changed before commit", failure.Message)
+        Assert.Equal("concurrent replacement", File.ReadAllText(path))
+        if existed { Assert.Equal("old", File.ReadAllText(previous)) }
+        Assert.Equal(if existed { 2 } else { 1 }, Directory.GetFileSystemEntries(dir.Path).Length)
+    }
+
+    @OsFact(TestOs.Unix, "Uses Unix permission bits.")
+    public func DetectsPermissionChangeBeforeReplacing() {
+        using let dir = TestTempDirectory("atomic-concurrent-mode")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let mode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        File.SetUnixFileMode(path, mode)
+        let changed = mode | UnixFileMode.GroupRead
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false, stream -> {
+            stream.WriteByte(42)
+            File.SetUnixFileMode(path, changed)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Contains("changed before commit", failure.Message)
+        Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(changed, File.GetUnixFileMode(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsTheory(TestOs.Unix, "Exercises a symlink retarget or parent-directory rename using Unix file descriptors.")
+    @InlineData(false)
+    @InlineData(true)
+    public func DetectsNamespaceChangeAndCleansUpInThePinnedDirectory(moveParent bool) {
+        using let dir = TestTempDirectory("atomic-concurrent-path")
+        let parent = dir.ChildPath("parent")
+        let other = dir.ChildPath("other")
+        let _ = Directory.CreateDirectory(parent)
+        let _ = Directory.CreateDirectory(other)
+        File.WriteAllText(Path.Combine(parent, "entry"), "old")
+        File.WriteAllText(Path.Combine(other, "entry"), "other")
+        let link = dir.ChildPath("entry")
+        let _ = File.CreateSymbolicLink(link, "parent/entry")
+        let moved = dir.ChildPath("moved")
+
+        let _ = Assert.ThrowsAny[IOException](() -> AtomicFileWriter.WriteCore(link, false, stream -> {
+            stream.WriteByte(42)
+            if moveParent {
+                Directory.Move(parent, moved)
+                Directory.Move(other, parent)
+            } else {
+                File.Delete(link)
+                let _ = File.CreateSymbolicLink(link, "other/entry")
+            }
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry.")))
+
+        let previous = Assert.Single(Directory.GetFileSystemEntries(if moveParent { moved } else { parent }))
+        Assert.Equal("old", File.ReadAllText(previous))
+        Assert.Equal("other", File.ReadAllText(link))
+    }
+
+    @OsFact(TestOs.Unix, "Injects a Unix directory fsync failure after the rename.")
+    public func SyncFailureReportsUnconfirmedDurabilityWithoutUndoingTheRename() {
+        using let dir = TestTempDirectory("atomic-directory-sync")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let injected = IOException("injected directory fsync failure")
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, true, stream -> stream.WriteByte(42),
+            (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."), nil, directory -> {
+                Assert.True(UnixFilePermissions.Read(dir.Path).SameIdentity(UnixFilePermissions.Read(directory)))
+                Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+                throw injected
+            }))
+
+        Assert.Contains("durable commit is unconfirmed", failure.Message)
+        Assert.Same(injected, failure.InnerException)
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsFact(TestOs.Linux, "Uses a POSIX access ACL with a group mask broader than the group entry.")
+    public func ExtendedLinuxTargetAclFailsBeforeStaging() {
+        using let dir = TestTempDirectory("atomic-linux-acl")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        {
+            using let handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite)
+            if !TestAtomicAcl.InstallLinuxAcl(handle) { return }
+        }
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+            _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
+            _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Contains("extended ACL", failure.Message)
+        Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsFact(TestOs.MacOS, "Checks for inheritable Darwin ACL entries before staging.")
+    public func DarwinRejectsInheritableParentAclBeforeCreatingAStage() {
+        using let dir = TestTempDirectory("atomic-darwin-acl")
+        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
+        chmod.ArgumentList.Add("+a")
+        chmod.ArgumentList.Add("everyone allow read,file_inherit")
+        chmod.ArgumentList.Add(dir.Path)
+        using let process = Process.Start(chmod)!!
+        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
+        Assert.Equal(0, process.ExitCode)
+        let path = dir.ChildPath("entry")
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+            _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
+            _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Contains("inheritable ACL", failure.Message)
+        Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
     }
 
     @Fact
@@ -323,22 +456,28 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsFact(TestOs.Windows, "Verifies the filename passed to the Win32 rename operation without relying on volume support for lone surrogates.")
-    public func WindowsRenameBufferRetainsUnpairedSurrogates() {
-        let target = String([]char{'C', ':', '\\', Convert.ToChar(0xD800), 'x', Convert.ToChar(0xDC00)})
-        let (info, size) = WindowsAtomicFile.AllocateRenameInfo(target)
-        try {
-            let lengthOffset = 2 * IntPtr.Size
-            let nameOffset = lengthOffset + 4
-            let actual = [target.Length]char
-            Assert.Equal(target.Length * 2, Marshal.ReadInt32(info, lengthOffset))
-            Assert.Equal(uint32(nameOffset + (target.Length + 1) * 2), size)
-            Marshal.Copy(IntPtr.Add(info, nameOffset), actual, 0, actual.Length)
-            Assert.Equal[char](target.ToCharArray(), actual)
-            Assert.Equal(int16(0), Marshal.ReadInt16(info, nameOffset + target.Length * 2))
-        } finally {
-            Marshal.FreeHGlobal(info)
-        }
+    @OsFact(TestOs.Windows, "Changes the destination DACL between Windows rename attempts.")
+    public func WindowsRetryRevalidatesTheDacl() {
+        using let dir = TestTempDirectory("atomic-retry-dacl")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        using let reader = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+        var retries = 0
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+            stream -> stream.WriteByte(42), (stream, durable) -> stream.Flush(durable), _ -> {
+                retries++
+                reader.Dispose()
+                let info = FileInfo(path)
+                let dacl = FileSystemAclExtensions.GetAccessControl(info, AccessControlSections.Access)
+                dacl.SetAccessRuleProtection(!dacl.AreAccessRulesProtected, true)
+                FileSystemAclExtensions.SetAccessControl(info, dacl)
+            }))
+
+        Assert.Equal(1, retries)
+        Assert.Contains("changed before commit", failure.Message)
+        Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
     @OsTheory(TestOs.Windows, "Windows supports discretionary access control lists on the test volume.")
@@ -412,6 +551,35 @@ public class AtomicFileWriterTests {
         }
     }
 
+}
+
+internal shared class TestAtomicAcl {
+    internal func InstallLinuxAcl(handle Microsoft.Win32.SafeHandles.SafeFileHandle) bool {
+        // Linux POSIX ACL xattr v2: owner rw, named user r, owning group none, mask r, other none.
+        let acl = []uint8{
+            2, 0, 0, 0,
+            1, 0, 6, 0, 255, 255, 255, 255,
+            2, 0, 4, 0, 254, 255, 0, 0,
+            4, 0, 0, 0, 255, 255, 255, 255,
+            16, 0, 4, 0, 255, 255, 255, 255,
+            32, 0, 0, 0, 255, 255, 255, 255
+        }
+        let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
+        let bytes = Marshal.AllocHGlobal(acl.Length)
+        try {
+            Marshal.Copy(acl, 0, bytes, acl.Length)
+            if SetXattr(handle, name, bytes, nuint(acl.Length), 0) == 0 { return true }
+            let error = Marshal.GetLastPInvokeError()
+            if error == 95 { return false } // ENOTSUP
+            throw IOException("Could not install the Linux ACL fixture (errno $error).")
+        } finally {
+            Marshal.FreeHGlobal(bytes)
+            Marshal.FreeCoTaskMem(name)
+        }
+    }
+
+    @DllImport("libc", EntryPoint: "fsetxattr", SetLastError: true)
+    private func SetXattr(fd Microsoft.Win32.SafeHandles.SafeFileHandle, name nint, value nint, size nuint, flags int32) int32;
 }
 
 internal shared class TestUnixGroups {

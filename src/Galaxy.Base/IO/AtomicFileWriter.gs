@@ -15,74 +15,22 @@ public shared class AtomicFileWriter {
 
     internal func WriteCore(path string, durable bool, write Action[FileStream],
                             flush Action[FileStream, bool], delay Action[TimeSpan],
-                            setUnixGroup Action[SafeFileHandle, uint32]? = nil) {
+                            setUnixGroup Action[SafeFileHandle, uint32]? = nil,
+                            syncUnixDirectory Action[SafeFileHandle]? = nil) {
         ArgumentException.ThrowIfNullOrEmpty(path)
         if path.Contains('\0') { throw ArgumentException("File paths cannot contain NUL.", "path") }
-        let (target, exists) = if OperatingSystem.IsWindows() { ResolveWindowsTarget(path) } else { ResolveUnixTarget(path) }
-        let temporary = Path.Combine(Path.GetDirectoryName(target)!!, ".galaxy-${Guid.NewGuid():N}")
+        let temporary = ".galaxy-${Guid.NewGuid():N}"
         if OperatingSystem.IsWindows() {
-            WindowsAtomicFile.Write(target, exists, temporary, durable, write, flush, delay)
+            WindowsAtomicFile.Write(Path.GetFullPath(path), temporary, durable, write, flush, delay)
+        } else if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
+            let absolute = if Path.IsPathRooted(path) { path } else { Path.Combine(Directory.GetCurrentDirectory(), path) }
+            UnixAtomicFile.Write(absolute, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory)
         } else {
-            WriteUnix(target, exists, temporary, durable, write, flush, setUnixGroup)
+            throw PlatformNotSupportedException("The platform does not provide the required atomic file operations.")
         }
     }
 
-    @System.Runtime.Versioning.UnsupportedOSPlatform("windows")
-    private func WriteUnix(target string, exists bool, temporary string, durable bool,
-                           write Action[FileStream], flush Action[FileStream, bool],
-                           setUnixGroup Action[SafeFileHandle, uint32]?) {
-        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-        let hasPermissions = UnixFilePermissions.SupportsPermissions(Path.GetDirectoryName(target)!!)
-        let options = FileStreamOptions{Mode: FileMode.CreateNew, Access: FileAccess.Write, Share: FileShare.None}
-        if hasPermissions { options.UnixCreateMode = privateMode }
-        let metadata UnixFileStatus? = if exists && hasPermissions { UnixFilePermissions.Read(target) } else { nil }
-        let user = if hasPermissions { UnixFilePermissions.EffectiveUser() } else { uint32(0) }
-        if metadata != nil && metadata.Value.User != user {
-            throw IOException("Cannot atomically replace '$target': its owner differs from the effective user.")
-        }
-        let mode = if metadata != nil { metadata.Value.PermissionBits } else { privateMode }
-        var ownsTemporary = false
-        try {
-            {
-                using let stream = FileStream(temporary, options)
-                ownsTemporary = true
-                let handle = stream.SafeFileHandle
-                if hasPermissions {
-                    if metadata != nil {
-                        if setUnixGroup != nil { setUnixGroup(handle, metadata.Value.Group) }
-                        else { UnixFilePermissions.SetGroup(handle, metadata.Value.Group) }
-                    }
-                    UnixFilePermissions.RemoveInheritedAcl(handle)
-                    File.SetUnixFileMode(handle, mode)
-                    VerifyUnixPermissions(handle, temporary, user, mode, metadata)
-                }
-                write(stream)
-                flush(stream, durable)
-                if hasPermissions { VerifyUnixPermissions(handle, temporary, user, mode, metadata) }
-            }
-            File.Move(temporary, target, true)
-        } catch (failure Exception) {
-            if ownsTemporary {
-                try {
-                    File.Delete(temporary)
-                } catch (cleanup Exception) {
-                    throw AggregateException("Atomic write and temporary file cleanup both failed.", failure, cleanup)
-                }
-            }
-            rethrow
-        }
-    }
-
-    private func VerifyUnixPermissions(handle SafeFileHandle, path string, user uint32, mode UnixFileMode,
-                                       metadata UnixFileStatus?) {
-        let staged = UnixFilePermissions.Read(handle)
-        if staged.User != user || (staged.Mode & 0xFFF) != int32(mode) ||
-            (metadata != nil && staged.Group != metadata.Value.Group) {
-            throw IOException("Staged file '$path' does not have the intended owner, group, or mode.")
-        }
-    }
-
-    private func ResolveWindowsTarget(path string) (string, bool) {
+    internal func ResolveWindowsTarget(path string) (string, bool) {
         let destination = FileInfo(Path.GetFullPath(path))
         let linkTarget = destination.LinkTarget
         if linkTarget == nil {
@@ -95,23 +43,21 @@ public shared class AtomicFileWriter {
                 return (destination.FullName, false)
             }
         }
-        var referent = linkTarget
         try {
             let resolved = destination.ResolveLinkTarget(true)
             if resolved == nil {
                 throw IOException("Could not resolve symbolic link '${destination.FullName}'.")
             }
-            referent = resolved.FullName
-            RequireFile(referent)
-            return (referent, true)
+            RequireFile(resolved.FullName)
+            return (resolved.FullName, true)
         } catch (e FileNotFoundException) {
-            throw MissingLinkTarget(path, referent, e)
+            throw MissingLinkTarget(path, linkTarget, e)
         } catch (e DirectoryNotFoundException) {
-            throw MissingLinkTarget(path, referent, e)
+            throw MissingLinkTarget(path, linkTarget, e)
         }
     }
 
-    private func ResolveUnixTarget(path string) (string, bool) {
+    internal func ResolveUnixTarget(path string) (string, bool) {
         // Resolve in filesystem order, before a managed path can fold symlink/.. components.
         let (resolved, error) = RealPath(path)
         if resolved != nil {
@@ -130,8 +76,7 @@ public shared class AtomicFileWriter {
         let link = FileInfo(destination)
         let linkTarget = link.LinkTarget
         if linkTarget != nil {
-            let missing = link.ResolveLinkTarget(true)?.FullName ?? linkTarget
-            throw MissingLinkTarget(path, missing, RealPathError(path, error))
+            throw MissingLinkTarget(path, linkTarget, RealPathError(path, error))
         }
         return (destination, false)
     }
@@ -145,6 +90,9 @@ public shared class AtomicFileWriter {
     private func MissingLinkTarget(destination string, target string, cause Exception) FileNotFoundException ->
         FileNotFoundException("Cannot atomically write through symbolic link '$destination': target '$target' does not exist.",
             destination, cause)
+
+    internal func DestinationChanged(path string) IOException ->
+        IOException("Atomic write destination or its metadata changed before commit: '$path'.")
 
     private func RealPathError(path string, error int32) IOException ->
         IOException("Cannot resolve '$path' (realpath errno $error).")

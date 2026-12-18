@@ -758,6 +758,57 @@ public class RecursiveReadWriteLockTests {
     }
 
     @Fact
+    public async func NestedScopeCannotCloseWhileItsAcquisitionIsPending() Task {
+        let rw = RecursiveReadWriteLock()
+        using let held = rw.TryAcquireWrite()!!
+        using let single = SingleThreadSyncContext("p9-nested-scope-pending")
+        using let cancel = CancellationTokenSource()
+        let checkedPending = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let result = single.RunAsync[bool](async () -> {
+            using let outer = LockOwnerScope.Enter()
+            using let inner = LockOwnerScope.Enter()
+            let pending = rw.AcquireReadAsync(Timeout.InfiniteTimeSpan, cancel.Token)
+            try {
+                Assert.Equal(1, rw.PendingWaiterCount)
+                let _ = Assert.Throws[InvalidOperationException](() -> inner.Dispose())
+            } finally {
+                checkedPending.SetResult()
+                using let acquired = await pending
+                Assert.Equal(1, rw.CurrentReadDepth)
+                inner.Dispose()
+                Assert.Equal(1, rw.CurrentReadDepth)
+                let _ = Assert.Throws[LockRecursionException](() -> rw.AcquireWriteAsync())
+            }
+            return true
+        })
+        try {
+            let _ = await Task.WhenAny(checkedPending.Task, result).WaitAsync(watchdog)
+            held.Dispose()
+            Assert.True(await result.WaitAsync(watchdog))
+        } finally {
+            cancel.Cancel()
+        }
+    }
+
+    @Fact
+    public func EnterRejectsAnUnscopedSynchronousGuardWithoutChangingOwnership() {
+        let rw = RecursiveReadWriteLock()
+        using let guardRead = rw.TryAcquireRead()!!
+        let first = Assert.Throws[InvalidOperationException](() -> LockOwnerScope.Enter())
+        Assert.Contains("before acquiring synchronous", first.Message, StringComparison.Ordinal)
+        let _ = Assert.Throws[InvalidOperationException](() -> LockOwnerScope.Enter())
+        Assert.Equal(1, rw.CurrentReadDepth)
+        let missing = Assert.Throws[InvalidOperationException](() -> rw.AcquireReadAsync())
+        Assert.Contains("requires a caller-owned LockOwnerScope", missing.Message, StringComparison.Ordinal)
+
+        guardRead.Dispose()
+        using let ownerScope = LockOwnerScope.Enter()
+        using let guardWrite = rw.TryAcquireWrite()!!
+        Assert.True(rw.IsWriteLockHeldByCurrentThread)
+    }
+
+    @Fact
     public func DisposedFramesRejectCapturedContextsWithoutClosingALiveOuterScope() {
         let rw = RecursiveReadWriteLock()
         let mutex = OrderedMutex.CreateEventInterestMutex()

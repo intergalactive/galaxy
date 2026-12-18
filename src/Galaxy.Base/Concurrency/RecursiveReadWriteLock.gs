@@ -382,7 +382,8 @@ public class RecursiveReadWriteLock {
 
     public func AcquireReadAsync(timeout TimeSpan, cancellationToken CancellationToken) Task[ReadLockGuard] {
         ValidateTimeout(timeout, "timeout")
-        let owner = LockOwnerContext.RequireScope()
+        let frame = LockOwnerContext.RequireScope()
+        let owner = frame.Owner
         if cancellationToken.IsCancellationRequested {
             return Task.FromCanceled[ReadLockGuard](cancellationToken)
         }
@@ -410,7 +411,7 @@ public class RecursiveReadWriteLock {
                     if timeout == TimeSpan.Zero {
                         timeoutError = CreateTimeoutExceptionLocked("read", timeout)
                     } else {
-                        claim = pendingLocks.AddLocked(owner, LockMode.Read)
+                        claim = pendingLocks.AddLocked(frame, LockMode.Read)
                     }
                 }
             }
@@ -438,7 +439,8 @@ public class RecursiveReadWriteLock {
         cancellationToken CancellationToken
     ) Task[WriteLockGuard] {
         ValidateTimeout(timeout, "timeout")
-        let owner = LockOwnerContext.RequireScope()
+        let frame = LockOwnerContext.RequireScope()
+        let owner = frame.Owner
         if cancellationToken.IsCancellationRequested {
             return Task.FromCanceled[WriteLockGuard](cancellationToken)
         }
@@ -466,7 +468,7 @@ public class RecursiveReadWriteLock {
                     if timeout == TimeSpan.Zero {
                         timeoutError = CreateTimeoutExceptionLocked("write", timeout)
                     } else {
-                        claim = pendingLocks.AddLocked(owner, LockMode.Write)
+                        claim = pendingLocks.AddLocked(frame, LockMode.Write)
                     }
                 }
             }
@@ -954,7 +956,8 @@ public class OrderedMutex {
         AcquireAsync(defaultTimeout, cancellationToken)
 
     public func AcquireAsync(timeout TimeSpan, cancellationToken CancellationToken) Task[MutexLockGuard] {
-        let owner = LockOwnerContext.RequireScope()
+        let frame = LockOwnerContext.RequireScope()
+        let owner = frame.Owner
         if timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan {
             throw ArgumentOutOfRangeException("timeout", "Mutex timeout must be non-negative or Timeout.InfiniteTimeSpan.")
         }
@@ -989,7 +992,7 @@ public class OrderedMutex {
                     let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
                     acquired = MutexLockGuard(this, owner, orderGuard)
                 } else if timeout != TimeSpan.Zero {
-                    claim = pendingLocks.AddLocked(owner, LockMode.Mutex)
+                    claim = pendingLocks.AddLocked(frame, LockMode.Mutex)
                 }
             }
         }

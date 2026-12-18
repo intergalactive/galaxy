@@ -79,10 +79,14 @@ Place the P6–P10 primitives in
      but changes made inside it cannot establish ownership in its caller.
      Nested scopes reuse the active owner and restore the enclosing scope on
      disposal. Disposing the outer scope throws and leaves it active while
-     any guard or pending acquisition still belongs to it. Once a scope closes,
-     captured execution contexts cannot acquire through that frame or enter a
-     nested scope under it. Synchronous try-acquire calls use the scoped owner when present
-     and otherwise keep their thread-affine ownership behavior. Contended
+     any guard or pending acquisition still belongs to it. A nested scope
+     likewise cannot close while an acquisition authorized by it or one of its
+     descendants is pending. Once a scope closes, captured execution contexts
+     cannot acquire through that frame or enter a nested scope under it.
+     Synchronous try-acquire calls use the scoped owner when present and
+     otherwise keep their thread-affine ownership. Enter the outer scope
+     before acquiring synchronous guards; entering with a live unscoped guard
+     throws without changing ownership. Contended
      awaits preserve the caller's `SynchronizationContext`/`TaskScheduler`.
      Acquisitions of different locks share the scoped owner, so rank
      checks apply across held guards. A queued acquisition records its owner

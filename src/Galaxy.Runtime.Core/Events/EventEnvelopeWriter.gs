@@ -30,6 +30,16 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
+    public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
+
+    public func CreateEvent(builder SessionEventBuilder, id string?, ephemeral bool?) SessionEvent {
+        ArgumentNullException.ThrowIfNull(builder)
+        let envelope = BuildEnvelope(builder.EventType, builder.BuildRawData(), id, ephemeral, nil)
+        let event = SessionEvent.FromEnvelope(envelope)
+        Admit(envelope)
+        return event
+    }
+
     public func Bridge(child SessionEventEnvelope, agentId string) SessionEventEnvelope {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId)
         // Admission and payload adjustments belong to the bridge; only the
@@ -49,6 +59,12 @@ public class EventEnvelopeWriter {
     }
 
     private func Emit(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
+        let envelope = BuildEnvelope(tag, data, id, ephemeral, agentId)
+        Admit(envelope)
+        return envelope
+    }
+
+    private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
         ArgumentException.ThrowIfNullOrEmpty(tag)
         if data.ValueKind != JsonValueKind.Object { throw ArgumentException("Event data must be an object.", "data") }
         let eventId = id ?? Guid.NewGuid().ToString("D")
@@ -56,17 +72,27 @@ public class EventEnvelopeWriter {
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
         }
-        let occurrence = EventOccurrence(eventId, latest)
-        let envelope = SessionEventEnvelope{
+        // Validate known event payloads before emitting or advancing the parent chain.
+        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
+            throw ArgumentException(
+                "Invalid payload for event '$tag': ${payloadValidation.Reason ?? "schema validation failed"}",
+                "data"
+            )
+        }
+        return SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
             Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }
+    }
+
+    private func Admit(envelope SessionEventEnvelope) {
+        let occurrence = EventOccurrence(envelope.Id, latest)
         emissions.Add(envelope, occurrence)
-        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(tag) {
+        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
             latest = occurrence.Link
         }
-        return envelope
     }
 
     // Null means no disk record. Resolve the parent occurrence, not its UUID:

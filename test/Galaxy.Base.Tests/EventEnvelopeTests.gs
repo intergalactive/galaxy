@@ -86,7 +86,7 @@ public class EventEnvelopeTests {
         Assert.Null(writer.PrepareForPersistence(idle))
         idle.Ephemeral = false
         Assert.Null(writer.PrepareForPersistence(idle))
-        let transient = writer.Create("session.info", data, nil, true)
+        let transient = writer.Create("session.info", Json("{\"infoType\":\"notification\",\"message\":\"ok\"}"), nil, true)
         Assert.Equal(root.Id, transient.ParentId)
         let receipt = writer.Create("session.usage_record", data)
         Assert.Equal(root.Id, receipt.ParentId)
@@ -129,7 +129,7 @@ public class EventEnvelopeTests {
         Assert.NotNull(writer.PrepareForPersistence(other))
         let duplicate = writer.Create("system.message", prompt)
         let nextDuplicate = writer.Create("system.message", prompt)
-        let queued = writer.Create("user.message", Json("{}"))
+        let queued = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "queued")).Envelope
         Assert.Null(writer.PrepareForPersistence(duplicate))
         Assert.Null(writer.PrepareForPersistence(nextDuplicate))
         Assert.Equal(other.Id, writer.PrepareForPersistence(queued)!!.ParentId)
@@ -260,5 +260,187 @@ public class EventEnvelopeTests {
         Assert.Equal(5L, reader.Read(record, 10).ForwardCursor)
         Assert.False(reader.IdsUnique)
         Assert.Equal(5L, reader.Read(record, 20).ForwardCursor)
+    }
+
+    @Fact
+    public func ReaderRejectsInvalidKnownPayloadsAndIgnoresUnknownFields() {
+        let reader = EventEnvelopeReader()
+        let baseEnvelope = "\"type\":\"session.start\",\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null"
+
+        // Missing required 'producer' -> Invalid
+        let missingProducer = Json("{$baseEnvelope,\"data\":{\"sessionId\":\"$Id\",\"version\":1,\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}}")
+        let missingResult = reader.Read(missingProducer, 1)
+        Assert.Equal(EnvelopeStatus.Invalid, missingResult.Status)
+        Assert.Contains("producer", missingResult.Reason!!, StringComparison.Ordinal)
+        Assert.Equal(RecordClassification.Invalid, reader.Classify(missingProducer, 1).Classification)
+
+        // Wrong JSON type: string 'version' -> Invalid
+        let stringVersion = Json("{$baseEnvelope,\"data\":{\"sessionId\":\"$Id\",\"version\":\"1\",\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}}")
+        let wrongTypeResult = reader.Read(stringVersion, 2)
+        Assert.Equal(EnvelopeStatus.Invalid, wrongTypeResult.Status)
+        Assert.Contains("version", wrongTypeResult.Reason!!, StringComparison.Ordinal)
+        Assert.Equal(RecordClassification.Invalid, reader.Classify(stringVersion, 2).Classification)
+
+        // Valid payload with unknown extra field -> Valid / Keep
+        let withExtra = Json("{$baseEnvelope,\"data\":{\"sessionId\":\"$Id\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"futureExtra\":{\"nested\":true},\"selectedModel\":null}}")
+        let validResult = reader.Read(withExtra, 3)
+        Assert.Equal(EnvelopeStatus.Valid, validResult.Status)
+        Assert.Equal(3L, validResult.ForwardCursor)
+        let classified = reader.Classify(withExtra, 4)
+        Assert.Equal(RecordClassification.Keep, classified.Classification)
+        let startEvent = Assert.IsType[SessionStartEvent](classified.Event)
+        Assert.Equal("galaxy", startEvent.Data.Producer)
+        Assert.Equal(1L, startEvent.Data.Version)
+        Assert.Equal(JsonValueKind.Object, startEvent.RawData.GetProperty("futureExtra").ValueKind)
+    }
+
+    @Fact
+    public func ClassifyFollowsRecordClassificationOrderAndPersistencePins() {
+        let reader = EventEnvelopeReader()
+
+        // Non-object and missing/non-string type -> Skip
+        Assert.Equal(RecordClassification.Skip, reader.Classify(Json("42"), 0).Classification)
+        Assert.Equal(RecordClassification.Skip, reader.Classify(Json("{\"id\":\"$Id\"}"), 1).Classification)
+        Assert.Equal(RecordClassification.Skip, reader.Classify(Json("{\"type\":123}"), 2).Classification)
+
+        // Unknown type -> Skip (forward compatibility)
+        let unknownRecord = Json("{\"type\":\"future.vNext\",\"data\":{\"x\":1},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+        Assert.Equal(RecordClassification.Skip, reader.Classify(unknownRecord, 3).Classification)
+
+        // Pinned ephemeral events require ephemeral: true
+        for tag in []string{"session.idle", "assistant.idle"} {
+            let withoutFlag = Json("{\"type\":\"$tag\",\"data\":{},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+            Assert.Equal(EnvelopeStatus.Invalid, reader.Read(withoutFlag, 4).Status)
+            Assert.Equal(RecordClassification.Invalid, reader.Classify(withoutFlag, 4).Classification)
+
+            let falseFlag = Json("{\"type\":\"$tag\",\"data\":{},\"ephemeral\":false,\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+            Assert.Equal(EnvelopeStatus.Invalid, reader.Read(falseFlag, 5).Status)
+            Assert.Equal(RecordClassification.Invalid, reader.Classify(falseFlag, 5).Classification)
+
+            let validPinned = Json("{\"type\":\"$tag\",\"data\":{\"aborted\":true},\"ephemeral\":true,\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+            Assert.Equal(EnvelopeStatus.Valid, reader.Read(validPinned, 6).Status)
+            Assert.Equal(RecordClassification.Keep, reader.Classify(validPinned, 6).Classification)
+        }
+
+        // session.run_settled is durable (accepted without ephemeral flag)
+        let settled = Json("{\"type\":\"session.run_settled\",\"data\":{\"aborted\":false,\"mode\":\"autopilot\",\"cut\":true},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+        Assert.Equal(EnvelopeStatus.Valid, reader.Read(settled, 7).Status)
+        let classifiedSettled = reader.Classify(settled, 8)
+        Assert.Equal(RecordClassification.Keep, classifiedSettled.Classification)
+        let settledEvent = Assert.IsType[SessionRunSettledEvent](classifiedSettled.Event)
+        Assert.Null(settledEvent.Envelope.Ephemeral)
+        Assert.Equal(true, settledEvent.Data.Cut)
+    }
+
+    @Fact
+    public func WriterBuildersRequireAllRequiredFieldsAndRespectPersistenceClasses() {
+        let clock = ManualTimeProvider(DateTimeOffset(2024, 2, 29, 5, 6, 7, 8, TimeSpan.Zero))
+        let writer = EventEnvelopeWriter(clock)
+
+        // Omitting a required field fails before advancing the parent chain.
+        let incomplete = SessionStartEventBuilder()
+            .WithSessionId(Id)
+            .WithVersion(1)
+            .WithGalaxyVersion("0.1.0")
+            .WithStartTime(Timestamp)
+        let error = Assert.Throws[InvalidOperationException](() -> writer.CreateEvent(incomplete))
+        Assert.Contains("producer", error.Message, StringComparison.Ordinal)
+
+        // Valid session.start advances parent chain.
+        let started = Assert.IsType[SessionStartEvent](writer.CreateEvent(
+            SessionStartEventBuilder()
+                .WithSessionId(Id)
+                .WithVersion(1)
+                .WithProducer("galaxy")
+                .WithGalaxyVersion("0.1.0")
+                .WithStartTime(Timestamp)
+        ))
+        Assert.Null(started.Envelope.ParentId)
+        Assert.Null(started.Envelope.Ephemeral)
+
+        // Pinned ephemeral events get ephemeral: true and never advance parentId.
+        let assistantIdle = Assert.IsType[AssistantIdleEvent](writer.CreateEvent(AssistantIdleEventBuilder().WithAborted(false)))
+        Assert.True(assistantIdle.Envelope.Ephemeral)
+        Assert.Equal(started.Envelope.Id, assistantIdle.Envelope.ParentId)
+        Assert.Null(writer.PrepareForPersistence(assistantIdle.Envelope))
+
+        let sessionIdle = Assert.IsType[SessionIdleEvent](writer.CreateEvent(SessionIdleEventBuilder().WithMode("interactive")))
+        Assert.True(sessionIdle.Envelope.Ephemeral)
+        Assert.Equal(started.Envelope.Id, sessionIdle.Envelope.ParentId)
+        Assert.Null(writer.PrepareForPersistence(sessionIdle.Envelope))
+
+        // Durable twin session.run_settled is persisted and DOES advance parentId.
+        let settled = Assert.IsType[SessionRunSettledEvent](writer.CreateEvent(SessionRunSettledEventBuilder().WithMode("interactive").WithCut(false)))
+        Assert.Null(settled.Envelope.Ephemeral)
+        Assert.Equal(started.Envelope.Id, settled.Envelope.ParentId)
+        Assert.NotNull(writer.PrepareForPersistence(settled.Envelope))
+
+        let holder = Assert.IsType[SessionHolderRegisteredEvent](writer.CreateEvent(
+            SessionHolderRegisteredEventBuilder("rt-1", false)
+        ))
+        Assert.Equal(settled.Envelope.Id, holder.Envelope.ParentId)
+        Assert.Equal("rt-1", holder.Data.RuntimeInstanceId)
+        Assert.False(holder.Data.Shared)
+    }
+
+    @Fact
+    public func RawCreateRejectsInvalidKnownPayloadsWithoutAdvancingParent() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let badError = Assert.Throws[ArgumentException](() -> writer.Create("session.start", Json("{}")))
+        Assert.Contains("sessionId", badError.Message, StringComparison.Ordinal)
+
+        // Failed Create must not advance parentId.
+        let validStart = Json("{\"sessionId\":\"$Id\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        let first = writer.Create("session.start", validStart)
+        Assert.Null(first.ParentId)
+
+        // Subsequent invalid known event also leaves parentId pointing at first.
+        let _ = Assert.Throws[ArgumentException](() -> writer.Create("session.error", Json("{\"errorType\":\"offline\"}")))
+        let second = writer.Create("session.run_settled", Json("{}"))
+        Assert.Equal(first.Id, second.ParentId)
+    }
+
+    @Theory
+    @InlineData("1.5")
+    @InlineData("1.0000000000000000000000000000001")
+    public func IntegralDecimalVersionAndInvalidRecordDoNotPolluteForwardCursor(fraction string) {
+        let reader = EventEnvelopeReader()
+
+        let invalidStart = Json("{\"type\":\"session.start\",\"data\":{\"sessionId\":\"$Id\",\"version\":$fraction,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+        Assert.Equal(EnvelopeStatus.Invalid, reader.Read(invalidStart, 1).Status)
+        Assert.Equal(RecordClassification.Invalid, reader.Classify(invalidStart, 2).Classification)
+        Assert.True(reader.IdsUnique)
+
+        // Integral decimal 1.0 passes BOTH validation and Int64 binding, preserving raw 1.0,
+        // and claims the cursor cleanly at position 42 because the earlier Invalid record did not pollute it.
+        let integralStart = Json("{\"type\":\"session.start\",\"data\":{\"sessionId\":\"$Id\",\"version\":1.0,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+        let classified = reader.Classify(integralStart, 42)
+        Assert.Equal(RecordClassification.Keep, classified.Classification)
+        Assert.Equal(42L, classified.ForwardCursor)
+        Assert.True(reader.IdsUnique)
+        let startEvent = Assert.IsType[SessionStartEvent](classified.Event)
+        Assert.Equal(1L, startEvent.Data.Version)
+        Assert.Equal("1.0", startEvent.RawData.GetProperty("version").GetRawText())
+    }
+
+    @Fact
+    public func ClassifyHandlesLoneSurrogatesInKnownEventPayloadsWithReplacementFallback() {
+        let reader = EventEnvelopeReader()
+        let wire = "{\"type\":\"session.error\",\"data\":{\"errorType\":\"query\",\"message\":\"\\ud800\"},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}"
+        let record = Json(wire)
+
+        Assert.Equal(EnvelopeStatus.Valid, reader.Read(record, 10).Status)
+        let classified = reader.Classify(record, 10)
+        Assert.Equal(RecordClassification.Keep, classified.Classification)
+        let errEvent = Assert.IsType[SessionErrorEvent](classified.Event)
+        Assert.Equal("\uFFFD", errEvent.Data.Message)
+        Assert.Equal("{\"errorType\":\"query\",\"message\":\"\\ud800\"}", errEvent.RawData.GetRawText())
+        Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](errEvent, SessionEventsJsonContext.Default.SessionEvent))
+
+        let transformed = Assert.IsType[SessionErrorEvent](errEvent.TransformDataObject(obj -> {
+            obj["errorCode"] = "surrogate_handled"
+        }))
+        Assert.Equal("\uFFFD", transformed.Data.Message)
+        Assert.Equal("surrogate_handled", transformed.Data.ErrorCode)
     }
 }

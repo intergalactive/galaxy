@@ -64,7 +64,9 @@ public shared class ContractGenerator {
                     rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"), true)
                 }
             }
-            session.Events(events, inputs.Events.PublicCases)
+            session.Events(events, inputs.Events)
+            let validation = EventValidationEmitter(references).Emit(inputs.Events.AllCases)
+            let builders = EventBuilderEmitter().Emit(session)
             let sdk = RpcEmitter(methods, types, references, rpc)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
@@ -73,6 +75,8 @@ public shared class ContractGenerator {
                 ["RpcTypes.g.gs"] = rpc.Finish(),
                 ["SessionEvents.g.gs"] = session.Finish(),
                 ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
+                ["SessionEventValidation.g.gs"] = validation,
+                ["SessionEventBuilders.g.gs"] = builders,
                 ["ContractTables.g.gs"] = sdk.Tables(),
                 ["RpcProxies.g.gs"] = sdk.Proxies(),
                 ["ClientHandlers.g.gs"] = sdk.Handlers()

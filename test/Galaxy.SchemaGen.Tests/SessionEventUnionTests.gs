@@ -1,0 +1,804 @@
+package Galaxy.SchemaGen.Tests
+
+import Galaxy.Contracts
+import Galaxy.Testing.Common
+import Galaxy.Tools.SchemaGen
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Reflection
+import System.Text.Json
+import System.Text.Json.Nodes
+import System.Threading.Tasks
+import Xunit
+
+public class SessionEventUnionTests {
+    private const EventId string = "f0a8eefa-a7c0-4b1c-8e41-77bc2e8f241d"
+    private const ParentId string = "11111111-2222-4333-8444-555555555555"
+    private const SessionId string = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    private const Timestamp string = "2026-12-17T05:06:07.008Z"
+
+    private func EnvelopeJson(tag string, dataJson string, ephemeral bool?) string {
+        let eph = if let flag = ephemeral {
+            if flag { ",\"ephemeral\":true" } else { ",\"ephemeral\":false" }
+        } else {
+            ""
+        }
+        return "{\"type\":\"$tag\",\"data\":$dataJson${eph},\"id\":\"$EventId\",\"timestamp\":\"$Timestamp\",\"parentId\":null}"
+    }
+
+    private func AllGoldenPairs() []Tuple[string, string, string] {
+        return []Tuple[string, string, string]{
+            Tuple.Create(
+                "session.start",
+                EnvelopeJson(
+                    "session.start",
+                    "{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}",
+                    nil
+                ),
+                EnvelopeJson(
+                    "session.start",
+                    "{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"," +
+                    "\"selectedModel\":\"claude-sonnet-4.6\",\"providerId\":\"anthropic\",\"reasoningEffort\":\"high\"," +
+                    "\"reasoningEffortModel\":\"claude-sonnet-4.6\",\"reasoningEffortManaged\":true,\"reasoningSummary\":\"detailed\"," +
+                    "\"verbosity\":\"medium\",\"contextTier\":\"long_context\",\"contextTierManaged\":false," +
+                    "\"context\":{\"cwd\":\"/repo\",\"gitRoot\":\"/repo\",\"repository\":\"org/repo\",\"hostType\":\"github\"," +
+                    "\"repositoryHost\":\"github.com\",\"branch\":\"main\",\"headCommit\":\"abc123\",\"baseCommit\":\"def456\",\"pendingGitContext\":false}," +
+                    "\"alreadyInUse\":false,\"runtimeInstanceId\":\"rt-1\",\"detachedFromSpawningParentSessionId\":\"$ParentId\"}",
+                    nil
+                )
+            ),
+            Tuple.Create(
+                "session.resume",
+                EnvelopeJson(
+                    "session.resume",
+                    "{\"resumeTime\":\"$Timestamp\",\"eventCount\":12}",
+                    nil
+                ),
+                EnvelopeJson(
+                    "session.resume",
+                    "{\"resumeTime\":\"$Timestamp\",\"eventCount\":42,\"eventsFileSizeBytes\":8192,\"sessionWasActive\":true," +
+                    "\"continuePendingWork\":true,\"selectedModel\":\"gpt-5.3-codex\",\"providerId\":\"openai\"," +
+                    "\"reasoningEffort\":\"medium\",\"reasoningEffortModel\":\"gpt-5.3-codex\",\"reasoningEffortManaged\":false," +
+                    "\"reasoningSummary\":\"concise\",\"verbosity\":\"low\",\"contextTier\":null,\"contextTierManaged\":true," +
+                    "\"context\":{\"cwd\":\"/work\",\"gitRoot\":\"/work\",\"repository\":\"team/app\",\"hostType\":\"ado\"," +
+                    "\"repositoryHost\":\"dev.azure.com\",\"branch\":\"feature\",\"headCommit\":\"111aaa\",\"baseCommit\":\"000bbb\",\"pendingGitContext\":true}," +
+                    "\"alreadyInUse\":true,\"runtimeInstanceId\":\"rt-2\"}",
+                    nil
+                )
+            ),
+            Tuple.Create(
+                "session.shutdown",
+                EnvelopeJson(
+                    "session.shutdown",
+                    "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":1500,\"sessionStartTime\":1797483967008," +
+                    "\"codeChanges\":{\"linesAdded\":10,\"linesRemoved\":2,\"filesModified\":[\"src/app.gs\"]}," +
+                    "\"modelMetrics\":{\"claude-sonnet-4.6\":{\"requests\":{\"count\":3},\"usage\":{\"input\":1000,\"output\":250,\"cacheRead\":500,\"cacheWrite\":100}}}}",
+                    nil
+                ),
+                EnvelopeJson(
+                    "session.shutdown",
+                    "{\"shutdownType\":\"error\",\"runtimeInstanceId\":\"rt-9\",\"errorReason\":\"fatal crash\"," +
+                    "\"totalApiDurationMs\":9223372036854775807,\"sessionStartTime\":1797483967008," +
+                    "\"codeChanges\":{\"linesAdded\":100,\"linesRemoved\":25,\"filesModified\":[\"a.gs\",\"b.gs\"]}," +
+                    "\"modelMetrics\":{\"claude-sonnet-4.6\":{\"requests\":{\"count\":5,\"cost\":0.125},\"usage\":{\"input\":5000,\"output\":1200,\"cacheRead\":2000,\"cacheWrite\":300,\"reasoning\":400}}}," +
+                    "\"agentMetrics\":{\"main\":{\"requests\":{\"count\":5,\"cost\":0.125},\"usage\":{\"input\":5000,\"output\":1200,\"cacheRead\":2000,\"cacheWrite\":300,\"reasoning\":400}," +
+                    "\"modelMetrics\":{\"claude-sonnet-4.6\":{\"requests\":{\"count\":5},\"usage\":{\"input\":5000,\"output\":1200,\"cacheRead\":2000,\"cacheWrite\":300}}}}}," +
+                    "\"currentModel\":\"claude-sonnet-4.6\",\"currentTokens\":6200,\"systemTokens\":1200,\"conversationTokens\":4000,\"toolDefinitionsTokens\":1000," +
+                    "\"eventsFileSizeBytes\":16384," +
+                    "\"accountingSnapshot\":{\"totalApiDurationMs\":9999,\"totalUserRequests\":4," +
+                    "\"modelMetrics\":{\"claude-sonnet-4.6\":{\"requests\":{\"count\":5},\"usage\":{\"input\":5000,\"output\":1200,\"cacheRead\":2000,\"cacheWrite\":300}}}," +
+                    "\"agentMetrics\":{\"main\":{\"requests\":{\"count\":5}}}," +
+                    "\"codeChanges\":{\"linesAdded\":100,\"linesRemoved\":25,\"filesModified\":[\"a.gs\"]},\"snapshotVersion\":2}," +
+                    "\"providerModelMetrics\":{\"anthropic/claude-sonnet-4.6\":{\"requests\":{\"count\":5},\"usage\":{\"input\":5000,\"output\":1200,\"cacheRead\":2000,\"cacheWrite\":300}}}," +
+                    "\"usageAccountingWatermarks\":{\"$SessionId\":42},\"toolUsageRequestIds\":[\"req-1\",\"req-2\"]}",
+                    nil
+                )
+            ),
+            Tuple.Create(
+                "session.idle",
+                EnvelopeJson("session.idle", "{}", true),
+                EnvelopeJson("session.idle", "{\"aborted\":true,\"mode\":\"autopilot\"}", true)
+            ),
+            Tuple.Create(
+                "session.run_settled",
+                EnvelopeJson("session.run_settled", "{}", nil),
+                EnvelopeJson("session.run_settled", "{\"aborted\":true,\"mode\":\"plan\",\"cut\":true}", nil)
+            ),
+            Tuple.Create(
+                "session.holder_registered",
+                EnvelopeJson("session.holder_registered", "{\"runtimeInstanceId\":\"rt-1\",\"shared\":false}", nil),
+                EnvelopeJson("session.holder_registered", "{\"runtimeInstanceId\":\"rt-2\",\"shared\":true}", nil)
+            ),
+            Tuple.Create(
+                "assistant.idle",
+                EnvelopeJson("assistant.idle", "{}", true),
+                EnvelopeJson("assistant.idle", "{\"aborted\":true}", true)
+            ),
+            Tuple.Create(
+                "session.error",
+                EnvelopeJson("session.error", "{\"errorType\":\"offline\",\"message\":\"Offline mode refused host.\"}", nil),
+                EnvelopeJson(
+                    "session.error",
+                    "{\"errorType\":\"rate_limit\",\"message\":\"Rate limited by provider.\",\"errorCode\":\"rate_limited\"," +
+                    "\"providerErrorCode\":\"429_ramp\",\"providerErrorType\":\"rate_limit_error\",\"providerErrorParam\":\"model\"," +
+                    "\"remediation\":\"rewind_conversation\",\"stack\":\"at Provider.Send()\",\"statusCode\":429," +
+                    "\"providerCallId\":\"req_abc123\",\"url\":\"https://example.invalid/docs\",\"originatingMessageId\":\"msg-1\"}",
+                    nil
+                )
+            ),
+            Tuple.Create(
+                "session.warning",
+                EnvelopeJson("session.warning", "{\"warningType\":\"execution_target\",\"message\":\"Target unavailable.\"}", nil),
+                EnvelopeJson(
+                    "session.warning",
+                    "{\"warningType\":\"ifc_blocked\",\"message\":\"Prompt blocked by policy.\",\"originatingMessageId\":\"msg-2\"," +
+                    "\"url\":\"https://example.invalid/policy\",\"remediation\":\"review_sandbox_policy\"}",
+                    nil
+                )
+            ),
+            Tuple.Create(
+                "session.info",
+                EnvelopeJson("session.info", "{\"infoType\":\"cancellation\",\"message\":\"Cancelled.\"}", nil),
+                EnvelopeJson(
+                    "session.info",
+                    "{\"infoType\":\"model_retry\",\"message\":\"Retrying model call.\",\"url\":\"https://example.invalid/retry\"," +
+                    "\"tip\":\"Check connectivity.\",\"responsesReasoning\":{\"model\":\"gpt-5.3-codex\",\"initialEffort\":\"medium\",\"effort\":\"high\"}}",
+                    nil
+                )
+            )
+        }
+    }
+
+    @Fact
+    public func AllTenAuthoredEventsRoundTripMinimalAndFullGoldensByteIdentically() {
+        let context = SessionEventsJsonContext.Default
+        let pairs = AllGoldenPairs()
+        Assert.Equal(10, pairs.Length)
+
+        for entry in pairs {
+            let tag = entry.Item1
+            for wire in []string{entry.Item2, entry.Item3} {
+                using let doc = JsonDocument.Parse(wire)
+                let validation = SessionEventRecordValidator.ValidatePayload(tag, doc.RootElement.GetProperty("data"))
+                Assert.True(validation.IsValid, "Expected valid payload for $tag: ${validation.Reason}")
+
+                let parsed = JsonSerializer.Deserialize(wire, context.SessionEvent)!!
+                Assert.Equal(tag, parsed.Type)
+                Assert.False(parsed is UnknownSessionEvent)
+                Assert.Equal(doc.RootElement.GetProperty("data").GetRawText(), parsed.RawData.GetRawText())
+                Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](parsed, context.SessionEvent))
+            }
+        }
+    }
+
+    @Fact
+    public func UnknownExtensibleEnumValuesRoundTripUnchangedAndValidate() {
+        let context = SessionEventsJsonContext.Default
+        let cases = []Tuple[string, string]{
+            Tuple.Create("session.warning", EnvelopeJson("session.warning", "{\"warningType\":\"future_warning_kind\",\"message\":\"Future warning.\",\"remediation\":\"future_remediation\"}", nil)),
+            Tuple.Create("session.error", EnvelopeJson("session.error", "{\"errorType\":\"future_error_kind\",\"message\":\"Future error.\",\"remediation\":\"future_remediation\"}", nil)),
+            Tuple.Create("session.info", EnvelopeJson("session.info", "{\"infoType\":\"future_info_kind\",\"message\":\"Future info.\"}", nil))
+        }
+        for entry in cases {
+            let tag = entry.Item1
+            let wire = entry.Item2
+            using let doc = JsonDocument.Parse(wire)
+            let validation = SessionEventRecordValidator.ValidatePayload(tag, doc.RootElement.GetProperty("data"))
+            Assert.True(validation.IsValid, "Expected unknown extensible enum on $tag to validate: ${validation.Reason}")
+            let parsed = JsonSerializer.Deserialize(wire, context.SessionEvent)!!
+            Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](parsed, context.SessionEvent))
+        }
+
+        let warning = Assert.IsType[SessionWarningEvent](JsonSerializer.Deserialize(cases[0].Item2, context.SessionEvent))
+        Assert.Equal("future_warning_kind", warning.Data.WarningType!!.Value)
+        Assert.Equal("future_remediation", warning.Data.Remediation!!.Value)
+    }
+
+    @Fact
+    public func GeneratedDiagnosticConstantsMatchCanonicalCatalogAndSchemaExactly() {
+        CheckConstants(typeof(SessionErrorType), EventDiagnosticCatalog.ErrorTypes, "SessionErrorType")
+        CheckConstants(typeof(SessionWarningType), EventDiagnosticCatalog.WarningTypes, "SessionWarningType")
+        CheckConstants(typeof(SessionInfoType), EventDiagnosticCatalog.InfoTypes, "SessionInfoType")
+        CheckConstants(typeof(SessionRemediation), EventDiagnosticCatalog.Remediations, "SessionRemediation")
+
+        // Explicit spot checks for catalog entries defined across subsystems.
+        Assert.Equal("execution_target", SessionWarningType.ExecutionTarget)
+        Assert.Equal("ifc_blocked", SessionWarningType.IfcBlocked)
+        Assert.Equal("managed_plugins", SessionWarningType.ManagedPlugins)
+        Assert.Equal("autopilot_cap_reached", SessionWarningType.AutopilotCapReached)
+        Assert.Equal("model_resolve_style_mismatch", SessionWarningType.ModelResolveStyleMismatch)
+        Assert.Equal("cancellation", SessionInfoType.Cancellation)
+        Assert.Equal("model_retry", SessionInfoType.ModelRetry)
+        Assert.Equal("rate_limit_pause", SessionInfoType.RateLimitPause)
+        Assert.Equal("offline", SessionErrorType.Offline)
+        Assert.Equal("budget", SessionErrorType.Budget)
+        Assert.Equal("model_output", SessionErrorType.ModelOutput)
+        Assert.Equal("replay", SessionErrorType.Replay)
+        Assert.Equal("model_call", SessionErrorType.ModelCall)
+        Assert.Equal("hook", SessionErrorType.Hook)
+        Assert.Equal("review_sandbox_policy", SessionRemediation.ReviewSandboxPolicy)
+        Assert.Equal("allow_sandbox_outbound", SessionRemediation.AllowSandboxOutbound)
+        Assert.Equal("rewind_conversation", SessionRemediation.RewindConversation)
+    }
+
+    private func CheckConstants(dtoType Type, catalog []string, definitionName string) {
+        let constants = dtoType.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+            .Where(f -> f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
+            .Select(f -> cast[string](f.GetRawConstantValue()!!))
+            .ToArray()
+        Assert.Equal(catalog.Length, constants.Length)
+        Assert.Equal(
+            HashSet[string](catalog, StringComparer.Ordinal),
+            HashSet[string](constants, StringComparer.Ordinal)
+        )
+
+        let schemaPath = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        using let doc = JsonDocument.Parse(File.ReadAllText(schemaPath))
+        let schemaValues = doc.RootElement
+            .GetProperty("definitions")
+            .GetProperty(definitionName)
+            .GetProperty("x-extensible-enum")
+            .EnumerateArray()
+            .Select(e -> e.GetString()!!)
+            .ToArray()
+        Assert.Equal(catalog, schemaValues)
+    }
+
+    @Fact
+    public func RecordValidatorDetectsMissingRequiredWrongTypesAndIgnoresUnknownFields() {
+        // session.start missing producer -> Invalid
+        let noProducer = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, noProducer.Status)
+        Assert.Contains("producer", noProducer.Reason!!, StringComparison.Ordinal)
+
+        // session.start string version -> Invalid
+        let stringVersion = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":\"1\",\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, stringVersion.Status)
+        Assert.Contains("version", stringVersion.Reason!!, StringComparison.Ordinal)
+
+        // session.start non-integer float version -> Invalid
+        let floatVersion = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1.5,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, floatVersion.Status)
+
+        // session.start with unknown top-level and nested extra fields -> Valid
+        let withExtras = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"unknownExtra\":true,\"context\":{\"cwd\":\"/repo\",\"extraCtx\":99}}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Valid, withExtras.Status)
+
+        // Nested missing required cwd on context -> Invalid
+        let badContext = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"context\":{\"branch\":\"main\"}}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, badContext.Status)
+        Assert.Contains("cwd", badContext.Reason!!, StringComparison.Ordinal)
+
+        // Invalid closed enum on contextTier -> Invalid; null -> Valid
+        let badTier = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"contextTier\":\"huge\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, badTier.Status)
+        let nullTier = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"contextTier\":null}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Valid, nullTier.Status)
+
+        // Nested map value wrong type in session.shutdown -> Invalid
+        let badMetrics = SessionEventRecordValidator.ValidatePayload(
+            "session.shutdown",
+            JsonElement.Parse("{\"shutdownType\":\"routine\",\"totalApiDurationMs\":1,\"sessionStartTime\":1,\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{\"m\":{\"requests\":{\"count\":\"bad\"},\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}}}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, badMetrics.Status)
+        Assert.Contains("count", badMetrics.Reason!!, StringComparison.Ordinal)
+
+        // Integral decimal 1.0 validates AND binds to Int64; out-of-range integer fails validation.
+        let integralDecimal = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1.0,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Valid, integralDecimal.Status)
+        let overflowInt = SessionEventRecordValidator.ValidatePayload(
+            "session.start",
+            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":9223372036854775808,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\"}")
+        )
+        Assert.Equal(SessionEventPayloadStatus.Invalid, overflowInt.Status)
+
+        // Unknown event type -> UnknownType (not Invalid)
+        let unknown = SessionEventRecordValidator.ValidatePayload("future.custom", JsonElement.Parse("{\"any\":1}"))
+        Assert.Equal(SessionEventPayloadStatus.UnknownType, unknown.Status)
+        Assert.False(SessionEventRecordValidator.IsKnownType("future.custom"))
+    }
+
+    @Fact
+    public func UnknownEventPreservesRawElementAndJsonNodeTransformsWorkOnKnownAndUnknown() {
+        let context = SessionEventsJsonContext.Default
+        let rawPayload = "{\"nested\":[18446744073709551615,\"\\ud800\",true],\"flag\":false}"
+        let wire = EnvelopeJson("future.custom_event", rawPayload, nil)
+
+        let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(wire, context.SessionEvent))
+        Assert.Equal("future.custom_event", unknown.Type)
+        Assert.Equal(rawPayload, unknown.RawData.GetRawText())
+        Assert.Equal(wire, unknown.RawElement.GetRawText())
+        Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](unknown, context.SessionEvent))
+
+        // JsonNode transform edits UnknownSessionEvent data and re-serializes cleanly.
+        let editedUnknown = Assert.IsType[UnknownSessionEvent](unknown.TransformDataObject(obj -> {
+            obj["flag"] = true
+            obj["added"] = "transformed"
+        }))
+        Assert.Equal("future.custom_event", editedUnknown.Type)
+        Assert.True(editedUnknown.RawData.GetProperty("flag").GetBoolean())
+        Assert.Equal("transformed", editedUnknown.RawData.GetProperty("added").GetString())
+        let editedUnknownWire = JsonSerializer.Serialize[SessionEvent](editedUnknown, context.SessionEvent)
+        Assert.Contains("\"added\":\"transformed\"", editedUnknownWire, StringComparison.Ordinal)
+        Assert.Contains("\"flag\":true", editedUnknownWire, StringComparison.Ordinal)
+
+        // JsonNode transform edits known event data (both RawData and typed Data stay synced).
+        let errorWire = EnvelopeJson(
+            "session.error",
+            "{\"errorType\":\"query\",\"message\":\"Original error\",\"stack\":\"secret-trace\",\"statusCode\":500}",
+            nil
+        )
+        let knownError = Assert.IsType[SessionErrorEvent](JsonSerializer.Deserialize(errorWire, context.SessionEvent))
+        Assert.Equal("secret-trace", knownError.RawData.GetProperty("stack").GetString())
+
+        let redacted = Assert.IsType[SessionErrorEvent](knownError.TransformData(node -> {
+            let obj = node!!.AsObject()
+            let _ = obj.Remove("stack")
+            obj["message"] = "Redacted error"
+            return obj
+        }))
+        Assert.Equal("Redacted error", redacted.Data.Message)
+        Assert.Null(redacted.Data.Stack)
+        Assert.False(redacted.RawData.TryGetProperty("stack", out _))
+        let redactedWire = JsonSerializer.Serialize[SessionEvent](redacted, context.SessionEvent)
+        Assert.DoesNotContain("secret-trace", redactedWire, StringComparison.Ordinal)
+        Assert.Contains("\"message\":\"Redacted error\"", redactedWire, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func KnownAndUnknownEventsPreserveUnmodeledFieldsAndKeyOrderAcrossRoundTripAndTransforms() {
+        let context = SessionEventsJsonContext.Default
+
+        // (a) Known event with extra unmodeled field preserves it across round-trip AND JsonNode transform.
+        let knownWire = EnvelopeJson(
+            "session.start",
+            "{\"extraBefore\":\"keep\",\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"extraNested\":{\"k\":99}}",
+            nil
+        )
+        let startEvent = Assert.IsType[SessionStartEvent](JsonSerializer.Deserialize(knownWire, context.SessionEvent))
+        Assert.Equal("galaxy", startEvent.Data.Producer)
+        Assert.Equal(knownWire, JsonSerializer.Serialize[SessionEvent](startEvent, context.SessionEvent))
+
+        let editedStart = Assert.IsType[SessionStartEvent](startEvent.TransformDataObject(obj -> {
+            obj["producer"] = "galaxy-transformed"
+            obj["addedExtra"] = 7
+        }))
+        Assert.Equal("galaxy-transformed", editedStart.Data.Producer)
+        let editedStartWire = JsonSerializer.Serialize[SessionEvent](editedStart, context.SessionEvent)
+        Assert.Contains("\"extraBefore\":\"keep\"", editedStartWire, StringComparison.Ordinal)
+        Assert.Contains("\"extraNested\":{\"k\":99}", editedStartWire, StringComparison.Ordinal)
+        Assert.Contains("\"addedExtra\":7", editedStartWire, StringComparison.Ordinal)
+        Assert.Contains("\"producer\":\"galaxy-transformed\"", editedStartWire, StringComparison.Ordinal)
+
+        // (b) UnknownSessionEvent with non-DTO key order and extra top-level fields re-serializes byte-identically
+        // and preserves all other top-level fields + key order when a JsonNode transform edits data.
+        let customOrderUnknown =
+            "{\"id\":\"$EventId\",\"\\ud800\": \"keep-me\", \"data\":{\"x\":1,\"y\":\"a\"},\"timestamp\":\"$Timestamp\",\"parentId\":null,\"type\":\"future.custom_order\",\"trailingMeta\":true}"
+        let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(customOrderUnknown, context.SessionEvent))
+        Assert.Equal("future.custom_order", unknown.Type)
+        Assert.Equal(customOrderUnknown, JsonSerializer.Serialize[SessionEvent](unknown, context.SessionEvent))
+        let annotated = customOrderUnknown.Replace("\"data\":", "\"__galaxyOriginatingMessageId\":\"private\",\"data\":")
+        let privateRecord = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(annotated, context.SessionEvent))
+        Assert.Equal(annotated, privateRecord.RawElement.GetRawText())
+        Assert.Equal(customOrderUnknown.Replace(", \"data\":", ",\"data\":"), JsonSerializer.Serialize[SessionEvent](privateRecord, context.SessionEvent))
+
+        let editedUnknown = Assert.IsType[UnknownSessionEvent](unknown.TransformDataObject(obj -> {
+            obj["x"] = 2
+            obj["z"] = true
+        }))
+        let expectedEditedUnknown =
+            "{\"id\":\"$EventId\",\"\\ud800\": \"keep-me\",\"data\":{\"x\":2,\"y\":\"a\",\"z\":true},\"timestamp\":\"$Timestamp\",\"parentId\":null,\"type\":\"future.custom_order\",\"trailingMeta\":true}"
+        Assert.Equal(expectedEditedUnknown, JsonSerializer.Serialize[SessionEvent](editedUnknown, context.SessionEvent))
+    }
+
+    @Fact
+    public func KnownEventWithLoneSurrogateDecodesWithReplacementAndPreservesRawBytes() {
+        let context = SessionEventsJsonContext.Default
+        let wire = EnvelopeJson("session.error", "{\"errorType\":\"query\",\"message\":\"\\ud800\"}", nil)
+
+        using let doc = JsonDocument.Parse(wire)
+        Assert.True(SessionEventRecordValidator.ValidatePayload("session.error", doc.RootElement.GetProperty("data")).IsValid)
+
+        let parsed = Assert.IsType[SessionErrorEvent](JsonSerializer.Deserialize(wire, context.SessionEvent))
+        Assert.Equal("\uFFFD", parsed.Data.Message)
+        Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](parsed, context.SessionEvent))
+
+        let edited = Assert.IsType[SessionErrorEvent](parsed.TransformDataObject(obj -> {
+            obj["errorCode"] = "cleaned"
+        }))
+        Assert.Equal("\uFFFD", edited.Data.Message)
+        Assert.Equal("cleaned", edited.Data.ErrorCode)
+    }
+
+    @Fact
+    public func NestedRequiredFieldsFailWhenOmittedAndSucceedWhenExplicitlyZero() {
+        let emptyMetrics = Dictionary[string, ModelMetric]()
+
+        // Omitting numeric required fields on SessionShutdownCodeChanges (only FilesModified set) MUST fail!
+        let partialChanges = SessionShutdownCodeChanges{FilesModified: List[string]{"a.gs"}}
+        AssertMissing(
+            () -> SessionShutdownEventBuilder("routine", 10, 1000, partialChanges, emptyMetrics).BuildData(),
+            "linesAdded"
+        )
+        AssertMissing(
+            () -> SessionShutdownCodeChangesBuilder().WithFilesModified(List[string]{"a.gs"}).Build(),
+            "linesAdded"
+        )
+        AssertMissing(
+            () -> SessionShutdownCodeChangesBuilder().WithLinesAdded(0).WithFilesModified(List[string]{"a.gs"}).Build(),
+            "linesRemoved"
+        )
+
+        // Explicitly supplying 0 for LinesAdded and LinesRemoved succeeds (both DTO initializer and nested builder).
+        let explicitZeroDto = SessionShutdownCodeChanges{LinesAdded: 0, LinesRemoved: 0, FilesModified: List[string]()}
+        let builtFromDto = SessionShutdownEventBuilder("routine", 0, 0, explicitZeroDto, emptyMetrics).BuildData()
+        Assert.Equal(0L, builtFromDto.CodeChanges!!.LinesAdded)
+        Assert.Equal(0L, builtFromDto.CodeChanges!!.LinesRemoved)
+
+        let builtFromNestedBuilder = SessionShutdownEventBuilder()
+            .WithShutdownType("routine")
+            .WithTotalApiDurationMs(0)
+            .WithSessionStartTime(0)
+            .WithCodeChanges(SessionShutdownCodeChangesBuilder().WithLinesAdded(0).WithLinesRemoved(0).WithFilesModified(List[string]()))
+            .WithModelMetrics(Dictionary[string, ModelMetric]{
+                ["gpt-5"] = ModelMetricBuilder()
+                    .WithRequests(ModelMetricRequestsBuilder().WithCount(0))
+                    .WithUsage(ModelMetricUsageBuilder().WithInput(0).WithOutput(0).WithCacheRead(0).WithCacheWrite(0))
+                    .Build()
+            })
+            .BuildData()
+        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5"].Requests!!.Count)
+        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5"].Usage!!.Input)
+
+        // Omitting nested required fields inside ModelMetrics dictionary entries MUST fail!
+        let badMetricMap = Dictionary[string, ModelMetric]{
+            ["gpt-5"] = ModelMetric{
+                Requests: ModelMetricRequests{Count: 1},
+                Usage: ModelMetricUsage{Input: 10, Output: 5, CacheRead: 0}
+            }
+        }
+        AssertMissing(
+            () -> SessionShutdownEventBuilder("routine", 1, 1, explicitZeroDto, badMetricMap).BuildData(),
+            "cacheWrite"
+        )
+
+        // Omitting required nested string fields (WorkingDirectoryContext.cwd, ResponsesReasoning.effort) MUST fail!
+        AssertMissing(
+            () -> SessionStartEventBuilder(SessionId, 1, "galaxy", "0.1.0", Timestamp)
+                .WithContext(WorkingDirectoryContext{Branch: "main"})
+                .BuildData(),
+            "cwd"
+        )
+        AssertMissing(
+            () -> SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Model), "msg")
+                .WithResponsesReasoning(ResponsesReasoning{Model: "m", InitialEffort: "low"})
+                .BuildData(),
+            "effort"
+        )
+    }
+
+    @Fact
+    public async func GeneratedValidatorDistinguishesOneOfSingleMatchFromAnyOf() Task {
+        let repoRoot = RepoPaths.FindRepoRoot()
+        let workRoot = Path.Combine(repoRoot, "artifacts", "oneof-validator-test-${Guid.NewGuid():N}")
+        let schemaDir = Path.Combine(workRoot, "schema")
+        let probeDir = Path.Combine(workRoot, "probe")
+        let host = RepoPaths.ResolveDotnetPath()
+
+        try {
+            let _ = Directory.CreateDirectory(schemaDir)
+            let _ = Directory.CreateDirectory(probeDir)
+            for name in []string{"protocol-version.json", "api.schema.json", "lifecycle-diagnostics.schema.json"} {
+                File.Copy(Path.Combine(repoRoot, "schema", name), Path.Combine(schemaDir, name))
+            }
+            let eventSchema =
+                "{\n" +
+                "  \"$$schema\": \"https://json-schema.org/draft/2019-09/schema\",\n" +
+                "  \"definitions\": {\n" +
+                "    \"SessionEventEnvelope\": {\n" +
+                "      \"type\": \"object\",\n" +
+                "      \"required\": [\"type\", \"data\", \"id\", \"timestamp\", \"parentId\"],\n" +
+                "      \"properties\": {\n" +
+                "        \"type\": { \"type\": \"string\" },\n" +
+                "        \"data\": {},\n" +
+                "        \"id\": { \"type\": \"string\" },\n" +
+                "        \"timestamp\": { \"type\": \"string\" },\n" +
+                "        \"parentId\": { \"type\": [\"string\", \"null\"] }\n" +
+                "      }\n" +
+                "    },\n" +
+                "    \"IntValue\": { \"type\": \"integer\" },\n" +
+                "    \"NumberValue\": { \"type\": \"number\" },\n" +
+                "    \"UnionCheckData\": {\n" +
+                "      \"type\": \"object\",\n" +
+                "      \"properties\": {\n" +
+                "        \"strict\": { \"oneOf\": [{ \"$$ref\": \"#/definitions/IntValue\" }, { \"$$ref\": \"#/definitions/NumberValue\" }] },\n" +
+                "        \"loose\": { \"anyOf\": [{ \"$$ref\": \"#/definitions/IntValue\" }, { \"$$ref\": \"#/definitions/NumberValue\" }] }\n" +
+                "      }\n" +
+                "    },\n" +
+                "    \"UnionCheckRecord\": {\n" +
+                "      \"type\": \"object\",\n" +
+                "      \"stability\": \"experimental\",\n" +
+                "      \"required\": [\"type\", \"data\"],\n" +
+                "      \"properties\": {\n" +
+                "        \"type\": { \"type\": \"string\", \"const\": \"test.union_check\" },\n" +
+                "        \"data\": { \"$$ref\": \"#/definitions/UnionCheckData\" }\n" +
+                "      }\n" +
+                "    },\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }] }\n" +
+                "  }\n" +
+                "}\n"
+            File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
+            Assert.Empty(ContractGenerator.Generate(schemaDir, Path.Combine(probeDir, "Generated")))
+
+            let gsproj =
+                "<Project>\n" +
+                "  <PropertyGroup>\n" +
+                "    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>\n" +
+                "  </PropertyGroup>\n" +
+                "  <Import Project=\"Sdk.props\" Sdk=\"Gsharp.NET.Sdk\" />\n" +
+                "  <PropertyGroup>\n" +
+                "    <OutputType>Exe</OutputType>\n" +
+                "    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>\n" +
+                "  </PropertyGroup>\n" +
+                "  <Import Project=\"Sdk.targets\" Sdk=\"Gsharp.NET.Sdk\" />\n" +
+                "</Project>\n"
+            File.WriteAllText(Path.Combine(probeDir, "UnionProbe.gsproj"), gsproj)
+
+            let program =
+                "package UnionProbe\n\n" +
+                "import Galaxy.Contracts\n" +
+                "import System\n" +
+                "import System.Text.Json\n\n" +
+                "func Check(ok bool, msg string) { if !ok { throw InvalidOperationException(msg) } }\n\n" +
+                "func Main() {\n" +
+                "    // oneOf: [integer, number] -> integer 2 matches BOTH branches (2 != 1) -> Invalid!\n" +
+                "    let oneOfInt = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2}\"))\n" +
+                "    Check(oneOfInt.Status == SessionEventPayloadStatus.Invalid, \"oneOf must reject overlapping integer\")\n" +
+                "    Check(oneOfInt.Reason!!.Contains(\"matched 2\", StringComparison.Ordinal), \"oneOf error reports match count\")\n" +
+                "    // oneOf: [integer, number] -> fractional 2.5 matches ONLY number (1 == 1) -> Valid!\n" +
+                "    let oneOfFloat = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2.5}\"))\n" +
+                "    Check(oneOfFloat.IsValid, \"oneOf accepts single-matching float\")\n" +
+                "    // oneOf: [integer, number] -> string matches 0 branches -> Invalid!\n" +
+                "    let oneOfStr = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":\\\"x\\\"}\"))\n" +
+                "    Check(oneOfStr.Status == SessionEventPayloadStatus.Invalid, \"oneOf rejects zero matches\")\n" +
+                "    // anyOf: [integer, number] -> accepts BOTH integer 2 and float 2.5, rejects string!\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2}\")).IsValid, \"anyOf accepts integer\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2.5}\")).IsValid, \"anyOf accepts float\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":\\\"x\\\"}\")).Status == SessionEventPayloadStatus.Invalid, \"anyOf rejects string\")\n" +
+                "    Console.WriteLine(\"oneof-vs-anyof-ok\")\n" +
+                "}\n"
+            File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)
+
+            let outDir = Path.Combine(workRoot, "bin")
+            let _ = await RunAsync(host, []string{"build", probeDir, "-c", "Release", "-o", outDir, "-nr:false"})
+            let output = await RunAsync(host, []string{Path.Combine(outDir, "UnionProbe.dll")})
+            Assert.Contains("oneof-vs-anyof-ok", output, StringComparison.Ordinal)
+        } finally {
+            if Directory.Exists(workRoot) {
+                Directory.Delete(workRoot, true)
+            }
+        }
+    }
+
+    @Fact
+    public func WriterBuildersFailWhenAnyRequiredFieldIsOmitted() {
+        // session.start: 5 required fields
+        AssertMissing(() -> SessionStartEventBuilder().WithVersion(1).WithProducer("galaxy").WithGalaxyVersion("0.1.0").WithStartTime(Timestamp).BuildData(), "sessionId")
+        AssertMissing(() -> SessionStartEventBuilder().WithSessionId(SessionId).WithProducer("galaxy").WithGalaxyVersion("0.1.0").WithStartTime(Timestamp).BuildData(), "version")
+        AssertMissing(() -> SessionStartEventBuilder().WithSessionId(SessionId).WithVersion(1).WithGalaxyVersion("0.1.0").WithStartTime(Timestamp).BuildData(), "producer")
+        AssertMissing(() -> SessionStartEventBuilder().WithSessionId(SessionId).WithVersion(1).WithProducer("galaxy").WithStartTime(Timestamp).BuildData(), "galaxyVersion")
+        AssertMissing(() -> SessionStartEventBuilder().WithSessionId(SessionId).WithVersion(1).WithProducer("galaxy").WithGalaxyVersion("0.1.0").BuildData(), "startTime")
+
+        // session.resume: 2 required fields
+        AssertMissing(() -> SessionResumeEventBuilder().WithEventCount(5).BuildData(), "resumeTime")
+        AssertMissing(() -> SessionResumeEventBuilder().WithResumeTime(Timestamp).BuildData(), "eventCount")
+
+        // session.shutdown: 5 required fields
+        let changes = SessionShutdownCodeChanges{LinesAdded: 1, LinesRemoved: 0, FilesModified: List[string]()}
+        let metrics = Dictionary[string, ModelMetric]()
+        AssertMissing(() -> SessionShutdownEventBuilder().WithTotalApiDurationMs(1).WithSessionStartTime(1).WithCodeChanges(changes).WithModelMetrics(metrics).BuildData(), "shutdownType")
+        AssertMissing(() -> SessionShutdownEventBuilder().WithShutdownType("routine").WithSessionStartTime(1).WithCodeChanges(changes).WithModelMetrics(metrics).BuildData(), "totalApiDurationMs")
+        AssertMissing(() -> SessionShutdownEventBuilder().WithShutdownType("routine").WithTotalApiDurationMs(1).WithCodeChanges(changes).WithModelMetrics(metrics).BuildData(), "sessionStartTime")
+        AssertMissing(() -> SessionShutdownEventBuilder().WithShutdownType("routine").WithTotalApiDurationMs(1).WithSessionStartTime(1).WithModelMetrics(metrics).BuildData(), "codeChanges")
+        AssertMissing(() -> SessionShutdownEventBuilder().WithShutdownType("routine").WithTotalApiDurationMs(1).WithSessionStartTime(1).WithCodeChanges(changes).BuildData(), "modelMetrics")
+
+        // Invalid nested required field fails to build
+        let badChanges = SessionShutdownCodeChanges()
+        let _ = Assert.Throws[InvalidOperationException](() -> SessionShutdownEventBuilder("routine", 1, 1, badChanges, metrics).BuildData())
+
+        // session.holder_registered: 2 required fields
+        AssertMissing(() -> SessionHolderRegisteredEventBuilder().WithShared(false).BuildData(), "runtimeInstanceId")
+        AssertMissing(() -> SessionHolderRegisteredEventBuilder().WithRuntimeInstanceId("rt-1").BuildData(), "shared")
+
+        // session.error / session.warning / session.info: 2 required fields each
+        AssertMissing(() -> SessionErrorEventBuilder().WithMessage("boom").BuildData(), "errorType")
+        AssertMissing(() -> SessionErrorEventBuilder().WithErrorType(SessionErrorType.Offline).BuildData(), "message")
+        AssertMissing(() -> SessionWarningEventBuilder().WithMessage("warn").BuildData(), "warningType")
+        AssertMissing(() -> SessionWarningEventBuilder().WithWarningType(SessionWarningType.IfcBlocked).BuildData(), "message")
+        AssertMissing(() -> SessionInfoEventBuilder().WithMessage("info").BuildData(), "infoType")
+        AssertMissing(() -> SessionInfoEventBuilder().WithInfoType(SessionInfoType.Cancellation).BuildData(), "message")
+
+        // Pinned ephemeral builders reject envelopes without ephemeral: true
+        let durableIdleEnv = SessionEventEnvelope{Type: "session.idle", Id: EventId, Timestamp: Timestamp, ParentId: nil}
+        let _ = Assert.Throws[InvalidOperationException](() -> SessionIdleEventBuilder().Build(durableIdleEnv))
+        let durableAssistantIdleEnv = SessionEventEnvelope{Type: "assistant.idle", Id: EventId, Timestamp: Timestamp, ParentId: nil}
+        let _ = Assert.Throws[InvalidOperationException](() -> AssistantIdleEventBuilder().Build(durableAssistantIdleEnv))
+    }
+
+    private func AssertMissing(action Action, field string) {
+        let error = Assert.Throws[InvalidOperationException](action)
+        Assert.Contains(field, error.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func SchemaPinsEphemeralAndStabilityMarkersMatchSpecification() {
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("session.idle"))
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.idle"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.run_settled"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.holder_registered"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.start"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.resume"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.shutdown"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.error"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.warning"))
+        Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.info"))
+
+        let schemaPath = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        using let doc = JsonDocument.Parse(File.ReadAllText(schemaPath))
+        let branches = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        let definitions = doc.RootElement.GetProperty("definitions")
+        for reference in definitions.GetProperty("SessionEvent").GetProperty("oneOf").EnumerateArray() {
+            let branch = definitions.GetProperty(reference.GetProperty("$$ref").GetString()!!.Split('/')[2])
+            let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
+            branches[tag] = branch
+        }
+        Assert.Equal(10, branches.Count)
+
+        for tag in []string{"session.idle", "assistant.idle"} {
+            let branch = branches[tag]
+            Assert.Equal("stable", branch.GetProperty("stability").GetString())
+            Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
+            Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)
+        }
+
+        for tag in []string{"session.run_settled", "session.holder_registered"} {
+            let branch = branches[tag]
+            Assert.Equal("experimental", branch.GetProperty("stability").GetString())
+            Assert.DoesNotContain("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
+        }
+
+        let errorProps = doc.RootElement.GetProperty("definitions").GetProperty("SessionErrorData").GetProperty("properties")
+        for diag in []string{"stack", "statusCode", "providerCallId", "url"} {
+            Assert.Equal("experimental", errorProps.GetProperty(diag).GetProperty("x-stability").GetString())
+        }
+    }
+
+    @Fact
+    public async func ProductionLifecycleEventsRoundTripAndValidateUnderNativeAotWithZeroWarnings() Task {
+        let repoRoot = RepoPaths.FindRepoRoot()
+        let contractsProject = Path.Combine(repoRoot, "src", "Galaxy.Contracts", "Galaxy.Contracts.gsproj")
+        let workRoot = Path.Combine(repoRoot, "artifacts", "event-union-aot-${Guid.NewGuid():N}")
+        let probeDir = Path.Combine(workRoot, "probe")
+        let host = RepoPaths.ResolveDotnetPath()
+        let pairs = AllGoldenPairs()
+
+        try {
+            let _ = Directory.CreateDirectory(probeDir)
+            let gsproj =
+                "<Project>\n" +
+                "  <PropertyGroup>\n" +
+                "    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>\n" +
+                "  </PropertyGroup>\n" +
+                "  <Import Project=\"Sdk.props\" Sdk=\"Gsharp.NET.Sdk\" />\n" +
+                "  <PropertyGroup>\n" +
+                "    <OutputType>Exe</OutputType>\n" +
+                "    <TrimMode>full</TrimMode>\n" +
+                "    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>\n" +
+                "  </PropertyGroup>\n" +
+                "  <ItemGroup>\n" +
+                "    <ProjectReference Include=\"$contractsProject\" />\n" +
+                "  </ItemGroup>\n" +
+                "  <Import Project=\"Sdk.targets\" Sdk=\"Gsharp.NET.Sdk\" />\n" +
+                "</Project>\n"
+            File.WriteAllText(Path.Combine(probeDir, "Probe.gsproj"), gsproj)
+
+            let lines = List[string]()
+            for entry in pairs {
+                lines.Add(entry.Item1 + "\t" + entry.Item2)
+                lines.Add(entry.Item1 + "\t" + entry.Item3)
+            }
+            let goldenFile = Path.Combine(workRoot, "goldens.tsv")
+            File.WriteAllLines(goldenFile, lines)
+
+            let program =
+                "package EventUnionAotProbe\n\n" +
+                "import Galaxy.Contracts\n" +
+                "import System\n" +
+                "import System.IO\n" +
+                "import System.Text.Json\n\n" +
+                "func Check(ok bool, msg string) { if !ok { throw InvalidOperationException(msg) } }\n\n" +
+                "func Main(args []string) {\n" +
+                "    Check(!JsonSerializer.IsReflectionEnabledByDefault, \"reflection disabled\")\n" +
+                "    let ctx = SessionEventsJsonContext.Default\n" +
+                "    for line in File.ReadAllLines(args[0]) {\n" +
+                "        let tab = line.IndexOf('\\t')\n" +
+                "        let tag = line.Substring(0, tab)\n" +
+                "        let wire = line.Substring(tab + 1)\n" +
+                "        using let doc = JsonDocument.Parse(wire)\n" +
+                "        Check(SessionEventRecordValidator.ValidatePayload(tag, doc.RootElement.GetProperty(\"data\")).IsValid, \"validate \" + tag)\n" +
+                "        let ev = JsonSerializer.Deserialize(wire, ctx.SessionEvent)!!\n" +
+                "        Check(!(ev is UnknownSessionEvent), \"known \" + tag)\n" +
+                "        Check(JsonSerializer.Serialize[SessionEvent](ev, ctx.SessionEvent) == wire, \"roundtrip \" + tag)\n" +
+                "    }\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"session.start\", JsonElement.Parse(\"{\\\"sessionId\\\":\\\"s\\\",\\\"version\\\":\\\"1\\\",\\\"producer\\\":\\\"galaxy\\\",\\\"galaxyVersion\\\":\\\"0.1\\\",\\\"startTime\\\":\\\"t\\\"}\")).Status == SessionEventPayloadStatus.Invalid, \"string version\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"session.start\", JsonElement.Parse(\"{\\\"sessionId\\\":\\\"s\\\",\\\"version\\\":1,\\\"galaxyVersion\\\":\\\"0.1\\\",\\\"startTime\\\":\\\"t\\\"}\")).Status == SessionEventPayloadStatus.Invalid, \"missing producer\")\n" +
+                "    let unknown = JsonSerializer.Deserialize(\"{\\\"type\\\":\\\"future.aot\\\",\\\"data\\\":{\\\"k\\\":1},\\\"id\\\":\\\"$EventId\\\",\\\"timestamp\\\":\\\"$Timestamp\\\",\\\"parentId\\\":null}\", ctx.SessionEvent)!!\n" +
+                "    Check(unknown is UnknownSessionEvent, \"unknown aot\")\n" +
+                "    let edited = unknown.TransformDataObject(o -> { o[\"k\"] = 2 })\n" +
+                "    Check(edited.RawData.GetProperty(\"k\").GetInt32() == 2, \"transform aot\")\n" +
+                "    let built = SessionStartEventBuilder().WithSessionId(\"$SessionId\").WithVersion(1).WithProducer(\"galaxy\").WithGalaxyVersion(\"0.1.0\").WithStartTime(\"$Timestamp\").BuildData()\n" +
+                "    Check(built.Producer == \"galaxy\", \"builder aot\")\n" +
+                "    Console.WriteLine(\"lifecycle-aot-ok\")\n" +
+                "}\n"
+            File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)
+
+            let jitDir = Path.Combine(workRoot, "jit")
+            let _ = await RunAsync(host, []string{"build", probeDir, "-c", "Release", "-o", jitDir, "-nr:false"})
+            let jitOut = await RunAsync(host, []string{Path.Combine(jitDir, "Probe.dll"), goldenFile})
+            Assert.Contains("lifecycle-aot-ok", jitOut, StringComparison.Ordinal)
+
+            let nativeDir = Path.Combine(workRoot, "native")
+            let publishOut = await RunAsync(host, []string{
+                "publish", probeDir, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(), "-o", nativeDir,
+                "-p:PublishAot=true", "-p:TrimMode=full", "-nr:false"
+            })
+            Assert.DoesNotMatch("IL[23][0-9]{3}", publishOut)
+
+            let exe = if OperatingSystem.IsWindows() { "Probe.exe" } else { "Probe" }
+            let nativeOut = await RunAsync(Path.Combine(nativeDir, exe), []string{goldenFile})
+            Assert.Equal(jitOut, nativeOut)
+        } finally {
+            if Directory.Exists(workRoot) {
+                Directory.Delete(workRoot, true)
+            }
+        }
+    }
+
+    private async func RunAsync(executable string, arguments []string) Task[string] {
+        let options = ChildProcessOptions(executable)
+        options.WorkingDirectory = RepoPaths.FindRepoRoot()
+        options.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1"
+        options.Arguments.AddRange(arguments)
+        options.Timeout = TimeSpan.FromMinutes(5)
+        let result = await ChildProcessRunner.RunAsync(options)
+        let output = result.StdoutUtf8 + result.StderrUtf8
+        Assert.True(!result.TimedOut && result.ExitCode == 0, "$executable ${string.Join(" ", arguments)} failed:\n$output")
+        return output
+    }
+}

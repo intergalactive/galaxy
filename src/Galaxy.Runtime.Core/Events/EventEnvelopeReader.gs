@@ -9,6 +9,32 @@ import System.Text.RegularExpressions
 
 public enum EnvelopeStatus { Valid, Invalid }
 
+public enum RecordClassification { Keep, Skip, Invalid }
+
+public class RecordReadResult {
+    public let Classification RecordClassification
+    public let Event SessionEvent?
+    public let Envelope SessionEventEnvelope?
+    public let ForwardCursor int64?
+    public let Reason string?
+
+    internal init(classification RecordClassification, reason string?) {
+        Classification = classification
+        Event = nil
+        Envelope = nil
+        ForwardCursor = nil
+        Reason = reason
+    }
+
+    internal init(event SessionEvent, envelope SessionEventEnvelope, cursor int64) {
+        Classification = RecordClassification.Keep
+        Event = event
+        Envelope = envelope
+        ForwardCursor = cursor
+        Reason = nil
+    }
+}
+
 public class EnvelopeReadResult {
     public let Envelope SessionEventEnvelope?
     public let ForwardCursor int64?
@@ -47,52 +73,97 @@ public class EventEnvelopeReader {
 
     public func Read(record JsonElement, position int64) EnvelopeReadResult {
         try {
-            return Validate(record, position)
+            let (envelope, error) = ValidateEnvelopeAndPayload(record)
+            if envelope == nil {
+                return EnvelopeReadResult(error!!)
+            }
+            return EnvelopeReadResult(envelope, RecordCursor(envelope.Id, position))
         } catch (InvalidOperationException) {
             // JsonDocument decodes escaped UTF-16 lazily, including lone surrogates.
             return EnvelopeReadResult("Invalid string encoding in the event envelope.")
         }
     }
 
-    private func Validate(record JsonElement, position int64) EnvelopeReadResult {
-        if record.ValueKind != JsonValueKind.Object { return EnvelopeReadResult("Expected an event object.") }
+    // Implements 03 §10.2 record classification in normative check order:
+    // non-object/missing type -> Skip; unknown type -> Skip; invalid envelope
+    // or invalid known-type payload -> Invalid; otherwise -> Keep.
+    // The forward cursor index is updated ONLY after full classification succeeds.
+    public func Classify(record JsonElement, position int64) RecordReadResult {
+        try {
+            if record.ValueKind != JsonValueKind.Object {
+                return RecordReadResult(RecordClassification.Skip, "Record is not a JSON object.")
+            }
+            if !record.TryGetProperty("type", out let typeProp) || typeProp.ValueKind != JsonValueKind.String {
+                return RecordReadResult(RecordClassification.Skip, "Missing or non-string event type.")
+            }
+            let tag = typeProp.GetString()!!
+            if tag == "" {
+                return RecordReadResult(RecordClassification.Skip, "Empty event type.")
+            }
+            if !SessionEventRecordValidator.IsKnownType(tag) {
+                return RecordReadResult(RecordClassification.Skip, "Unknown event type '$tag'.")
+            }
+            let (envelope, error) = ValidateEnvelopeAndPayload(record)
+            if envelope == nil {
+                return RecordReadResult(RecordClassification.Invalid, error)
+            }
+            let typed = SessionEvent.FromEnvelope(envelope)
+            let cursor = RecordCursor(envelope.Id, position)
+            return RecordReadResult(typed, envelope, cursor)
+        } catch (InvalidOperationException) {
+            return RecordReadResult(RecordClassification.Invalid, "Invalid string encoding in event record.")
+        } catch (e JsonException) {
+            return RecordReadResult(RecordClassification.Invalid, e.Message)
+        }
+    }
+
+    private func RecordCursor(id string, position int64) int64 {
+        if !cursors.TryAdd(id, position) { unique = false }
+        return cursors[id]
+    }
+
+    private func ValidateEnvelopeAndPayload(record JsonElement) (SessionEventEnvelope?, string?) {
+        if record.ValueKind != JsonValueKind.Object { return (nil, "Expected an event object.") }
         for key in []string{"galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
-            if record.TryGetProperty(key, out _) { return EnvelopeReadResult("Reserved top-level member: $key.") }
+            if record.TryGetProperty(key, out _) { return (nil, "Reserved top-level member: $key.") }
         }
         let tag = StringField(record, "type")
-        if tag == "" { return EnvelopeReadResult("Expected a non-empty type.") }
+        if tag == "" { return (nil, "Expected a non-empty type.") }
         if !record.TryGetProperty("data", out let data) || data.ValueKind != JsonValueKind.Object {
-            return EnvelopeReadResult("Expected an object in data.")
+            return (nil, "Expected an object in data.")
         }
         let id = StringField(record, "id")
-        if !IsUuid(id) { return EnvelopeReadResult("Expected a hyphenated UUID in id.") }
+        if !IsUuid(id) { return (nil, "Expected a hyphenated UUID in id.") }
         let time = StringField(record, "timestamp")
         if !EventEnvelopeReader.timestamp.IsMatch(time) ||
            !DateOnly.TryParseExact(time.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) {
-            return EnvelopeReadResult("Expected a calendar-valid timestamp with offset.")
+            return (nil, "Expected a calendar-valid timestamp with offset.")
         }
         if !record.TryGetProperty("parentId", out let parent) || (parent.ValueKind != JsonValueKind.Null &&
            (parent.ValueKind != JsonValueKind.String || !IsUuid(parent.GetString()!!))) {
-            return EnvelopeReadResult("Expected parentId: UUID or null.")
+            return (nil, "Expected parentId: UUID or null.")
         }
         var agentId string? = nil
         if record.TryGetProperty("agentId", out let agent) {
-            if agent.ValueKind != JsonValueKind.String { return EnvelopeReadResult("Expected a string agentId.") }
+            if agent.ValueKind != JsonValueKind.String { return (nil, "Expected a string agentId.") }
             if agent.GetString() != "" { agentId = agent.GetString() }
         }
         if !OptionalFlag(record, "ephemeral", out let ephemeral) ||
            (SessionEventPersistence.IsAlwaysEphemeral(tag) && ephemeral != true) {
-            return EnvelopeReadResult("Expected boolean ephemeral (true for always-ephemeral types).")
+            return (nil, "Expected boolean ephemeral (true for always-ephemeral types).")
         }
         if !OptionalFlag(record, "checkpoint", out let checkpoint) {
-            return EnvelopeReadResult("Expected boolean checkpoint.")
+            return (nil, "Expected boolean checkpoint.")
+        }
+        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
+            return (nil, payloadValidation.Reason ?? "Invalid payload for event '$tag'.")
         }
         let envelope = SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: ephemeral, AgentId: agentId,
             Id: id, Timestamp: time, ParentId: parent.GetString(), Checkpoint: checkpoint
         }
-        if !cursors.TryAdd(id, position) { unique = false }
-        return EnvelopeReadResult(envelope, cursors[id])
+        return (envelope, nil)
     }
 
     private func StringField(record JsonElement, key string) string {

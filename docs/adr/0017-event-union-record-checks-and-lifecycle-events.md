@@ -67,9 +67,12 @@ whole-record `RawElement` (`JsonElement`):
   replaces only `"data"` in place on the top-level JSON object.
 - Expose reflection-free `JsonNode` transform helpers on `SessionEvent`
   (`ToDataNode`, `WithDataNode`, `TransformData`, `TransformDataObject`,
-  `WithRawData`). Typed deserialization (`ContractWire.Read`), payload
-  validation, and `ToDataNode` retry with lone UTF-16 surrogate escapes replaced
-  by `\ufffd` on strict parse failure while keeping untouched `RawData` intact.
+  `WithRawData`). Typed deserialization and payload validation can retry with
+  lone UTF-16 surrogate escapes replaced by `\ufffd`. The editable node view
+  uses replacement characters for string values and leaves undecodable
+  member names opaque. Transforms apply changes to the original tokens:
+  untouched members keep their wire spelling, and opaque members remain
+  distinct. `WithDataNode` explicitly replaces the entire payload.
 
 ### 3. NativeAOT-safe per-type record checks and unified integer parsing
 
@@ -80,6 +83,8 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
 - missing required fields (at top level or inside nested objects/maps/arrays) -> `Invalid`;
 - wrong JSON value types, invalid closed `enum` values, or `null` for
   non-nullable required fields -> `Invalid`;
+- duplicate object members, numbers outside the annotated `decimal`
+  representation, or malformed RFC 3339 payload `date-time` values -> `Invalid`;
 - exact `oneOf` single-match counting (`matches == 1`) distinct from `anyOf`
   (`matches >= 1`);
 - unified 64-bit integer acceptance via `ContractValidation.IsInt64`/`IsUInt64`
@@ -94,8 +99,10 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
 [`EventEnvelopeReader`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeReader.gs)
 invokes `SessionEventRecordValidator.ValidatePayload` during `Read`, exposes
 `Classify` implementing the normative `Keep` / `Skip` / `Invalid` order, and
-records the event ID in the forward-cursor index only after full validation and
-materialization succeed so an `Invalid` record never pollutes cursor state.
+records the event ID in the typed forward-cursor index only after full
+validation and materialization succeed. Envelope-only reads keep their own
+index and historical timestamp rules. `IdsUnique` describes the index for the
+most recent read operation.
 
 ### 4. Required-field writer builders and nested assignment tracking
 

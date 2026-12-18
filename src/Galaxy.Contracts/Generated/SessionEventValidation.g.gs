@@ -23,6 +23,9 @@ public shared class SessionEventRecordValidator {
     }
 
     public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult {
+        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data) {
+            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, "Duplicate object member in event payload.")
+        }
         try {
             return ValidatePayloadCore(tag, data)
         } catch (InvalidOperationException) {
@@ -275,6 +278,7 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "resumeTime" + "'."
             }
             if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "resumeTime" + "'." }
+            if !ContractValidation.IsDateTime(req_0) { return "Expected RFC 3339 date-time at '" + path + "." + "resumeTime" + "'." }
             if !value.TryGetProperty("eventCount", out let req_1) {
                 return "Missing required field '" + path + "." + "eventCount" + "'."
             }
@@ -433,6 +437,7 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "startTime" + "'."
             }
             if !(req_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "startTime" + "'." }
+            if !ContractValidation.IsDateTime(req_4) { return "Expected RFC 3339 date-time at '" + path + "." + "startTime" + "'." }
             if value.TryGetProperty("selectedModel", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
                 if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "selectedModel" + "'." }
             }
@@ -923,7 +928,7 @@ public shared class SessionEventRecordValidator {
             }
             if !(ContractValidation.IsInt64(req_0)) { return "Expected integer at '" + path + "." + "count" + "'." }
             if value.TryGetProperty("cost", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
-                if !(opt_1.ValueKind == JsonValueKind.Number) { return "Expected number at '" + path + "." + "cost" + "'." }
+                if !(opt_1.ValueKind == JsonValueKind.Number && opt_1.TryGetDecimal(out _)) { return "Expected number at '" + path + "." + "cost" + "'." }
             }
         }
         return nil

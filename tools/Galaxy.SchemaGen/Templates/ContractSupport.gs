@@ -2,12 +2,15 @@
 package Galaxy.Contracts
 
 import System
+import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 import System.Text.Json.Serialization.Metadata
+import System.Text.RegularExpressions
 import System.Threading
 import System.Threading.Tasks
 
@@ -43,6 +46,56 @@ public open class SessionEventBuilder {
 }
 
 internal shared class ContractValidation {
+    private let rfc3339 Regex = Regex(
+        "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\\z",
+        RegexOptions.CultureInvariant
+    )
+
+    internal func IsDateTime(value JsonElement) bool {
+        if value.ValueKind != JsonValueKind.String { return true }
+        let text = value.GetString()!!
+        if !rfc3339.IsMatch(text) ||
+           !DateOnly.TryParseExact(text.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out let date) {
+            return false
+        }
+        if text[17] != '6' { return true }
+        // A leap second can occur only in the final UTC minute of a month.
+        var minute = date.DayNumber * 1440 + TwoDigits(text, 11) * 60 + TwoDigits(text, 14)
+        if !(text[text.Length - 1] is 'Z' or 'z') {
+            let offset = text.Length - 6
+            let minutes = TwoDigits(text, offset + 1) * 60 + TwoDigits(text, offset + 4)
+            minute += if text[offset] == '-' { minutes } else { -minutes }
+        }
+        if minute < 0 || minute % 1440 != 1439 || minute / 1440 > DateOnly.MaxValue.DayNumber { return false }
+        let utcDate = DateOnly.FromDayNumber(minute / 1440)
+        return utcDate.Day == DateTime.DaysInMonth(utcDate.Year, utcDate.Month)
+    }
+
+    private func TwoDigits(text string, index int32) int32 ->
+        int32(text[index] - '0') * 10 + int32(text[index + 1] - '0')
+
+    internal func HasDuplicateMembers(value JsonElement) bool {
+        if !(value.ValueKind is JsonValueKind.Object or JsonValueKind.Array) { return false }
+        var reader = Utf8JsonReader(Encoding.UTF8.GetBytes(value.GetRawText()))
+        let objects = Stack[HashSet[string]]()
+        while reader.Read() {
+            switch reader.TokenType {
+                case JsonTokenType.StartObject: { objects.Push(HashSet[string](StringComparer.Ordinal)) }
+                case JsonTokenType.EndObject: { let _ = objects.Pop() }
+                case JsonTokenType.PropertyName: {
+                    var name string
+                    try {
+                        name = "decoded:" + reader.GetString()!!
+                    } catch (InvalidOperationException) {
+                        name = "opaque:" + Encoding.UTF8.GetString(reader.ValueSpan)
+                    }
+                    if !objects.Peek().Add(name) { return true }
+                }
+            }
+        }
+        return false
+    }
+
     internal func IsInt64(value JsonElement) bool {
         if value.ValueKind != JsonValueKind.Number {
             return false
@@ -193,6 +246,116 @@ public class ContractRawJsonConverter : JsonConverter[JsonElement] {
     }
 }
 
+internal shared class EventDataTransform {
+    internal func Project(element JsonElement, origins Dictionary[JsonNode, (JsonArray, int32)]? = nil) JsonNode? {
+        switch element.ValueKind {
+            case JsonValueKind.Undefined or JsonValueKind.Null: { return nil }
+            case JsonValueKind.Object: {
+                let result = JsonObject()
+                for member in element.EnumerateObject() {
+                    if let name = DecodedName(member) {
+                        result[name] = Project(member.Value, origins)
+                    }
+                }
+                return result
+            }
+            case JsonValueKind.Array: {
+                let result = JsonArray()
+                for item in element.EnumerateArray() {
+                    let node = Project(item, origins)
+                    if node != nil && origins != nil { origins.Add(node, (result, result.Count)) }
+                    result.Add(node)
+                }
+                return result
+            }
+            default: {
+                let raw = element.GetRawText()
+                return JsonNode.Parse(if raw.Contains("\\u", StringComparison.Ordinal) { ContractWire.SanitizeLoneSurrogates(raw) } else { raw })
+            }
+        }
+    }
+
+    internal func Apply(raw JsonElement, transform Func[JsonNode?, JsonNode?]) JsonElement {
+        let origins = Dictionary[JsonNode, (JsonArray, int32)](ReferenceEqualityComparer.Instance)
+        let node = Project(raw, origins)
+        let before = node?.DeepClone()
+        let edited = transform(node)
+        if raw.ValueKind == JsonValueKind.Undefined { return ContractWire.ToJsonElement(edited) }
+        return JsonElement.Parse(Patch(raw, before, edited, origins))
+    }
+
+    private func DecodedName(member JsonProperty) string? {
+        try {
+            return member.Name
+        } catch (InvalidOperationException) {
+            // JsonObject cannot distinguish undecodable names. They are never exposed for editing.
+            return nil
+        }
+    }
+
+    private func Patch(raw JsonElement, before JsonNode?, after JsonNode?, origins Dictionary[JsonNode, (JsonArray, int32)]) string {
+        if JsonNode.DeepEquals(before, after) { return raw.GetRawText() }
+        if let obj = after as JsonObject {
+            if let original = before as JsonObject {
+                return PatchObject(raw, original, obj, origins)
+            }
+        }
+        if let array = after as JsonArray {
+            if let original = before as JsonArray {
+                return PatchArray(raw, original, array, origins)
+            }
+        }
+        return NodeWire(after)
+    }
+
+    private func PatchObject(raw JsonElement, before JsonObject, after JsonObject, origins Dictionary[JsonNode, (JsonArray, int32)]) string {
+        let input = Encoding.UTF8.GetBytes(raw.GetRawText())
+        var reader = Utf8JsonReader(input)
+        let _ = reader.Read()
+        let output = StringBuilder("{")
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            let start = int32(reader.TokenStartIndex)
+            var name string? = nil
+            try { name = reader.GetString() } catch (InvalidOperationException) { }
+            let _ = reader.Read()
+            let valueStart = int32(reader.TokenStartIndex)
+            let value = JsonElement.ParseValue(ref reader)
+            if name != nil && !after.ContainsKey(name) { continue }
+            if output.Length > 1 { let _ = output.Append(',') }
+            if name == nil || JsonNode.DeepEquals(before[name], after[name]) {
+                let _ = output.Append(Encoding.UTF8.GetString(input, start, int32(reader.BytesConsumed) - start))
+            } else {
+                let _ = output.Append(Encoding.UTF8.GetString(input, start, valueStart - start))
+                let _ = output.Append(Patch(value, before[name], after[name], origins))
+            }
+        }
+        for name, value in after {
+            if before.ContainsKey(name) { continue }
+            if output.Length > 1 { let _ = output.Append(',') }
+            let _ = output.Append('"').Append(JsonEncodedText.Encode(name).ToString()).Append("\":").Append(NodeWire(value))
+        }
+        return output.Append('}').ToString()
+    }
+
+    private func PatchArray(raw JsonElement, before JsonArray, after JsonArray, origins Dictionary[JsonNode, (JsonArray, int32)]) string {
+        let output = StringBuilder("[")
+        for i in 0 ... after.Count {
+            if i > 0 { let _ = output.Append(',') }
+            let node = after[i]
+            if node != nil && origins.TryGetValue(node, out let origin) && Object.ReferenceEquals(origin.Item1, after) {
+                let _ = output.Append(Patch(raw[origin.Item2], before[origin.Item2], node, origins))
+            } else if before.Count == after.Count {
+                let _ = output.Append(Patch(raw[i], before[i], node, origins))
+            } else {
+                let _ = output.Append(NodeWire(node))
+            }
+        }
+        return output.Append(']').ToString()
+    }
+
+    private func NodeWire(node JsonNode?) string -> ContractWire.ToJsonElement(node).GetRawText()
+}
+
 internal shared class ContractWire {
     internal func Info[T](options JsonSerializerOptions) JsonTypeInfo[T] {
         return cast[JsonTypeInfo[T]](options.GetTypeInfo(typeof(T)))
@@ -268,15 +431,6 @@ internal shared class ContractWire {
         if !removed { return text }
         output.WriteByte(125)
         return Encoding.UTF8.GetString(output.ToArray())
-    }
-
-    internal func ToJsonNode(element JsonElement) JsonNode? {
-        if element.ValueKind == JsonValueKind.Undefined || element.ValueKind == JsonValueKind.Null {
-            return nil
-        }
-        let raw = element.GetRawText()
-        let safe = if raw.Contains("\\u", StringComparison.Ordinal) { SanitizeLoneSurrogates(raw) } else { raw }
-        return JsonNode.Parse(safe)
     }
 
     internal func SanitizeLoneSurrogates(raw string) string {

@@ -54,12 +54,25 @@ public class EnvelopeReadResult {
     }
 }
 
+internal class EventCursorIndex {
+    private let cursors Dictionary[string, int64] = Dictionary[string, int64](StringComparer.OrdinalIgnoreCase)
+    private var unique bool = true
+    internal prop IdsUnique bool -> unique
+
+    internal func Record(id string, position int64) int64 {
+        if !cursors.TryAdd(id, position) { unique = false }
+        return cursors[id]
+    }
+}
+
 // Validate the raw record before DTO binding: a missing parentId is not null,
 // and an explicit null optional flag is not an absent flag.
 public class EventEnvelopeReader {
-    private let cursors Dictionary[string, int64] = Dictionary[string, int64](StringComparer.OrdinalIgnoreCase)
-    private var unique bool = true
-    public prop IdsUnique bool -> unique
+    private let envelopeIndex EventCursorIndex = EventCursorIndex()
+    private let typedIndex EventCursorIndex = EventCursorIndex()
+    private var typedRead bool = false
+    // Uniqueness describes the index used by the most recent read operation.
+    public prop IdsUnique bool -> if typedRead { typedIndex.IdsUnique } else { envelopeIndex.IdsUnique }
 
     shared {
         // Do not round-trip through DateTimeOffset: it limits fractional precision
@@ -72,12 +85,13 @@ public class EventEnvelopeReader {
     }
 
     public func Read(record JsonElement, position int64) EnvelopeReadResult {
+        typedRead = false
         try {
             let (envelope, error) = ValidateEnvelopeAndPayload(record)
             if envelope == nil {
                 return EnvelopeReadResult(error!!)
             }
-            return EnvelopeReadResult(envelope, RecordCursor(envelope.Id, position))
+            return EnvelopeReadResult(envelope, envelopeIndex.Record(envelope.Id, position))
         } catch (InvalidOperationException) {
             // JsonDocument decodes escaped UTF-16 lazily, including lone surrogates.
             return EnvelopeReadResult("Invalid string encoding in the event envelope.")
@@ -89,6 +103,7 @@ public class EventEnvelopeReader {
     // or invalid known-type payload -> Invalid; otherwise -> Keep.
     // The forward cursor index is updated ONLY after full classification succeeds.
     public func Classify(record JsonElement, position int64) RecordReadResult {
+        typedRead = true
         try {
             if record.ValueKind != JsonValueKind.Object {
                 return RecordReadResult(RecordClassification.Skip, "Record is not a JSON object.")
@@ -108,18 +123,13 @@ public class EventEnvelopeReader {
                 return RecordReadResult(RecordClassification.Invalid, error)
             }
             let typed = SessionEvent.FromEnvelope(envelope)
-            let cursor = RecordCursor(envelope.Id, position)
+            let cursor = typedIndex.Record(envelope.Id, position)
             return RecordReadResult(typed, envelope, cursor)
         } catch (InvalidOperationException) {
             return RecordReadResult(RecordClassification.Invalid, "Invalid string encoding in event record.")
         } catch (e JsonException) {
             return RecordReadResult(RecordClassification.Invalid, e.Message)
         }
-    }
-
-    private func RecordCursor(id string, position int64) int64 {
-        if !cursors.TryAdd(id, position) { unique = false }
-        return cursors[id]
     }
 
     private func ValidateEnvelopeAndPayload(record JsonElement) (SessionEventEnvelope?, string?) {

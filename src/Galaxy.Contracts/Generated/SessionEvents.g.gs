@@ -1284,22 +1284,22 @@ public sealed partial class SessionEvent {
             case unknown is UnknownSessionEvent: unknown.rawData
         }
     }
-    public func ToDataNode() JsonNode? -> ContractWire.ToJsonNode(RawData)
+    public func ToDataNode() JsonNode? -> EventDataTransform.Project(RawData)
     shared {
         public func FromEnvelope(envelope SessionEventEnvelope) SessionEvent -> SessionEventConverter.Bind(envelope, default(JsonElement))
     }
     public func WithDataNode(node JsonNode?) SessionEvent -> WithRawData(ContractWire.ToJsonElement(node))
     public func TransformData(transform Func[JsonNode?, JsonNode?]) SessionEvent {
         ArgumentNullException.ThrowIfNull(transform)
-        return WithDataNode(transform(ToDataNode()))
+        return WithRawData(EventDataTransform.Apply(RawData, transform))
     }
     public func TransformDataObject(transform Action[JsonObject]) SessionEvent {
         ArgumentNullException.ThrowIfNull(transform)
-        let node = ToDataNode()
-        if node == nil || !(node is JsonObject) { throw InvalidOperationException("Event '$Type' data is not a JSON object.") }
-        let obj = node.AsObject()
-        transform(obj)
-        return WithDataNode(obj)
+        return TransformData(node -> {
+            if node == nil || !(node is JsonObject) { throw InvalidOperationException("Event '$Type' data is not a JSON object.") }
+            transform(node.AsObject())
+            return node
+        })
     }
     public func WithRawData(rawData JsonElement) SessionEvent {
         let cloned = rawData.Clone()

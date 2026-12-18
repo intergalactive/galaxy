@@ -38,6 +38,9 @@ internal class EventValidationEmitter {
         }
 
         source.Line("    public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult {")
+        source.Line("        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data) {")
+        source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, \"Duplicate object member in event payload.\")")
+        source.Line("        }")
         source.Line("        try {")
         source.Line("            return ValidatePayloadCore(tag, data)")
         source.Line("        } catch (InvalidOperationException) {")
@@ -169,6 +172,9 @@ internal class EventValidationEmitter {
         }
 
         EmitTypeCheck(schema)
+        if Text(schema, "format") == "date-time" {
+            source.Line("        if !ContractValidation.IsDateTime(value) { return \"Expected RFC 3339 date-time at '\" + path + \"'.\" }")
+        }
         EmitConstCheck(schema)
         EmitClosedEnumCheck(schema)
         EmitMinLengthCheck(schema)
@@ -184,7 +190,7 @@ internal class EventValidationEmitter {
         let typeProp = Field(schema, "type")
         if typeProp.ValueKind == JsonValueKind.String {
             let expected = typeProp.GetString()!!
-            let check = TypePredicate(expected, "value", isUnsigned)
+            let check = TypePredicate(expected, "value", isUnsigned, Text(schema, "x-type") == "decimal")
             if check != "" {
                 source.Line("        if !($check) { return \"Expected $expected at '\" + path + \"'.\" }")
             }
@@ -196,7 +202,7 @@ internal class EventValidationEmitter {
             for item in typeProp.EnumerateArray() {
                 if item.ValueKind == JsonValueKind.String {
                     let t = item.GetString()!!
-                    let pred = TypePredicate(t, "value", isUnsigned)
+                    let pred = TypePredicate(t, "value", isUnsigned, Text(schema, "x-type") == "decimal")
                     if pred != "" {
                         preds.Add("($pred)")
                         names.Add(t)
@@ -224,13 +230,14 @@ internal class EventValidationEmitter {
         }
     }
 
-    private func TypePredicate(schemaType string, expr string, isUnsigned bool) string {
+    private func TypePredicate(schemaType string, expr string, isUnsigned bool, isDecimal bool) string {
         return switch schemaType {
             case "object": "$expr.ValueKind == JsonValueKind.Object"
             case "array": "$expr.ValueKind == JsonValueKind.Array"
             case "string": "$expr.ValueKind == JsonValueKind.String"
             case "integer": if isUnsigned { "ContractValidation.IsUInt64($expr)" } else { "ContractValidation.IsInt64($expr)" }
-            case "number": "$expr.ValueKind == JsonValueKind.Number"
+            case "number": if isDecimal { "$expr.ValueKind == JsonValueKind.Number && $expr.TryGetDecimal(out _)" }
+                           else { "$expr.ValueKind == JsonValueKind.Number" }
             case "boolean": "ContractValidation.IsBoolean($expr)"
             case "null": "$expr.ValueKind == JsonValueKind.Null"
             default: ""
@@ -383,9 +390,12 @@ internal class EventValidationEmitter {
             if typeProp.ValueKind == JsonValueKind.String {
                 let t = typeProp.GetString()!!
                 let isUnsigned = Text(propSchema, "format") == "uint64" || Text(propSchema, "x-type") == "uint64"
-                let pred = TypePredicate(t, valueVar, isUnsigned)
+                let pred = TypePredicate(t, valueVar, isUnsigned, Text(propSchema, "x-type") == "decimal")
                 if pred != "" {
                     source.Line("${indent}if !($pred) { return \"Expected $t at '\" + $pathExpr + \"'.\" }")
+                    if Text(propSchema, "format") == "date-time" {
+                        source.Line("${indent}if !ContractValidation.IsDateTime($valueVar) { return \"Expected RFC 3339 date-time at '\" + $pathExpr + \"'.\" }")
+                    }
                     return
                 }
             }

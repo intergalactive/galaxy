@@ -401,6 +401,41 @@ public class EventEnvelopeTests {
     }
 
     @Theory
+    @InlineData("session.error", "{\"errorType\":false,\"error\\u0054ype\":\"query\",\"message\":\"error\"}", "Duplicate")
+    @InlineData("session.shutdown", "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":0,\"sessionStartTime\":0,\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{\"m\":{\"requests\":{\"count\":1,\"cost\":1e100},\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}}}", "cost")
+    public func CreateAndBridgeRejectUnbindablePayloadsBeforeAdmittingThem(tag string, raw string, reason string) {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let first = writer.Create("session.run_settled", Json("{}"))
+        let data = Json(raw)
+        let create = Assert.Throws[ArgumentException](() -> writer.Create(tag, data))
+        Assert.Contains(reason, create.Message, StringComparison.Ordinal)
+        let child = SessionEventEnvelope{Type: tag, Data: data}
+        let bridge = Assert.Throws[ArgumentException](() -> writer.Bridge(child, "agent"))
+        Assert.Contains(reason, bridge.Message, StringComparison.Ordinal)
+        Assert.Equal(first.Id, writer.Create("session.run_settled", Json("{}")).ParentId)
+    }
+
+    @Fact
+    public func EnvelopeReadsAndTypedClassificationIndexTheSameIdIndependently() {
+        let reader = EventEnvelopeReader()
+        let fields = "\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null,\"data\":{}"
+        let unknown = Json("{$fields,\"type\":\"future.event\"}")
+        let known = Json("{$fields,\"type\":\"session.run_settled\"}")
+        Assert.Equal(10L, reader.Read(unknown, 10).ForwardCursor)
+        Assert.Equal(RecordClassification.Skip, reader.Classify(unknown, 10).Classification)
+        let kept = reader.Classify(known, 20)
+        Assert.Equal(RecordClassification.Keep, kept.Classification)
+        Assert.Equal(20L, kept.ForwardCursor)
+        Assert.True(reader.IdsUnique)
+        Assert.Equal(10L, reader.Read(known, 30).ForwardCursor)
+        Assert.False(reader.IdsUnique)
+        Assert.Equal(RecordClassification.Skip, reader.Classify(unknown, 40).Classification)
+        Assert.True(reader.IdsUnique)
+        Assert.Equal(20L, reader.Classify(known, 50).ForwardCursor)
+        Assert.False(reader.IdsUnique)
+    }
+
+    @Theory
     @InlineData("1.5")
     @InlineData("1.0000000000000000000000000000001")
     public func IntegralDecimalVersionAndInvalidRecordDoNotPolluteForwardCursor(fraction string) {

@@ -437,6 +437,29 @@ public class SessionEventUnionTests {
     }
 
     @Fact
+    public func NodeTransformPreservesOpaqueAndEscapedMemberSlicesAroundNestedEdits() {
+        let data = "{\"future\\u0058\":\"\\u0041\",\"\\ud800\":1,\"\\ud801\":2,\"nested\":[{\"\\ud802\":3,\"value\":\"\\u0042\",\"edit\":0,\"remove\":true}]}"
+        let event = JsonSerializer.Deserialize(EnvelopeJson("future.event", data, nil), SessionEventsJsonContext.Default.SessionEvent)!!
+        let edited = event.TransformDataObject(obj -> {
+            let items = obj["nested"]!!.AsArray()
+            items[0]!!["edit"] = 1
+            let _ = items[0]!!.AsObject().Remove("remove")
+            items.Insert(0, nil)
+        })
+        let expected = "{\"future\\u0058\":\"\\u0041\",\"\\ud800\":1,\"\\ud801\":2,\"nested\":[null,{\"\\ud802\":3,\"value\":\"\\u0042\",\"edit\":1}]}"
+        Assert.Equal(expected, edited.RawData.GetRawText())
+    }
+
+    @Theory
+    @InlineData("not-a-date")
+    @InlineData("2026-02-29T12:00:00Z")
+    @InlineData("2026-12-17T12:00:00")
+    public func ResumeBuilderRejectsInvalidPayloadDateTime(value string) {
+        let error = Assert.Throws[InvalidOperationException](() -> SessionResumeEventBuilder(value, 1).BuildData())
+        Assert.Contains("resumeTime", error.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func NestedRequiredFieldsFailWhenOmittedAndSucceedWhenExplicitlyZero() {
         let emptyMetrics = Dictionary[string, ModelMetric]()
 

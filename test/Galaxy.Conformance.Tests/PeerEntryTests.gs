@@ -709,10 +709,10 @@ public class PeerEntryTests {
     @Fact
     public async func Exit_ReturnsExactCodeAndSkipsTrailingEntries() Task {
         using let harness = InMemoryPeerHarness()
-        let script = PeerJson.Parse("[{\"exit\":{\"code\":42}},{\"expect\":{\"method\":\"ping\"}}]")
+        let script = PeerJson.Parse("[{\"exit\":{\"code\":-4.2e1}},{\"expect\":{\"method\":\"ping\"}}]")
         let outcome = await PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, true)
             .RunAsync(script, CancellationToken.None)
-        Assert.Equal(42, outcome.ExitCode)
+        Assert.Equal(-42, outcome.ExitCode)
         Assert.True(outcome.ExplicitExit)
     }
 
@@ -721,7 +721,7 @@ public class PeerEntryTests {
         let clock = ManualTimeProvider()
         using let harness = InMemoryPeerHarness()
         let script = PeerJson.Parse(
-            "[{\"quiet\":{\"ms\":300}},{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}}," +
+            "[{\"quiet\":{\"ms\":3e2}},{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}}," +
             "{\"reply\":{\"to\":\"p\",\"result\":{\"ok\":true,\"message\":\"after-quiet\"}}}]"
         )
         let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, clock, true)
@@ -744,6 +744,18 @@ public class PeerEntryTests {
         await loud.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}")
         let ex = await Assert.ThrowsAsync[InvalidDataException](() -> loudRun.WaitAsync(TimeSpan.FromSeconds(3)))
         Assert.Contains("quiet window", ex.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func Wait_AcceptsAnIntegralDecimalDuration() Task {
+        let clock = ManualTimeProvider()
+        using let harness = InMemoryPeerHarness()
+        let run = PeerEngine(FixtureValidator(), harness.Transport, nil, clock, false)
+            .RunAsync(PeerJson.Parse("[{\"wait\":{\"ms\":5.0}}]"), CancellationToken.None)
+        clock.Advance(TimeSpan.FromMilliseconds(4))
+        Assert.False(run.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
     }
 
     @Fact
@@ -846,6 +858,41 @@ public class PeerEntryTests {
 
         harness.CloseClientInput()
         let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func AnyOrder_BindsCapturesInDeclarationOrderRegardlessOfArrival() Task {
+        using let harness = InMemoryPeerHarness()
+        let script = PeerJson.Parse(
+            "[{\"anyOrder\":[" +
+            "{\"expect\":{\"method\":\"echo\",\"params\":{\"tag\":\"first\",\"value\":\"$$capture:v\"}}}," +
+            "{\"expect\":{\"method\":\"echo\",\"params\":{\"tag\":\"second\",\"value\":\"$$ref:v\"}}}]}]"
+        )
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"echo\",\"params\":{\"tag\":\"second\",\"value\":17}}")
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"echo\",\"params\":{\"tag\":\"first\",\"value\":17}}")
+        let _ = await PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+            .RunAsync(script, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Theory
+    @InlineData(false, "no candidate frame")
+    @InlineData(true, "matching search budget exceeded")
+    public async func AnyOrder_PrunesImpossibleLiteralsAndBoundsAmbiguousReferenceSearch(useReference bool, expected string) Task {
+        using let harness = InMemoryPeerHarness()
+        let expectations = List[string]()
+        for i in 0 ... 11 {
+            let expectation = if i == 0 { "{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"$$capture:v\"}}}" }
+                              else { "{\"expect\":{\"method\":\"ping\"}}" }
+            expectations.Add(expectation)
+            await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":${i + 1},\"method\":\"ping\",\"params\":{\"message\":\"$i\"}}")
+        }
+        let lastPattern = if useReference { "$$ref:v" } else { "missing" }
+        expectations.Add("{\"expect\":{\"method\":\"ping\",\"params\":{\"message\":\"$lastPattern\"}}}")
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\",\"params\":{\"message\":\"12\"}}")
+        let script = PeerJson.Parse("[{\"anyOrder\":[" + string.Join(",", expectations) + "]}]")
+        let ex = await Assert.ThrowsAsync[InvalidDataException](() -> PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+            .RunAsync(script, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Contains(expected, ex.Message, StringComparison.Ordinal)
     }
 
     @Fact

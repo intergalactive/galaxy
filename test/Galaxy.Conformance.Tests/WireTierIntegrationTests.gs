@@ -253,7 +253,8 @@ public class WireTierIntegrationTests {
                 Assert.Equal(i, doc.GetProperty("exitCode").GetInt32())
             } else {
                 Assert.Equal("failed", SuiteJson.Text(doc, "status"))
-                Assert.Equal("err-$i", SuiteJson.Text(doc, "error"))
+                Assert.Equal("scriptFailed", SuiteJson.Text(doc, "reason"))
+                Assert.False(doc.TryGetProperty("error", out _))
             }
         }
 
@@ -279,8 +280,39 @@ public class WireTierIntegrationTests {
         if idx % 2 == 0 {
             await log.WriteCompletedAsync(idx, idx)
         } else {
-            await log.WriteFailedAsync(idx, "err-$idx")
+            await log.WriteFailedAsync(idx)
         }
+    }
+
+    @Fact
+    public func OmittedPeerAndEmptyPeerEachWriteOneOptionalEmptyIncarnation() {
+        using let dir = TestTempDirectory("peer-default")
+        for scenario in []string{"{}", "{\"peer\":[]}"} {
+            using let session = PeerRunSession(PeerLaunchOptions(PeerPath(), BundlePath()), SuiteJson.Parse(scenario), dir.ChildPath("data"))
+            Assert.False(session.RequiresLaunch)
+            Assert.Equal(1, session.ExpectedIncarnations)
+            let script = SuiteJson.Parse(File.ReadAllText(session.PeerArgs[1])).GetProperty("incarnations")
+            Assert.Equal(1, script.GetArrayLength())
+            Assert.Equal(0, script[0].GetArrayLength())
+        }
+    }
+
+    @Theory
+    @InlineData("{\"incarnation\":0e0,\"status\":\"failed\",\"error\":\"private-rpc-value\"}", "peer incarnation 0: script failed")
+    @InlineData("{\"incarnation\":-1.0,\"status\":\"failed\",\"reason\":\"private-rpc-value\"}", "peer startup failed")
+    @InlineData("{\"incarnation\":0,\"status\":\"private-rpc-value\"}", "invalid peer verdict")
+    @InlineData("{\"incarnation\":\"private-rpc-value\"", "invalid peer verdict")
+    public async func VerdictReportingDoesNotCopyPeerSuppliedValuesIntoJUnit(verdict string, diagnostic string) Task {
+        using let dir = TestTempDirectory("peer-redaction")
+        using let session = PeerRunSession(PeerLaunchOptions(PeerPath(), BundlePath()), SuiteJson.Parse("{}"), dir.ChildPath("data"))
+        File.WriteAllText(Path.Combine(session.VerdictsDirectory, "test.verdict.json"), verdict + "\n")
+        let failure = await session.VerifyAsync(false, TimeProvider.System)
+        Assert.Equal(diagnostic, failure)
+        let report = dir.ChildPath("result.xml")
+        let _ = JUnit.Write(report, "selftest", List[ScenarioResult]{ScenarioResult("test", "verdict", TimeSpan.Zero, failure, nil)})
+        let xml = File.ReadAllText(report)
+        Assert.Contains(diagnostic, xml, StringComparison.Ordinal)
+        Assert.DoesNotContain("private-rpc-value", xml, StringComparison.Ordinal)
     }
 
     @Fact
@@ -391,6 +423,78 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
+    public async func SelfTestDriver_LatchesCancellationDuringRecoveryWithoutCancellingOnRetiredOwner() Task {
+        using let dir = TestTempDirectory("selftest-cancel-recovery")
+        let script = dir.ChildPath("script.json")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "{\"incarnations\":[" +
+            "[{\"expect\":{\"method\":\"ping\"}},{\"exit\":{\"code\":1}}]," +
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"next\"}},{\"expectCancel\":{\"to\":\"next\"}}," +
+            "{\"reply\":{\"to\":\"next\",\"result\":{\"ok\":true,\"message\":\"cancel-seen\"}}}]]}")
+        File.WriteAllText(state, "")
+
+        let enteredPublish = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowPublish = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        using let stepWriter = StreamWriter(inPipe.Writer.AsStream(), UTF8Encoding(false))
+        using let stepReader = StreamReader(inPipe.Reader.AsStream(), UTF8Encoding(false))
+        using let obsWriter = StreamWriter(outPipe.Writer.AsStream(), UTF8Encoding(false))
+        using let obsReader = StreamReader(outPipe.Reader.AsStream(), UTF8Encoding(false))
+        stepWriter.AutoFlush = true
+        obsWriter.AutoFlush = true
+        let driver = SelfTestDriver(stepReader, obsWriter, () -> {
+            let _ = enteredPublish.TrySetResult(true)
+            return allowPublish.Task
+        })
+        let run = driver.RunAsync()
+        let peerPath = JsonSerializer.Serialize(PeerPath())
+        let scriptPath = JsonSerializer.Serialize(script)
+        let statePath = JsonSerializer.Serialize(state)
+        let bundlePath = JsonSerializer.Serialize(BundlePath())
+        try {
+            await stepWriter.WriteLineAsync("{\"id\":\"new\",\"op\":\"client.new\",\"args\":{\"connection\":{\"kind\":\"stdio\",\"path\":$peerPath,\"args\":[\"--script\",$scriptPath,\"--state-file\",$statePath,\"--schema-bundle\",$bundlePath]}}}")
+            let _ = await ReadStepAsync(obsReader, "new")
+            await stepWriter.WriteLineAsync("{\"id\":\"start\",\"op\":\"client.start\",\"args\":{}}")
+            let _ = await ReadStepAsync(obsReader, "start")
+            await stepWriter.WriteLineAsync("{\"id\":\"lost\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}}}")
+            let lost = await ReadStepAsync(obsReader, "lost")
+            Assert.Equal("runtimeRestarted", SuiteJson.Text(lost, "errorKind"))
+            let _ = await enteredPublish.Task.WaitAsync(TimeSpan.FromSeconds(5))
+
+            await stepWriter.WriteLineAsync("{\"id\":\"stale-cancel\",\"op\":\"cancel\",\"args\":{\"step\":\"lost\"}}")
+            let stale = await ReadStepAsync(obsReader, "stale-cancel")
+            Assert.Equal("runtimeRestarted", SuiteJson.Text(stale, "errorKind"))
+            await stepWriter.WriteLineAsync("{\"id\":\"next\",\"op\":\"rpc\",\"async\":true,\"args\":{\"method\":\"ping\",\"params\":{}}}")
+            await stepWriter.WriteLineAsync("{\"id\":\"cancel\",\"op\":\"cancel\",\"args\":{\"step\":\"next\"}}")
+            let cancel = await ReadStepAsync(obsReader, "cancel")
+            Assert.Equal("result", SuiteJson.Text(cancel, "kind"))
+            let _ = allowPublish.TrySetResult(true)
+
+            let next = await ReadStepAsync(obsReader, "next")
+            Assert.Equal("cancel-seen", SuiteJson.Text(next.GetProperty("value"), "message"))
+            await stepWriter.WriteLineAsync("{\"id\":\"stop\",\"op\":\"client.stop\",\"args\":{}}")
+            let _ = await ReadStepAsync(obsReader, "stop")
+        } finally {
+            let _ = allowPublish.TrySetResult(true)
+            inPipe.Writer.Complete()
+            let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+            outPipe.Writer.Complete()
+        }
+    }
+
+    private async func ReadStepAsync(reader StreamReader, step string) Task[JsonElement] {
+        while true {
+            let observation = SuiteJson.Parse((await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+            if SuiteJson.Text(observation, "kind") == "recovery" {
+                continue
+            }
+            Assert.Equal(step, SuiteJson.Text(observation, "step"))
+            return observation
+        }
+    }
+
+    @Fact
     public async func SelfTestDriver_ImmediateFollowupRpcAfterLossNeverUsesDeadConnection() Task {
         using let dir = TestTempDirectory("selftest-retire-before-wake")
         // Incarnation 1 receives ping1 and exits WITHOUT replying (failing ping1 with runtimeRestarted).
@@ -459,7 +563,8 @@ public class WireTierIntegrationTests {
             .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
         Assert.Null(result.Error)
         Assert.NotNull(result.Failure)
-        Assert.Contains("scenario ended before step 'unrecorded'", result.Failure!!, StringComparison.Ordinal)
+        Assert.Contains("peer incarnation 0: script failed", result.Failure!!, StringComparison.Ordinal)
+        Assert.DoesNotContain("unrecorded", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Fact

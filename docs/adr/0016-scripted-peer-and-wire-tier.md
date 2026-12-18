@@ -25,10 +25,14 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   replaces it in P02.02. Support 1,000-level JSON nesting, 64 KiB header cap,
   16 MiB test-only maximum body cap with incremental chunked body reads (no
   upfront allocation of declared length), and strict UTF-8 decoding.
-- Execute every `PeerScript` entry in order: `expect`, `anyOrder` (backtracking
-  over overlapping patterns with isolated per-branch capture clones before
-  committing), `reply`, `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
+- Execute every `PeerScript` entry in order: `expect`, `anyOrder`, `reply`,
+  `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
   or `step`), `stderr`, `stdout`, `closeTransport`, `exit`, and `quiet`.
+- `anyOrder` filters candidate frames by method, shape and literals, then
+  matches in declaration order so references can use earlier captures even
+  when frames arrive in reverse order. It commits aliases and captures only
+  after finding a complete assignment. Groups allow up to 256 expectations
+  and 100,000 search visits.
 - Register client wire request IDs as frames are decoded, separately from
   script aliases. Reject duplicate IDs while the first reply is in flight.
   Permit reuse after the reply write completes. Canonicalize numeric IDs as
@@ -102,7 +106,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   budget. If the tree stalls, the runner falls back to bounded containment
   cleanup. After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
-  surfacing peer failures cleanly in JUnit XML without echoing raw payloads.
+  surfacing peer failures in JUnit XML using fixed categories and never copying
+  exception messages or other peer-provided text from verdict records.
+  An omitted `peer` and `peer: []` both define one optional empty incarnation.
 - Running any selected, unskipped wire-tier scenario with a non-empty `peer`
   script requires `--peer` and fails explicitly if omitted.
 
@@ -115,7 +121,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   never register them in `conformance/manifests/` or `conformance/coverage.json`.
   The self-test driver settles pending calls on transport loss, but does not
   spawn a replacement until it has observed the prior process exit. Once
-  recovery is exhausted, new calls report `recoveryFailed`.
+  recovery is exhausted, new calls report `recoveryFailed`. A pending step can
+  receive a cancellation during recovery; the driver sends it after the request
+  and only on the connection that owns that request.
 - Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
   [the wire conformance workflow](../../.github/workflows/conformance-wire.yml).
   It runs `validate` and `selftest` only on pushes to `main` and pull requests

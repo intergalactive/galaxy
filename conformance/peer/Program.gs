@@ -113,7 +113,7 @@ async func Main(args []string) Task[int32] {
         if incarnation < 0 || incarnation >= incarnations.Count {
             let msg = "unexpected peer incarnation $incarnation (script defines ${incarnations.Count})"
             Console.Error.WriteLine(msg)
-            await RecordFailureAsync(resultLog, incarnation, msg)
+            await RecordFailureAsync(resultLog, incarnation)
             return 1
         }
 
@@ -131,7 +131,7 @@ async func Main(args []string) Task[int32] {
     } catch (e Exception) {
         let message = e.Message
         Console.Error.WriteLine("galaxy-conformance-peer: $message")
-        await RecordFailureAsync(resultLog, if claimed { incarnation } else { -1 }, message)
+        await RecordFailureAsync(resultLog, if claimed { incarnation } else { -1 })
         return 1
     }
 }
@@ -175,10 +175,10 @@ async func FinishIncarnationAsync(run Task[int32], transport StreamPeerTransport
     }
 }
 
-func RecordFailureAsync(log PeerResultLog?, incarnation int32, message string) Task {
+func RecordFailureAsync(log PeerResultLog?, incarnation int32) Task {
     if let verdicts = log {
-        return if incarnation < 0 { verdicts.WriteStartupFailureAsync(message) }
-               else { verdicts.WriteFailedAsync(incarnation, message) }
+        return if incarnation < 0 { verdicts.WriteStartupFailureAsync() }
+               else { verdicts.WriteFailedAsync(incarnation) }
     }
     return Task.CompletedTask
 }

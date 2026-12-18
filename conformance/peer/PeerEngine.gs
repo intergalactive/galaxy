@@ -117,11 +117,13 @@ public class PeerEngine {
                 case "exit" {
                     await SealInboundAsync(token)
                     EnsureNoQueuedInboundFrames("exit")
-                    let code = payload.GetProperty("code").GetInt32()
+                    if !ExactJsonNumber.TryGetInt32(payload.GetProperty("code"), out let code) {
+                        throw InvalidDataException("exit code must be a signed 32-bit integer")
+                    }
                     return PeerRunOutcome(code, true)
                 }
                 case "quiet" {
-                    let ms = payload.GetProperty("ms").GetInt32()
+                    let ms = DurationMilliseconds(payload.GetProperty("ms"))
                     await transport.CheckQuietAsync(TimeSpan.FromMilliseconds(ms), clock, token)
                 }
                 default {
@@ -230,13 +232,23 @@ public class PeerEngine {
         if payload.ValueKind != JsonValueKind.Array || payload.GetArrayLength() == 0 {
             throw InvalidDataException("anyOrder requires a non-empty array of expect entries")
         }
+        if payload.GetArrayLength() > 256 {
+            throw InvalidDataException("anyOrder supports at most 256 expectations")
+        }
         let entries = List[JsonElement]()
         let methodCounts = Dictionary[string, int32](StringComparer.Ordinal)
+        let aliases = HashSet[string](StringComparer.Ordinal)
         for item in payload.EnumerateArray() {
             if item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("expect", out let expectEntry) {
                 throw InvalidDataException("anyOrder items must be expect entries")
             }
             entries.Add(expectEntry)
+            if expectEntry.TryGetProperty("as", out let alias) {
+                let name = alias.GetString()!!
+                if clientRequests.ContainsKey(name) || !aliases.Add(name) {
+                    throw InvalidDataException("anyOrder: duplicate request alias")
+                }
+            }
             let method = expectEntry.GetProperty("method").GetString()!!
             methodCounts[method] = methodCounts.GetValueOrDefault(method, 0) + 1
         }
@@ -260,85 +272,86 @@ public class PeerEngine {
             received.Add(ValidatedClientFrame(frame, kind))
         }
 
-        // Find a complete assignment across all permutations before committing captures or aliases.
+        AssignAnyOrder(entries, received, token)
+    }
+
+    private func AssignAnyOrder(entries List[JsonElement], received List[ValidatedClientFrame], token CancellationToken) {
+        let candidates = List[List[int32]]()
+        for i in 0 ... entries.Count {
+            let entry = entries[i]
+            let method = entry.GetProperty("method").GetString()!!
+            let needsId = entry.TryGetProperty("as", out _)
+            let hasParams = entry.TryGetProperty("params", out let expected)
+            let viable = List[int32]()
+            for j in 0 ... received.Count {
+                token.ThrowIfCancellationRequested()
+                let item = received[j]
+                if item.Frame.GetProperty("method").GetString() == method && (!needsId || item.Kind == FrameKind.Request) &&
+                   (!hasParams || matcher.CouldMatch(expected, ExtractFrameParams(item.Frame))) {
+                    viable.Add(j)
+                }
+            }
+            if viable.Count == 0 {
+                throw InvalidDataException("anyOrder: no candidate frame for expectation ${i + 1}")
+            }
+            candidates.Add(viable)
+        }
+
         let used = [entries.Count]bool
-        let assignedAliases = Dictionary[string, StoredClientRequest](StringComparer.Ordinal)
-        let reasons = List[string]()
-        let solved = SolveAnyOrder(received, entries, 0, used, matcher.Clone(), assignedAliases, reasons)
+        let assignment = [entries.Count]int32
+        var budget = 100000
+        let solved = SolveAnyOrder(received, entries, candidates, 0, used, assignment, matcher, token, ref budget)
         if let committed = solved {
             matcher.CopyFrom(committed)
-            for alias, req in assignedAliases {
-                clientRequests.Add(alias, req)
+            for i in 0 ... entries.Count {
+                if entries[i].TryGetProperty("as", out let alias) {
+                    let frame = received[assignment[i]].Frame
+                    let id = frame.GetProperty("id")
+                    clientRequests.Add(alias.GetString()!!, StoredClientRequest(id, ApiSchemaValidator.RequestIdKey(id),
+                                                                               frame.GetProperty("method").GetString()!!))
+                }
             }
             return
         }
-        let expected = string.Join(", ", entries.Select(x -> x.GetProperty("method").GetString()!!))
-        let detail = if reasons.Count > 0 { " (" + string.Join("; ", reasons.Distinct(StringComparer.Ordinal)) + ")" } else { "" }
-        throw InvalidDataException("anyOrder: no valid matching assignment for [${expected}]$detail")
+        throw InvalidDataException("anyOrder: no valid assignment satisfies all expectations and capture references")
     }
 
     private func SolveAnyOrder(
         received List[ValidatedClientFrame],
         entries List[JsonElement],
-        frameIndex int32,
+        candidates List[List[int32]],
+        slot int32,
         used []bool,
+        assignment []int32,
         currentMatcher PatternMatcher,
-        assignedAliases Dictionary[string, StoredClientRequest],
-        reasons List[string]
+        token CancellationToken,
+        ref budget int32
     ) PatternMatcher? {
-        if frameIndex == received.Count {
+        if slot == entries.Count {
             return currentMatcher
         }
-        let item = received[frameIndex]
-        let frame = item.Frame
-        let kind = item.Kind
-        let actualMethod = frame.GetProperty("method").GetString()!!
-
-        for i in 0 ... entries.Count {
+        let hasParams = entries[slot].TryGetProperty("params", out let expected)
+        for i in candidates[slot] {
+            token.ThrowIfCancellationRequested()
+            budget--
+            if budget < 0 {
+                throw InvalidDataException("anyOrder: matching search budget exceeded")
+            }
             if used[i] {
                 continue
             }
-            let candidate = entries[i]
-            let expectedMethod = candidate.GetProperty("method").GetString()!!
-            if expectedMethod != actualMethod {
-                continue
-            }
-            var alias string? = nil
-            if candidate.TryGetProperty("as", out let aliasEl) {
-                let name = aliasEl.GetString()!!
-                if kind != FrameKind.Request {
-                    reasons.Add("'$expectedMethod' (as '$name') requires a request id")
-                    continue
-                }
-                if clientRequests.ContainsKey(name) || assignedAliases.ContainsKey(name) {
-                    reasons.Add("duplicate request alias '$name'")
-                    continue
-                }
-                alias = name
-            }
-            let branchMatcher = currentMatcher.Clone()
-            var matched = true
-            if candidate.TryGetProperty("params", out let expectedParams) {
+            let branchMatcher = if hasParams { currentMatcher.Clone() } else { currentMatcher }
+            if hasParams {
                 try {
-                    branchMatcher.Match(expectedParams, ExtractFrameParams(frame))
-                } catch (e InvalidDataException) {
-                    matched = false
-                    reasons.Add(e.Message)
+                    branchMatcher.Match(expected, ExtractFrameParams(received[i].Frame))
+                } catch (InvalidDataException) {
+                    continue
                 }
-            }
-            if !matched {
-                continue
             }
             used[i] = true
-            if let name = alias {
-                let idEl = frame.GetProperty("id")
-                assignedAliases.Add(name, StoredClientRequest(idEl, ApiSchemaValidator.RequestIdKey(idEl), actualMethod))
-            }
-            if let result = SolveAnyOrder(received, entries, frameIndex + 1, used, branchMatcher, assignedAliases, reasons) {
+            assignment[slot] = i
+            if let result = SolveAnyOrder(received, entries, candidates, slot + 1, used, assignment, branchMatcher, token, ref budget) {
                 return result
-            }
-            if let name = alias {
-                let _ = assignedAliases.Remove(name)
             }
             used[i] = false
         }
@@ -451,6 +464,13 @@ public class PeerEngine {
         }
     }
 
+    private func DurationMilliseconds(value JsonElement) int32 {
+        if !ExactJsonNumber.TryGetNonNegativeInt32(value, out let ms) {
+            throw InvalidDataException("duration must be a non-negative 32-bit integer")
+        }
+        return ms
+    }
+
     private async func HandleWaitAsync(payload JsonElement, token CancellationToken) Task {
         let hasMs = payload.TryGetProperty("ms", out let msEl)
         let hasStep = payload.TryGetProperty("step", out let stepEl)
@@ -458,7 +478,7 @@ public class PeerEngine {
             throw InvalidDataException("wait: must provide exactly one of 'ms' or 'step'")
         }
         if hasMs {
-            let ms = msEl.GetInt32()
+            let ms = DurationMilliseconds(msEl)
             if ms < 0 {
                 throw InvalidDataException("wait: ms cannot be negative")
             }

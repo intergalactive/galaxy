@@ -1,6 +1,7 @@
 package Galaxy.Conformance
 
 import Galaxy.Base.Processes
+import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
@@ -44,10 +45,7 @@ public class PeerRunSession : IDisposable {
 
         private func ExtractIncarnationsStatic(scenario JsonElement, out requiresLaunch bool) List[JsonElement] {
             let list = List[JsonElement]()
-            if !scenario.TryGetProperty("peer", out let peerEl) {
-                requiresLaunch = false
-                return list
-            }
+            let peerEl = if scenario.TryGetProperty("peer", out let explicitPeer) { explicitPeer } else { SuiteJson.Parse("[]") }
             if peerEl.ValueKind == JsonValueKind.Array {
                 list.Add(peerEl)
                 requiresLaunch = peerEl.GetArrayLength() > 0
@@ -248,6 +246,9 @@ public class PeerRunSession : IDisposable {
                 continue
             } catch (UnauthorizedAccessException) {
                 continue
+            } catch (DecoderFallbackException) {
+                failures.Add("invalid peer verdict")
+                continue
             }
             // Only parse complete newline-terminated verdict records.
             let nl = raw.IndexOf('\n')
@@ -258,9 +259,28 @@ public class PeerRunSession : IDisposable {
             if line.Length == 0 {
                 continue
             }
-            let entry = SuiteJson.Parse(line)
-            let idx = entry.GetProperty("incarnation").GetInt32()
-            let status = SuiteJson.Text(entry, "status")
+            var entry JsonElement
+            try {
+                entry = SuiteJson.Parse(line)
+            } catch (JsonException) {
+                failures.Add("invalid peer verdict")
+                continue
+            }
+            if entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("incarnation", out let incarnation) ||
+               !ExactJsonNumber.TryGetInt32(incarnation, out let idx) || idx < -1 ||
+               !entry.TryGetProperty("status", out let state) || state.ValueKind != JsonValueKind.String {
+                failures.Add("invalid peer verdict")
+                continue
+            }
+            let status = state.GetString()
+            if (status != "started" && status != "ok" && status != "failed") || (idx < 0 && status != "failed") {
+                failures.Add("invalid peer verdict")
+                continue
+            }
+            if idx >= ExpectedIncarnations {
+                failures.Add("peer ran an unexpected incarnation")
+                continue
+            }
             if idx >= 0 {
                 started[idx] = true
             }
@@ -270,15 +290,10 @@ public class PeerRunSession : IDisposable {
                 if idx >= 0 {
                     completed[idx] = true
                 }
-                let err = if entry.TryGetProperty("error", out let e) && e.ValueKind == JsonValueKind.String {
-                    e.GetString()!!
-                } else {
-                    "unknown peer failure"
-                }
                 if idx >= 0 {
-                    failures.Add("peer incarnation $idx: $err")
+                    failures.Add("peer incarnation $idx: script failed")
                 } else {
-                    failures.Add("peer startup: $err")
+                    failures.Add("peer startup failed")
                 }
             }
         }

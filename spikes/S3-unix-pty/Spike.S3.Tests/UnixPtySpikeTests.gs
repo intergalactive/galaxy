@@ -485,6 +485,16 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
+    public func ProcessTreeScanner_DarwinPidDecisionMatrix() {
+        SpikeS3AcceptanceChecks.VerifyDarwinPidDecisionMatrix()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinSidRecheckPreservesOnlyLiveOwnership() {
+        SpikeS3AcceptanceChecks.VerifyDarwinSidRecheckPreservesOnlyLiveOwnership()
+    }
+
+    @Fact
     public func ProcessTreeScanner_DarwinPendingChildBlocksAcrossRetries() {
         SpikeS3AcceptanceChecks.VerifyDarwinPendingChildBlocksUntilResolved()
     }

@@ -828,6 +828,94 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinPidDecisionMatrix() {
+        let rows = [](DarwinFirstRead, []string){
+            (DarwinFirstRead.Group, []string{"SPRRO", "OOOOO", "OOOOO", "OOOOO"}),
+            (DarwinFirstRead.OutsideGroup, []string{"SPRRU", "NNNNN", "NNNNN", "NNNNN"}),
+            (DarwinFirstRead.Disappeared, []string{"RRRRR", "RRRRR", "RRRRR", "RRRRR"}),
+            (DarwinFirstRead.Zombie, []string{"RRRRR", "RRRRR", "RRRRR", "RRRRR"}),
+            (DarwinFirstRead.Unreadable, []string{"UUUUU", "UUUUU", "UUUUU", "UUUUU"})
+        }
+        let sidReads = []DarwinSidRead{DarwinSidRead.Match, DarwinSidRead.NoMatch, DarwinSidRead.Disappeared, DarwinSidRead.Error}
+        let rechecks = []DarwinRecheck{DarwinRecheck.SameToken, DarwinRecheck.DifferentToken,
+            DarwinRecheck.Disappeared, DarwinRecheck.Zombie, DarwinRecheck.Unreadable}
+        let codes = Dictionary[DarwinPidDecision, char]()
+        codes[DarwinPidDecision.Owned] = 'O'
+        codes[DarwinPidDecision.OwnedWithSession] = 'S'
+        codes[DarwinPidDecision.PendingFirstToken] = 'F'
+        codes[DarwinPidDecision.PendingReplacementToken] = 'P'
+        codes[DarwinPidDecision.PendingUnreadable] = 'U'
+        codes[DarwinPidDecision.Resolved] = 'R'
+        codes[DarwinPidDecision.NotMember] = 'N'
+        for (first, row) in rows {
+            for sidIndex in 0 ... sidReads.Length {
+                for recheckIndex in 0 ... rechecks.Length {
+                    for owned in []bool{false, true} {
+                        for reported in []bool{false, true} {
+                            let cell = row[sidIndex][recheckIndex]
+                            let expected = if owned && (cell == 'N' || (first == DarwinFirstRead.OutsideGroup && cell == 'U')) {
+                                'O'
+                            } else if reported && cell == 'N' { 'F' } else { cell }
+                            let decision = ProcessTreeScanner.DecideDarwinPid(
+                                first, sidReads[sidIndex], rechecks[recheckIndex], owned, reported)
+                            if codes[decision] != expected {
+                                throw InvalidOperationException(
+                                    "Unexpected Darwin decision for $first/${sidReads[sidIndex]}/${rechecks[recheckIndex]} (owned=$owned, reported=$reported): $decision.")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public func VerifyDarwinSidRecheckPreservesOnlyLiveOwnership() {
+        for result in []DarwinRecheck{DarwinRecheck.Unreadable, DarwinRecheck.Disappeared, DarwinRecheck.Zombie} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            let member = DescendantEntry(20, 1, "20")
+            for step in 0 ... 3 {
+                var sidRead = false
+                var probed = false
+                let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                    if pid == 10 {
+                        return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, -1, "10"), true)
+                    }
+                    probed = true
+                    if step == 0 && sidRead {
+                        if result == DarwinRecheck.Disappeared {
+                            return (ProcessReadState.Disappeared, nil, false)
+                        }
+                        if result == DarwinRecheck.Zombie {
+                            return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, -1, "40"), true)
+                        }
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    if step == 2 {
+                        return (ProcessReadState.Disappeared, nil, false)
+                    }
+                    if step == 1 && result != DarwinRecheck.Unreadable {
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(
+                        20, 1, if step == 0 { 10 } else { 20 }, -1, "20"), false)
+                }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+                if step == 0 { []int32{20} } else { Array.Empty[int32]() },
+                (_ int32) -> {
+                    sidRead = true
+                    return if step == 0 { 10 } else { 20 }
+                }, unresolved)
+                let stillOwned = step < 2 && result == DarwinRecheck.Unreadable
+                if complete != (step != 0) || unresolved.Count != 0 || tracker.IsActive(member) != stillOwned ||
+                    (stillOwned && evidence[20].Source != DarwinMembershipSource.ProcessGroup) ||
+                    probed != (step == 0 || result == DarwinRecheck.Unreadable) {
+                    throw InvalidOperationException("SID recheck $result misclassified group ownership on scan $step.")
+                }
+            }
+        }
+    }
+
     public func VerifyDarwinParentQueryHandoff() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()

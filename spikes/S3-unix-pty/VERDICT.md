@@ -2,7 +2,7 @@
 
 - **Spike:** S3
 - **Overall Verdict:** `pass` — all six in-scope native Unix targets passed.
-- **Evidence (2026-12-18 UTC):** [Run 50219944633](https://github.com/intergalactive/galaxy/actions/runs/50219944633) tested `3583f52` (the merge of `5945772` with `main`). All six native jobs and `validate-verdicts` passed; Windows was skipped by scope. The group/session corroboration and BSD retirement fixes in `e643eff` and the subsequent SID identity recheck followed this run. They are not covered by this native evidence; CI will rerun when the follow-up is pushed.
+- **Evidence (2026-12-18 UTC):** [Run 50219944633](https://github.com/intergalactive/galaxy/actions/runs/50219944633) tested `3583f52` (the merge of `5945772` with `main`). All six native jobs and `validate-verdicts` passed; Windows was skipped by scope. The group/session corroboration and BSD retirement fixes in `e643eff`, the SID identity recheck, and the per-PID decision matrix followed this run. They are not covered by this native evidence; CI will rerun when the follow-up is pushed.
 - **Owner Decision:** The `P00.06` macOS cleanup gate is satisfied for the scoped [ADR-0033](../../docs/adr/0033-macos-pty-cleanup-confirmation.md) contract: both required native macOS RIDs passed.
 - **Blocked Phases:** None for this scoped S3 gate.
 - **Scope:** [S3](../../.github/workflows/spike-s3.yml) uses `os_scope: unix` per [ADR-0004](../../docs/adr/0004-ci-minute-discipline-and-pr-gating.md): four Linux and two macOS RIDs. The workflow skips Windows before runner allocation.

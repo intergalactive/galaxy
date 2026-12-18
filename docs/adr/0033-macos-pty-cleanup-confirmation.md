@@ -94,6 +94,33 @@ job stops. Native macOS x64 and Arm64 evidence is still required: exercise
 ordinary owned processes, including reparenting, a job in another group,
 and an injected incomplete observation with reservation retention.
 
+## Per-PID BSD and SID decision
+
+The recheck column lists five outcomes in order: **same token / different
+token / ESRCH / zombie / unreadable**. When `getsid` does not match, no
+recheck is used. The table assumes no other proof of ownership and no
+outstanding membership report.
+
+| First full BSD read | SID matches: recheck outcomes | SID differs | SID ESRCH | SID error |
+| --- | --- | --- | --- | --- |
+| Live, reserved PGID | S / P / R / R / O | O | O | O |
+| Live, other PGID | S / P / R / R / U | N | N | N |
+| ESRCH | R (all) | R | R | R |
+| Zombie | R (all) | R | R | R |
+| Unreadable | U (all) | U | U | U |
+
+- **O** = keep independently proven ownership; **S** = own with verified
+  session evidence; **P** = pending with the replacement token; **U** =
+  unreadable and unconfirmed, with no new token binding.
+- **R** = resolve the pending observation without carrying it forward;
+  **N** = not a member unless a current report or matching pending token
+  requires keeping the first BSD token pending. A confirmed matching
+  identity or verified parent query also supplies independent ownership.
+- A failed SID recheck never erases independent BSD ownership unless the
+  identity is proven gone or replaced. Pending entries are never signal
+  targets. The reserved-group check is separate and still applies to
+  zombies; a scan can be incomplete even after resolving a PID.
+
 ## Open Questions
 
 - How can macOS confirm a full tree drain? Tracked in #40.

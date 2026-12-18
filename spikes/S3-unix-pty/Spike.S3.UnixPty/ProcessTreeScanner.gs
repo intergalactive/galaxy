@@ -32,6 +32,39 @@ internal enum DarwinMembershipSource {
 
 internal data class DarwinMembershipEvidence(Source DarwinMembershipSource, StartTimeToken string)
 
+internal enum DarwinFirstRead {
+    Group,
+    OutsideGroup,
+    Disappeared,
+    Zombie,
+    Unreadable
+}
+
+internal enum DarwinSidRead {
+    Match,
+    NoMatch,
+    Disappeared,
+    Error
+}
+
+internal enum DarwinRecheck {
+    SameToken,
+    DifferentToken,
+    Disappeared,
+    Zombie,
+    Unreadable
+}
+
+internal enum DarwinPidDecision {
+    Owned,
+    OwnedWithSession,
+    PendingFirstToken,
+    PendingReplacementToken,
+    PendingUnreadable,
+    Resolved,
+    NotMember
+}
+
 internal enum ProcessReadState {
     Present,
     Disappeared,
@@ -449,6 +482,35 @@ public shared class ProcessTreeScanner {
         return (false, error == UnixPtyNative.Esrch || (error == 0 && zombie))
     }
 
+    internal func DecideDarwinPid(
+        first DarwinFirstRead, sid DarwinSidRead, recheck DarwinRecheck,
+        independentlyOwned bool = false, reported bool = false
+    ) DarwinPidDecision {
+        if first == DarwinFirstRead.Disappeared || first == DarwinFirstRead.Zombie {
+            return DarwinPidDecision.Resolved
+        }
+        if first == DarwinFirstRead.Unreadable {
+            return DarwinPidDecision.PendingUnreadable
+        }
+        let owned = first == DarwinFirstRead.Group || independentlyOwned
+        if sid == DarwinSidRead.Match {
+            if recheck == DarwinRecheck.Disappeared || recheck == DarwinRecheck.Zombie {
+                return DarwinPidDecision.Resolved
+            }
+            if recheck == DarwinRecheck.DifferentToken {
+                return DarwinPidDecision.PendingReplacementToken
+            }
+            if recheck == DarwinRecheck.SameToken {
+                return DarwinPidDecision.OwnedWithSession
+            }
+            return if owned { DarwinPidDecision.Owned } else { DarwinPidDecision.PendingUnreadable }
+        }
+        if owned {
+            return DarwinPidDecision.Owned
+        }
+        return if reported { DarwinPidDecision.PendingFirstToken } else { DarwinPidDecision.NotMember }
+    }
+
     internal func ReadDarwinCandidates(
         rootPid int32, pgid int32, sid int32?, tracked []DescendantEntry,
         evidence Dictionary[int32, DarwinMembershipEvidence], unresolved Dictionary[int32, string?],
@@ -490,18 +552,23 @@ public shared class ProcessTreeScanner {
             let _ = candidates.Remove(pid)
             let freshReport = pid != rootPid && (scopeCandidates.Contains(pid) || parentCandidates.ContainsKey(pid))
             let (state, entry, zombie) = read(pid)
-            if state == ProcessReadState.Disappeared {
-                let _ = evidence.Remove(pid)
-                let _ = unresolved.Remove(pid)
-                let _ = entries.Remove(pid)
-                observeIdentity?.Invoke(pid, nil)
-                continue
-            }
             if state != ProcessReadState.Present || entry == nil || string.IsNullOrEmpty(entry.StartTimeToken) {
-                if freshReport {
-                    let _ = unresolved.TryAdd(pid, nil)
+                let first = if state == ProcessReadState.Disappeared { DarwinFirstRead.Disappeared }
+                    else { DarwinFirstRead.Unreadable }
+                let decision = DecideDarwinPid(first, DarwinSidRead.NoMatch, DarwinRecheck.Unreadable)
+                if decision == DarwinPidDecision.Resolved {
+                    let _ = evidence.Remove(pid)
+                    let _ = unresolved.Remove(pid)
+                    let _ = entries.Remove(pid)
+                    let _ = scopeCandidates.Remove(pid)
+                    let _ = parentCandidates.Remove(pid)
+                    observeIdentity?.Invoke(pid, nil)
+                } else {
+                    if freshReport {
+                        let _ = unresolved.TryAdd(pid, nil)
+                    }
+                    complete = false
                 }
-                complete = false
                 continue
             }
             observeIdentity?.Invoke(pid, entry.StartTimeToken)
@@ -519,29 +586,28 @@ public shared class ProcessTreeScanner {
             // were read; it corroborates ownership independently of a stale hit.
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
             var observedSid = entry.SessionId
+            var recheck = DarwinRecheck.SameToken
+            var afterToken string? = nil
+            var sidError = 0
             if sid != nil && !zombie && readSessionId != nil {
                 observedSid = readSessionId(pid)
+                sidError = if observedSid < 0 { Marshal.GetLastPInvokeError() } else { 0 }
                 if pid != rootPid && observedSid == sid.Value {
                     // getsid does not carry a start token. Never attribute its SID
                     // to the first BSD row without checking the identity again.
-                    let (afterState, after, _) = read(pid)
-                    let afterToken string? = if afterState == ProcessReadState.Present && after != nil &&
-                        after.Pid == pid && !string.IsNullOrEmpty(after.StartTimeToken) {
-                        after.StartTimeToken
-                    } else { nil }
-                    if afterToken != entry.StartTimeToken {
-                        let _ = entries.Remove(pid)
-                        let _ = scopeCandidates.Add(pid)
-                        if afterToken != nil || afterState == ProcessReadState.Disappeared {
-                            observeIdentity?.Invoke(pid, afterToken)
-                            let _ = evidence.Remove(pid)
-                            unresolved[pid] = afterToken
-                        } else {
-                            let _ = unresolved.TryAdd(pid, nil)
-                        }
-                        complete = false
-                        continue
+                    let (afterState, after, afterZombie) = read(pid)
+                    if afterState == ProcessReadState.Disappeared {
+                        recheck = DarwinRecheck.Disappeared
+                    } else if afterState == ProcessReadState.Present && after != nil && after.Pid == pid &&
+                        !string.IsNullOrEmpty(after.StartTimeToken) {
+                        afterToken = after.StartTimeToken
+                        recheck = if afterZombie { DarwinRecheck.Zombie }
+                            else if afterToken == entry.StartTimeToken { DarwinRecheck.SameToken }
+                            else { DarwinRecheck.DifferentToken }
+                    } else {
+                        recheck = DarwinRecheck.Unreadable
                     }
+                    complete = complete && recheck == DarwinRecheck.SameToken
                 }
                 if observedSid < 0 && (pid == rootPid || freshReport || matchesPending ||
                     source != DarwinMembershipSource.None || isTracked || inGroup) {
@@ -549,15 +615,9 @@ public shared class ProcessTreeScanner {
                     complete = false
                 }
             }
-            let inSession = sid != nil && observedSid == sid.Value
             // Darwin start tokens use wall time, so only equality establishes identity.
-            if pid != rootPid {
-                if inGroup {
-                    source = source | DarwinMembershipSource.ProcessGroup
-                }
-                if inSession {
-                    source = source | DarwinMembershipSource.Session
-                }
+            if pid != rootPid && inGroup {
+                source = source | DarwinMembershipSource.ProcessGroup
             }
             let queriedParent = parentCandidates.TryGetValue(pid, out let parents)
             if queriedParent {
@@ -573,9 +633,52 @@ public shared class ProcessTreeScanner {
                     }
                 }
             }
+            let first = if zombie { DarwinFirstRead.Zombie }
+                else if inGroup { DarwinFirstRead.Group } else { DarwinFirstRead.OutsideGroup }
+            let sidRead = if sid == nil { DarwinSidRead.NoMatch }
+                else if observedSid == sid.Value { DarwinSidRead.Match }
+                else if observedSid >= 0 { DarwinSidRead.NoMatch }
+                else if sidError == UnixPtyNative.Esrch { DarwinSidRead.Disappeared }
+                else { DarwinSidRead.Error }
+            let decision = DecideDarwinPid(first, sidRead, recheck,
+                source != DarwinMembershipSource.None || isTracked || pid == rootPid,
+                freshReport || matchesPending)
+            if decision == DarwinPidDecision.Resolved {
+                let _ = unresolved.Remove(pid)
+                let _ = scopeCandidates.Remove(pid)
+                let _ = parentCandidates.Remove(pid)
+                if recheck == DarwinRecheck.Zombie || recheck == DarwinRecheck.Disappeared {
+                    observeIdentity?.Invoke(pid, afterToken)
+                    if afterToken != entry.StartTimeToken {
+                        let _ = evidence.Remove(pid)
+                        let _ = entries.Remove(pid)
+                        continue
+                    }
+                }
+            } else if decision == DarwinPidDecision.OwnedWithSession && pid != rootPid {
+                source = source | DarwinMembershipSource.Session
+            } else if decision == DarwinPidDecision.PendingReplacementToken {
+                observeIdentity?.Invoke(pid, afterToken)
+                let _ = evidence.Remove(pid)
+                let _ = entries.Remove(pid)
+                let _ = scopeCandidates.Add(pid)
+                unresolved[pid] = afterToken
+                continue
+            } else if decision == DarwinPidDecision.PendingUnreadable {
+                let _ = scopeCandidates.Add(pid)
+                let _ = unresolved.TryAdd(pid, nil)
+                let _ = evidence.Remove(pid)
+                let _ = entries.Remove(pid)
+                continue
+            } else if decision == DarwinPidDecision.PendingFirstToken || decision == DarwinPidDecision.NotMember {
+                if decision == DarwinPidDecision.PendingFirstToken {
+                    unresolved[pid] = entry.StartTimeToken
+                }
+                let _ = evidence.Remove(pid)
+                let _ = entries.Remove(pid)
+                continue
+            }
             let retain = pid != rootPid && source != DarwinMembershipSource.None
-            // Only corroborated rows may enter confirmed ownership or the traversal.
-            // Pending hits veto confirmation without authorizing individual signaling.
             if retain {
                 evidence[pid] = DarwinMembershipEvidence(source, entry.StartTimeToken)
             } else {
@@ -584,17 +687,15 @@ public shared class ProcessTreeScanner {
             let known = pid == rootPid || retain || isTracked
             if !known {
                 let _ = entries.Remove(pid)
-                // Retiring a prior identity does not resolve a new kernel report.
-                if freshReport && !zombie {
-                    unresolved[pid] = entry.StartTimeToken
-                }
                 continue
             }
             let _ = unresolved.Remove(pid)
             entries[pid] = ProcessSnapshotEntry(
-                pid, entry.ParentPid, entry.ProcessGroupId, observedSid, entry.StartTimeToken, retain
+                pid, entry.ParentPid, entry.ProcessGroupId,
+                if decision == DarwinPidDecision.OwnedWithSession { observedSid } else { -1 },
+                entry.StartTimeToken, retain
             )
-            if zombie {
+            if decision == DarwinPidDecision.Resolved {
                 continue
             }
             if !expanded.Add((pid, entry.StartTimeToken)) {

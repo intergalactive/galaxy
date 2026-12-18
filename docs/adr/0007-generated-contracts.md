@@ -115,7 +115,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   lookup returns no entry only if both directions have rows in that table.
   `ContractExperimentalFieldsTable.Lookup` lists experimental options and
   callbacks for `connect`, `session.create`, `session.resume` and `session.send`.
-  It recognizes stability markers inherited through references and composition.
+  It recognizes stability markers inherited through references and composition,
+  retaining each declaration's dynamic anchor. Legacy `callbacks` maps follow
+  the same parameter traversal and contribute unprefixed names; callbacks
+  declared under `properties` use `callbacks.<name>`.
   Declarations in `then`, `else`, `dependentSchemas`, and schema-valued
   `dependencies` contribute to DTOs and admission metadata without promoting
   branch-local requirements. The generator does not evaluate these conditions.

@@ -77,27 +77,27 @@ internal class RpcEmitter {
     private func ExperimentalFields(leaf RpcLeaf) []string {
         let fields = SortedSet[string](StringComparer.Ordinal)
         let parameters = Field(leaf.Schema, "params")
-        let shape = ObjectShape(references, parameters)
+        let legacyCallbacks = List[(JsonElement, JsonElement?)]()
+        let shape = ObjectShape(references, parameters, legacyCallbacks: legacyCallbacks)
         let stability = ApiShape(references, List[string](), leaf.Method, nil)
         for wire, declarations in shape.Declarations {
-            for (field, enclosing, _) in declarations {
-                if stability.HasExperimentalMember(field, enclosing) {
+            for (field, _, anchor) in declarations {
+                if stability.HasExperimentalMember(field, anchor) {
                     let _ = fields.Add(Quote(wire))
                 }
                 if wire != "callbacks" {
                     continue
                 }
-                for callback, specs in ObjectShape(references, field).Declarations {
-                    if specs.Any(entry -> stability.HasExperimentalMember(entry.Item1, entry.Item2)) {
+                for callback, specs in ObjectShape(references, field, anchor).Declarations {
+                    if specs.Any(entry -> stability.HasExperimentalMember(entry.Item1, entry.Item3)) {
                         let _ = fields.Add(Quote("callbacks.$callback"))
                     }
                 }
             }
         }
-        let legacy = Field(parameters, "callbacks")
-        if legacy.ValueKind == JsonValueKind.Object {
-            for entry in legacy.EnumerateObject() {
-                if stability.HasExperimentalMember(entry.Value, parameters) {
+        for (callbacks, anchor) in legacyCallbacks {
+            for entry in callbacks.EnumerateObject() {
+                if stability.HasExperimentalMember(entry.Value, anchor) {
                     let _ = fields.Add(Quote(entry.Name))
                 }
             }

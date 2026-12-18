@@ -150,15 +150,18 @@ internal class ObjectShape {
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
+    private let legacyCallbacks List[(JsonElement, JsonElement?)]?
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
-        selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false
+        selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false,
+        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
         this.unconditionalOnly = unconditionalOnly
+        this.legacyCallbacks = legacyCallbacks
         Include(schema, anchor)
     }
 
@@ -249,6 +252,12 @@ internal class ObjectShape {
                         let _ = Collect(branch.Value, anchor, false, true, true)
                     }
                 }
+            }
+        }
+        if let maps = legacyCallbacks {
+            let callbacks = Field(schema, "callbacks")
+            if callbacks.ValueKind == JsonValueKind.Object {
+                maps.Add((callbacks, anchor))
             }
         }
         let properties = Field(schema, "properties")

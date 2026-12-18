@@ -77,6 +77,53 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func LegacyCallbackMetadataFollowsComposedParams(throughAllOf bool) {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"ResumeOptions\":{\"callbacks\":{" +
+            "\"highlight\":{\"$$ref\":\"#/$$defs/PreviewOption\"}," +
+            "\"palette\":{\"$$ref\":\"#/$$defs/PreviewOption\"},\"ordinary\":{\"type\":\"boolean\"}}}," +
+            "\"PreviewOption\":{\"type\":\"boolean\",\"x-stability\":\"experimental\"}}"
+        )
+        let target = "{\"$$ref\":\"#/$$defs/ResumeOptions\"}"
+        let composed = if throughAllOf { "\"allOf\":[$target]," } else { "\"$$ref\":\"#/$$defs/ResumeOptions\"," }
+        let resume = schema.Leaf("server", "session.resume", "session.resume", "stable", "core")
+        resume["params"] = JsonNode.Parse(
+            "{$composed\"callbacks\":{\"highlight\":{\"type\":\"boolean\"}," +
+            "\"palette\":{\"$$ref\":\"#/$$defs/PreviewOption\"}}}"
+        )
+        AssertExperimentalFieldRow(schema, "session.resume", "\"highlight\", \"palette\"")
+    }
+
+    @Fact
+    public func ExperimentalFieldMetadataKeepsTheDeclarationDynamicAnchor() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"PreviewOptions\":{\"$$id\":\"preview-options\",\"$$recursiveAnchor\":true," +
+            "\"x-stability\":\"experimental\",\"allOf\":[{\"$$ref\":\"#/$$defs/Inner\"}]," +
+            "\"$$defs\":{\"Inner\":{\"$$id\":\"inner-options\",\"$$recursiveAnchor\":true," +
+            "\"properties\":{\"theme\":{\"$$recursiveRef\":\"#\"}," +
+            "\"callbacks\":{\"x-stability\":\"experimental\",\"properties\":{" +
+            "\"onPalette\":{\"allOf\":[{\"$$recursiveRef\":\"#\"}]},\"ordinary\":{\"type\":\"boolean\"}}}}," +
+            "\"callbacks\":{\"legacyPalette\":{\"$$recursiveRef\":\"#\"}}}}}}"
+        )
+        let resume = schema.Leaf("server", "session.resume", "session.resume", "stable", "core")
+        resume["params"] = JsonNode.Parse("{\"$$ref\":\"#/$$defs/PreviewOptions\"}")
+        AssertExperimentalFieldRow(schema, "session.resume", "\"callbacks\", \"callbacks.onPalette\", \"legacyPalette\", \"theme\"")
+    }
+
+    private func AssertExperimentalFieldRow(schema SchemaFixture, method string, fields string) {
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let rows = File.ReadLines(Path.Combine(output, "ContractTables.g.gs"))
+        let row = Assert.Single(rows.Where(line -> line.Contains("result.Add((\"$method\", true), Array.AsReadOnly", StringComparison.Ordinal)))
+        Assert.Equal("result.Add((\"$method\", true), Array.AsReadOnly([]string{$fields}))", row.Trim())
+    }
+
+    @Theory
     @InlineData("my-group.one", "my_group.two", "IMyGroupHandler")
     @InlineData("probe", "probe.probe", "IProbeHandler.ProbeAsync")
     public func HandlerIdentifiersMustBeUnique(first string, second string, symbol string) {

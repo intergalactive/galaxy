@@ -218,9 +218,9 @@ internal class ApiShape {
         }
     }
 
-    internal func HasExperimentalMember(schema JsonElement, enclosing JsonElement) bool {
+    internal func HasExperimentalMember(schema JsonElement, dynamicAnchor JsonElement?) bool {
         return InspectMember(
-            schema, "", api.UpdateDynamicAnchor(enclosing, nil), Dictionary[(string, string), MemberStability?]()
+            schema, "", dynamicAnchor, Dictionary[(string, string), MemberStability?]()
         ).HasExperimental
     }
 

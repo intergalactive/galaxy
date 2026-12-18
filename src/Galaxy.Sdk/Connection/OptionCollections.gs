@@ -9,7 +9,7 @@ import System.Linq
 internal shared class OptionCollections {
     internal prop WindowsEnvironment bool -> Path.DirectorySeparatorChar == '\\'
 
-    internal func NormalizeEnvKey(key string, windows bool) string -> windows ? key.ToUpperInvariant() : key
+    internal func EnvKeyComparer(windows bool) StringComparer -> windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal
 
     internal func CopyList(values IReadOnlyList[string]?) IReadOnlyList[string]? {
         if let source = values {
@@ -25,14 +25,26 @@ internal shared class OptionCollections {
         return nil
     }
 
-    internal func FreezeValidatedEnv(entries EnvironmentEntries?) IReadOnlyDictionary[string, string]? {
+    internal func FreezeValidatedEnv(entries EnvironmentEntries?, windows bool) IReadOnlyDictionary[string, string]? {
         guard let source = entries else { return nil }
         let pairs IReadOnlyList[KeyValuePair[string, string]] = source
-        let copy = Dictionary[string, string](source.Count, StringComparer.Ordinal)
+        let copy = Dictionary[string, string](source.Count, EnvKeyComparer(windows))
         for entry in pairs {
-            copy.Add(NormalizeEnvKey(entry.Key, WindowsEnvironment), entry.Value)
+            copy.Add(windows ? UppercaseAscii(entry.Key) : entry.Key, entry.Value)
         }
         return ReadOnlyDictionary[string, string](copy)
+    }
+
+    private func UppercaseAscii(key string) string {
+        // Unicode uppercasing can collapse keys that Windows ordinal comparison keeps distinct.
+        let chars = key.ToCharArray()
+        for var index = 0; index < chars.Length; index++ {
+            let character = chars[index]
+            if character >= 'a' && character <= 'z' {
+                chars[index] = char(int32(character) - int32('a') + int32('A'))
+            }
+        }
+        return String(chars)
     }
 }
 

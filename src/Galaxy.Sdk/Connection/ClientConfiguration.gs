@@ -56,7 +56,7 @@ internal class ClientConfiguration {
             }
             let validatedConnection = connection.WithValidatedEnv()
             snapshot.Connection = validatedConnection
-            snapshot.Env = OptionCollections.FreezeValidatedEnv(env)
+            snapshot.Env = OptionCollections.FreezeValidatedEnv(env, OptionCollections.WindowsEnvironment)
             return ClientConfiguration(snapshot, validatedConnection, address)
         }
 
@@ -214,15 +214,15 @@ internal class ClientConfiguration {
 
         internal func ValidateEnv(env EnvironmentEntries?, name string, problems List[string], windows bool) {
             guard let entries = env else { return }
-            let seen = HashSet[string](StringComparer.Ordinal)
+            let seen = HashSet[string](OptionCollections.EnvKeyComparer(windows))
             for entry in entries.OrderBy(item -> item.Key, StringComparer.Ordinal) {
                 let key = entry.Key
                 if key == nil || key.Length == 0 || key.IndexOf('=') >= 0 || key.IndexOf('\0') >= 0 {
                     problems.Add("$name contains a key that is null, empty, or contains '=' or NUL.")
                 }
-                if key != nil && !seen.Add(OptionCollections.NormalizeEnvKey(key, windows)) {
+                if key != nil && !seen.Add(key) {
                     problems.Add(windows
-                        ? "$name contains duplicate keys after invariant uppercase normalization on Windows."
+                        ? "$name contains duplicate keys under ordinal case-insensitive comparison on Windows."
                         : "$name contains duplicate keys.")
                 }
                 let value = entry.Value

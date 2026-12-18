@@ -35,9 +35,11 @@ state, or configuration from the application's environment.
   preserve absence versus explicit defaults such as `FileLogging = false`.
   Preserve raw environment entries until validation finishes so null keys and
   key collisions are reported alongside other problems. Windows environment
-  keys use invariant uppercase in validation and the launch snapshot; Unix
-  keys are case-sensitive. Path and address checks are lexical only; Windows
-  UNC roots require both server and share, and extended drive and volume GUID
+  key identity is ordinal case-insensitive in validation and the launch
+  snapshot (SDK §4.2). The snapshot uppercases ASCII letters (SDK §4.5)
+  without folding distinct Unicode keys; Unix keys are case-sensitive and kept
+  as supplied. Path and address checks are lexical only; Windows UNC roots
+  require both server and share, and extended drive and canonical volume GUID
   roots require a backslash at the root. Reject DPAPI keys on non-Windows
   systems and descriptor keys on Windows without checking key availability.
   Existence, permissions, DNS, process startup, and token generation are deferred. Extra

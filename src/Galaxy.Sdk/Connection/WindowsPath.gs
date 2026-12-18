@@ -30,10 +30,13 @@ internal shared class WindowsPath {
         let prefix = "\\\\?\\Volume"
         let guidLength = 38
         let rootEnd = prefix.Length + guidLength
-        return path.Length > rootEnd && path[rootEnd] == '\\' &&
-            path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            path[prefix.Length] == '{' && path[rootEnd - 1] == '}' &&
-            Guid.TryParseExact(path.Substring(prefix.Length, guidLength), "B", out _)
+        if path.Length <= rootEnd || path[rootEnd] != '\\' ||
+            !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) {
+            return false
+        }
+        let text = path.Substring(prefix.Length, guidLength)
+        return Guid.TryParseExact(text, "B", out let guid) &&
+            string.Equals(text, guid.ToString("B"), StringComparison.OrdinalIgnoreCase)
     }
 
     private func HasDriveRoot(path string, start int32) bool {

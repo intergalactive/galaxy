@@ -112,37 +112,40 @@ public class ClientOptionsTests {
     }
 
     @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public func EnvCollisionUsesLaunchNormalizationOnWindowsButPreservesCaseOnUnix(windows bool) {
+    @InlineData("ſDK_SETTING", "SDK_SETTING", false)
+    @InlineData("sdk_setting", "SDK_SETTING", true)
+    @InlineData("é", "É", true)
+    public func EnvCollisionAndLaunchSnapshotUseTheSamePlatformIdentity(first string, second string, windowsCollision bool) {
         let env = Dictionary[string, string](StringComparer.Ordinal)
-        env.Add("ſDK_SETTING", "long-s")
-        env.Add("SDK_SETTING", "ascii")
-        let problems = List[string]()
-        ClientConfiguration.ValidateEnv(OptionCollections.SnapshotEnv(env), "Env", problems, windows)
-
-        if windows {
-            Assert.StartsWith("Env contains duplicate keys", Assert.Single(problems))
-        } else {
-            Assert.Empty(problems)
-        }
-
-        if windows == (Path.DirectorySeparatorChar == '\\') {
-            let options = GalaxyClientOptions{DataDirectory: UnusedAbsolutePath(), Env: env}
-            if windows {
-                let error = Assert.Throws[GalaxyClientOptionsException](() -> { let _ = GalaxyClient(options) })
-                Assert.StartsWith("Env contains duplicate keys", Assert.Single(error.Problems))
-                let single = Dictionary[string, string]()
-                single.Add("ſDK_SETTING", "long-s")
-                options.Env = single
-                let client = GalaxyClient(options)
-                Assert.Equal("long-s", client.Configuration.Options.Env!!["SDK_SETTING"])
+        env.Add(first, "first")
+        env.Add(second, "second")
+        let entries = OptionCollections.SnapshotEnv(env)
+        for windows in []bool{false, true} {
+            let problems = List[string]()
+            ClientConfiguration.ValidateEnv(entries, "Env", problems, windows)
+            if windows && windowsCollision {
+                Assert.StartsWith("Env contains duplicate keys", Assert.Single(problems))
             } else {
-                let client = GalaxyClient(options)
-                Assert.Equal("long-s", client.Configuration.Options.Env!!["ſDK_SETTING"])
-                Assert.Equal("ascii", client.Configuration.Options.Env!!["SDK_SETTING"])
+                Assert.Empty(problems)
+                let snapshot = OptionCollections.FreezeValidatedEnv(entries, windows)!!
+                Assert.Equal(2, snapshot.Count)
+                Assert.Equal("first", snapshot[first])
+                Assert.Equal("second", snapshot[second])
             }
         }
+    }
+
+    @Fact
+    public func EnvLaunchSpellingUppercasesOnlyAsciiAndSupportsOrdinalIgnoreCaseLookup() {
+        let env = Dictionary[string, string]()
+        env.Add("mIxEd_é", "value")
+        let entries = OptionCollections.SnapshotEnv(env)
+        let windows = OptionCollections.FreezeValidatedEnv(entries, true)!!
+        Assert.Equal("MIXED_é", Assert.Single(windows.Keys))
+        Assert.Equal("value", windows["mixed_É"])
+        let unix = OptionCollections.FreezeValidatedEnv(entries, false)!!
+        Assert.Equal("mIxEd_é", Assert.Single(unix.Keys))
+        Assert.False(unix.ContainsKey("MIXED_é"))
     }
 
     @Theory
@@ -158,6 +161,7 @@ public class ClientOptionsTests {
     @InlineData("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}", false)
     @InlineData("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}/dir", false)
     @InlineData("\\\\?\\Volume{z1234567-89ab-cdef-0123-456789abcdef}\\dir", false)
+    @InlineData("\\\\?\\Volume{+1234567-89ab-cdef-0123-456789abcdef}\\dir", false)
     @InlineData("\\\\?\\Volume01234567-89ab-cdef-0123-456789abcdef\\dir", false)
     @InlineData("\\\\server\\share", true)
     @InlineData("\\\\server\\share\\dir", true)

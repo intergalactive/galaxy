@@ -37,7 +37,7 @@ public class RuntimeConnection {
     internal func WithValidatedEnv() RuntimeConnection {
         guard let env = EnvEntries else { return this }
         return RuntimeConnection(Kind, Path, Args, env, Port, ConnectionToken, Url, Framing,
-            OptionCollections.FreezeValidatedEnv(env))
+            OptionCollections.FreezeValidatedEnv(env, OptionCollections.WindowsEnvironment))
     }
 
     shared {

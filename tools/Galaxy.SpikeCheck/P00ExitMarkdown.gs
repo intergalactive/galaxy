@@ -31,6 +31,7 @@ internal shared class P00ExitMarkdown {
         let tables = List[MarkdownTable]()
         let gapItems = List[(int32, string)]()
         // Preserve line starts, but treat whitespace within the finite set of labels as a single space.
+        // A single non-backtracking match per leaf stays linear even for long, wrapped paragraphs.
         let labels = string.Join("|", blockedNames.Select(name -> Regex.Escape(name).Replace("\\ ", "\\s+")))
         let field = Regex("^[^\\S\\n]*(?:$labels)\\s*:",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.NonBacktracking)

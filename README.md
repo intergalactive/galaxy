@@ -4,10 +4,7 @@ Galaxy Agent Runtime.
 
 ## Repository Layout
 
-- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`),
-  controllable clock (`ManualTimeProvider`, `RuntimeClock`), concurrency primitives
-  (`OwnedTaskScope`, `DedicatedThreadFactory`, `DedicatedThreadNames`), and
-  [launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
+- `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives ([executors and owned tasks](docs/adr/0008-executors-owned-tasks-and-async-discipline.md), [stale-work fences and closeable gates](docs/adr/0012-concurrency-patterns-p1-to-p5.md)).
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core and typed seam registry (references `Galaxy.Base` only).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
@@ -22,6 +19,9 @@ Galaxy Agent Runtime.
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
+
+`Galaxy.Base` also provides
+[launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
 
 ## Building and Testing
 

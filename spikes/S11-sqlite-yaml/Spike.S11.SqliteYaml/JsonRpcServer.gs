@@ -731,6 +731,19 @@ public class JsonRpcServer : IDisposable {
                     } else {
                         nil
                     }
+                    let onTimeoutCheck Action? = if emitClockHookMarkers && item.TimeoutMs > 0L {
+                        let markerId = reqId ?? "notification"
+                        var emitted = false
+                        () -> {
+                            if !emitted {
+                                emitted = true
+                                Console.Error.WriteLine("TEST_HOOK_COMMAND_TIMEOUT_CHECK=$markerId")
+                                Console.Error.Flush()
+                            }
+                        }
+                    } else {
+                        nil
+                    }
 
                     let pendingQuery = item.PendingQuery ?? dbHost.BeginQueuedQuery(
                         item.Sql,
@@ -741,7 +754,9 @@ public class JsonRpcServer : IDisposable {
                         item.EnforceGeneration
                     )
                     item.PendingQuery = pendingQuery
-                    let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(pendingQuery, item.MaxResultBytes, onStart)
+                    let queryBytes = await dbHost.ExecuteQueryToJsonUtf8Async(
+                        pendingQuery, item.MaxResultBytes, onStart, onTimeoutCheck
+                    )
                     if let id = reqId {
                         reply = BuildRawResultPayload(id, queryBytes)
                     }

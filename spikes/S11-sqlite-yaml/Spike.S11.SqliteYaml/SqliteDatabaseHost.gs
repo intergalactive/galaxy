@@ -220,9 +220,33 @@ public class PendingDbQuery : IDisposable {
     }
 }
 
+internal class DeadlineSqliteCommand : SqliteCommand {
+    private let cancellationToken CancellationToken
+    private let onTimeoutCheck Action?
+
+    public init(conn SqliteConnection, cancellationToken CancellationToken, onTimeoutCheck Action?) :
+        base("", conn) {
+        this.cancellationToken = cancellationToken
+        this.onTimeoutCheck = onTimeoutCheck
+    }
+
+    public override prop CommandTimeout int32 {
+        get {
+            onTimeoutCheck?.Invoke()
+            // The pinned provider's BUSY/LOCKED loops use -1 for no retry (0 means infinite).
+            return if cancellationToken.IsCancellationRequested { -1 } else { base.CommandTimeout }
+        }
+        set {
+            base.CommandTimeout = value
+        }
+    }
+}
+
 public class SqliteDatabaseHost : IDisposable {
     public const SqliteInterruptCode int32 = 9
     public const DefaultCommandTimeoutSeconds int32 = 5
+    private const BusyWaitSliceMs int32 = 25
+    private const DefaultBusyWaitMs int32 = 5000
 
     private let dbGate SemaphoreSlim = SemaphoreSlim(1, 1)
     private let hostCts CancellationTokenSource = CancellationTokenSource()
@@ -263,7 +287,7 @@ public class SqliteDatabaseHost : IDisposable {
                 // Enforce Galaxy required SQLite pragmas on every connection open.
                 let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA journal_mode = WAL;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
                 let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA foreign_keys = ON;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
-                let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA busy_timeout = 5000;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
+                let _ = ExecuteAllResultSetsLocked(conn, "PRAGMA busy_timeout = $DefaultBusyWaitMs;", Array.Empty[DbParameterBinding](), DefaultCommandTimeoutSeconds)
 
                 let journalMode = ExecuteScalarStringLocked(conn, "PRAGMA journal_mode;")
                 let foreignKeys = ExecuteScalarInt64Locked(conn, "PRAGMA foreign_keys;")
@@ -432,7 +456,8 @@ public class SqliteDatabaseHost : IDisposable {
     public async func ExecuteQueryToJsonUtf8Async(
         pending PendingDbQuery,
         maxResultJsonBytes int32,
-        onExecutionStarting Action?
+        onExecutionStarting Action?,
+        onCommandTimeoutCheck Action? = nil
     ) Task[[]uint8] {
         var gateHeld = false
         try {
@@ -473,10 +498,21 @@ public class SqliteDatabaseHost : IDisposable {
 
             let wasAutocommit = IsAutocommit(conn)
             let cmdTimeoutSec = ComputeCommandTimeoutSeconds(pending.TimeoutMs)
+            let slicedBusyWait = pending.TimeoutMs > 0L
+            let handle = conn.Handle!!
 
             try {
                 try {
-                    using let cmd = conn.CreateCommand()
+                    if slicedBusyWait {
+                        // Let the provider observe cancellation between native waits without replaying the batch.
+                        let rc = raw.sqlite3_busy_timeout(handle, BusyWaitSliceMs)
+                        SqliteException.ThrowExceptionForRC(rc, handle)
+                    }
+                    using let cmd SqliteCommand = if slicedBusyWait {
+                        DeadlineSqliteCommand(conn, pending.WaitCancellationToken, onCommandTimeoutCheck)
+                    } else {
+                        conn.CreateCommand()
+                    }
                     cmd.CommandText = pending.Sql
                     cmd.CommandTimeout = cmdTimeoutSec
                     BindParameters(cmd, pending.Parameters)
@@ -522,12 +558,15 @@ public class SqliteDatabaseHost : IDisposable {
                         writer.WriteEndObject()
                         return FinishQueryResult(writer, ms, maxResultJsonBytes)
                     } catch (Exception) {
-                        AbortBatchLocked(conn.Handle!!, reader)
+                        AbortBatchLocked(handle, reader)
                         rethrow
                     }
                 } finally {
                     // Guarantee no interrupt signal can ever fire during rollback or touch the next query.
                     pending.MarkFinished()
+                    if slicedBusyWait {
+                        let _ = raw.sqlite3_busy_timeout(handle, DefaultBusyWaitMs)
+                    }
                 }
             } catch (ex SqliteException) {
                 RollbackIfLeftOpenLocked(conn, wasAutocommit)
@@ -861,10 +900,7 @@ public class SqliteDatabaseHost : IDisposable {
         if secs < 1L {
             return 1
         }
-        if secs > int64(int32.MaxValue) {
-            return int32.MaxValue
-        }
-        return int32(secs)
+        return int32(Math.Min(secs, int64(DefaultCommandTimeoutSeconds)))
     }
 
     private func RequireOpenConnectionLocked() SqliteConnection {

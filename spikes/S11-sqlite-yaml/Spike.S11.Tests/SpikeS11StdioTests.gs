@@ -2,6 +2,7 @@ package Spike.S11.Tests
 
 import Galaxy.Base.Time
 import Galaxy.Testing.Common
+import Microsoft.Data.Sqlite
 import Spike.S11.SqliteYaml
 import System
 import System.Buffers
@@ -420,6 +421,84 @@ public class SpikeS11StdioTests {
             wallWatch.Elapsed < TimeSpan.FromSeconds(15),
             "Clock-driven SQLite interrupt test took too long in wall time on $mode: ${wallWatch.Elapsed}."
         )
+    }
+
+    @Theory
+    @InlineData(S11RuntimeMode.Jit)
+    @InlineData(S11RuntimeMode.NativeAot)
+    public async func ClockDrivenInterrupt_ContendedWriter_StopsBeforeBusyTimeout(mode S11RuntimeMode) Task {
+        using let dbTemp = TestTempDirectory("s11-writer-lock")
+        let dbPath = dbTemp.ChildPath("writer-lock.db")
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero))
+        using let session = S11ProcessSession.Start(
+            fixture.GetClockHookInvocation(mode), fixture.RepoRoot, []string{"--db", dbPath}, clock
+        )
+        Assert.True(session.ClockServer!!.WaitForClientConnected(defaultTimeout), "No clock handshake on $mode.")
+        let setup = await session.SendRpcRequestAsync(
+            1, "db.exec", BuildJsonObject(("sql", "CREATE TABLE writes (value INTEGER);")), defaultTimeout
+        )
+        {
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](setup))
+            Assert.True(doc.RootElement.TryGetProperty("result", out _))
+        }
+
+        let csb = SqliteConnectionStringBuilder()
+        csb.DataSource = dbPath
+        csb.Pooling = false
+        using let blocker = SqliteConnection(csb.ToString())
+        blocker.Open()
+        {
+            using let writeLock = blocker.BeginTransaction(false)
+            // First statement, no previous record: the provider reads CommandTimeout only after BUSY/LOCKED.
+            await session.WriteRpcRequestAsync(
+                2, "db.query", "{\"sql\":\"INSERT INTO writes VALUES (1) RETURNING value;\",\"timeoutMs\":60000}",
+                defaultTimeout
+            )
+            let bound = TimeSpan.FromSeconds(3)
+            let _ = await session.WaitForStderrLineAsync("TEST_HOOK_QUERY_EXECUTING=2", defaultTimeout)
+            try {
+                let _ = await session.WaitForStderrLineAsync("TEST_HOOK_COMMAND_TIMEOUT_CHECK=2", bound)
+            } catch (ex TimeoutException) {
+                throw InvalidOperationException("No provider busy retry within $bound on $mode.", ex)
+            }
+
+            let elapsed = Stopwatch.StartNew()
+            clock.Advance(TimeSpan.FromSeconds(61))
+            var reply ([]uint8)? = nil
+            try {
+                reply = await session.ReadNextFrameAsync(bound)
+            } catch (ex OperationCanceledException) {
+                throw InvalidOperationException(
+                    "No cancellation reply on $mode after ${elapsed.Elapsed}; the other connection still holds the write lock.", ex
+                )
+            }
+            elapsed.Stop()
+            Assert.True(
+                reply != nil && elapsed.Elapsed < bound,
+                "Contended writer on $mode did not reply within $bound of cancellation (elapsed ${elapsed.Elapsed}); the other connection still holds the write lock."
+            )
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](reply!!))
+            Assert.Equal(2, doc.RootElement.GetProperty("id").GetInt32())
+            let err = doc.RootElement.GetProperty("error")
+            Assert.Equal(JsonRpcServer.SqliteInterruptedCode, err.GetProperty("code").GetInt32())
+            Assert.True(err.GetProperty("data").GetProperty("interrupted").GetBoolean())
+            let pragma = await session.SendRpcRequestAsync(
+                3, "db.query", BuildJsonObject(("sql", "PRAGMA busy_timeout;")), defaultTimeout
+            )
+            using let pragmaDoc = JsonDocument.Parse(ReadOnlyMemory[uint8](pragma))
+            Assert.Equal(5000L, pragmaDoc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+            writeLock.Rollback()
+        }
+
+        let followUp = await session.SendRpcRequestAsync(
+            4, "db.query",
+            BuildJsonObject(("sql", "INSERT INTO writes VALUES (7); SELECT sum(value) FROM writes;")),
+            defaultTimeout
+        )
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](followUp))
+        Assert.Equal(7L, doc.RootElement.GetProperty("result").GetProperty("rows")[0][0].GetInt64())
+        let exit = await session.WaitForCleanExitAsync(defaultTimeout)
+        Assert.Equal(0, exit.ExitCode)
     }
 
     @Theory

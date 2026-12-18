@@ -1,7 +1,7 @@
 # S11: SQLite and YAML in the NativeAOT RPC Executable
 
 - **Spike:** S11
-- **Overall Verdict:** `go`
+- **Overall Verdict:** `go` for NativeAOT feasibility and cooperative SQLite interruption; no hard wall-clock deadline is established.
 - **Toolchain:** `.NET SDK 11.0.101` (Runtime `11.0.1`), `Gsharp.NET.Sdk 0.6.85`, `Microsoft.Data.Sqlite 11.0.1`, `SQLitePCLRaw.bundle_e_sqlite3 3.0.5`, `SQLite 3.53.4`
 - **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50111295868
 
@@ -29,6 +29,28 @@ All eight native targets passed **34/34** tests each (JIT Release, NativeAOT Rel
 - **SQLite 3.53.4, FTS5, and pragmas:** Verified `journal_mode = wal`, `foreign_keys = 1` (rejecting FK violations with `SQLITE_CONSTRAINT_FOREIGNKEY` 19/787), `busy_timeout = 5000`, FTS5 boolean `bm25` and phrase `MATCH` queries, multi-statement batch error propagation and transaction rollback, exact 64-bit integer and finite `float64` validation, connection generation fencing, and zero-copy pre-materialization `sqlite3_column_bytes` budget rejection (`SELECT zeroblob(200000000);`).
 - **Deterministic cancellation and shutdown:** Verified `ManualTimeProvider`-driven `SQLitePCL.raw.sqlite3_interrupt(conn.Handle)` interrupting recursive CTE queries cleanly with native `SQLite Error 9` while leaving the same `SqliteConnection` healthy, synchronized `sqlite3_interrupt` cancellation/disposal for active `db.exec` commands, cancelable semaphore waits for queued timed queries, immediate abort on broken stdout or fatal framing errors, and `maxOutboundBodyBytes`-bounded fallback error responses even with oversized string IDs.
 - **In-house `YamlNodeReader.gs`:** Verified golden-matched front-matter and replay-recording node trees, exact 1-based line reporting for anchors (`&`), aliases (`*`), and tags (`!`/`!!`/`!<...>`) without alias expansion, linear O(N) multiline scanning, depth-60 DTO serialization (`MaxDepth = 512`), rejection of explicit mapping keys (`? ...`), and preserved plain-scalar state across internal whitespace in flow collections (`[rock 'n roll, stop]`), with byte-identical JIT and NativeAOT RPC parity.
+
+## SQLite lock contention
+
+A deadline starts at query admission. A query with a positive `timeoutMs`
+uses 25 ms native busy waits while it owns the database gate, and its
+Microsoft.Data.Sqlite command stops retrying `BUSY`/`LOCKED` after cancellation.
+This complements `sqlite3_interrupt` for active VM work. The native 5 s busy
+timeout is restored before the connection is handed to another operation. See
+[ADR-0035](../../docs/adr/0035-s11-sqlite-lock-wait-cancellation.md).
+
+The Linux x64 regression runs the JIT and NativeAOT RPC executables against a
+second connection holding a write lock in WAL mode. After observing the first
+provider busy retry, it advances the injected clock and requires a cancellation
+reply within three seconds while the lock is still held. It verifies the
+restored 5 s busy timeout and a successful subsequent write on the same
+connection, with no row from the cancelled write. The full local Linux x64
+suite passed 65/65 tests, with no trim/AOT diagnostics.
+
+This is not a bound on native I/O, rollback, disposal, or RPC delivery in
+general. Untimed queries, `db.exec` and `db.open` retain their existing busy
+wait behavior; timed SQL that explicitly replaces the busy timeout can defeat
+slicing for that batch. The prior eight-RID CI evidence predates this change.
 
 ## G# Gaps
 

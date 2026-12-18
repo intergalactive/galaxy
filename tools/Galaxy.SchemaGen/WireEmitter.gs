@@ -100,8 +100,9 @@ internal partial class WireEmitter {
         }
         try {
             if let choice = projection {
-                if ProjectedMoney(references, node, anchor, branch, schema, name) {
-                    Scalar(name, schema, "decimal")
+                let representation = ProjectedNumericRepresentation(references, node, anchor, branch, branchAnchor, schema, name)
+                if representation != "" {
+                    Scalar(name, schema, representation)
                 } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
                 } else {
@@ -127,8 +128,8 @@ internal partial class WireEmitter {
                 let _ = collections.Add(collection)
                 Scalar(name, schema, collection)
             } else {
-                let kind = if MoneyAlongReferences(references, branch, branchAnchor, name) { "decimal" }
-                           else { ComposedValueType(branch, schema, name) }
+                let representation = NumericRepresentation(references, node, anchor, branch, branchAnchor, name)
+                let kind = if representation != "" { representation } else { ComposedValueType(branch, schema, name) }
                 Scalar(name, schema, kind)
             }
         } finally {
@@ -214,8 +215,9 @@ internal partial class WireEmitter {
         let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
         if let choice = projection {
-            if ProjectedMoney(references, field, anchor, branch, schema, wire) {
-                return "decimal"
+            let representation = ProjectedNumericRepresentation(references, field, anchor, branch, branchAnchor, schema, wire)
+            if representation != "" {
+                return representation
             }
             if ProjectNullableObject(field, anchor, branch, branchAnchor, schema, choice) == nil {
                 return "JsonElement"
@@ -237,9 +239,9 @@ internal partial class WireEmitter {
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
         }
-        if MoneyAlongReferences(references, field, anchor, wire) ||
-           (!branch.Equals(field) && MoneyAlongReferences(references, branch, branchAnchor, wire)) {
-            return "decimal"
+        let representation = NumericRepresentation(references, field, anchor, branch, branchAnchor, wire)
+        if representation != "" {
+            return representation
         }
         let shape = ObjectShape(references, branch, branchAnchor)
         if shape.Fields.Count == 0 && shape.ConflictingAdditional {
@@ -732,31 +734,56 @@ func SchemaType(schema JsonElement) string {
     return Text(schema, "type")
 }
 
-func Money(schema JsonElement, wire string) bool {
-    return wire == "costUsd" || wire == "maxSessionCostUsd" || Text(schema, "x-type") == "decimal" ||
-        Text(schema, "x-type") == "money" || Text(schema, "format") == "decimal" || Text(schema, "format") == "money" ||
-        Field(schema, "x-money").ValueKind == JsonValueKind.True || Field(schema, "money").ValueKind == JsonValueKind.True
+func ExplicitNumericRepresentation(schema JsonElement) string {
+    let annotation = Text(schema, "x-type")
+    let format = Text(schema, "format")
+    if annotation == "decimal" || annotation == "money" || format == "decimal" || format == "money" ||
+       Field(schema, "x-money").ValueKind == JsonValueKind.True || Field(schema, "money").ValueKind == JsonValueKind.True {
+        return "decimal"
+    }
+    if format == "uint64" || annotation == "uint64" {
+        return "uint64"
+    }
+    return if format == "int64" || annotation == "int64" { "int64" } else { "" }
 }
 
-func ProjectedMoney(
+func ProjectedNumericRepresentation(
     references ApiReferences, site JsonElement, inheritedAnchor JsonElement?,
-    branch JsonElement, target JsonElement, wire string
-) bool {
+    branch JsonElement, branchAnchor JsonElement?, target JsonElement, wire string
+) string {
     let kind = SchemaType(branch)
     let resolved = SchemaType(target)
     if kind != "number" && kind != "integer" && resolved != "number" && resolved != "integer" {
-        return false
+        return ""
     }
-    return Money(branch, wire) || Money(target, wire) || MoneyAlongReferences(references, site, inheritedAnchor, wire)
+    return NumericRepresentation(references, site, inheritedAnchor, branch, branchAnchor, wire)
 }
 
-func MoneyAlongReferences(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, wire string) bool {
+func NumericRepresentation(
+    references ApiReferences, site JsonElement, inheritedAnchor JsonElement?,
+    branch JsonElement, branchAnchor JsonElement?, wire string
+) string {
+    let outer = NumericRepresentationAlongReferences(references, site, inheritedAnchor)
+    if outer != "" {
+        return outer
+    }
+    if !site.Equals(branch) {
+        let projected = NumericRepresentationAlongReferences(references, branch, branchAnchor)
+        if projected != "" {
+            return projected
+        }
+    }
+    return if wire == "costUsd" || wire == "maxSessionCostUsd" { "decimal" } else { "" }
+}
+
+func NumericRepresentationAlongReferences(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?) string {
     var schema = site
     var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     let seen = HashSet[(JsonElement, JsonElement?)]()
     while seen.Add((schema, anchor)) {
-        if Money(schema, wire) {
-            return true
+        let representation = ExplicitNumericRepresentation(schema)
+        if representation != "" {
+            return representation
         }
         let keyword = ReferenceKeyword(schema)
         if keyword == "" {
@@ -765,22 +792,20 @@ func MoneyAlongReferences(references ApiReferences, site JsonElement, inheritedA
         schema = Target(references, schema, keyword, anchor)
         anchor = references.UpdateDynamicAnchor(schema, anchor)
     }
-    return false
+    return ""
 }
 
 func ValueType(schema JsonElement, wire string) string {
-    if Money(schema, wire) {
+    let representation = ExplicitNumericRepresentation(schema)
+    if representation != "" {
+        return representation
+    }
+    if wire == "costUsd" || wire == "maxSessionCostUsd" {
         return "decimal"
     }
 
     if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || StringLiteral(schema) != "" {
         return "string"
-    }
-    if Text(schema, "format") == "uint64" || Text(schema, "x-type") == "uint64" {
-        return "uint64"
-    }
-    if Text(schema, "format") == "int64" || Text(schema, "x-type") == "int64" {
-        return "int64"
     }
     return switch SchemaType(schema) {
         case "integer": "int64"

@@ -32,6 +32,14 @@
   "oneOf": [
     { "properties": { "type": { "const": "session.note" }, "data": {
       "type": ["object", "null"], "properties": { "reason": { "type": "string" } }
-    } } }
+    } } },
+    {
+      "properties": { "type": { "const": "session.pair" }, "data": {
+        "type": "object", "properties": { "left": { "type": "integer" } }
+      } },
+      "allOf": [{ "properties": { "data": {
+        "type": "object", "properties": { "right": { "type": "string" } }
+      } } }]
+    }
   ]
 }

@@ -89,6 +89,7 @@ internal partial class WireEmitter {
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         let dataAnchors = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+        let rawPayloads = HashSet[string](StringComparer.Ordinal)
         let events = Field(root, "events")
         if events.ValueKind == JsonValueKind.Object {
             for item in events.EnumerateObject() {
@@ -106,19 +107,22 @@ internal partial class WireEmitter {
                         throw InvalidDataException("Session event branches require type.const and data.")
                     }
                     AddCase(cases, tag, data)
+                    if branchShape.ConflictingFields.Contains("data") {
+                        let _ = rawPayloads.Add(tag)
+                    }
                     dataAnchors.Add(tag, branchShape.Anchors.GetValueOrDefault("data"))
                 }
             }
         }
         Register("SessionEvent")
-        Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors)
+        Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads)
     }
 
     private func Union(
         root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
         site JsonElement = default(JsonElement), siteAnchor JsonElement? = nil,
         unionSchema JsonElement = default(JsonElement), caseAnchor JsonElement? = nil,
-        dataAnchors Dictionary[string, JsonElement?]? = nil
+        dataAnchors Dictionary[string, JsonElement?]? = nil, rawPayloads HashSet[string]? = nil
     ) {
         Reserve("Unknown$name")
         Reserve(name + "Converter")
@@ -130,7 +134,8 @@ internal partial class WireEmitter {
         let nullablePayloads = HashSet[string](StringComparer.Ordinal)
         for tag, schema in cases {
             let anchor = if let anchors = dataAnchors { anchors.GetValueOrDefault(tag) } else { caseAnchor }
-            if events && AllowsNull(references, schema, anchor) {
+            let raw = rawPayloads?.Contains(tag) == true
+            if events && !raw && AllowsNull(references, schema, anchor) {
                 let _ = nullablePayloads.Add(tag)
             }
             let stem = Identifier(tag)
@@ -141,19 +146,23 @@ internal partial class WireEmitter {
                 candidate
             }
             let payload = if events { stem + "Data" } else { variant + "Payload" }
-            let shared = ObjectShape(references, site, siteAnchor, unionSchema)
-            let reference = ReferenceName(root, schema, anchor)
-            if shared.Fields.Count > 0 || shared.Required.Count > 0 || shared.Additional.ValueKind != JsonValueKind.Undefined {
-                shared.Include(schema, anchor)
+            if raw {
                 Register(payload)
-                ObjectDto(root, payload, shared)
-                payloads[tag] = payload
-            } else if reference == "" {
-                Emit(root, payload, schema, false, anchor)
-                payloads[tag] = payload
+                Scalar(payload, default(JsonElement), "JsonElement")
             } else {
-                payloads[tag] = reference
+                let shared = ObjectShape(references, site, siteAnchor, unionSchema)
+                let reference = ReferenceName(root, schema, anchor)
+                if shared.Fields.Count > 0 || shared.Required.Count > 0 || shared.Additional.ValueKind != JsonValueKind.Undefined {
+                    shared.Include(schema, anchor)
+                    Register(payload)
+                    ObjectDto(root, payload, shared)
+                } else if reference == "" {
+                    Emit(root, payload, schema, false, anchor)
+                } else {
+                    payloads[tag] = reference
+                }
             }
+            let _ = payloads.TryAdd(tag, payload)
             Reserve(variant)
             variants.Add(tag, variant)
         }

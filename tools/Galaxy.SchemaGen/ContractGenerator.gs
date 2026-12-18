@@ -153,18 +153,30 @@ internal class ObjectShape {
     }
 
     internal func Include(schema JsonElement, anchor JsonElement?) {
-        Collect(schema, anchor, true, false)
+        let (openExtras, mixed) = Collect(schema, anchor, true, false)
+        // An omitted additionalProperties only broadens a competing map arm,
+        // not an enclosing map restriction applied to every arm.
+        if openExtras && mixed {
+            ConflictingAdditional = true
+        }
     }
 
-    private func Collect(schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false) {
+    private func Collect(
+        schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false
+    ) (bool, bool) {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         let position = (schema, anchor)
         if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
-            return
+            return (true, false)
         }
+        let extra = Field(schema, "additionalProperties")
+        var openExtras = extra.ValueKind == JsonValueKind.Undefined || extra.ValueKind == JsonValueKind.True
+        var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                Collect(Target(references, schema, keyword, anchor), anchor, required, alternative, conditional)
+                let (partOpen, partMixed) = Collect(Target(references, schema, keyword, anchor), anchor, required, alternative, conditional)
+                openExtras = openExtras && partOpen
+                mixed = mixed || partMixed
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
@@ -173,7 +185,9 @@ internal class ObjectShape {
             }
             if let choice = nullableChoice {
                 if key == choice.Keyword && choice.Site.Equals(schema) {
-                    Collect(choice.Branch, anchor, required, true, conditional)
+                    let (partOpen, partMixed) = Collect(choice.Branch, anchor, required, true, conditional)
+                    openExtras = openExtras && partOpen
+                    mixed = mixed || partMixed
                     continue
                 }
             }
@@ -186,20 +200,36 @@ internal class ObjectShape {
             }
             let branches = Field(schema, key)
             if branches.ValueKind == JsonValueKind.Array {
+                var openArm = false
+                var constrainedArm = false
                 for part in branches.EnumerateArray() {
-                    Collect(part, anchor, required && key == "allOf", alternative || key != "allOf", conditional)
+                    let (partOpen, partMixed) = Collect(part, anchor, required && key == "allOf", alternative || key != "allOf", conditional)
+                    mixed = mixed || partMixed
+                    if key == "allOf" {
+                        openExtras = openExtras && partOpen
+                    } else if part.ValueKind != JsonValueKind.False {
+                        let partType = SchemaType(ResolveSchema(references, part, anchor))
+                        if partType == "" || partType == "object" {
+                            openArm = openArm || partOpen
+                            constrainedArm = constrainedArm || !partOpen
+                        }
+                    }
+                }
+                if key != "allOf" && (openArm || constrainedArm) {
+                    openExtras = openExtras && openArm
+                    mixed = mixed || (openArm && constrainedArm)
                 }
             }
         }
         if !unconditionalOnly {
             for key in []string{"then", "else"} {
-                Collect(Field(schema, key), anchor, false, true, true)
+                let _ = Collect(Field(schema, key), anchor, false, true, true)
             }
             for key in []string{"dependentSchemas", "dependencies"} {
                 let branches = Field(schema, key)
                 if branches.ValueKind == JsonValueKind.Object {
                     for branch in branches.EnumerateObject() {
-                        Collect(branch.Value, anchor, false, true, true)
+                        let _ = Collect(branch.Value, anchor, false, true, true)
                     }
                 }
             }
@@ -226,7 +256,7 @@ internal class ObjectShape {
                 Anchors[property.Name] = anchor
             }
         }
-        if !conditional && schema.TryGetProperty("additionalProperties", out let extra) {
+        if !conditional && extra.ValueKind != JsonValueKind.Undefined {
             if Additional.ValueKind != JsonValueKind.Undefined && !EquivalentField(Additional, AdditionalAnchor, extra, anchor) {
                 ConflictingAdditional = true
             }
@@ -240,6 +270,7 @@ internal class ObjectShape {
             }
         }
         let _ = active.Remove(position)
+        return (openExtras, mixed)
     }
 
     private func EquivalentField(first JsonElement, firstAnchor JsonElement?, second JsonElement, secondAnchor JsonElement?) bool {

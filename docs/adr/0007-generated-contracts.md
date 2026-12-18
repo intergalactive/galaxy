@@ -59,13 +59,15 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   the affected fields or map values rather than choosing a schema by branch
   order. Structurally equivalent declarations keep their typed representation;
   equal reference text is not equivalent when resolved in different scopes.
+  An unconstrained object alternative also keeps a competing typed map raw
+  unless an enclosing constraint restricts all alternatives.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,
   keep raw JSON instead of discarding enclosing declarations.
-  An explicit numeric arm keeps the enclosing choice's money annotation
-  and uses decimal; ordinary numeric aliases retain explicit money annotations
-  along their reference chain. Optional fields distinguish absent from null.
+  A numeric arm keeps the enclosing choice's explicit representation.
+  Across numeric references, the nearest supported explicit representation
+  wins; unannotated aliases inherit it. Optional fields distinguish absent from null.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.
@@ -73,8 +75,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   [fixture schemas](../../test/Fixtures/GeneratedContracts/schema/).
   A generated converter reads the ordinary envelope or raw decision before
   switching on the discriminator. Both paths copy every declared envelope
-  field. Known variants use typed payloads. Unknown variants retain the discriminator and
-  clone the opaque `data` (events) or whole object (flat decisions).
+  field. Known variants use typed payloads unless conflicting `data`
+  declarations require a raw JSON payload. Unknown variants retain the
+  discriminator and clone the opaque `data` (events) or whole object (flat decisions).
   Envelope-local alternatives do not change the event envelope's string tag
   or its raw `data` slot.
   Flat payloads include shared enclosing fields and reference siblings.

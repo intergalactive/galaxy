@@ -211,11 +211,22 @@ func CheckOverlappingDeclarations() {
         Check(data.Map.GetRawText() == fields && JsonSerializer.Serialize(data, rpc.OverlapContainer) == wire,
               "composed field and map preserve all values")
     }
+    let openMap = "{\"count\":1,\"label\":\"sample\"}"
+    let raw = JsonSerializer.Deserialize(openMap, rpc.OpenMap)
+    Check(raw.Value.GetProperty("label").GetString() == "sample" && JsonSerializer.Serialize(raw, rpc.OpenMap) == openMap,
+          "unconstrained object alternative preserves noninteger values at the root")
+    let nested = "{\"open\":$openMap,\"typedAlternatives\":{\"count\":2}}"
+    let value = JsonSerializer.Deserialize(nested, rpc.OverlapContainer)
+    let count int64 = value.TypedAlternatives!!["count"]
+    Check(count == 2 && value.Open.GetProperty("count").GetInt32() == 1 &&
+          JsonSerializer.Serialize(value, rpc.OverlapContainer) == nested,
+          "open map falls back in a member while equivalent typed alternatives stay typed")
 }
 
 func CheckDecimalAliases() {
     let rpc = RpcJsonContext.Default
-    let wire = "{\"total\":9007199254740993.01}"
+    let unsigned = "18446744073709551615"
+    let wire = "{\"total\":9007199254740993.01,\"count\":$unsigned}"
     let amount = JsonSerializer.Deserialize(wire, rpc.AliasedPrice)
     let total decimal = amount.Total
     Check(total == 9007199254740993.01m && JsonSerializer.Serialize(amount, rpc.AliasedPrice) == wire,
@@ -223,6 +234,11 @@ func CheckDecimalAliases() {
     let root = JsonSerializer.Deserialize("9007199254740993.01", rpc.QuotedAmount)
     Check(root.Value == total && JsonSerializer.Serialize(root, rpc.QuotedAmount) == "9007199254740993.01",
           "intermediate annotation keeps root precision")
+    let count uint64 = amount.Count
+    let unsignedRoot = JsonSerializer.Deserialize(unsigned, rpc.UnsignedCount)
+    Check(count == uint64.MaxValue && unsignedRoot.Value == count &&
+          JsonSerializer.Serialize(unsignedRoot, rpc.UnsignedCount) == unsigned,
+          "outer uint64 overrides inherited decimal at root and member")
 }
 
 func CheckRecursiveShapes() {
@@ -241,6 +257,13 @@ func CheckRecursiveShapes() {
 func CheckUnions() {
     let context = SessionEventsJsonContext.Default
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
+    let pairWire = prefix + "\"type\":\"session.pair\",\"data\":{\"left\":4,\"right\":\"sample\"}}"
+    let pair = cast[SessionPairEvent](JsonSerializer.Deserialize(pairWire, context.SessionEvent))
+    Check(pair.Type == "session.pair" && pair.Envelope.Type == pair.Type &&
+          pair.Data.Value.GetProperty("left").GetInt32() == 4 &&
+          pair.Data.Value.GetProperty("right").GetString() == "sample" &&
+          JsonSerializer.Serialize(pair, context.SessionEvent) == pairWire,
+          "known tag retains both data declarations")
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
     let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")

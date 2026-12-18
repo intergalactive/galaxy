@@ -74,6 +74,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
         dotnet test Galaxy.slnx -c Release --no-build -m:1 `
+            --blame-hang-timeout 10m --blame-hang-dump-type none `
             --logger "trx;LogFileName=results-$TargetRid.trx" `
             --nologo
         $testExitCode = $LASTEXITCODE
@@ -85,19 +86,29 @@ if ($RunnerMode -eq "native") {
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
 
-    $TrxFiles = Get-ChildItem -Path "test" -Filter "*.trx" -Recurse
-    foreach ($trx in $TrxFiles) {
-        $projName = Split-Path (Split-Path $trx.DirectoryName -Parent) -Leaf
-        $dest = Join-Path $TrxOutDir "$projName-results-$TargetRid.trx"
-        Copy-Item -Path $trx.FullName -Destination $dest -Force
+    $trxCount = 0
+    foreach ($project in Get-ChildItem -Path "test" -Directory) {
+        $results = Join-Path $project.FullName "TestResults"
+        if (!(Test-Path $results -PathType Container)) { continue }
+        foreach ($trx in Get-ChildItem -Path $results -Filter "*.trx" -File) {
+            $dest = Join-Path $TrxOutDir "$($project.Name)-results-$TargetRid.trx"
+            Copy-Item -Path $trx.FullName -Destination $dest -Force
+            $trxCount++
+        }
+        if ($testExitCode -ne 0) {
+            foreach ($sequence in Get-ChildItem -Path $results -Filter "Sequence_*.xml" -File -Recurse) {
+                $dest = Join-Path $TrxOutDir "$($project.Name)-$($sequence.Name)"
+                Copy-Item -Path $sequence.FullName -Destination $dest -Force
+            }
+        }
     }
-    if ($TrxFiles.Count -eq 0) {
-        throw "No TRX files were produced on native leg $TargetRid (test exit code: $testExitCode)."
-    }
-    Write-Host "==> Collected $($TrxFiles.Count) TRX file(s) into $TrxOutDir"
     if ($testExitCode -ne 0) {
-        throw "dotnet test failed with exit code $testExitCode (TRX reports staged)."
+        throw "dotnet test failed with exit code $testExitCode (available diagnostics staged)."
     }
+    if ($trxCount -eq 0) {
+        throw "No TRX files were produced on native leg $TargetRid."
+    }
+    Write-Host "==> Collected $trxCount TRX file(s) into $TrxOutDir"
 }
 
 if ($env:RUN_PUBLISH -ceq 'false') {

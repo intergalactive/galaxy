@@ -55,11 +55,16 @@ func CheckSerialization() {
           JsonSerializer.Serialize(decodedCosts, rpc.FixtureCosts) == costs, "numeric money keeps precision without coercing text")
 
     let events = SessionEventsJsonContext.Default
-    let envelope = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,\"type\":\"FuTure.V2\"," +
-                   "\"data\":{\"\\ud800\":[18446744073709551615,\"\\udc00\",null]}}"
+    let envelope = "{\"type\":\"FuTure.V2\",\"data\":{\"\\ud800\":[18446744073709551615,\"\\udc00\",null]}," +
+                   "\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null}"
     let decoded = JsonSerializer.Deserialize(envelope, events.SessionEvent)
     Check(decoded is UnknownSessionEvent && JsonSerializer.Serialize(decoded, events.SessionEvent) == envelope,
           "unknown event preserves opaque data")
+    let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
+          "external event serialization removes private envelope state")
+    Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
+          !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)
 }
 

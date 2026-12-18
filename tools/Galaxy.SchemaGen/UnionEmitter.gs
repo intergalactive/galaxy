@@ -89,10 +89,10 @@ internal partial class WireEmitter {
         return if cases.Count > 0 { cases } else { nil }
     }
 
-    internal func Events(root JsonElement) {
+    internal func Events(root JsonElement, publicCases SortedDictionary[string, PublicEventCase]) {
         Definitions(root)
-        let envelope = SpecialEventDefinition(root, "SessionEventEnvelope")
-        let union = SpecialEventDefinition(root, "SessionEvent")
+        let (envelope, _, _) = SpecialEventDefinition(root, "SessionEventEnvelope")
+        let (union, _, _) = SpecialEventDefinition(root, "SessionEvent")
         if (DeclaredTypes.ForWire(references, envelope, nil) & DeclaredTypes.Object) == 0 {
             throw InvalidDataException("SessionEventEnvelope must admit objects.")
         }
@@ -113,17 +113,16 @@ internal partial class WireEmitter {
             let _ = shape.Anchors.Remove(field)
             let _ = shape.Required.Add(field)
         }
-        let declared = Field(envelope, "properties")
-        if Field(envelope, "oneOf").ValueKind == JsonValueKind.Array && declared.ValueKind == JsonValueKind.Object {
-            // The common envelope declares the wire order, even when case fields are collected first.
-            let fields = Dictionary[string, JsonElement](shape.Fields, StringComparer.Ordinal)
-            shape.Fields.Clear()
-            for entry in declared.EnumerateObject() {
-                shape.Fields.Add(entry.Name, fields[entry.Name])
+        // The live writer's canonical order is independent of historical schema member order.
+        let fields = Dictionary[string, JsonElement](shape.Fields, StringComparer.Ordinal)
+        shape.Fields.Clear()
+        for key in []string{"type", "data", "ephemeral", "agentId", "id", "timestamp", "parentId", "checkpoint"} {
+            if fields.TryGetValue(key, out let field) {
+                shape.Fields.Add(key, field)
             }
-            for (field, schema) in fields {
-                let _ = shape.Fields.TryAdd(field, schema)
-            }
+        }
+        for (field, schema) in fields {
+            let _ = shape.Fields.TryAdd(field, schema)
         }
         ObjectDto(root, "SessionEventEnvelope", shape, eventEnvelope: true)
 
@@ -132,57 +131,20 @@ internal partial class WireEmitter {
         let rawPayloads = HashSet[string](StringComparer.Ordinal)
         let envelopeCommon = ObjectShape(references, envelope, unconditionalOnly: true)
         let rootCommon = ObjectShape(references, root, unconditionalOnly: true)
-        let events = Field(root, "events")
-        if events.ValueKind == JsonValueKind.Object {
-            for item in events.EnumerateObject() {
-                AddCase(cases, item.Name, item.Value)
-                if LosesCommonEventData(envelopeCommon, item.Value, nil) || LosesCommonEventData(rootCommon, item.Value, nil) {
-                    let _ = rawPayloads.Add(item.Name)
-                }
-            }
-        }
         let unionCommon = ObjectShape(references, union, unconditionalOnly: true)
-        for (candidate, common) in [](JsonElement, ObjectShape){(root, rootCommon), (union, unionCommon), (envelope, envelopeCommon)} {
-            let alternatives = Field(candidate, "oneOf")
-            if alternatives.ValueKind == JsonValueKind.Array {
-                let anchor = references.UpdateDynamicAnchor(candidate, nil)
-                for i in 0 ... alternatives.GetArrayLength() {
-                    let branch = alternatives[i]
-                    let path = "${references.PathOf(candidate)}/oneOf/$i"
-                    let tagShape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
-                    let result = if HasDiscriminatorMapConstraint(references, candidate, nil, "type", skipChoice: true) ||
-                                    HasDiscriminatorMapConstraint(references, branch, anchor, "type") {
-                        StringLiteralResolution(StringLiteralState.Unsupported, nil)
-                    } else { ResolveDiscriminator(references, common, tagShape, "type") }
-                    let tag = RequireEventDiscriminator(result, "type", path)
-                    let branchShape = ObjectShape(references, branch)
-                    if !branchShape.Fields.TryGetValue("data", out let data) {
-                        throw InvalidDataException("$path: session event branch requires data.")
-                    }
-                    AddCase(cases, tag, data)
-                    let anchor = branchShape.Anchors.GetValueOrDefault("data")
-                    if branchShape.RequiresRawField("data") || LosesCommonEventData(envelopeCommon, data, anchor) ||
-                       LosesCommonEventData(rootCommon, data, anchor) ||
-                       (candidate.Equals(union) && LosesCommonEventData(unionCommon, data, anchor)) {
-                        let _ = rawPayloads.Add(tag)
-                    }
-                    dataAnchors.Add(tag, anchor)
-                }
+        for tag, found in publicCases {
+            cases.Add(tag, found.Payload)
+            dataAnchors.Add(tag, found.Anchor)
+            if found.ConflictingData || LosesCommonEventData(envelopeCommon, found.Payload, found.Anchor) ||
+               LosesCommonEventData(rootCommon, found.Payload, found.Anchor) ||
+               (found.Container.ValueKind != JsonValueKind.Undefined && found.Container.Equals(union) &&
+                LosesCommonEventData(unionCommon, found.Payload, found.Anchor)) {
+                let _ = rawPayloads.Add(tag)
             }
         }
         Register("SessionEvent")
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads)
     }
-
-    private func SpecialEventDefinition(root JsonElement, name string) JsonElement {
-        let legacy = Field(Field(root, "definitions"), name)
-        let current = Field(Field(root, "$$defs"), name)
-        if legacy.ValueKind != JsonValueKind.Undefined && current.ValueKind != JsonValueKind.Undefined {
-            throw InvalidDataException("Duplicate generated type '$name'.")
-        }
-        return if legacy.ValueKind != JsonValueKind.Undefined { legacy } else { current }
-    }
-
     private func LosesCommonEventData(common ObjectShape, data JsonElement, anchor JsonElement?) bool {
         if !common.Declarations.TryGetValue("data", out let declarations) {
             return false
@@ -450,7 +412,13 @@ internal partial class WireEmitter {
             }
             if shape.HasExtensionData {
                 let member = shape.ExtensionDataMember()
-                copy.Add("$member: envelope.$member")
+                source.Line("        var extra = envelope.$member")
+                source.Line("        if extra.ContainsKey(\"__galaxyNonObjectiveContinuationCount\") || extra.ContainsKey(\"__galaxyOriginatingMessageId\") {")
+                source.Line("            extra = Dictionary[string, JsonElement](extra, StringComparer.Ordinal)")
+                source.Line("            let _ = extra.Remove(\"__galaxyNonObjectiveContinuationCount\")")
+                source.Line("            let _ = extra.Remove(\"__galaxyOriginatingMessageId\")")
+                source.Line("        }")
+                copy.Add("$member: extra")
             }
             source.Line("        let wire = SessionEventEnvelope{${string.Join(", ", copy)}}")
             source.Line("        JsonSerializer.Serialize(writer, wire, $context.Default.SessionEventEnvelope)")

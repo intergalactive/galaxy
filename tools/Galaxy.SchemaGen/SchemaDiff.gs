@@ -82,6 +82,12 @@ internal class SchemaDiffEngine {
         let excluded = HashSet[string](groups, StringComparer.Ordinal)
         if persisted {
             let _ = excluded.Add("events")
+            uses.RegisterEventUnion(root)
+            for key in []string{"definitions", "$$defs"} {
+                let declarations = Field(root, key)
+                uses.RegisterEventUnion(Field(declarations, "SessionEvent"))
+                uses.RegisterEventUnion(Field(declarations, "SessionEventEnvelope"))
+            }
         }
         uses.AddRoot(root, false, CompatDirection.Invariant, excluded)
         uses.AddDeclarationUses(root)
@@ -136,9 +142,10 @@ internal class SchemaDiffEngine {
 
         internal func IsRef(key string) bool -> key is "$$ref" or "$$recursiveRef" or "$$dynamicRef"
 
-        internal func OpaqueShape(node JsonElement) bool {
+        internal func OpaqueShape(node JsonElement, ignoreOneOf bool = false) bool {
             return node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(p ->
-                p.Name is "allOf" or "oneOf" or "anyOf" or "not" or "if" or "then" or "else" or
+                (p.Name == "oneOf" && !ignoreOneOf) ||
+                p.Name is "allOf" or "anyOf" or "not" or "if" or "then" or "else" or
                 "dependentSchemas" or "dependencies" or "patternProperties" or "unevaluatedProperties" or "propertyNames")
         }
 

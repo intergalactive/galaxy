@@ -116,15 +116,14 @@
       }
     },
     "ScopedNulls": {
-      "$id": "scoped-nulls",
       "$defs": {
-        "LocalNull": { "$anchor": "local-null", "allOf": [{ "const": null }] }
+        "LocalNull": { "allOf": [{ "const": null }] }
       },
       "required": ["count"],
       "properties": {
-        "count": { "oneOf": [{ "$ref": "#local-null" }, { "type": "integer" }] },
+        "count": { "oneOf": [{ "$ref": "#/definitions/ScopedNulls/$defs/LocalNull" }, { "type": "integer" }] },
         "label": { "anyOf": [{ "enum": [null] }, { "type": "string" }] },
-        "items": { "type": "array", "items": { "anyOf": [{ "$ref": "#local-null" }, { "type": "integer" }] } },
+        "items": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/ScopedNulls/$defs/LocalNull" }, { "type": "integer" }] } },
         "labels": {
           "type": "object",
           "additionalProperties": { "anyOf": [{ "const": null }, { "type": "string" }] }
@@ -196,18 +195,16 @@
     },
     "PlainDecisionBase": { "properties": { "label": { "type": "string" } } },
     "ReferenceSiteDecision": {
-      "$id": "decision-site",
       "type": "object",
       "$defs": {
         "Base": {
-          "$id": "decision-base",
-          "$defs": { "Measure": { "$anchor": "measure", "type": "string" } },
+          "$defs": { "Measure": { "type": "string" } },
           "required": ["shared"],
-          "properties": { "shared": { "$ref": "#measure" } }
+          "properties": { "shared": { "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base/$defs/Measure" } }
         },
-        "Measure": { "$anchor": "measure", "type": "integer" }
+        "Measure": { "type": "integer" }
       },
-      "$ref": "#/$defs/Base",
+      "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
       "required": ["note"],
       "properties": { "note": { "type": "string" } },
       "oneOf": [
@@ -215,7 +212,7 @@
           "required": ["kind", "score"],
           "properties": {
             "kind": { "const": "sample" },
-            "score": { "$ref": "#measure" },
+            "score": { "$ref": "#/definitions/ReferenceSiteDecision/$defs/Measure" },
             "opaque": { "type": "object" }
           }
         }
@@ -226,12 +223,12 @@
         "decision": {
           "type": "object",
           "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
-          "$defs": { "Count": { "$anchor": "nested-count", "type": "integer" } },
+          "$defs": { "Count": { "type": "integer" } },
           "properties": { "note": { "type": "string" } },
           "oneOf": [
             {
               "required": ["kind", "score"],
-              "properties": { "kind": { "const": "nested" }, "score": { "$ref": "#nested-count" } }
+              "properties": { "kind": { "const": "nested" }, "score": { "$ref": "#/definitions/ReferenceSiteContainer/properties/decision/$defs/Count" } }
             },
             {
               "required": ["kind"],
@@ -249,38 +246,30 @@
       "$recursiveRef": "#/definitions/SessionParams"
     },
     "LocalTree": {
-      "$id": "local-tree",
       "$defs": { "Node": {
-        "$anchor": "node",
-        "properties": { "label": { "type": "string" }, "next": { "$ref": "#node" } }
+        "properties": { "label": { "type": "string" }, "next": { "$ref": "#/definitions/LocalTree/$defs/Node" } }
       } },
-      "properties": { "root": { "$ref": "#node" }, "other": { "$ref": "#/$defs/Node" } }
+      "properties": { "root": { "$ref": "#/definitions/LocalTree/$defs/Node" }, "other": { "$ref": "#/definitions/LocalTree/$defs/Node" } }
     },
     "DynamicTree": {
-      "$id": "dynamic-tree",
-      "$recursiveAnchor": true,
       "$defs": { "Inner": {
-        "$id": "inner",
-        "$recursiveAnchor": true,
-        "properties": { "next": { "$recursiveRef": "#" } }
+        "properties": { "next": { "$recursiveRef": "#/definitions/DynamicTree" } }
       } },
-      "properties": { "label": { "type": "string" }, "child": { "$ref": "#/$defs/Inner" } }
+      "properties": { "label": { "type": "string" }, "child": { "$ref": "#/definitions/DynamicTree/$defs/Inner" } }
     },
     "CallerLabel": { "type": "string" },
     "FixtureMode": { "type": "string", "enum": ["sample"] },
     "FixtureModeConstAlias": {
-      "$id": "fixture-mode-const",
       "$defs": { "Text": { "type": "string" } },
-      "$ref": "#/$defs/Text",
+      "$ref": "#/definitions/FixtureModeConstAlias/$defs/Text",
       "const": "fixed"
     },
     "FixtureModeEnumAlias": { "$ref": "#/definitions/CallerLabel", "enum": ["fixed"] },
     "FixtureAny": true,
     "FixtureAnyTag": { "$ref": "#/definitions/FixtureAny", "const": "fixed" },
     "FixtureNullableTag": {
-      "$id": "fixture-nullable-tag",
       "$defs": { "Value": { "type": ["string", "null"] } },
-      "$ref": "#/$defs/Value",
+      "$ref": "#/definitions/FixtureNullableTag/$defs/Value",
       "const": "fixed"
     },
     "FixtureAutoMode": { "const": "auto" },
@@ -305,11 +294,10 @@
     },
     "EmptyResult": { "type": "null" },
     "ChoiceParams": {
-      "$id": "choice-params",
       "type": "object",
-      "$defs": { "Label": { "$anchor": "request-id", "type": "string" } },
+      "$defs": { "Label": { "type": "string" } },
       "required": ["requestId"],
-      "properties": { "requestId": { "$ref": "#request-id" } },
+      "properties": { "requestId": { "$ref": "#/definitions/ChoiceParams/$defs/Label" } },
       "oneOf": [
         {
           "required": ["kind", "sessionId"],
@@ -357,10 +345,10 @@
     },
     "ConflictingMap": {
       "anyOf": [
-        { "$id": "integer-map", "$defs": { "Value": { "$anchor": "value", "type": "integer" } },
-          "type": "object", "additionalProperties": { "$ref": "#value" } },
-        { "$id": "string-map", "$defs": { "Value": { "$anchor": "value", "type": "string" } },
-          "type": "object", "additionalProperties": { "$ref": "#value" } }
+        { "$defs": { "Value": { "type": "integer" } },
+          "type": "object", "additionalProperties": { "$ref": "#/definitions/ConflictingMap/anyOf/0/$defs/Value" } },
+        { "$defs": { "Value": { "type": "string" } },
+          "type": "object", "additionalProperties": { "$ref": "#/definitions/ConflictingMap/anyOf/1/$defs/Value" } }
       ]
     },
     "EquivalentMap": {

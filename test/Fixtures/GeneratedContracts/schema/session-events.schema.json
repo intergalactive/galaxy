@@ -32,9 +32,8 @@
   },
   "definitions": {
     "SessionPairTag": {
-      "$id": "session-pair-tag",
       "$defs": { "Text": { "type": "string" } },
-      "$ref": "#/$defs/Text",
+      "$ref": "#/definitions/SessionPairTag/$defs/Text",
       "const": "session.pair"
     },
     "SessionEvent": {

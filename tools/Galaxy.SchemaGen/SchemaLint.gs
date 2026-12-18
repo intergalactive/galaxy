@@ -60,19 +60,6 @@ internal class SchemaInputs {
                    schema.TryGetProperty("events", out let events) && events.ValueKind == JsonValueKind.Object {
                     for entry in events.EnumerateObject() {
                         rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
-                        References.AddContractRoot(entry.Value)
-                    }
-                }
-            }
-            if indexContracts {
-                References.AddContractRoot(schema)
-                // The emitter consumes every top-level entry, not only referenced definitions.
-                for key in []string{"definitions", "$$defs"} {
-                    let definitions = Field(schema, key)
-                    if definitions.ValueKind == JsonValueKind.Object {
-                        for item in definitions.EnumerateObject() {
-                            References.AddContractRoot(item.Value)
-                        }
                     }
                 }
             }

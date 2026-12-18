@@ -39,9 +39,17 @@ before emitting any code. SG025 reports the authored JSON pointer, including
 when the conditional is reached through references, negation, nested value
 schemas, or event envelopes and data. A standalone `if` and orphan `then` or
 `else` are inert, so generation does not descend into them unless a reference
-explicitly targets a schema there. Unreferenced nested definitions and
-instance data such as examples do not participate. Syntax validation and
-lint are unchanged. Rejection avoids silent data loss; widening the
+explicitly targets a schema there. The generation profile walks all
+subschema-bearing keywords, including `prefixItems` and unreferenced
+definitions, regardless of draft. It also checks objects and arrays under
+unknown keywords conservatively. Instance-data keywords such as `examples`
+do not participate unless explicitly referenced.
+
+SG026 restricts `$ref`, `$dynamicRef`, and `$recursiveRef` to same-document
+JSON Pointer fragments, and rejects nested `$id`, `$anchor`, and
+`$dynamicAnchor` at their authored pointers. This keeps reachability
+independent of embedded resource or anchor resolution. Syntax validation
+and lint are unchanged. Rejection avoids silent data loss; widening the
 generation profile is deferred to #43.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,

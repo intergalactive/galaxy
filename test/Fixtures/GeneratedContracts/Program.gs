@@ -113,8 +113,8 @@ func CheckScopedNulls() {
     let labels = data.Labels!!
     Check(count == nil && data.Label.ValueKind == JsonValueKind.Null && items[1] == nil &&
           labels["left"].Value == nil && labels["right"].Value == "sample",
-          "scoped nullable fields and collection members")
-    Check(JsonSerializer.Serialize(data, info) == wire, "scoped null round trip")
+          "referenced nullable fields and collection members")
+    Check(JsonSerializer.Serialize(data, info) == wire, "referenced null round trip")
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{\"count\":1}", info), info) == "{\"count\":1}",
           "absent optional nullable scalar")
 }
@@ -213,7 +213,7 @@ func CheckOverlappingDeclarations() {
     let composed = "{\"payload\":{\"left\":4,\"right\":\"sample\"},\"shared\":{\"label\":\"kept\"}}"
     for fields in []string{"{\"a\":1,\"b\":2}", "{\"a\":\"one\",\"b\":\"two\"}"} {
         let root = JsonSerializer.Deserialize(fields, rpc.ConflictingMap)
-        Check(JsonSerializer.Serialize(root, rpc.ConflictingMap) == fields, "scoped map conflicts preserve either alternative")
+        Check(JsonSerializer.Serialize(root, rpc.ConflictingMap) == fields, "referenced map conflicts preserve either alternative")
         let wire = "{\"object\":$composed,\"map\":$fields,\"typed\":{\"one\":1}}"
         let data = JsonSerializer.Deserialize(wire, rpc.OverlapContainer)
         Check(data.Object!!.Payload.GetProperty("left").GetInt32() == 4 &&
@@ -388,7 +388,7 @@ func CheckRecursiveShapes() {
     let dynamic = "{\"label\":\"outer\",\"child\":{\"next\":{\"label\":\"inner\"}}}"
     let nested = JsonSerializer.Deserialize(dynamic, rpc.DynamicTree)
     Check(nested.Child!!.Next!!.Label == "inner", "dynamic recursion uses outer resource")
-    Check(JsonSerializer.Serialize(nested, rpc.DynamicTree) == dynamic, "dynamic recursive round trip")
+    Check(JsonSerializer.Serialize(nested, rpc.DynamicTree) == dynamic, "recursive pointer round trip")
 }
 
 func CheckUnions() {

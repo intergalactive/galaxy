@@ -11,7 +11,7 @@ import System.Text.Json
 public shared class ContractGenerator {
     public func Generate(schemaDir string, outDir string) []string {
         let inputs = SchemaInputs(schemaDir, false, true)
-        if let error = inputs.References.CheckGenerationProfile() {
+        if let error = GenerationProfile.Check(inputs) {
             return []string{error}
         }
         if inputs.Errors.Count != 0 {

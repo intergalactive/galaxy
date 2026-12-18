@@ -4,6 +4,7 @@ import Galaxy.Contracts
 import Galaxy.Testing.Common
 import Galaxy.Tools.SchemaGen
 import System
+import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Text.Json
@@ -128,14 +129,15 @@ public class GenerationTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func KindDiscriminatorKeepsScopedEnclosingDeclarations(throughAllOf bool) {
+    public func KindDiscriminatorKeepsReferencedEnclosingDeclarations(throughAllOf bool) {
         using let schema = SchemaFixture()
-        let reference = "{\"$$ref\":\"#/$$defs/Base\"}"
-        let shared = "\"properties\":{\"kind\":{\"$$ref\":\"#/$$defs/Tag\"}}"
+        let target = "#/$$defs/Choice/$$defs"
+        let reference = "{\"$$ref\":\"$target/Base\"}"
+        let shared = "\"properties\":{\"kind\":{\"$$ref\":\"$target/Tag\"}}"
         let enclosing = if throughAllOf { "\"allOf\":[$reference,{$shared}]" }
-                        else { "\"$$ref\":\"#/$$defs/Base\",$shared" }
+                        else { "\"$$ref\":\"$target/Base\",$shared" }
         schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"type\":\"object\",\"$$id\":\"choice-scope\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
+            "{\"Choice\":{\"type\":\"object\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
             "\"Base\":{\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"yes\"}}}," +
             "{\"properties\":{\"kind\":{\"const\":\"no\"}}}]}},$enclosing}}")
         schema.Save()
@@ -215,6 +217,7 @@ public class GenerationTests {
     @InlineData("{\"properties\":{\"a/~b\":ACTIVE}}", "/properties/a~1~0b")
     @InlineData("{\"items\":ACTIVE}", "/items")
     @InlineData("{\"items\":[ACTIVE]}", "/items/0")
+    @InlineData("{\"prefixItems\":[ACTIVE]}", "/prefixItems/0")
     @InlineData("{\"items\":[true],\"additionalItems\":ACTIVE}", "/additionalItems")
     @InlineData("{\"contains\":ACTIVE}", "/contains")
     @InlineData("{\"unevaluatedItems\":ACTIVE}", "/unevaluatedItems")
@@ -226,9 +229,13 @@ public class GenerationTests {
     @InlineData("{\"additionalProperties\":ACTIVE}", "/additionalProperties")
     @InlineData("{\"dependentSchemas\":{\"a\":ACTIVE}}", "/dependentSchemas/a")
     @InlineData("{\"dependencies\":{\"a\":ACTIVE}}", "/dependencies/a")
-    @InlineData("{\"$$id\":\"local\",\"$$defs\":{\"target\":ACTIVE},\"$$ref\":\"#/$$defs/target\"}", "/$$defs/target")
+    @InlineData("{\"$$defs\":{\"target\":ACTIVE}}", "/$$defs/target")
+    @InlineData("{\"definitions\":{\"target\":ACTIVE}}", "/definitions/target")
+    @InlineData("{\"x-future\":{\"shapes\":[[ACTIVE]]}}", "/x-future/shapes/0/0")
     @InlineData("{\"$$defs\":{\"target\":ACTIVE},\"$$recursiveRef\":\"#/definitions/ProfileCase/$$defs/target\"}", "/$$defs/target")
     @InlineData("{\"then\":ACTIVE,\"$$ref\":\"#/definitions/ProfileCase/then\"}", "/then")
+    @InlineData("{\"then\":{\"shapes\":[ACTIVE]},\"$$dynamicRef\":\"#/definitions/ProfileCase/then/shapes/0\"}", "/then/shapes/0")
+    @InlineData("{\"then\":{\"a/b\":ACTIVE},\"$$ref\":\"#%2Fdefinitions%2FProfileCase%2Fthen%2Fa~1b\"}", "/then/a~1b")
     public func GenerationProfileRejectsReachableConditionals(shape string, path string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
@@ -238,6 +245,29 @@ public class GenerationTests {
             Assert.Empty(SchemaLint.Check(schema.Dir))
         }
         RejectConditional(schema, "api.schema.json#/definitions/ProfileCase$path/if")
+    }
+
+    @Theory
+    @InlineData("{\"not\":{\"$$ref\":\"urn:profile:guard\"},\"$$defs\":{\"guard\":{\"$$id\":\"urn:profile:guard\",\"if\":true,\"then\":true}}}", "/not/$$ref")
+    @InlineData("{\"$$dynamicRef\":\"#guard\"}", "/$$dynamicRef")
+    @InlineData("{\"$$recursiveRef\":\"other.json#/guard\"}", "/$$recursiveRef")
+    @InlineData("{\"$$ref\":\"#/a~2b\"}", "/$$ref")
+    @InlineData("{\"$$ref\":\"\"}", "/$$ref")
+    @InlineData("{\"$$defs\":{\"guard\":{\"$$id\":\"urn:profile:guard\"}}}", "/$$defs/guard/$$id")
+    @InlineData("{\"prefixItems\":[{\"$$anchor\":\"guard\"}]}", "/prefixItems/0/$$anchor")
+    @InlineData("{\"x-future\":{\"$$dynamicAnchor\":\"guard\"}}", "/x-future/$$dynamicAnchor")
+    public func GenerationProfileRejectsNonPointerReferencesAndEmbeddedResources(shape string, path string) {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(shape)
+        schema.Save()
+        if path == "/not/$$ref" {
+            Assert.Empty(SchemaLint.Check(schema.Dir))
+        }
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG026 api.schema.json#/definitions/ProfileCase$path:", error, StringComparison.Ordinal)
+        Assert.Contains("interim contract generation profile (#43)", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     @Theory
@@ -267,12 +297,12 @@ public class GenerationTests {
     }
 
     @Fact
-    public func GenerationProfileIgnoresInertBranchesUnusedNestedDefinitionsAndInstanceData() {
+    public func GenerationProfileIgnoresInertBranchesAndInstanceData() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
             "{\"allOf\":[{\"if\":{\"if\":true,\"then\":true}},{\"then\":{\"if\":true,\"then\":true}}]," +
-            "\"else\":{\"if\":true,\"then\":true},\"$$defs\":{\"unused\":{\"if\":true,\"then\":true}}," +
-            "\"examples\":[{\"if\":true,\"then\":true}],\"properties\":{\"value\":{\"type\":\"string\"}}}")
+            "\"else\":{\"if\":true,\"then\":true}," +
+            "\"examples\":[{\"if\":true,\"then\":true,\"$$ref\":\"urn:example\"}],\"properties\":{\"value\":{\"type\":\"string\"}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -382,14 +412,24 @@ public class GenerationTests {
         )
         let resume = schema.Leaf("server", "session.resume", "session.resume", "stable", "core")
         resume["params"] = JsonNode.Parse("{\"$$ref\":\"#/$$defs/PreviewOptions\"}")
-        AssertExperimentalFieldRow(schema, "session.resume", "\"callbacks\", \"callbacks.onPalette\", \"legacyPalette\", \"theme\"")
+        schema.Save()
+        let inputs = SchemaInputs(schema.Dir, false, true)
+        Assert.Empty(inputs.Errors)
+        let symbols = HashSet[string](StringComparer.Ordinal)
+        let wire = WireEmitter("RpcJsonContext", symbols, inputs.References)
+        let rows = RpcEmitter(RpcMethods(inputs.Documents["api.schema.json"], inputs.References),
+                              symbols, inputs.References, wire).Tables().Split('\n')
+        AssertExperimentalFieldRow(rows, "session.resume", "\"callbacks\", \"callbacks.onPalette\", \"legacyPalette\", \"theme\"")
     }
 
     private func AssertExperimentalFieldRow(schema SchemaFixture, method string, fields string) {
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let rows = File.ReadLines(Path.Combine(output, "ContractTables.g.gs"))
+        AssertExperimentalFieldRow(File.ReadLines(Path.Combine(output, "ContractTables.g.gs")), method, fields)
+    }
+
+    private func AssertExperimentalFieldRow(rows IEnumerable[string], method string, fields string) {
         let row = Assert.Single(rows.Where(line -> line.Contains("result.Add((\"$method\", true), Array.AsReadOnly", StringComparison.Ordinal)))
         Assert.Equal("result.Add((\"$method\", true), Array.AsReadOnly([]string{$fields}))", row.Trim())
     }
@@ -498,14 +538,14 @@ public class GenerationTests {
     }
 
     @Theory
-    @InlineData("#/$$defs/Local")
-    @InlineData("#parameters")
-    public func ReferencesInSessionParamsUseTheEnclosingResource(reference string) {
+    @InlineData("#/session/abort/params/$$defs/Local")
+    @InlineData("#%2Fsession%2Fabort%2Fparams%2F$$defs%2FLocal")
+    public func ReferencesInSessionParamsUseTheAuthoredPointer(reference string) {
         using let schema = SchemaFixture()
         let leaf = schema.Leaf("session", "abort", "session.abort", "stable", "core")
-        schema.Api["$$defs"] = JsonNode.Parse("{\"Local\":{\"$$anchor\":\"parameters\",\"properties\":{\"outer\":{}}}}")
+        schema.Api["$$defs"] = JsonNode.Parse("{\"Local\":{\"properties\":{\"outer\":{}}}}")
         leaf["params"] = JsonNode.Parse(
-            "{\"$$id\":\"session-params\",\"$$defs\":{\"Local\":{\"$$anchor\":\"parameters\",\"properties\":{\"sessionId\":{}}}}," +
+            "{\"$$defs\":{\"Local\":{\"properties\":{\"sessionId\":{}}}}," +
             "\"allOf\":[{\"$$ref\":\"$reference\"}]}"
         )
         schema.Save()

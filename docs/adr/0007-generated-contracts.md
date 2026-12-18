@@ -19,8 +19,9 @@ preserves authored property order with `JsonPropertyOrder`. Output is UTF-8
 without BOM, with LF and no timestamps. SG024 reports generation ambiguities
 such as duplicate method keys across scopes, generated type names or callback
 identifiers after converting wire names to G# identifiers. SG025 reports
-applicable conditionals, SG026 reports excluded references and resources,
-and SG027 reports object keywords on effective non-object types in the
+applicable conditionals, SG026 reports invalid references and resources,
+SG027 reports object keywords on effective non-object types, and SG028 reports
+other schema forms not allowed by the
 [interim generation profile](0037-conservative-string-literal-codegen.md).
 Generated helper types and unqualified framework names without type arguments are reserved
 in the same collision registry as schema-derived types. Generic-only uses,

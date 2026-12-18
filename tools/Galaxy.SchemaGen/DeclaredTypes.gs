@@ -17,18 +17,18 @@ internal shared class DeclaredTypes {
     internal func ForWire(references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?,
                           choice NullableChoice? = nil) int32 {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
-        return Analyze(schema, (node, keyword) ->
-            TryTarget(references, node, keyword, references.UpdateDynamicAnchor(node, anchor)), choice)
+        return Analyze(schema, node ->
+            TryTarget(references, node, "$$ref", references.UpdateDynamicAnchor(node, anchor)), choice)
     }
 
-    internal func Analyze(schema JsonElement, resolve Func[JsonElement, string, JsonElement?],
+    internal func Analyze(schema JsonElement, resolve Func[JsonElement, JsonElement?],
                           choice NullableChoice? = nil) int32 {
         return Collect(schema, resolve, choice, HashSet[JsonElement]())
     }
 
     // An upper bound from declared types only. Choices union their possible
     // kinds; siblings intersect them. Unknowns (including cycles) cannot narrow it.
-    private func Collect(schema JsonElement, resolve Func[JsonElement, string, JsonElement?],
+    private func Collect(schema JsonElement, resolve Func[JsonElement, JsonElement?],
                          choice NullableChoice?, active HashSet[JsonElement]) int32 {
         if schema.ValueKind == JsonValueKind.False {
             return 0
@@ -45,11 +45,9 @@ internal shared class DeclaredTypes {
                     result = result | Named(item)
                 }
             }
-            for keyword in []string{"$$ref", "$$recursiveRef", "$$dynamicRef"} {
-                if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                    if let target = resolve(schema, keyword) {
-                        result = result & Collect(target, resolve, choice, active)
-                    }
+            if Field(schema, "$$ref").ValueKind == JsonValueKind.String {
+                if let target = resolve(schema) {
+                    result = result & Collect(target, resolve, choice, active)
                 }
             }
             for keyword in []string{"allOf", "anyOf", "oneOf"} {

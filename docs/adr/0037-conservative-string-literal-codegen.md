@@ -33,19 +33,32 @@ schemas containing only annotations or inactive conditionals) do not
 restrict the tag. After profile validation, unproved choices use the
 existing DTO or raw JSON representation instead of failing generation.
 
-Contract generation rejects any `if` with `then`, `else`, or both before
-emitting code. SG025 reports the authored JSON pointer. The profile scans
-every schema position across each consumed document, including the contents
-of standalone `if` and orphan `then` or `else`, `prefixItems`, and
-unreferenced definitions. Standalone and orphan keywords remain inert for
-schema evaluation. The scan inspects unknown objects and arrays conservatively;
-instance-data keywords such as `examples` do not participate.
+Contract generation uses a closed, document-wide allowlist. SG028 names
+the unsupported keyword and its authored pointer. Production currently
+uses the three draft 2019-09 schema documents: titles and descriptions,
+`definitions`, `type`, `properties`, `required`, `minLength`, and `format`
+(`uuid`, `date-time`). The API's four RPC groups are empty. Production has
+no references, compositions, or representation overrides. Its type arrays
+are `["string","null"]` and `["string","number","null"]`.
 
-SG026 restricts `$ref`, `$dynamicRef`, and `$recursiveRef` to same-document
-JSON Pointer fragments that resolve to an object or boolean schema position.
-Missing targets, metadata, and container objects are not schemas. The
-profile rejects nested `$id`, `$anchor`, and `$dynamicAnchor` at their
-authored pointers even when no reference reaches them.
+The allowlist also supports these fixture-backed forms for ordinary RPC
+and event shapes:
+
+| Form | Allowed placement or shape |
+| --- | --- |
+| Objects, maps, arrays | Object/boolean schemas in property maps, `additionalProperties`, and homogeneous `items`; use schema-valued `patternProperties` for extension data. Tuple `items` and `prefixItems` are excluded. |
+| References | Same-document `$ref` only. Siblings are limited to title/description, schema definitions, `x-stability`, and a string `const` or singleton string `enum`. Put object applicators on a separate schema instead. `$dynamicRef` and `$recursiveRef` are excluded, even when their fragments exist. |
+| Composition | Nonempty `allOf`, `anyOf`, or `oneOf` of schemas for object intersections and typed or raw choices. No `items` on a composing schema or on an `allOf` value path (including through aliases). An independent array property or choice arm can declare its own items. |
+| Field constraints and metadata | JSON type names and type arrays, length bounds, string/null `const` and `enum`, descriptions/titles, examples, deprecation, `x-secret`, experimental `x-stability`, string extensible enums, and callback schemas. Instance annotations such as `examples` are not scanned as schemas. |
+| Numeric representations | Direct decimal (`x-type` or `x-money`) and integer (`uint64` or `int64` as supported by the allowlist) annotations, including nullable declared types. They are excluded from composition value paths, including through aliases. An independently declared property may still use them. |
+
+SG025 retains the specific diagnostic for applicable `if`/`then`/`else`;
+standalone `if` and orphan `then` or `else` are now excluded by SG028. SG026
+still identifies invalid fragments and forbidden embedded `$id`, `$anchor`,
+and `$dynamicAnchor`. Reference targets must be indexed object or boolean
+schema positions, not metadata or container objects. These checks cover
+unreferenced definitions and recognize known subschema locations even inside
+unsupported forms so diagnostics identify the underlying problem.
 
 SG027 rejects object-only applicators (including `properties`, closure,
 required, and dependency keywords) on a schema whose effective declared
@@ -72,6 +85,7 @@ authoring profile is unresolved.
 
 ## Consequences
 
-Some valid schemas remain raw instead of getting a typed default. Tagged
+Some valid JSON Schemas are rejected before emission; others remain raw
+instead of getting a typed default. Tagged
 branches that need a typed case must spell their tag in a form the generator
 can prove. Existing wire compatibility and lint rules are unchanged.

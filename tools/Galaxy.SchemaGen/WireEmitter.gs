@@ -138,7 +138,7 @@ internal partial class WireEmitter {
             } else if objectShape && (shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False) {
                 ObjectDto(root, name, shape)
             } else if array || (objectShape && shape.Additional.ValueKind == JsonValueKind.Object) {
-                let collection = CollectionType(root, name, schema, schemaAnchor, shape, array, branch, branchAnchor)
+                let collection = CollectionType(root, name, schema, schemaAnchor, shape, array)
                 let _ = collections.Add(collection)
                 Scalar(name, schema, collection)
             } else {
@@ -297,7 +297,7 @@ internal partial class WireEmitter {
                 inlineNames.Add(key, suggested)
                 return suggested
             }
-            let collection = CollectionType(root, suggested, schema, schemaAnchor, shape, array, branch, branchAnchor)
+            let collection = CollectionType(root, suggested, schema, schemaAnchor, shape, array)
             let _ = expandingCollections.Remove(key)
             return collection
         }
@@ -332,11 +332,9 @@ internal partial class WireEmitter {
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?,
-                                shape ObjectShape, array bool, site JsonElement, siteAnchor JsonElement?) string {
-        let authoredItems = Field(site, "items")
-        let localItems = array && authoredItems.ValueKind != JsonValueKind.Undefined
-        let child = if localItems { authoredItems } else if array { Field(schema, "items") } else { shape.Additional }
-        let childAnchor = if localItems { siteAnchor } else if array { anchor } else { shape.AdditionalAnchor }
+                                shape ObjectShape, array bool) string {
+        let child = if array { Field(schema, "items") } else { shape.Additional }
+        let childAnchor = if array { anchor } else { shape.AdditionalAnchor }
         let literal = ResolveStringLiteral(references, child, childAnchor)
         var item = MemberType(root, suggested + "Item", "", child, childAnchor, literal)
         if item != "JsonElement" && literal.State != StringLiteralState.Literal && AllowsNull(references, child, childAnchor) {

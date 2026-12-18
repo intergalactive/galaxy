@@ -16,7 +16,7 @@
     },
     "NarrowedMixed": {
       "type": "object",
-      "$ref": "#/definitions/ComposedMixed",
+      "allOf": [{ "$ref": "#/definitions/ComposedMixed" }],
       "properties": { "extra": { "type": "integer" } }
     },
     "MixedContainer": {
@@ -25,7 +25,7 @@
         "alias": { "$ref": "#/definitions/MixedShape" },
         "tagged": { "$ref": "#/definitions/MixedTagged" },
         "composed": { "allOf": [{ "$ref": "#/definitions/MixedShape" }] },
-        "narrowed": { "type": "object", "$ref": "#/definitions/MixedShape" }
+        "narrowed": { "type": "object", "allOf": [{ "$ref": "#/definitions/MixedShape" }] }
       }
     },
     "ObjectOrText": {
@@ -35,12 +35,13 @@
       ]
     },
     "MixedTagged": {
-      "$ref": "#/definitions/ObjectOrText",
+      "allOf": [{ "$ref": "#/definitions/ObjectOrText" }],
       "oneOf": [{ "required": ["kind"], "properties": { "kind": { "const": "sample" } } }]
     },
     "ObjectTagged": {
       "type": "object",
-      "$ref": "#/definitions/MixedTagged"
+      "properties": { "value": { "type": "string" } },
+      "oneOf": [{ "required": ["kind"], "properties": { "kind": { "const": "sample" } } }]
     },
     "MixedSessionParams": {
       "type": ["object", "string"],
@@ -53,9 +54,7 @@
         {
           "required": ["kind"],
           "properties": { "kind": { "const": "first" } },
-          "additionalProperties": true,
-          "then": { "properties": { "value": { "type": "integer" } } },
-          "else": { "properties": { "other": { "type": "integer" } } }
+          "additionalProperties": true
         },
         { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
       ]
@@ -65,28 +64,24 @@
         "variant": {
           "oneOf": [{
             "type": "object",
-            "properties": { "note": { "type": "string" } },
-            "dependentSchemas": {
-              "note": { "required": ["kind"], "properties": { "kind": { "const": "labelled" } } }
-            }
+            "properties": { "kind": { "type": "string" }, "note": { "type": "string" } }
           }]
         }
       }
     },
     "NullablePrice": {
       "x-type": "decimal",
-      "oneOf": [{ "type": "number" }, { "type": "null" }]
+      "type": ["number", "null"]
     },
     "PriceQuote": {
       "properties": {
         "price": { "$ref": "#/definitions/NullablePrice" },
-        "fee": { "x-type": "decimal", "anyOf": [{ "type": "number" }, { "const": null }] }
+        "fee": { "x-type": "decimal", "type": ["number", "null"] }
       }
     },
-    "UnmarkedNumber": { "type": "number" },
-    "DecimalAlias": { "$ref": "#/definitions/UnmarkedNumber", "x-type": "decimal" },
+    "DecimalAlias": { "type": "number", "x-type": "decimal" },
     "QuotedAmount": { "$ref": "#/definitions/DecimalAlias" },
-    "UnsignedCount": { "$ref": "#/definitions/DecimalAlias", "type": "integer", "format": "uint64" },
+    "UnsignedCount": { "type": "integer", "format": "uint64" },
     "AliasedPrice": {
       "required": ["total", "count"],
       "properties": {
@@ -141,8 +136,12 @@
     "SharedNullableContainer": {
       "properties": {
         "choice": {
-          "$ref": "#/definitions/SharedNullable",
-          "properties": { "extra": { "type": "boolean" } }
+          "required": ["shared"],
+          "properties": { "shared": { "type": "string" }, "extra": { "type": "boolean" } },
+          "anyOf": [
+            { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } } },
+            { "type": "null" }
+          ]
         },
         "scalar": {
           "anyOf": [{ "type": "string" }, { "type": "null" }]
@@ -184,7 +183,7 @@
     "AliasedDecision": { "$ref": "#/definitions/AliasUnionSite" },
     "AliasUnionSite": {
       "type": "object",
-      "$ref": "#/definitions/PlainDecisionBase",
+      "allOf": [{ "$ref": "#/definitions/PlainDecisionBase" }],
       "oneOf": [
         { "required": ["kind"], "properties": {
           "kind": { "const": "sample" },
@@ -203,7 +202,7 @@
         },
         "Measure": { "type": "integer" }
       },
-      "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
+      "allOf": [{ "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base" }],
       "required": ["note"],
       "properties": { "note": { "type": "string" } },
       "oneOf": [
@@ -221,7 +220,7 @@
       "properties": {
         "decision": {
           "type": "object",
-          "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
+          "allOf": [{ "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base" }],
           "$defs": { "Count": { "type": "integer" } },
           "properties": { "note": { "type": "string" } },
           "oneOf": [
@@ -242,19 +241,13 @@
       "properties": { "sessionId": { "type": "string" } }
     },
     "SessionHistoryReadParams": {
-      "$recursiveRef": "#/definitions/SessionParams"
+      "$ref": "#/definitions/SessionParams"
     },
     "LocalTree": {
       "$defs": { "Node": {
         "properties": { "label": { "type": "string" }, "next": { "$ref": "#/definitions/LocalTree/$defs/Node" } }
       } },
       "properties": { "root": { "$ref": "#/definitions/LocalTree/$defs/Node" }, "other": { "$ref": "#/definitions/LocalTree/$defs/Node" } }
-    },
-    "DynamicTree": {
-      "$defs": { "Inner": {
-        "properties": { "next": { "$recursiveRef": "#/definitions/DynamicTree" } }
-      } },
-      "properties": { "label": { "type": "string" }, "child": { "$ref": "#/definitions/DynamicTree/$defs/Inner" } }
     },
     "CallerLabel": { "type": "string" },
     "FixtureMode": { "type": "string", "enum": ["sample"] },
@@ -273,8 +266,7 @@
     },
     "FixtureAutoMode": { "const": "auto" },
     "FixtureObjectShapedMode": {
-      "$ref": "#/definitions/FixtureAutoMode",
-      "properties": { "label": { "type": "string" } }
+      "$ref": "#/definitions/FixtureAutoMode"
     },
     "FixtureModeContainer": {
       "required": ["mode"],
@@ -295,8 +287,11 @@
     "ChoiceParams": {
       "type": "object",
       "$defs": { "Label": { "type": "string" } },
-      "required": ["requestId"],
-      "properties": { "requestId": { "$ref": "#/definitions/ChoiceParams/$defs/Label" } },
+      "required": ["requestId", "caller"],
+      "properties": {
+        "requestId": { "$ref": "#/definitions/ChoiceParams/$defs/Label" },
+        "caller": { "$ref": "#/definitions/CallerLabel" }
+      },
       "oneOf": [
         {
           "required": ["kind", "sessionId"],
@@ -312,7 +307,7 @@
     "CompositionExample": {
       "properties": {
         "extended": {
-          "$ref": "#/definitions/SessionParams",
+          "allOf": [{ "$ref": "#/definitions/SessionParams" }],
           "properties": { "extra": { "type": "string" } }
         },
         "exclusive": {
@@ -396,8 +391,7 @@
       ]
     },
     "EnclosedNamedMap": {
-      "$ref": "#/definitions/EquivalentMap",
-      "allOf": [{ "$ref": "#/definitions/NamedOrMap" }]
+      "allOf": [{ "$ref": "#/definitions/EquivalentMap" }, { "$ref": "#/definitions/NamedOrMap" }]
     },
     "PatternExemptNamedMap": {
       "type": "object",
@@ -497,7 +491,7 @@
     "PatternDetailsContainer": {
       "properties": {
         "details": {
-          "$ref": "#/definitions/PatternDetails",
+          "allOf": [{ "$ref": "#/definitions/PatternDetails" }],
           "patternProperties": { "^label$": { "type": "string" } }
         }
       }
@@ -511,14 +505,14 @@
       ]
     },
     "EnclosedMapOmitted": {
-      "$ref": "#/definitions/EquivalentMap",
+      "allOf": [{ "$ref": "#/definitions/EquivalentMap" }],
       "anyOf": [
         { "type": "object", "additionalProperties": { "type": "integer" } },
         { "type": "object" }
       ]
     },
     "EnclosedMapTrue": {
-      "$ref": "#/definitions/EquivalentMap",
+      "allOf": [{ "$ref": "#/definitions/EquivalentMap" }],
       "anyOf": [
         { "type": "object", "additionalProperties": true },
         { "type": "object", "additionalProperties": { "type": "integer" } }
@@ -579,17 +573,10 @@
           "callbacks": {
             "x-stability": "experimental",
             "properties": { "onPlan": { "type": "boolean", "x-stability": "experimental" } }
-          }
-        },
-        "dependentSchemas": {
-          "model": { "properties": {
-            "preview": { "type": "boolean", "x-stability": "experimental" },
-            "layout": { "type": "string", "x-stability": "experimental" }
-          } }
-        },
-        "dependencies": {
-          "preview": { "properties": { "badge": { "type": "boolean", "x-stability": "experimental" } } },
-          "layout": ["model"]
+          },
+          "preview": { "type": "boolean", "x-stability": "experimental" },
+          "layout": { "type": "string", "x-stability": "experimental" },
+          "badge": { "type": "boolean", "x-stability": "experimental" }
         }
       },
       "result": { "properties": { "sessionId": { "type": "string" } } }
@@ -597,13 +584,13 @@
     "session.resume": {
       "rpcMethod": "session.resume", "description": "Resume", "stability": "stable", "feature": "core",
       "params": {
-        "$ref": "#/definitions/SessionParams",
+        "allOf": [{ "$ref": "#/definitions/SessionParams" }],
         "callbacks": { "highlight": { "$ref": "#/definitions/ExperimentalOption" } },
         "properties": {
           "callbacks": {
             "allOf": [{ "$ref": "#/definitions/ExperimentalOption" }],
             "properties": { "onTask": {
-              "type": "boolean", "$ref": "#/definitions/ExperimentalOption"
+              "$ref": "#/definitions/ExperimentalOption"
             } }
           }
         }
@@ -644,11 +631,7 @@
     },
     "choose": {
       "rpcMethod": "session.choose", "description": "Choose", "stability": "experimental", "feature": "session",
-      "params": {
-        "$ref": "#/definitions/ChoiceParams",
-        "required": ["caller"],
-        "properties": { "caller": { "$ref": "#/definitions/CallerLabel" } }
-      },
+      "params": { "$ref": "#/definitions/ChoiceParams" },
       "result": { "type": "object" }
     },
     "history.read": {
@@ -662,7 +645,7 @@
     },
     "narrowed": {
       "rpcMethod": "session.narrowed", "description": "Object params", "stability": "experimental", "feature": "session",
-      "params": { "type": "object", "$ref": "#/definitions/MixedSessionParams", "additionalProperties": true },
+      "params": { "type": "object", "allOf": [{ "$ref": "#/definitions/MixedSessionParams" }], "additionalProperties": true },
       "result": { "type": "object" }
     },
     "nullableId": {
@@ -713,7 +696,7 @@
       "rpcMethod": "session.hidden", "description": "Private", "stability": "experimental", "feature": "session",
       "visibility": "internal",
       "params": {
-        "$ref": "#/definitions/SessionParams",
+        "allOf": [{ "$ref": "#/definitions/SessionParams" }],
         "patternProperties": { "^label$": { "type": "string" } },
         "properties": { "additionalProperties": { "type": "integer" } }
       },

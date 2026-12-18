@@ -26,8 +26,8 @@ func CheckLiteralDefaults() {
     let modeWire = "{\"mode\":\"auto\"}"
     let info = RpcJsonContext.Default.FixtureModeContainer
     let container = JsonSerializer.Deserialize(modeWire, info)
-    Check(container.Mode.GetString() == "auto" && JsonSerializer.Serialize(container, info) == modeWire,
-          "an unsupported object-shaped literal remains raw JSON")
+    Check(container.Mode == "auto" && JsonSerializer.Serialize(container, info) == modeWire,
+          "plain named string literal round-trips")
 }
 
 func CheckInvoice() {
@@ -159,11 +159,11 @@ func CheckConditionalTags() {
     let orphanWire = "{\"kind\":\"first\",\"value\":\"text\",\"other\":\"also text\"}"
     let orphan = JsonSerializer.Deserialize(orphanWire, rpc.OrphanConditionalChoice)
     Check(orphan is OrphanConditionalChoiceFirst && JsonSerializer.Serialize(orphan, rpc.OrphanConditionalChoice) == orphanWire,
-          "orphan then and else do not project fields into a typed arm")
+          "open tagged arms preserve extension fields")
     for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
         let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
         Check(value.Variant != nil && JsonSerializer.Serialize(value, rpc.ConditionalContainer) == nested,
-              "dependency-only kind is not a mandatory nested discriminator")
+              "optional kind is not a mandatory nested discriminator")
     }
 }
 
@@ -375,7 +375,7 @@ func CheckDecimalAliases() {
     let unsignedRoot = JsonSerializer.Deserialize(unsigned, rpc.UnsignedCount)
     Check(count == uint64.MaxValue && unsignedRoot.Value == count &&
           JsonSerializer.Serialize(unsignedRoot, rpc.UnsignedCount) == unsigned,
-          "outer uint64 overrides inherited decimal at root and member")
+          "direct uint64 stays exact at root and member")
 }
 
 func CheckRecursiveShapes() {
@@ -385,10 +385,6 @@ func CheckRecursiveShapes() {
     let reused LocalTreeRoot? = tree.Other
     Check(tree.Root!!.Next!!.Label == "b" && reused!!.Label == "c", "recursive local name reuse")
     Check(JsonSerializer.Serialize(tree, rpc.LocalTree) == local, "recursive local round trip")
-    let dynamic = "{\"label\":\"outer\",\"child\":{\"next\":{\"label\":\"inner\"}}}"
-    let nested = JsonSerializer.Deserialize(dynamic, rpc.DynamicTree)
-    Check(nested.Child!!.Next!!.Label == "inner", "dynamic recursion uses outer resource")
-    Check(JsonSerializer.Serialize(nested, rpc.DynamicTree) == dynamic, "recursive pointer round trip")
 }
 
 func CheckUnions() {
@@ -767,7 +763,7 @@ func CheckSessionChoices() {
         let _ = proxy.ChooseAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
         Check(transport.Parameters.GetProperty("sessionId").GetString() == "bound", "bound union session")
         Check(transport.Parameters.GetProperty("requestId").GetString() == "request", "preserved shared union member")
-        Check(transport.Parameters.GetProperty("caller").GetString() == "fixture", "preserved reference sibling")
+        Check(transport.Parameters.GetProperty("caller").GetString() == "fixture", "preserved declared shared field")
         Check(JsonSerializer.Serialize(parameters, info) == before, "union caller params unchanged")
         if parameters is UnknownSessionChooseParams {
             Check(transport.Parameters.GetProperty("payload").GetRawText() == "{\"\\ud800\":1.25e+1}", "preserved opaque variant")

@@ -259,13 +259,13 @@ internal class DocumentProof {
         let newFields = Field(after, "properties")
         for key in right.Where(key -> !left.Contains(key)) {
             Reject("field-made-required", Path(Path(path, "properties"), key),
-                inherited && IsWholeNodeExperimental(Field(oldFields, key), Field(newFields, key), inherited))
+                inherited && RequiredRuleIsExperimental(before, after, key, inherited))
         }
         let claimed = HashSet[string](StringComparer.Ordinal)
         for key in left.Where(key -> !right.Contains(key)).Order(StringComparer.Ordinal) {
             let old = Field(oldFields, key)
             let retained = Field(newFields, key)
-            let experimental = IsWholeNodeExperimental(old, retained, inherited)
+            let experimental = RequiredRuleIsExperimental(before, after, key, inherited)
             if persisted && IsDualWrite(old, retained, oldFields, newFields, right, claimed) {
                 continue
             }
@@ -275,6 +275,22 @@ internal class DocumentProof {
             Reject(if persisted { "required-persisted-field-removed" } else { "field-made-optional" },
                 Path(Path(path, "properties"), key), experimental)
         }
+    }
+
+    private func RequiredRuleIsExperimental(before JsonElement, after JsonElement, key string, inherited bool) bool {
+        let l = DirectPropertyRule(before, key)
+        let r = DirectPropertyRule(after, key)
+        if l.ValueKind == JsonValueKind.Undefined && r.ValueKind == JsonValueKind.Undefined {
+            return inherited
+        }
+        return IsWholeNodeExperimental(l, r, inherited)
+    }
+
+    // Pattern-bearing objects are opaque: CompareSchema protects all their
+    // pattern and extra-property rules in both revisions without guessing matches.
+    private func DirectPropertyRule(node JsonElement, key string) JsonElement {
+        let property = Field(Field(node, "properties"), key)
+        return if property.ValueKind == JsonValueKind.Undefined { Field(node, "additionalProperties") } else { property }
     }
 
     private func IsDualWrite(old JsonElement, retained JsonElement, oldFields JsonElement, newFields JsonElement,

@@ -81,7 +81,7 @@ internal class CompatUseSites {
         } else {
             SchemaDiffEngine.Experimental(node, experimental)
         }
-        if declared == "stable" || (referenced && !isExperimental) {
+        if declared == "stable" || ((referenced || underOpaque) && !isExperimental) {
             let _ = stable.Add(node)
         }
         if referenced {

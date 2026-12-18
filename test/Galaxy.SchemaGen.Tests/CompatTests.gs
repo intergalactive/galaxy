@@ -302,6 +302,65 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData("stable", false)
+    @InlineData("experimental", true)
+    public func NamedExperimentalFieldCannotWaiveAnInheritedStableExtraRule(parentStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let before = ExtraRuleObject(false, "{\"type\":\"string\"}", "")
+            .Replace("\"x-stability\":\"experimental\"", "\"x-stability\":\"$parentStability\"")
+        let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\",\"x-stability\":\"experimental\"}}")
+        pair.Change("api.schema.json", Api(before, "{}"), Api(after, "{}"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings)
+        Assert.Equal("/server/ping/params/properties/count", finding.Path)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
+    @InlineData(false, false, "stable", "experimental", false)
+    @InlineData(false, false, "experimental", "stable", false)
+    @InlineData(false, false, "experimental", "experimental", true)
+    @InlineData(false, true, "experimental", "stable", false)
+    @InlineData(false, true, "experimental", "experimental", true)
+    @InlineData(true, false, "stable", "stable", false)
+    @InlineData(true, true, "experimental", "experimental", true)
+    public func RequirednessOfAnUnnamedKeyRespectsExtraAndPatternRules(
+        pattern bool, makeRequired bool, oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let (oldRule, oldDefs) = ExperimentalParent(oldStability, true)
+        let (newRule, newDefs) = ExperimentalParent(newStability, true)
+        let oldNode = ExtraRuleObject(pattern, oldRule, "")
+        let newNode = ExtraRuleObject(pattern, newRule, "")
+        let required = "\"required\":[\"record\"],"
+        let before = if makeRequired { oldNode } else { oldNode.Insert(1, required) }
+        let after = if makeRequired { newNode.Insert(1, required) } else { newNode }
+        pair.Change("api.schema.json", Api("", before, oldDefs), Api("", after, newDefs))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let path = if pattern { "/server/ping/result/required" } else { "/server/ping/result/properties/record" }
+        let finding = Assert.Single(report.Findings.Where(f -> f.Path == path))
+        let kind = if pattern { "unproven-change" } else { if makeRequired { "field-made-required" } else { "field-made-optional" } }
+        Assert.Equal(kind, finding.Kind)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Fact
+    public func NamedKeyRequirednessUsesItsOwnRuleRatherThanAStableCatchAll() {
+        using let pair = CompatFixturePair()
+        let node = ExtraRuleObject(false, "{\"type\":\"string\",\"x-stability\":\"stable\"}",
+            "\"record\":{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        pair.Change("api.schema.json", Api("", node.Insert(1, "\"required\":[\"record\"],")), Api("", node))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.WaivedFindings)
+        Assert.Equal("field-made-optional", finding.Kind)
+        Assert.Equal("/server/ping/result/properties/record", finding.Path)
+    }
+
+    @Theory
     @InlineData(false, false, "stable", "stable", false)
     @InlineData(false, true, "stable", "experimental", false)
     @InlineData(false, true, "experimental", "stable", false)

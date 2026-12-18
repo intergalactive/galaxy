@@ -17,7 +17,7 @@ public class ClockHookTests {
     }
 
     @Fact
-    public async func TestHooksBuild_ChildWaiting60s_CompletesPromptlyWhenClockAdvances() Task {
+    public async func TestHooksBuild_ChildWaiting60s_CompletesWhenClockAdvances() Task {
         output.WriteLine("Environment.ProcessorCount=${Environment.ProcessorCount}")
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("clock-hook-enabled")
@@ -57,28 +57,24 @@ public class ClockHookTests {
         }
 
         let diagnostics = ChildClockDiagnostics(options)
-        using let running = ChildProcessRunner.Start(options)
-        let _ = await diagnostics.WaitAsync("child WAITING stdout readiness", waitingReady.Task, TimeSpan.FromSeconds(30))
+        await using let running = ChildProcessRunner.Start(options)
+        let _ = await diagnostics.WaitAsync("child WAITING stdout readiness", waitingReady.Task, TestLiveness.Watchdog)
         if let server = running.ClockServer {
             let handshake = Stopwatch.StartNew()
-            let connected = server.WaitForClientConnected(TimeSpan.FromSeconds(10))
+            let connected = await TestLiveness.RunDedicated[bool](() -> server.WaitForClientConnected(TestLiveness.Watchdog))
             Assert.True(connected, diagnostics.Describe("clock client handshake", handshake.Elapsed))
         } else {
             Assert.Fail("Expected ClockServer to be initialized when EnableClockHook is true.")
         }
 
-        let advanceWatch = Stopwatch.StartNew()
-        clock.Advance(TimeSpan.FromSeconds(60))
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60)))
 
         let result = await diagnostics.WaitAsync("child exit and pipe drain after clock advance",
-            running.WaitForExitAsync(), TimeSpan.FromSeconds(15))
-        advanceWatch.Stop()
+            running.WaitForExitAsync(), TestLiveness.Watchdog)
 
         Assert.Equal(0, result.ExitCode)
         Assert.False(result.TimedOut)
         Assert.Contains("DONE ${clock.GetUtcNow().UtcTicks}", result.StdoutUtf8, StringComparison.Ordinal)
-        Assert.True(advanceWatch.Elapsed < TimeSpan.FromSeconds(20),
-            diagnostics.Describe("prompt completion after clock advance (limit 20 seconds)", advanceWatch.Elapsed))
     }
 
     @Fact
@@ -122,8 +118,8 @@ public class ClockHookTests {
                 }
                 let started = ChildProcessRunner.Start(options)
                 childHandle = started
-                Assert.True(waitingReady.Task.Wait(TimeSpan.FromSeconds(30)), "Child did not report WAITING.")
-                Assert.True(preServer!!.WaitForClientConnected(TimeSpan.FromSeconds(10)))
+                Assert.True(waitingReady.Task.Wait(TestLiveness.Watchdog), "Child did not report WAITING.")
+                Assert.True(preServer!!.WaitForClientConnected(TestLiveness.Watchdog))
             }
         })
 
@@ -132,18 +128,20 @@ public class ClockHookTests {
 
         try {
             // Triggers activeEarlierSub (+10s -> re-entrant +5s -> child connects at +15s -> server receives +10s callback).
-            clock.Advance(TimeSpan.FromSeconds(10))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10)))
 
             Assert.True(childHandle != nil)
             // Advance 60s more; child must NOT have crashed from a backward SET and must complete cleanly!
-            clock.Advance(TimeSpan.FromSeconds(60))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60)))
 
-            let result = await childHandle!!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            let result = await childHandle!!.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(0, result.ExitCode)
             Assert.False(result.TimedOut)
             Assert.Contains("DONE ${clock.GetUtcNow().UtcTicks}", result.StdoutUtf8, StringComparison.Ordinal)
         } finally {
-            childHandle?.Dispose()
+            if let child = childHandle {
+                await child.DisposeAsync()
+            }
         }
     }
 

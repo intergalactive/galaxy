@@ -6,6 +6,10 @@
     <RootNamespace>Galaxy.Base</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Galaxy.Base.Tests" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
     <Compile Remove="Time\TestClockHook.Disabled.gs" />
   </ItemGroup>

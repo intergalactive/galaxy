@@ -3,6 +3,7 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Concurrency
 import System
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class DedicatedThreadFactoryTests {
@@ -24,7 +25,7 @@ public class DedicatedThreadFactoryTests {
     @InlineData("runtime-tcp-1")
     @InlineData("process-log-heartbeat")
     @InlineData("process-log-retention")
-    public func Start_CreatesNamedDedicatedNonThreadPoolThread(expectedName string) {
+    public async func Start_CreatesNamedDedicatedNonThreadPoolThread(expectedName string) Task {
         let callerThreadId = Environment.CurrentManagedThreadId
         var observedName string? = nil
         var observedIsThreadPool = true
@@ -39,7 +40,8 @@ public class DedicatedThreadFactoryTests {
             observedThreadId = Environment.CurrentManagedThreadId
         })
 
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "Dedicated thread '$expectedName' did not exit in time.")
+        let exited = await TestLiveness.RunDedicated[bool](() -> thread.Join(TestLiveness.Watchdog))
+        Assert.True(exited, "Dedicated thread '$expectedName' did not exit in time.")
         Assert.Equal(expectedName, thread.Name)
         Assert.Equal(expectedName, observedName)
         Assert.False(observedIsThreadPool)
@@ -48,7 +50,7 @@ public class DedicatedThreadFactoryTests {
     }
 
     @Fact
-    public func Create_SupportsConfigurableBackgroundStackSizeAndParameterizedEntry() {
+    public async func Create_SupportsConfigurableBackgroundStackSizeAndParameterizedEntry() Task {
         var observedPayload string? = nil
         var observedBackground = true
         var observedName string? = nil
@@ -67,7 +69,7 @@ public class DedicatedThreadFactoryTests {
         Assert.False(thread.IsBackground)
         Assert.Equal("runtime-tcp-12", thread.Name)
         thread.Start("conn-payload")
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)))
+        Assert.True(await TestLiveness.RunDedicated[bool](() -> thread.Join(TestLiveness.Watchdog)))
         Assert.Equal("conn-payload", observedPayload)
         Assert.False(observedBackground)
         Assert.Equal("runtime-tcp-12", observedName)

@@ -331,9 +331,11 @@ public shared class VerdictValidator {
                         "$sourceName:$lineNumber: G# gap row must reference an upstream DavidObando/gsharp issue (URL or 'DavidObando/gsharp#<number>')."
                     )
                 }
-                if sliceCol >= 0 && !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
+                if sliceCol >= 0 &&
+                   !string.Equals(SpikeCheckConstants.CleanCell(sliceSource), "None", StringComparison.Ordinal) &&
+                   !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
                     errors.Add(
-                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm')."
+                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm') or explicitly record 'None'."
                     )
                 }
             }

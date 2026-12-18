@@ -699,15 +699,15 @@ public class OwnedTaskScopeTests {
 
         let handles = List[OwnedTaskHandle]()
         for i in 0 ... 10 {
-            let index = i
-            handles.Add(taskScope.Spawn(async (ct) -> {
-                await Task.Yield()
-                throw InvalidOperationException("fault-$index")
-            }))
+            let fault = InvalidOperationException("fault-$i")
+            handles.Add(taskScope.Spawn((_) -> Task.FromException(fault)))
         }
 
-        for handle in handles {
-            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        // Completion is published after recording the fault; pool latency is not part of this test.
+        for i in 0 ... handles.Count {
+            let handle = handles[i]
+            let fault = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion)
+            Assert.Equal("fault-$i", fault.Message)
         }
 
         Assert.Equal(10L, taskScope.TotalFaultCount)

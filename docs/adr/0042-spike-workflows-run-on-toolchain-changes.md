@@ -32,9 +32,10 @@ can only break a spike's build.
   No spike workflow triggers on `src/**` or `test/**`.
 - The `linux-x64` leg of [CI](../../.github/workflows/ci.yml) runs
   [`ci/build-spikes.sh`](../../ci/build-spikes.sh). The script compiles
-  every non-test spike project in one solution build. It runs no spike tests
-  and publishes nothing. It catches a product change that breaks a spike's
-  compile. A clean build takes about three minutes.
+  every spike project, including the spike test projects, in one solution
+  build. It runs no spike tests, and `GalaxySpikeCompileOnly=true` skips
+  post-build publishing such as the S10 server publish. It catches a product
+  or shared test-helper change that breaks a spike's compile.
 - Spikes are still deleted by the product slices that replace them.
 
 ## Alternatives Considered

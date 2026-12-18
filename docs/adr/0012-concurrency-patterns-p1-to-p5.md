@@ -95,5 +95,6 @@ read no clock.
 
 [Concurrency tests](../../test/Galaxy.Base.Tests/Concurrency/) exercise stale
 results, epoch exhaustion, cancellation, and both forms of retirement.
-Seeded gate stress tests run locally with `GALAXY_GATE_STRESS=1`, schedule
-workers through `OwnedTaskScope`, and report the seed on failure.
+Seeded gate races run a bounded number of rounds by default.
+Set `GALAXY_GATE_STRESS=1` for more rounds locally. The tests schedule
+workers through `OwnedTaskScope` and report the seed on failure.

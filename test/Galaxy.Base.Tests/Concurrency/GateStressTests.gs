@@ -8,23 +8,17 @@ import System.Threading
 import System.Threading.Tasks
 import Xunit
 
-@AttributeUsage(AttributeTargets.Method, AllowMultiple = false)
-public class GateStressFactAttribute : FactAttribute {
-    public init() {
-        if Environment.GetEnvironmentVariable("GALAXY_GATE_STRESS") != "1" {
-            Skip = "Set GALAXY_GATE_STRESS=1 to run seeded gate stress tests locally."
-        }
-    }
-}
-
 public class GateStressTests {
-    @GateStressFact
+    private let stressEnabled bool = Environment.GetEnvironmentVariable("GALAXY_GATE_STRESS") == "1"
+
+    @Fact
     public async func AdmissionAndRegistrationRaceRetirementAndDoubleRelease() Task {
         let seed = 4_001_003
         let random = Random(seed)
+        let rounds = if stressEnabled { 256 } else { 16 }
         try {
             await using let tasks = OwnedTaskScope(ManualTimeProvider())
-            for round in 0 ... 16 {
+            for round in 0 ... rounds {
                 let admissions = AdmissionGate()
                 await RaceCountedGate(tasks, random, () -> admissions.TryAdmit(),
                     () -> admissions.RetireAsync(CancellationToken.None))
@@ -86,13 +80,14 @@ public class GateStressTests {
         Assert.Null(acquire())
     }
 
-    @GateStressFact
+    @Fact
     public async func CommitsRaceCloseAndDrainWithoutOverlapping() Task {
         let seed = 5_001_003
         let random = Random(seed)
+        let rounds = if stressEnabled { 512 } else { 32 }
         try {
             await using let tasks = OwnedTaskScope(ManualTimeProvider())
-            for round in 0 ... 32 {
+            for round in 0 ... rounds {
                 await RaceCommits(tasks, random)
             }
         } catch (ex Exception) {
@@ -145,14 +140,15 @@ public class GateStressTests {
         Assert.False(await gate.TryCommitAsync((_) -> Task.CompletedTask, CancellationToken.None))
     }
 
-    @GateStressFact
+    @Fact
     public async func NoAdmissionWinsAfterRefusingRetirementSucceeds() Task {
         let seed = 4_058_003
         let random = Random(seed)
+        let rounds = if stressEnabled { 512 } else { 16 }
         try {
             using let budget = CancellationTokenSource(TestLiveness.Watchdog)
             await using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
-            for round in 0 ... 128 {
+            for round in 0 ... rounds {
                 await RaceRefusingRetirement(tasks, random, budget.Token)
             }
         } catch (ex Exception) {

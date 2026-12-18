@@ -102,15 +102,18 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Order int32 -> 32
 
     private let multiSegmentPath Regex = Regex(
-        "(?<![A-Za-z0-9_.:/\\\\-])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\[A-Za-z0-9_.-]+){2,}",
+        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])(?:\\.{1,2}|[" +
+        ReplayPathTokens.nameCharacters + ".-]+)(?:\\\\[" + ReplayPathTokens.nameCharacters + ".-]+){2,}",
         RegexOptions.CultureInvariant
     )
     private let dotRelativePath Regex = Regex(
-        "(?<![A-Za-z0-9_.:/\\\\-])\\.{1,2}\\\\[A-Za-z0-9_.-]+(?:\\\\[A-Za-z0-9_.-]+)*",
+        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])\\.{1,2}\\\\[" +
+        ReplayPathTokens.nameCharacters + ".-]+(?:\\\\[" + ReplayPathTokens.nameCharacters + ".-]+)*",
         RegexOptions.CultureInvariant
     )
     private let singleSlashWithExtension Regex = Regex(
-        "(?<![A-Za-z0-9_.:/\\\\-])[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+",
+        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])[" + ReplayPathTokens.nameCharacters +
+        ".-]+\\\\[" + ReplayPathTokens.nameCharacters + "-]+\\.[" + ReplayPathTokens.nameCharacters + "]+",
         RegexOptions.CultureInvariant
     )
 
@@ -130,10 +133,11 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         if !text.Contains('\\') {
             return text
         }
-        var result = multiSegmentPath.Replace(text, m -> m.Value.Replace('\\', '/'))
-        result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
-        result = singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
-        return result
+        return ReplayPathTokens.OutsideAbsolutePaths(text, relative -> {
+            var result = multiSegmentPath.Replace(relative, m -> m.Value.Replace('\\', '/'))
+            result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
+            return singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
+        })
     }
 }
 
@@ -277,7 +281,8 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
                     let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
                     let isTask = normalizedTool == "task" || rawTool == "task"
-                    let isAgentApi = normalizedTool == "read_agent" || rawTool == "read_agent" ||
+                    let isReadAgent = normalizedTool == "read_agent" || rawTool == "read_agent"
+                    let isAgentApi = isReadAgent ||
                         normalizedTool == "write_agent" || rawTool == "write_agent"
                     let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
                     let register Action[string] = rawId -> {
@@ -289,13 +294,40 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     }
                     if isTask || isAgentApi {
                         RegisterStructuredResultIds(msg["content"], register)
-                        state.TransformMessageTextParts(msg, text -> {
-                            RegisterIdsFromText(state, text, configuredName, register)
-                            return text
-                        })
+                        if isReadAgent {
+                            DiscoverReadAgentIds(state, msg, register)
+                        } else {
+                            state.TransformMessageTextParts(msg, text -> {
+                                RegisterIdsFromText(state, text, configuredName, register)
+                                return text
+                            })
+                        }
                     }
                     state.TransformMessageTextParts(msg, text -> state.ApplyAgentIdReplacements(text))
                 }
+            }
+        }
+    }
+
+    private func DiscoverReadAgentIds(state ReplayNormalizationState, msg JsonObject, register Action[string]) {
+        let headerIds = List[string]()
+        let otherText = List[string]()
+        state.TransformMessageTextParts(msg, text -> {
+            let id = ReadAgentStatusHeader.IdFromResult(text)
+            if id != nil {
+                headerIds.Add(id)
+            } else {
+                otherText.Add(text)
+            }
+            return text
+        })
+        if headerIds.Count > 0 {
+            for id in headerIds {
+                register(id)
+            }
+        } else {
+            for text in otherText {
+                RegisterIdsFromText(state, text, nil, register)
             }
         }
     }

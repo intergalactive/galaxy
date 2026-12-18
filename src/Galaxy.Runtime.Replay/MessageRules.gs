@@ -45,6 +45,20 @@ internal shared class MessageBlockHelper {
         return ranges
     }
 
+    internal func IntersectsMemory(ranges List[(int32, int32)], start int32, end int32) bool {
+        var low = 0
+        var high = ranges.Count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if ranges[mid].Item2 <= start {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low < ranges.Count && ranges[low].Item1 < end
+    }
+
     internal func OutsideMemories(text string, transform Func[string, string]) string {
         let (updated, _) = OutsideMemories(text, transform, MemoryRanges(text), 0, 0)
         return updated
@@ -141,14 +155,15 @@ internal shared class MessageBlockHelper {
 
     internal func StripMultipartNotices(parts List[UserPartState], tagName string) List[UserPartState]? {
         let joined = string.Join("\n", parts.Select(part -> part.Text))
-        let boundaries = UserMemoryRanges(parts)
+        let memories = UserMemoryRanges(parts)
+        let boundaries = List[(int32, int32)](memories)
         var offset = 0
         let jsonParts = HashSet[UserPartState]()
         for part in parts {
             let isJson = ReplayJson.IsJsonContainer(part.Text)
             if isJson || part.IsImage {
                 boundaries.Add((offset, offset + part.Text.Length))
-                if isJson {
+                if isJson && !IntersectsMemory(memories, offset, offset + part.Text.Length) {
                     let _ = jsonParts.Add(part)
                 }
             }
@@ -599,11 +614,16 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
 
     private func NormalizeSuccessEnvelopeObject(state ReplayNormalizationState, obj JsonObject) bool {
         if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
-           obj.TryGetPropertyValue("textResultForLlm", out let inner) &&
-           ReplayJson.TryGetString(inner, out let innerText) {
-            let updated = NormalizeMcpText(state, innerText)
-            if updated != innerText {
-                obj["textResultForLlm"] = JsonValue.Create(updated)
+           obj.TryGetPropertyValue("textResultForLlm", out let inner) {
+            if ReplayJson.TryGetString(inner, out let innerText) {
+                let updated = NormalizeMcpText(state, innerText)
+                if updated != innerText {
+                    obj["textResultForLlm"] = JsonValue.Create(updated)
+                }
+            } else {
+                DiscoverMcpAliases(state, inner)
+                let _ = ReplayJson.TransformNodeStringValues(inner, value ->
+                    MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)))
             }
             return true
         }
@@ -681,12 +701,12 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         if !IsServerUri(root, server) {
             return ("", "")
         }
-        let path = root.Groups["path"].Value
+        let spelling = root.Groups["path"].Value
+        let path = if spelling.EndsWith('/') { spelling } else { spelling + "/" }
         if hashes.Count == 0 {
-            let prefix = if path.EndsWith('/') { path } else { path + "/" }
-            return (prefix, prefix)
+            return (path, path)
         }
-        if path.Length <= 1 || !path.EndsWith('/') {
+        if path.Length <= 1 {
             return ("", "")
         }
         let start = path.LastIndexOf('/', path.Length - 2) + 1

@@ -31,6 +31,9 @@ public class CatalogRecognizerTests {
                 StringSlot("message value", "Session aborted")
             }),
             InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+                StringSlot("tool", "view"), StringSlot("json", "{}"), StringSlot("message value", "Session aborted")
+            }).Replace("due to error: Error: ", "due to error: ", StringComparison.Ordinal),
+            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
                 StringSlot("tool", "view"), StringSlot("json", "{\n  \"note\": \"é due to error: Session aborted\"\n}"),
                 StringSlot("message value", "Session aborted")
             }),

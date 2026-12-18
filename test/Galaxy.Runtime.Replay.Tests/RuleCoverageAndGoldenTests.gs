@@ -71,7 +71,7 @@ public class RuleCoverageAndGoldenTests {
             StringSlot("Kind", "Output"),
             StringSlot("kind", "output"),
             StringSlot("size", "48.2 KB"),
-            StringSlot("path", "/home/dev/.galaxy/session-state/temp/1735000001-galaxy-tool-output-abc123.txt"),
+            StringSlot("path", "C:\\Users\\Jane Doe\\.galaxy\\session-state\\temp\\1735000001-galaxy-tool-output-abc123.txt"),
             StringSlot("grep tool name", "grep"),
             StringSlot("n", "12"),
             StringSlot("preview", "hello world!")
@@ -533,27 +533,15 @@ public class RuleCoverageAndGoldenTests {
         // Parse expected JSON as a literal post-normalization golden snapshot without transforming its content.
         let obj = JsonNode.Parse(expectedJson)
         if obj is JsonObject root {
-            let dummy = ReplayRequestInput(JsonObject())
-            let normalized = ReplayRequestNormalizer.Normalize(dummy)
+            let holder = JsonObject()
+            if root.TryGetPropertyValue("response_format", out let rf) {
+                holder["response_format"] = rf?.DeepClone()
+            }
+            let normalized = ReplayRequestNormalizer.Normalize(ReplayRequestInput(holder))
             if root.TryGetPropertyValue("messages", out let msgs) && msgs is JsonArray arr {
                 for item in arr {
                     normalized.Messages.Add(item?.DeepClone())
                 }
-            }
-            if root.TryGetPropertyValue("response_format", out let rf) && rf != nil {
-                // Reconstruct expected with response_format intact via Normalize on an empty-messages copy.
-                let holder = JsonObject()
-                holder["messages"] = root["messages"]?.DeepClone() ?? JsonArray()
-                holder["response_format"] = rf.DeepClone()
-                let withRf = ReplayRequestNormalizer.Normalize(ReplayRequestInput(holder))
-                // Replace messages with exact expected messages so nothing was mutated.
-                withRf.Messages.Clear()
-                if root.TryGetPropertyValue("messages", out let m2) && m2 is JsonArray a2 {
-                    for item in a2 {
-                        withRf.Messages.Add(item?.DeepClone())
-                    }
-                }
-                return withRf
             }
             return normalized
         }

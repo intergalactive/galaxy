@@ -96,8 +96,8 @@ internal shared class ReplayJson {
         }
     }
 
-    // User parts are joined with newlines. Recover whole JSON blocks from that flattened form on replay.
-    internal func SplitStandaloneJsonBlocks(text string) List[string]? {
+    // User parts are joined with newlines. Recover structured blocks and image boundaries on replay.
+    internal func SplitUserContentBlocks(text string) List[string]? {
         if !text.Contains('\n') || !jsonLineStart.IsMatch(text) {
             return nil
         }
@@ -112,15 +112,21 @@ internal shared class ReplayJson {
             }
             byteCursor += Encoding.UTF8.GetByteCount(text.AsSpan(charCursor, opening.Index - charCursor))
             charCursor = opening.Index
-            var reader = Utf8JsonReader(bytes.AsSpan(byteCursor))
             var length = 0
-            try {
-                if reader.Read() {
-                    reader.Skip()
-                    length = Convert.ToInt32(reader.BytesConsumed)
+            let image = ReplayPlaceholders.Image
+            if opening.Index + image.Length <= text.Length &&
+               string.CompareOrdinal(text, opening.Index, image, 0, image.Length) == 0 {
+                length = image.Length
+            } else {
+                var reader = Utf8JsonReader(bytes.AsSpan(byteCursor))
+                try {
+                    if reader.Read() {
+                        reader.Skip()
+                        length = Convert.ToInt32(reader.BytesConsumed)
+                    }
+                } catch (JsonException) {
+                    continue
                 }
-            } catch (JsonException) {
-                continue
             }
             if length == 0 {
                 continue
@@ -332,7 +338,7 @@ internal shared class ReplayJson {
             normalized = normalized.Replace('\\', '/')
         }
         if normalized.Length == 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':' {
-            return normalized + "/"
+            return ""
         }
         while normalized.Length > 1 && normalized.EndsWith('/') && !(normalized.Length == 3 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':') {
             normalized = normalized.Substring(0, normalized.Length - 1)
@@ -388,9 +394,7 @@ internal shared class ReplayJson {
             return normalized
         }
         if IsRootDirectory(workdir) {
-            let driveOnly = workdir.Substring(0, 2)
-            if normalized.Equals(workdir, StringComparison.OrdinalIgnoreCase) ||
-               normalized.Equals(driveOnly, StringComparison.OrdinalIgnoreCase) {
+            if normalized.Equals(workdir, StringComparison.OrdinalIgnoreCase) {
                 return ReplayPlaceholders.Workdir
             }
             if normalized.StartsWith(workdir, StringComparison.OrdinalIgnoreCase) {
@@ -418,23 +422,23 @@ internal shared class ReplayJson {
         if canonical == "/" {
             // Root Unix workdir: skip canonical paths, closing tags, URLs, and math spaces.
             return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
-                ")(?<![A-Za-z0-9_./\\\\:<-])(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
-                "(?=$|\\.(?:$|\\s)|[^A-Za-z0-9_./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
-                "))/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
+                ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:<-])(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
+                "(?=$|\\.(?:$|\\s)|[^" + ReplayPathTokens.nameCharacters + "./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
+                "))/(?=" + ReplayPathTokens.componentStart + ")", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
             let drive = Regex.Escape(canonical.Substring(0, 2))
-            return Regex("(?<![A-Za-z0-9_\\\\/:])" + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            return Regex("(?<![" + ReplayPathTokens.nameCharacters + "\\\\/:])" + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         }
         let segments = canonical.Split('/')
         let windows = IsWindowsDirectory(directory, windowsPathFlavor)
         let builder = StringBuilder()
         if canonical.StartsWith("//", StringComparison.Ordinal) {
-            let _ = builder.Append("(?<![A-Za-z0-9_./\\\\:-])")
+            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:-])")
         } else if canonical.StartsWith('/') {
-            let _ = builder.Append("(?<![A-Za-z0-9_./\\\\-])")
+            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\-])")
         } else {
-            let _ = builder.Append("(?<![A-Za-z0-9_\\\\/:])")
+            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "\\\\/:])")
         }
         for i in 0 ... segments.Length {
             if i > 0 {
@@ -462,13 +466,16 @@ internal shared class ReplayJson {
                 break
             }
             let dirEnd = match.Index + match.Length
-            if !isRoot && dirEnd < text.Length && !IsValidAfterWorkdir(text, dirEnd, windows) {
+            let quote = ReplayPathTokens.QuoteBefore(text, match.Index)
+            if !isRoot && dirEnd < text.Length && !IsValidAfterWorkdir(text, dirEnd, windows, quote) {
                 let _ = output.Append(text, cursor, match.Index + 1 - cursor)
                 cursor = match.Index + 1
                 continue
             }
             let _ = output.Append(text, cursor, match.Index - cursor)
-            let tailEnd = ScanPathTail(text, dirEnd, isRoot, windows)
+            let tailEnd = if isRoot || (dirEnd < text.Length && ReplayPathTokens.IsSeparator(text[dirEnd], windows)) {
+                ReplayPathTokens.ScanEnd(text, match.Index, dirEnd)
+            } else { dirEnd }
             let rawTail = text.Substring(dirEnd, tailEnd - dirEnd)
             let normalizedTail = if windows { rawTail.Replace('\\', '/') } else { rawTail }
             if isRoot {
@@ -487,9 +494,15 @@ internal shared class ReplayJson {
         return output.ToString()
     }
 
-    private func IsValidAfterWorkdir(text string, index int32, windows bool) bool {
+    private func IsValidAfterWorkdir(text string, index int32, windows bool, quote char) bool {
         let c = text[index]
-        if c == '/' || (windows && c == '\\') || char.IsWhiteSpace(c) {
+        if ReplayPathTokens.IsSeparator(c, windows) {
+            return true
+        }
+        if quote != '\0' {
+            return c == quote
+        }
+        if char.IsWhiteSpace(c) {
             return true
         }
         if c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' ||
@@ -500,71 +513,6 @@ internal shared class ReplayJson {
             return index + 1 >= text.Length || char.IsWhiteSpace(text[index + 1])
         }
         return false
-    }
-
-    private func ScanPathTail(text string, start int32, alreadyAfterSeparator bool, windows bool) int32 {
-        if start >= text.Length {
-            return start
-        }
-        if !alreadyAfterSeparator && text[start] != '/' && !(windows && text[start] == '\\') {
-            return start
-        }
-        var i = start
-        var parenDepth = 0
-        var bracketDepth = 0
-        while i < text.Length {
-            let c = text[i]
-            if char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '`' ||
-               c == '<' || c == '>' || c == ';' || c == '|' || c == '?' || c == '*' ||
-               c == '{' || c == '}' {
-                break
-            }
-            if c == '(' {
-                parenDepth += 1
-                i += 1
-                continue
-            }
-            if c == ')' {
-                if parenDepth > 0 {
-                    parenDepth -= 1
-                    i += 1
-                    continue
-                }
-                if i + 1 < text.Length && (text[i + 1] == '/' || text[i + 1] == '\\') {
-                    i += 1
-                    continue
-                }
-                break
-            }
-            if c == '[' {
-                bracketDepth += 1
-                i += 1
-                continue
-            }
-            if c == ']' {
-                if bracketDepth > 0 {
-                    bracketDepth -= 1
-                    i += 1
-                    continue
-                }
-                if i + 1 < text.Length && (text[i + 1] == '/' || text[i + 1] == '\\') {
-                    i += 1
-                    continue
-                }
-                break
-            }
-            i += 1
-        }
-        // Trim trailing sentence punctuation when it closes the path token rather than a filename segment.
-        while i > start {
-            let last = text[i - 1]
-            if (last == '.' || last == ',' || last == '!') && (i >= text.Length || char.IsWhiteSpace(text[i])) {
-                i -= 1
-            } else {
-                break
-            }
-        }
-        return i
     }
 
     internal func TransformStringsInJson(node JsonNode?, transform Func[string, string]) bool {

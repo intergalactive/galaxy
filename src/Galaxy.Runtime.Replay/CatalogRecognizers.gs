@@ -126,6 +126,8 @@ internal shared class CatalogRecognizers {
 
     internal func IsLargeOutputSpill(text string) bool -> largeOutputHeader.IsMatch(text)
 
+    internal func MatchLargeOutputPath(text string) Group -> largeOutputHeader.Match(text).Groups["path"]
+
     private func BuildAbortMessagePattern() string {
         let variants = List[string]()
         for text in InterfaceStrings.Resolve(StringKeys.S05_006).Texts {
@@ -141,9 +143,9 @@ internal shared class CatalogRecognizers {
         })
         let marker = template.IndexOf("{JSON}", StringComparison.Ordinal)
         let prefix = Regex.Escape(template.Substring(0, marker))
-            .Replace(Regex.Escape("Error: "), "(?:Error:\\s*)?", StringComparison.Ordinal)
             .Replace(Regex.Escape("{TOOL}"), "[^`\\r\\n]+", StringComparison.Ordinal)
         let cause = Regex.Escape(template.Substring(marker + "{JSON}".Length))
+            .Replace(Regex.Escape("Error: "), "(?:Error:\\s*)?", StringComparison.Ordinal)
             .Replace(Regex.Escape("{MESSAGE}"), abortMessagePattern, StringComparison.Ordinal)
         let options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
         return (Regex("\\A" + prefix, options), Regex("\\A" + cause + "\\z", options))
@@ -273,12 +275,14 @@ internal shared class CatalogRecognizers {
             let slotName = match.Groups[1].Value
             if slotName == "size" {
                 let _ = builder.Append("[^)\\r\\n]+")
+            } else if slotName == "path" {
+                let _ = builder.Append("(?<path>[^\\r\\n]+)")
             } else {
                 let _ = builder.Append("[^\\r\\n]+")
             }
             cursor = match.Index + match.Length
         }
-        let _ = builder.Append(Regex.Escape(firstLine.Substring(cursor)))
+        let _ = builder.Append(Regex.Escape(firstLine.Substring(cursor))).Append("(?=\\r?\\n|\\z)")
         return Regex(builder.ToString(), RegexOptions.CultureInvariant)
     }
 }

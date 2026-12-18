@@ -61,7 +61,8 @@ public shared class ReplayRequestComparer {
         ArgumentNullException.ThrowIfNull(expected)
         ArgumentNullException.ThrowIfNull(actual)
         let diffs = List[ReplayDifference]()
-        CompareNodes("$" + ".response_format", expected.ResponseFormat, actual.ResponseFormat, diffs)
+        CompareProperties("$" + ".response_format", expected.HasResponseFormat, expected.ResponseFormat,
+            actual.HasResponseFormat, actual.ResponseFormat, diffs)
         CompareMessages(expected.Messages, actual.Messages, diffs)
         return ReplayComparisonResult(diffs)
     }
@@ -163,13 +164,18 @@ public shared class ReplayRequestComparer {
             }
             let hasExp = expected.TryGetPropertyValue(key, out let expNode)
             let hasAct = actual.TryGetPropertyValue(key, out let actNode)
-            if hasExp && !hasAct {
-                diffs.Add(ReplayDifference(childPath, ReplayDifferenceKind.MissingProperty, FormatPreview(expNode), "<absent>"))
-            } else if !hasExp && hasAct {
-                diffs.Add(ReplayDifference(childPath, ReplayDifferenceKind.UnexpectedProperty, "<absent>", FormatPreview(actNode)))
-            } else {
-                CompareNodes(childPath, expNode, actNode, diffs)
-            }
+            CompareProperties(childPath, hasExp, expNode, hasAct, actNode, diffs)
+        }
+    }
+
+    private func CompareProperties(path string, hasExpected bool, expected JsonNode?, hasActual bool, actual JsonNode?,
+                                   diffs List[ReplayDifference]) {
+        if hasExpected && !hasActual {
+            diffs.Add(ReplayDifference(path, ReplayDifferenceKind.MissingProperty, FormatPreview(expected), "<absent>"))
+        } else if !hasExpected && hasActual {
+            diffs.Add(ReplayDifference(path, ReplayDifferenceKind.UnexpectedProperty, "<absent>", FormatPreview(actual)))
+        } else if hasExpected {
+            CompareNodes(path, expected, actual, diffs)
         }
     }
 
@@ -197,10 +203,11 @@ public shared class ReplayRequestComparer {
     private func CompareValues(path string, expected JsonValue, actual JsonValue, diffs List[ReplayDifference]) {
         let expKind = expected.GetValueKind()
         let actKind = actual.GetValueKind()
-        if expKind != actKind {
+        if expKind != actKind && !(IsBoolean(expKind) && IsBoolean(actKind)) {
             diffs.Add(ReplayDifference(path, ReplayDifferenceKind.TypeMismatch, FormatPreview(expected), FormatPreview(actual)))
             return
         }
+
         let expJson = ReplayJson.WriteCompact(expected)
         let actJson = ReplayJson.WriteCompact(actual)
         if expKind == JsonValueKind.Number {
@@ -214,6 +221,8 @@ public shared class ReplayRequestComparer {
             diffs.Add(ReplayDifference(path, ReplayDifferenceKind.ValueMismatch, expJson, actJson))
         }
     }
+
+    private func IsBoolean(kind JsonValueKind) bool -> kind == JsonValueKind.True || kind == JsonValueKind.False
 
     private func JsonNumbersEqual(left string, right string) bool {
         if left == right {

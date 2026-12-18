@@ -53,38 +53,46 @@ reflection.
 4. **Canonical request shape, pure string path normalization, and deep JSON
    diagnostics.**
    - `response_format` flattens `json_schema` / `jsonSchema` wrappers and
-     recursively sorts all object keys.
+     recursively sorts all object keys. Explicit `null` remains distinct
+     from omission.
    - Consecutive `tool` message runs sort by the preceding assistant message's
      `tool_calls` order before sequential `toolcall_0..n` re-keying; compact
      tool-call argument serialization preserves JSON key order and normalizes
      empty arguments to `{}`.
-   - Working-directory and Windows relative-path normalization use pure string
-     and invariant regex logic with no OS-dependent `Path` calls. Match
+   - Path rules share lexical boundaries for quoted paths with spaces,
+     adjacent paths in lists, and Unicode path components. Relative-path
+     rules leave absolute paths and canonical workdir tokens alone. Match
      Windows drive and backslash UNC paths case-insensitively and Unix paths
-     case-sensitively, with literal backslashes, on every host. Treat a
+     case-sensitively, with literal backslashes, on every host. A bare drive
+     designator (`C:`) is relative, not the drive root. Treat a
      `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
      “case-insensitive” in 19 §3 needs clarification. At a `/` workdir,
      canonical spill and cleared-result paths and protocol closing tags are
-     not treated as absolute input paths.
+     not treated as absolute input paths. For catalog-shaped spill notices,
+     use the complete `Saved to:` path slot, including spaces.
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Undecodable string tokens remain
      unchanged. Apply memory protection after identifying JSON boundaries:
-     preserve complete `<memories>` blocks in decoded values and across plain
-     user text parts. Whole tool interruption forms require a scalar or one
-     text part; handler errors require a complete JSON argument and a matching
-     full cause.
+     preserve complete `<memories>` blocks in decoded values and across user
+     text parts, including structured parts inside a memory block. Image and
+     JSON boundaries still apply to notice stripping after flattening. Whole
+     tool interruption forms require a scalar or one text part; handler errors
+     require a complete JSON argument and a matching full cause, with an
+     optional `Error:` prefix on the cause.
    - Per-test tool callbacks receive the whole result after built-in rules.
      Set `decodeJsonStringValues: true` to opt in to decoded value callbacks.
      Tool filters can match the pre-alias tool name.
      Background-agent aliases are discovered across a result before rewriting
-     it; read-agent counters are normalized outside quoted intent text.
+     it. For recognized read-agent status results, discover text IDs only
+     from the status header and normalize counters outside quoted intent text.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
    - MCP skill aliases are allocated in ordinal object-key order (including
-     embedded JSON) and array order. They only change identity attributes and
+     embedded JSON) and array order. Successful envelopes allocate aliases
+     only from their retained payload. Aliases only change identity attributes and
      MCP URIs under the declared skill root on that server, not other resources
      or instructions.
      Compaction recognition checks the start of the joined user message, and
@@ -95,6 +103,7 @@ reflection.
      kinds, and expected/actual previews on divergence. Property names that
      are not identifiers use JSON-quoted bracket notation. Missing or extra
      array elements have indexed paths, and an absent value differs from `null`.
+     `true` and `false` are different values of the same JSON type.
 5. **NativeAOT and trim safety.** All JSON parsing, cloning, canonicalization,
    and compact serialization use `JsonDocument`, `System.Text.Json.Nodes`,
    and `Utf8JsonWriter` with reflection JSON disabled. The full-trim probe

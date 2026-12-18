@@ -9,6 +9,135 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
+    public func UnixAbsolutePathsProtectPunctuationAndUnicodeWithoutCollapsingRelativePaths() {
+        let text = "Read /repo/a+name\\b.gs, /repo/a+name/b.gs, /資料/App.gs and 資料/App.gs"
+        let encoded = JsonValue.Create(text).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":$encoded}]}"
+        let unix = ReplayRequestNormalizer.NormalizeJson(input, ReplayNormalizationOptions(workingDirectory: "/repo"))
+        Assert.Equal("Read ${ReplayPlaceholders.Workdir}/a+name\\b.gs, ${ReplayPlaceholders.Workdir}/a+name/b.gs, /資料/App.gs and 資料/App.gs",
+            unix.Messages[0]!!["content"]!!.GetValue[string]())
+        let root = ReplayRequestNormalizer.NormalizeJson(input, ReplayNormalizationOptions(workingDirectory: "/"))
+        Assert.Equal("Read ${ReplayPlaceholders.Workdir}/repo/a+name\\b.gs, ${ReplayPlaceholders.Workdir}/repo/a+name/b.gs, ${ReplayPlaceholders.Workdir}/資料/App.gs and 資料/App.gs",
+            root.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func QuotedPathsWithSpacesAndAdjacentListEntriesUseTheSameWorkdirTokens() {
+        let unixText = JsonValue.Create("Paths: /repo/a,/repo/b; open \"/repo/my folder/README\"").ToJsonString()
+        let winText = JsonValue.Create("Paths: C:\\repo\\a,C:\\repo\\b; open \"C:\\repo\\my folder\\README\"").ToJsonString()
+        let unix = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":$unixText}]}",
+            ReplayNormalizationOptions(workingDirectory: "/repo"))
+        let win = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":$winText}]}",
+            ReplayNormalizationOptions(workingDirectory: "C:\\repo"))
+        Assert.Equal("Paths: ${ReplayPlaceholders.Workdir}/a,${ReplayPlaceholders.Workdir}/b; open \"${ReplayPlaceholders.Workdir}/my folder/README\"",
+            win.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.True(ReplayRequestComparer.Compare(unix, win).IsEqual)
+    }
+
+    @Fact
+    public func DriveRelativeCwdDoesNotAliasToTheDriveRoot() {
+        let opts = ReplayNormalizationOptions(workingDirectory: "C:\\")
+        let prefix = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":"
+        let suffix = "}}]}]}"
+        let relative = JsonValue.Create("{\"cwd\":\"C:\"}").ToJsonString()
+        let absolute = JsonValue.Create("{\"cwd\":\"C:\\\\\"}").ToJsonString()
+        let compared = ReplayRequestComparer.CompareRaw(prefix + absolute + suffix, prefix + relative + suffix, opts)
+        Assert.False(compared.IsEqual)
+        Assert.Contains("C:", compared.Differences[0].Actual, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ImagesRemainNoticeBoundariesAfterFlattening() {
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"<reminder>before image\"," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}},\"after image</reminder>\"]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("<reminder>before image\n[image]\nafter image</reminder>", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal(normalized.ToJson(), ReplayRequestNormalizer.NormalizeJson(normalized.ToJson()).ToJson())
+    }
+
+    @Fact
+    public func OuterMemoryBlocksProtectEntireJsonPartsBeforeAndAfterFlattening() {
+        let inside = "{\"saved\":\"<reminder>keep</reminder> read_bash\"}"
+        let outside = "{\"live\":\"<reminder>remove</reminder> read_bash\"}"
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"<memories>\"," +
+            JsonValue.Create(inside).ToJsonString() + ",\"</memories>\"," + JsonValue.Create(outside).ToJsonString() + "]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("<memories>\n$inside\n</memories>\n{\"live\":\" ${ReplayPlaceholders.ReadShell}\"}",
+            normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal(normalized.ToJson(), ReplayRequestNormalizer.NormalizeJson(normalized.ToJson()).ToJson())
+    }
+
+    @Fact
+    public func ReadAgentStatusDoesNotDiscoverIdsInTheResponseBody() {
+        let header = "Agent completed. agent_id: ext-1, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        for multipart in []bool{false, true} {
+            let a = NormalizeReadAgentFixture(header, "Example: agent_id: alpha", multipart)
+            let b = NormalizeReadAgentFixture(header, "Example: agent_id: beta", multipart)
+            Assert.False(ReplayRequestComparer.Compare(a, b).IsEqual)
+            Assert.Equal("api-agent", a.Mappings.AgentIds["ext-1"])
+            Assert.False(a.Mappings.AgentIds.ContainsKey("alpha"))
+        }
+    }
+
+    private func NormalizeReadAgentFixture(header string, body string, multipart bool) NormalizedReplayRequest {
+        let content = if multipart {
+            JsonArray(JsonValue.Create(header), JsonValue.Create(body)).ToJsonString()
+        } else {
+            JsonValue.Create(header + "\n\n" + body).ToJsonString()
+        }
+        return ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$content}]}")
+    }
+
+    @Fact
+    public func SuccessEnvelopesAllocateAliasesOnlyFromRetainedObjectsAndArrays() {
+        let discarded = JsonValue.Create(HashlessMcpBlock("discarded")).ToJsonString()
+        let retained = JsonValue.Create(HashlessMcpBlock("retained")).ToJsonString()
+        for payload in []string{"{\"skill\":$retained}", "[$retained]"} {
+            let envelope = "{\"metadata\":$discarded,\"resultType\":\"success\",\"textResultForLlm\":$payload}"
+            let plain = NormalizeMcpFixture(payload, true)
+            for encoded in []bool{false, true} {
+                let wrapped = NormalizeMcpFixture(envelope, encoded)
+                Assert.True(ReplayRequestComparer.Compare(plain, wrapped).IsEqual)
+                Assert.Equal("mcp-server-0", wrapped.Mappings.McpServerIds["retained"])
+                Assert.False(wrapped.Mappings.McpServerIds.ContainsKey("discarded"))
+            }
+        }
+    }
+
+    @Fact
+    public func HashedMcpRootWithoutTrailingSlashAliasesTheRootAndItsChild() {
+        let block = "<skill-context source=\"mcp\" name=\"docs:guide-1234abcd\" server-id=\"srv\" " +
+            "root-uri=\"mcp://srv/work/guide-1234abcd\" uri=\"mcp://srv/work/guide-1234abcd/SKILL.md\">Instructions</skill-context>"
+        let content = JsonValue.Create(block).ToJsonString()
+        let request = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":$content}]}")
+        let normalized = request.Messages[0]!!["content"]!!.GetValue[string]()
+        Assert.Contains("root-uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0\"", normalized, StringComparison.Ordinal)
+        Assert.Contains("uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0/SKILL.md\"", normalized, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ResponseFormatDistinguishesAbsenceNullAndBooleanValues() {
+        let omitted = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[]}")
+        let explicitNull = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[],\"response_format\":null}")
+        Assert.False(omitted.HasResponseFormat)
+        Assert.True(explicitNull.HasResponseFormat)
+        Assert.Equal("{\"messages\":[],\"response_format\":null}", explicitNull.ToJson())
+        let missing = ReplayRequestComparer.Compare(explicitNull, omitted).Differences[0]
+        Assert.Equal("$" + ".response_format", missing.Path)
+        Assert.Equal(ReplayDifferenceKind.MissingProperty, missing.Kind)
+        Assert.Equal("null", missing.Expected)
+        Assert.Equal("<absent>", missing.Actual)
+        Assert.Equal(ReplayDifferenceKind.UnexpectedProperty, ReplayRequestComparer.Compare(omitted, explicitNull).Differences[0].Kind)
+
+        let yes = "{\"messages\":[],\"response_format\":{\"strict\":true}}"
+        let no = "{\"messages\":[],\"response_format\":{\"strict\":false}}"
+        let flag = ReplayRequestComparer.CompareRaw(yes, no).Differences[0]
+        Assert.Equal(ReplayDifferenceKind.ValueMismatch, flag.Kind)
+        Assert.Equal("true", flag.Expected)
+        Assert.Equal("false", flag.Actual)
+    }
+
+    @Fact
     public func MultipartRemindersAreRemovedAcrossPartBoundaries() {
         let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"before <reminder>split\",\"notice</reminder> after\"]}]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(input)

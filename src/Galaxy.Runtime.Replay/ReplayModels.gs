@@ -141,18 +141,20 @@ public class ReplayNormalizationMappings {
 public class NormalizedReplayRequest {
     public let Messages JsonArray
     public let ResponseFormat JsonNode?
+    public let HasResponseFormat bool
     public let Mappings ReplayNormalizationMappings
 
-    internal init(messages JsonArray, responseFormat JsonNode?, mappings ReplayNormalizationMappings) {
+    internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings) {
         Messages = messages
         ResponseFormat = responseFormat
+        HasResponseFormat = hasResponseFormat
         Mappings = mappings
     }
 
     public func ToJsonObject() JsonObject {
         let obj = JsonObject()
         obj["messages"] = ReplayJson.Clone(Messages)
-        if ResponseFormat != nil {
+        if HasResponseFormat {
             obj["response_format"] = ReplayJson.Clone(ResponseFormat)
         }
         return obj

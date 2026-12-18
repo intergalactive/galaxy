@@ -27,11 +27,8 @@ internal class ResponseFormatCanonicalizationRule : IReplayNormalizationRule {
     public prop Order int32 -> 2
 
     public func Apply(state ReplayNormalizationState) {
-        if state.SourceBody.TryGetPropertyValue("response_format", out let rf) && rf != nil {
-            state.ResponseFormat = ReplayJson.FlattenResponseFormat(rf)
-        } else {
-            state.ResponseFormat = nil
-        }
+        state.HasResponseFormat = state.SourceBody.TryGetPropertyValue("response_format", out let rf)
+        state.ResponseFormat = if rf == nil { nil } else { ReplayJson.FlattenResponseFormat(rf) }
     }
 }
 

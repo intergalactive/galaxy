@@ -23,6 +23,7 @@ public class ReplayNormalizationState {
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
     internal var ResponseFormat JsonNode? = nil
+    internal var HasResponseFormat bool = false
 
     internal let UserParts Dictionary[JsonObject, List[UserPartState]] = Dictionary[JsonObject, List[UserPartState]]()
     internal let UserMessageHadRemovals HashSet[JsonObject] = HashSet[JsonObject]()
@@ -85,7 +86,16 @@ public class ReplayNormalizationState {
                         SetUserText(msg, string.Join("\n", updated.Select(part -> part.Text)), true)
                     }
                 } else {
-                    TransformUserMessageTexts(msg, text -> MessageBlockHelper.StripXmlBlock(text, tagName), true)
+                    let text = ReplayJson.GetStringOrEmpty(msg, "content")
+                    let flattened = RecoverUserParts(text)
+                    if flattened == nil {
+                        TransformUserMessageTexts(msg, value -> MessageBlockHelper.StripXmlBlock(value, tagName), true)
+                    } else {
+                        let updated = MessageBlockHelper.StripMultipartNotices(flattened, tagName)
+                        if updated != nil {
+                            SetUserText(msg, string.Join("\n", updated.Select(part -> part.Text)), true)
+                        }
+                    }
                 }
             }
         }
@@ -100,9 +110,8 @@ public class ReplayNormalizationState {
             return
         }
         if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
-            let blocks = ReplayJson.SplitStandaloneJsonBlocks(text)
-            if blocks != nil {
-                let flattenedParts = blocks.Select(block -> UserPartState(block, false)).ToList()
+            let flattenedParts = RecoverUserParts(text)
+            if flattenedParts != nil {
                 if TransformUserParts(flattenedParts, transform, discoverJson) {
                     SetUserText(msg, string.Join("\n", flattenedParts.Select(p -> p.Text)), markRemovalOnChange)
                 }
@@ -115,13 +124,20 @@ public class ReplayNormalizationState {
         }
     }
 
+    private func RecoverUserParts(text string) List[UserPartState]? {
+        let blocks = ReplayJson.SplitUserContentBlocks(text)
+        return blocks?.Select(block -> UserPartState(block, block.TrimEnd('\r', ' ', '\t') == ReplayPlaceholders.Image)).ToList()
+    }
+
     private func TransformUserParts(parts List[UserPartState], transform Func[string, string], discoverJson Action[JsonNode?]?) bool {
         var changed = false
         let ranges = MessageBlockHelper.UserMemoryRanges(parts)
         var offset = 0
         var rangeIndex = 0
         for part in parts {
-            let updated = if part.IsImage { part.Text } else {
+            let protectedJson = MessageBlockHelper.IntersectsMemory(ranges, offset, offset + part.Text.Length) &&
+                ReplayJson.IsJsonContainer(part.Text)
+            let updated = if part.IsImage || protectedJson { part.Text } else {
                 ReplayJson.TransformStringValues(part.Text, value -> MessageBlockHelper.OutsideMemories(value, transform), text -> {
                     let (updatedPart, nextRange) = MessageBlockHelper.OutsideMemories(text, transform, ranges, offset, rangeIndex)
                     rangeIndex = nextRange
@@ -429,6 +445,6 @@ public class ReplayNormalizationState {
             McpSkillHashMap,
             McpManifestMap
         )
-        return NormalizedReplayRequest(Messages, ResponseFormat, mappings)
+        return NormalizedReplayRequest(Messages, ResponseFormat, HasResponseFormat, mappings)
     }
 }

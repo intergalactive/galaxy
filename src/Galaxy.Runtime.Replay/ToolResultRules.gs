@@ -6,48 +6,6 @@ import System.Text
 import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
-internal shared class SessionPathScanner {
-    // Linear backward scan from a known anchor (/session-state/...) stopping at bounded delimiters.
-    internal func FindPathStart(text string, anchorIndex int32) int32 {
-        var i = anchorIndex
-        while i > 0 {
-            let c = text[i - 1]
-            if IsHardDelimiter(c) {
-                break
-            }
-            if c == ':' {
-                // Keep a Windows drive letter (e.g. C:\) only when at a token boundary and followed by a slash.
-                if i >= 2 && char.IsAsciiLetter(text[i - 2]) &&
-                   i < text.Length && (text[i] == '/' || text[i] == '\\') &&
-                   (i == 2 || IsHardDelimiter(text[i - 3]) || text[i - 3] == ':') {
-                    i -= 2
-                }
-                break
-            }
-            if c == '}' {
-                let placeholder = ReplayPlaceholders.Workdir
-                if i >= placeholder.Length &&
-                   string.CompareOrdinal(text, i - placeholder.Length, placeholder, 0, placeholder.Length) == 0 {
-                    i -= placeholder.Length
-                    continue
-                }
-                break
-            }
-            if c == '{' {
-                break
-            }
-            i -= 1
-        }
-        return i
-    }
-
-    internal func IsHardDelimiter(c char) bool {
-        return char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '`' ||
-               c == '<' || c == '>' || c == '(' || c == ')' || c == '[' || c == ']' ||
-               c == ',' || c == ';' || c == '=' || c == '!' || c == '?'
-    }
-}
-
 internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
     public prop Id string -> "S4.01"
     public prop Section ReplayRuleSection -> ReplayRuleSection.ToolResults
@@ -57,10 +15,21 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
     private const spillMarker string = "-galaxy-tool-output-"
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformToolTexts(nil, text -> NormalizeSpillText(text))
+        state.TransformToolTexts(nil, text -> {
+            if !text.Contains(spillMarker, StringComparison.Ordinal) {
+                return text
+            }
+            let path = CatalogRecognizers.MatchLargeOutputPath(text)
+            if !path.Success {
+                return NormalizeSpillText(text, false)
+            }
+            return NormalizeSpillText(text.Substring(0, path.Index), false) +
+                NormalizeSpillText(path.Value, true) +
+                NormalizeSpillText(text.Substring(path.Index + path.Length), false)
+        })
     }
 
-    private func NormalizeSpillText(text string) string {
+    private func NormalizeSpillText(text string, knownPath bool) string {
         if !text.Contains(spillMarker, StringComparison.Ordinal) {
             return text
         }
@@ -96,7 +65,10 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
                 continue
             }
             if TryMatchTempDirAnchor(text, digitsStart, out let anchorIdx) && anchorIdx >= cursor {
-                var pathStart = SessionPathScanner.FindPathStart(text, anchorIdx)
+                let quote = ReplayPathTokens.QuoteBefore(text, 1)
+                var pathStart = if knownPath {
+                    if quote != '\0' && text.EndsWith(quote) { 1 } else { 0 }
+                } else { ReplayPathTokens.FindPathStart(text, anchorIdx) }
                 if pathStart < cursor {
                     pathStart = cursor
                 }
@@ -301,7 +273,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             // Scan backward over "<sep>session-state<sep><sessionId><sep>" before cleared-results.
             let idEnd = markerIdx - 1
             var idStart = idEnd
-            while idStart > cursor && text[idStart - 1] != '/' && text[idStart - 1] != '\\' && !SessionPathScanner.IsHardDelimiter(text[idStart - 1]) {
+            while idStart > cursor && !ReplayPathTokens.IsSeparator(text[idStart - 1], true) && !ReplayPathTokens.IsHardDelimiter(text[idStart - 1]) {
                 idStart -= 1
             }
             if idStart == idEnd || idStart < 15 ||
@@ -313,14 +285,11 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 continue
             }
             let anchorIdx = idStart - 15
-            var pathStart = SessionPathScanner.FindPathStart(text, anchorIdx)
+            var pathStart = ReplayPathTokens.FindPathStart(text, anchorIdx)
             if pathStart < cursor {
                 pathStart = cursor
             }
-            var fileEnd = afterMarker + 1
-            while fileEnd < text.Length && !SessionPathScanner.IsHardDelimiter(text[fileEnd]) {
-                fileEnd += 1
-            }
+            let fileEnd = ReplayPathTokens.ScanEnd(text, pathStart, afterMarker + 1)
             let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')
             let _ = output.Append(text, cursor, pathStart - cursor)
             let _ = output.Append(ReplayPlaceholders.ClearedResultsPath).Append(fileName)
@@ -396,21 +365,40 @@ internal class ReadShellOversizedOutputRule : IReplayNormalizationRule {
     }
 }
 
-internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
-    public prop Id string -> "S4.11"
-    public prop Section ReplayRuleSection -> ReplayRuleSection.ToolResults
-    public prop Name string -> "read-agent-canonical-status"
-    public prop Order int32 -> 47
-
+internal shared class ReadAgentStatusHeader {
     // The free-text description precedes the final ordered counter fields and may itself contain field-like text.
     private let statusFields Regex = Regex(
-        "\\A(?<identity>agent_id: [^,]+, agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
+        "\\A(?<identity>agent_id: (?<id>[^,]+), agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
         "(?:, model: [^,\\s]+)?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
         "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
         RegexOptions.CultureInvariant
     )
+
+    internal func MatchFields(header string) (int32, Match?) {
+        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header)
+        let fieldsStart = if heading.Success { heading.Length } else if header.StartsWith("agent_id: ", StringComparison.Ordinal) { 0 } else {
+            let boundary = header.IndexOf(" agent_id: ", StringComparison.Ordinal)
+            if boundary < 0 { -1 } else { boundary + 1 }
+        }
+        return (fieldsStart, if fieldsStart < 0 { nil } else { statusFields.Match(header.Substring(fieldsStart)) })
+    }
+
+    internal func IdFromResult(text string) string? {
+        let newline = text.IndexOf('\n')
+        let first = if newline >= 0 { text.Substring(0, newline) } else { text }
+        let (_, fields) = MatchFields(first.TrimEnd('\r'))
+        return if fields != nil && fields.Success { fields.Groups["id"].Value.Trim() } else { nil }
+    }
+}
+
+internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
+    public prop Id string -> "S4.11"
+    public prop Section ReplayRuleSection -> ReplayRuleSection.ToolResults
+    public prop Name string -> "read-agent-canonical-status"
+    public prop Order int32 -> 47
+
     private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\]\\r?\\n?", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
@@ -424,16 +412,8 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
         let hadCr = headerRaw.EndsWith('\r')
         var header = if hadCr { headerRaw.Substring(0, headerRaw.Length - 1) } else { headerRaw }
 
-        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header)
-        let fieldsStart = if heading.Success { heading.Length } else if header.StartsWith("agent_id: ", StringComparison.Ordinal) { 0 } else {
-            let boundary = header.IndexOf(" agent_id: ", StringComparison.Ordinal)
-            if boundary < 0 { -1 } else { boundary + 1 }
-        }
-        if fieldsStart < 0 {
-            return text
-        }
-        let fields = statusFields.Match(header.Substring(fieldsStart))
-        if !fields.Success {
+        let (fieldsStart, fields) = ReadAgentStatusHeader.MatchFields(header)
+        if fields == nil || !fields.Success {
             return text
         }
         let status = fields.Groups["status"].Value

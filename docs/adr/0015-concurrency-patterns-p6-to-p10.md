@@ -99,11 +99,12 @@ Place the P6–P10 primitives in
      read recursion starts only after the first read guard is granted. This
      prevents same-flow acquisitions from waiting behind one another when
      writers have priority.
-     While any acquisition is pending, the owner also rejects entry to a
+     While any acquisition is pending, the owner also rejects new entry to a
      different lock with `InvalidOperationException`, even if it is free and
      higher-ranked. Otherwise the owner could hold the higher lock while
      waiting for another flow that needs it before releasing the lower lock.
-     Await the pending acquisition first or use an independent owner.
+     Await the pending acquisition first or use an independent owner. A
+     recursive read on an already-held lock is exempt: it never waits.
      `OwnedTaskScope.Spawn` and `DedicatedThreadFactory` clear inherited lock
      scopes but preserve other execution-context values. Independent workers
      enter their own scope before acquiring. For raw `Task.Run`, suppress
@@ -114,7 +115,7 @@ Place the P6–P10 primitives in
      write-to-write, and read-to-write recursion reject immediately with
      `LockRecursionException`.
    - Acquisition waits verify `CancellationToken.IsCancellationRequested` and
-     `elapsed >= timeout` under the internal monitor before mutating ownership
+     `elapsed >= timeout` after taking both internal monitors, before mutating ownership
      on both initial entry and every retry wakeup, use `TimeProvider` timers
      (defaulting to 30 s for `CreateSessionLock`), and recompute the remaining
      budget from the original start immediately before arming each timer.

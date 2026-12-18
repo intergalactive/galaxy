@@ -732,8 +732,7 @@ public class RecursiveReadWriteLockTests {
         let checker = LockOrderChecker(true)
         let first = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "first")
         let second = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "second")
-        let owner = typeof(LockOwnerScope).GetProperty("Owner", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(ownerScope)!!
-        let rankGate = owner.GetType().GetField("RankGate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(owner)!!
+        let rankGate = ReadRankGate(ownerScope)
         let secondGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(second)!!
         let watchdog = TimeSpan.FromSeconds(10)
         var winningGuard WriteLockGuard? = nil
@@ -759,6 +758,175 @@ public class RecursiveReadWriteLockTests {
             Assert.False(second.IsWriteLockHeld)
         } finally {
             winningGuard?.Dispose()
+        }
+    }
+
+    private func ReadRankGate(ownerScope LockOwnerScope) object {
+        let owner = typeof(LockOwnerScope).GetProperty("Owner", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(ownerScope)!!
+        return owner.GetType().GetField("RankGate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(owner)!!
+    }
+
+    private func WaitForRankBlock(worker Thread, primitiveGate object, watchdog TimeSpan) {
+        // Confirm the worker holds the primitive monitor and is already blocked before
+        // invalidating the attempt, not merely about to run its first validity check.
+        Assert.True(SpinWait.SpinUntil(() -> {
+            if (worker.ThreadState & ThreadState.WaitSleepJoin) == 0 {
+                return false
+            }
+            if Monitor.TryEnter(primitiveGate) {
+                Monitor.Exit(primitiveGate)
+                return false
+            }
+            return true
+        }, watchdog))
+    }
+
+    private async func AcquireForRankTest(
+        rw RecursiveReadWriteLock, mutex OrderedMutex, mode string, timeout TimeSpan, token CancellationToken
+    ) Task {
+        if mode == "read" {
+            using let acquired = await rw.AcquireReadAsync(timeout, token)
+        } else if mode == "write" {
+            using let acquired = await rw.AcquireWriteAsync(timeout, "rank test", token)
+        } else {
+            using let acquired = await mutex.AcquireAsync(timeout, token)
+        }
+    }
+
+    @Theory
+    @InlineData("read", true, false)
+    @InlineData("write", false, false)
+    @InlineData("mutex", true, false)
+    @InlineData("read", false, true)
+    @InlineData("write", true, true)
+    @InlineData("mutex", false, true)
+    public async func AcquisitionParkedOnRankGateRechecksCancellationAndDeadline(mode string, cancel bool, retry bool) Task {
+        let clock = ManualTimeProvider()
+        let timeout = TimeSpan.FromSeconds(1)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
+        let mutex = OrderedMutex.CreateEventInterestMutex(clock)
+        let target object = if mode == "mutex" { (mutex as object)!! } else { (rw as object)!! }
+        let primitiveGate = target.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(target)!!
+        let fresh = ExecutionContext.Capture()!!
+        using let ownerScope = LockOwnerScope.Enter()
+        using let cts = CancellationTokenSource()
+        var pending Task? = nil
+        var worker Thread? = nil
+        if retry {
+            using let blocker IDisposable = if mode == "mutex" {
+                (mutex.TryAcquire() as IDisposable)!!
+            } else {
+                (rw.TryAcquireWrite() as IDisposable)!!
+            }
+            let paused = PauseableSyncContext()
+            paused.Pause()
+            var pendingRankGate object? = nil
+            ExecutionContext.Run(fresh, (_) -> {
+                let previous = SynchronizationContext.Current
+                SynchronizationContext.SetSynchronizationContext(paused)
+                try {
+                    pending = AcquireFromFreshOwnerForRankTest(rw, mutex, mode, timeout, cts.Token,
+                        (rankGate) -> { pendingRankGate = rankGate })
+                } finally {
+                    SynchronizationContext.SetSynchronizationContext(previous)
+                }
+            }, nil)
+            Assert.False(pending!!.IsCompleted)
+            blocker.Dispose()
+            await paused.FirstPosted.WaitAsync(watchdog)
+            worker = DedicatedThreadFactory.Create("p9-park-retry", () -> paused.FlushAllOnCurrentThread())
+            lock pendingRankGate!! {
+                worker.Start()
+                WaitForRankBlock(worker, primitiveGate, watchdog)
+                InvalidateRankTestAttempt(clock, cts, timeout, cancel)
+            }
+        } else {
+            let ownerContext = ExecutionContext.Capture()!!
+            worker = DedicatedThreadFactory.Create("p9-park-initial", () -> {
+                ExecutionContext.Run(ownerContext, (_) -> {
+                    pending = AcquireForRankTest(rw, mutex, mode, timeout, cts.Token)
+                }, nil)
+            })
+            lock ReadRankGate(ownerScope) {
+                worker.Start()
+                WaitForRankBlock(worker, primitiveGate, watchdog)
+                InvalidateRankTestAttempt(clock, cts, timeout, cancel)
+            }
+        }
+        Assert.True(worker.Join(watchdog))
+        if cancel {
+            let ex = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending!!.WaitAsync(watchdog))
+            Assert.Equal(cts.Token, ex.CancellationToken)
+        } else {
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending!!.WaitAsync(watchdog))
+        }
+        Assert.Equal(0, rw.PendingWaiterCount)
+        Assert.Equal(0, rw.WaitingWriterCount)
+        Assert.Equal(0, mutex.PendingWaiterCount)
+    }
+
+    private async func AcquireFromFreshOwnerForRankTest(
+        rw RecursiveReadWriteLock, mutex OrderedMutex, mode string, timeout TimeSpan,
+        token CancellationToken, setRankGate Action[object]
+    ) Task {
+        using let ownerScope = LockOwnerScope.Enter()
+        setRankGate(ReadRankGate(ownerScope))
+        await AcquireForRankTest(rw, mutex, mode, timeout, token)
+    }
+
+    private func InvalidateRankTestAttempt(
+        clock ManualTimeProvider, cts CancellationTokenSource, timeout TimeSpan, cancel bool
+    ) {
+        if cancel {
+            cts.Cancel()
+        } else {
+            clock.Advance(timeout)
+        }
+    }
+
+    @Fact
+    public async func RecursiveReadsBypassAQueuedWriterWhileAnotherAcquisitionIsPending() Task {
+        let clock = ManualTimeProvider()
+        let checker = LockOrderChecker(true)
+        let registry = RecursiveReadWriteLock.CreateRegistryMapLock(clock, checker)
+        let session = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let sessionHeld = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseSession = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let writerQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let ownerScope = LockOwnerScope.Enter()
+        await using let workers = OwnedTaskScope(clock)
+        let holder = workers.Spawn(async (token CancellationToken) -> {
+            using let independent = LockOwnerScope.Enter()
+            using let sessionGuard = session.TryAcquireWrite()!!
+            sessionHeld.SetResult()
+            await releaseSession.Task.WaitAsync(token)
+        })
+        await sessionHeld.Task.WaitAsync(watchdog)
+        using let outer = registry.TryAcquireRead()!!
+        let sessionPending = session.AcquireWriteAsync()
+        let writer = workers.Spawn(async (token CancellationToken) -> {
+            using let independent = LockOwnerScope.Enter()
+            let pending = registry.AcquireWriteAsync("queued behind registry reader", token)
+            writerQueued.SetResult()
+            using let writeGuard = await pending
+        })
+        try {
+            await writerQueued.Task.WaitAsync(watchdog)
+            Assert.Equal(1, registry.WaitingWriterCount)
+            Assert.False(sessionPending.IsCompleted)
+            let _ = Assert.Throws[LockRecursionException](() -> session.TryAcquireRead())
+            using let nestedProbe = registry.TryAcquireRead()!!
+            using let nestedAsync = await registry.AcquireReadAsync().WaitAsync(watchdog)
+            Assert.Equal(3, registry.CurrentReadDepth)
+            Assert.False(writer.Completion.IsCompleted)
+        } finally {
+            outer.Dispose()
+            releaseSession.SetResult()
+            using let sessionGuard = await sessionPending.WaitAsync(watchdog)
+            await holder.Completion.WaitAsync(watchdog)
+            await writer.Completion.WaitAsync(watchdog)
         }
     }
 

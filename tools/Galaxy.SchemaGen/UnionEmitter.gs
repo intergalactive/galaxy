@@ -132,6 +132,7 @@ internal partial class WireEmitter {
             return false
         }
         let payload = ObjectShape(references, data, anchor)
+        let closesExtras = !payload.ConflictingAdditional && payload.Additional.ValueKind == JsonValueKind.False
         for (declared, _, declaredAnchor) in declarations {
             if common.EquivalentField(declared, declaredAnchor, data, anchor) {
                 continue
@@ -139,7 +140,7 @@ internal partial class WireEmitter {
             let shared = ObjectShape(references, declared, declaredAnchor)
             let sharedExtras = shared.ConflictingAdditional || shared.Additional.ValueKind == JsonValueKind.True ||
                                shared.Additional.ValueKind == JsonValueKind.Object
-            if sharedExtras && !payload.HasExtensionData {
+            if sharedExtras && !closesExtras && !payload.HasExtensionData {
                 return true
             }
             for field, schema in shared.Fields {

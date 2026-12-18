@@ -25,6 +25,21 @@
         } } }
       ]
     },
+    "SessionEvent": {
+      "properties": { "data": { "type": "object", "additionalProperties": true } },
+      "oneOf": [
+        { "properties": { "type": { "const": "session.closed" }, "data": { "$ref": "#/definitions/ClosedEventPayload" } } },
+        { "properties": { "type": { "const": "session.open" }, "data": {
+          "type": "object", "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } }
+        } } }
+      ]
+    },
+    "ClosedEventPayload": {
+      "type": "object",
+      "required": ["count"],
+      "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } },
+      "additionalProperties": false
+    },
     "MessageData": {
       "type": "object",
       "required": ["text"],

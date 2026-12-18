@@ -284,6 +284,18 @@ func CheckUnions() {
           summary.Data.GetProperty("ambient").GetString() == "common" && summary.Data.GetProperty("detail").GetInt32() == 7 &&
           JsonSerializer.Serialize(summary, context.SessionEvent) == summaryWire,
           "known variant preserves common envelope data alongside its case fields")
+    let closedWire = prefix + "\"type\":\"session.closed\",\"data\":{\"count\":8,\"ambient\":\"common\"}}"
+    let closed = cast[SessionClosedEvent](JsonSerializer.Deserialize(closedWire, context.SessionEvent))
+    let closedData ClosedEventPayload = closed.Data
+    Check(closed.Type == "session.closed" && closed.Envelope.Type == closed.Type &&
+          closedData.Count == 8 && closedData.Ambient == "common" &&
+          JsonSerializer.Serialize(closed, context.SessionEvent) == closedWire,
+          "closed case keeps its authored DTO under open common data")
+    let openWire = prefix + "\"type\":\"session.open\",\"data\":{\"count\":8,\"extra\":\"kept\"}}"
+    let openEvent = cast[SessionOpenEvent](JsonSerializer.Deserialize(openWire, context.SessionEvent))
+    Check(openEvent.Type == "session.open" && openEvent.Data.GetProperty("extra").GetString() == "kept" &&
+          JsonSerializer.Serialize(openEvent, context.SessionEvent) == openWire,
+          "open case keeps valid extras its typed DTO would discard")
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
     let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")

@@ -24,9 +24,12 @@ candidate. A root exit status is not a cleanup result.
   `getsid` on the PID list to find candidates in other groups in that session.
   Stdio-only mode does not own its shared session and does not expand into it.
   Read full identity metadata only for these candidates and tracked PIDs.
-  Keep positive membership observations across refreshes even if the process
-  changes scope before the identity read. An unreadable identity remains
-  unconfirmed until it can be checked or the PID disappears.
+  Keep positive group, session, and parent-query observations across refreshes
+  even if a process changes scope before the identity read. An unreadable
+  identity remains unconfirmed until it can be checked or the PID disappears.
+  Stop probing a captured identity once its PID disappears or its start token
+  changes; keep it in capture history. Fresh ownership evidence for a reused
+  PID is a new candidate.
 - Require complete, stable observations of this scope; do not treat listing
   errors, inconclusive candidate metadata, or permission failures as
   absence. If cleanup cannot be confirmed by the deadline, throw

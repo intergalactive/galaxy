@@ -468,6 +468,21 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
+    public func ProcessTreeScanner_RetainsDarwinChildrenThatLeaveScopeAfterParentQuery() {
+        SpikeS3AcceptanceChecks.VerifyDarwinParentQueryHandoff()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DoesNotProbeReusedPidsAfterRetirement() {
+        SpikeS3AcceptanceChecks.VerifyDarwinRetiredIdentitiesAreNotProbed()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_RetainsAndRetiresDarwinEvidenceAcrossRetries() {
+        SpikeS3AcceptanceChecks.VerifyDarwinMembershipAcrossRetries()
+    }
+
+    @Fact
     public func ProcessTreeScanner_SameSecondSubsecondTokensAreDistinct() {
         let t1 = ProcessTreeScanner.FormatDarwinStartTimeToken(uint64(1765993840), uint64(42))
         let t2 = ProcessTreeScanner.FormatDarwinStartTimeToken(uint64(1765993840), uint64(43))

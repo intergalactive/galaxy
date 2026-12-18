@@ -97,7 +97,7 @@ public class UnixPtySession : IDisposable {
     private let signalLock object = Object()
     private let masterFdLock object = Object()
     private let outputLock object = Object()
-    private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
+    private let descendantTracker DescendantTracker = DescendantTracker()
     private let darwinMembership Dictionary[int32, DarwinMembershipEvidence] = Dictionary[int32, DarwinMembershipEvidence]()
     private let signaledIdentities HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
@@ -367,7 +367,7 @@ public class UnixPtySession : IDisposable {
         let graceful = await WaitForRootAndDescendantsTerminatedAsync(graceElapsedTcs.Task)
         if let captured = graceful {
             let status = await exitTcs.Task
-            WaitForProcessesGoneBestEffort(captured)
+            WaitForProcessesGoneBestEffort()
             return PtyTeardownResult(status, true, false, false, captured, CleanupScope)
         }
 
@@ -412,7 +412,7 @@ public class UnixPtySession : IDisposable {
             throw BuildCleanupException(exitStatus, surviving, finalDescendants)
         }
 
-        WaitForProcessesGoneBestEffort(finalDescendants)
+        WaitForProcessesGoneBestEffort()
 
         return PtyTeardownResult(
             exitStatus,
@@ -433,7 +433,7 @@ public class UnixPtySession : IDisposable {
             let _ = await Task.WhenAny(exitTcs.Task, Task.Delay(20), graceElapsedTask)
         }
         while !graceElapsedTask.IsCompleted && !exitTcs.Task.IsFaulted {
-            let current = RefreshTrackedDescendants(out let scanComplete)
+            let current = RefreshTrackedDescendants(out let scanComplete, out let captureCount)
             lock signalLock {
                 if supervisorLost {
                     return nil
@@ -445,21 +445,22 @@ public class UnixPtySession : IDisposable {
 
             if HasExited {
                 beforeGraceLivenessCheck?.Invoke(this)
-                if scanComplete && ProcessTreeScanner.CanConfirmNoLiveDescendants(current) {
+                if scanComplete && CanConfirmNoLiveDescendants(current) {
                     lock signalLock {
                         // A former survivor may have handed off work since the snapshot.
                         // Stay in the TERM loop if the confirmation finds a live child.
-                        let confirmed = RefreshTrackedDescendants(out let confirmationComplete)
-                        if confirmationComplete && confirmed.Length == current.Length &&
-                            ProcessTreeScanner.CanConfirmNoLiveDescendants(confirmed) &&
+                        let confirmed = RefreshTrackedDescendants(out let confirmationComplete, out let confirmedCount)
+                        if confirmationComplete && confirmedCount == captureCount &&
+                            CanConfirmNoLiveDescendants(confirmed) &&
                             CanConfirmReservedGroupEmptyLocked() {
                             ReleaseRootReservation()
+                            let history = descendantTracker.History()
                             if directRootReapFailed {
-                                throw BuildCleanupException(exitTcs.Task.Result, Array.Empty[DescendantEntry](), confirmed)
+                                throw BuildCleanupException(exitTcs.Task.Result, Array.Empty[DescendantEntry](), history)
                             }
                             if !supervisorLost {
                                 cleanupPreviouslyConfirmed = true
-                                return confirmed
+                                return history
                             }
                             return nil
                         }
@@ -488,7 +489,8 @@ public class UnixPtySession : IDisposable {
 
     private func SignalTermOnceLocked(entry DescendantEntry) {
         let key = DescendantIdentityKey(entry)
-        if !signaledIdentities.Contains(key) && TrySignalIdentityLinux(entry, UnixPtyNative.SigTerm) {
+        if descendantTracker.IsActive(entry) && !signaledIdentities.Contains(key) &&
+            TrySignalIdentityLinux(entry, UnixPtyNative.SigTerm) {
             let _ = signaledIdentities.Add(key)
         }
     }
@@ -496,13 +498,18 @@ public class UnixPtySession : IDisposable {
     private func DescendantIdentityKey(entry DescendantEntry) string -> "${entry.Pid}:${entry.StartTimeToken}"
 
     private func RefreshTrackedDescendants(out complete bool) []DescendantEntry {
+        return RefreshTrackedDescendants(out complete, out _)
+    }
+
+    private func RefreshTrackedDescendants(out complete bool, out captureCount int32) []DescendantEntry {
         // After supervisor loss only pidfd-verified root ancestry and previously tracked
         // identities are safe; the numeric PGID, SID and supervisor PID are no longer reserved.
         lock signalLock {
             let reserved = HasReservationLocked()
             if reaped {
                 complete = cleanupPreviouslyConfirmed
-                return BuildDeepestFirstList(trackedDescendants)
+                captureCount = descendantTracker.CaptureCount
+                return descendantTracker.Active()
             }
             let hasBoundRootIdentity = supervisorLost && rootPidFd >= 0
             let captured = ProcessTreeScanner.CaptureSessionDescendantsDeepestFirst(
@@ -510,34 +517,58 @@ public class UnixPtySession : IDisposable {
                 if reserved { reservedPgid } else { -1 },
                 if reserved { sessionId } else { nil },
                 sessionStart,
-                List[DescendantEntry](trackedDescendants.Values).ToArray(),
+                descendantTracker.Active(),
                 out let scanComplete,
                 if reserved { supervisorPid } else { -1 },
                 if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil },
-                darwinMembership
+                darwinMembership,
+                (pid int32, token string?) -> descendantTracker.ObserveIdentity(pid, token),
+                (entry DescendantEntry) -> RetireDescendantLocked(entry)
             )
             if reserved && !HasReservationLocked() {
                 // Discard observations made while ownership could have changed.
                 complete = false
-                return BuildDeepestFirstList(trackedDescendants)
+                captureCount = descendantTracker.CaptureCount
+                return descendantTracker.Active()
             }
             for entry in captured {
                 if entry.Pid <= 1 || entry.Pid == ProcessId || string.IsNullOrEmpty(entry.StartTimeToken) {
                     continue
                 }
-                let key = DescendantIdentityKey(entry)
-                if !trackedDescendants.TryGetValue(key, out let existing) || entry.Depth > existing.Depth {
-                    trackedDescendants[key] = entry
-                }
+                descendantTracker.Record(entry)
             }
             complete = reserved && scanComplete && !(simulateIncompleteScan?.Invoke() ?? false)
-            return BuildDeepestFirstList(trackedDescendants)
+            captureCount = descendantTracker.CaptureCount
+            return descendantTracker.Active()
+        }
+    }
+
+    private func RetireDescendantLocked(entry DescendantEntry) {
+        if entry.Pid == rootPid {
+            return
+        }
+        descendantTracker.Retire(entry)
+        if darwinMembership.TryGetValue(entry.Pid, out let evidence) && evidence.StartTimeToken == entry.StartTimeToken {
+            let _ = darwinMembership.Remove(entry.Pid)
+        }
+    }
+
+    private func ObserveActiveDescendant(entry DescendantEntry) CapturedProcessState {
+        lock signalLock {
+            if !descendantTracker.IsActive(entry) {
+                return CapturedProcessState.Gone
+            }
+            let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
+            if state == CapturedProcessState.Gone {
+                RetireDescendantLocked(entry)
+            }
+            return state
         }
     }
 
     private func HasAnyLiveMatchingDescendant(descendants []DescendantEntry) bool {
         for entry in descendants {
-            if entry.Pid > 1 && entry.Pid != ProcessId && ProcessTreeScanner.IsMatchingProcessLive(entry) {
+            if ObserveActiveDescendant(entry) == CapturedProcessState.Live {
                 return true
             }
         }
@@ -548,10 +579,7 @@ public class UnixPtySession : IDisposable {
         allObserved = true
         let live = List[DescendantEntry]()
         for entry in descendants {
-            if entry.Pid <= 1 || entry.Pid == ProcessId {
-                continue
-            }
-            let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
+            let state = ObserveActiveDescendant(entry)
             if state == CapturedProcessState.Live {
                 live.Add(entry)
             } else if state == CapturedProcessState.Unknown {
@@ -561,19 +589,9 @@ public class UnixPtySession : IDisposable {
         return live.ToArray()
     }
 
-    private func BuildDeepestFirstList(entries Dictionary[string, DescendantEntry]) []DescendantEntry {
-        let list = List[DescendantEntry](entries.Count)
-        for kv in entries {
-            list.Add(kv.Value)
-        }
-        list.Sort((a DescendantEntry, b DescendantEntry) -> {
-            let cmp = b.Depth.CompareTo(a.Depth)
-            if cmp != 0 {
-                return cmp
-            }
-            return b.Pid.CompareTo(a.Pid)
-        })
-        return list.ToArray()
+    private func CanConfirmNoLiveDescendants(descendants []DescendantEntry) bool {
+        let live = GetLiveMatchingDescendants(descendants, out let allObserved)
+        return allObserved && live.Length == 0
     }
 
     internal func TrySignalIdentityLinux(entry DescendantEntry, sig int32) bool {
@@ -587,7 +605,15 @@ public class UnixPtySession : IDisposable {
             return false
         }
         try {
-            if ProcessTreeScanner.ObserveCapturedProcess(entry) != CapturedProcessState.Live {
+            let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
+            if state == CapturedProcessState.Gone {
+                lock signalLock {
+                    if descendantTracker.IsActive(entry) {
+                        RetireDescendantLocked(entry)
+                    }
+                }
+            }
+            if state != CapturedProcessState.Live {
                 return false
             }
             return S3PtyShimNative.PidFdSendSignal(pidfd, sig) == 0
@@ -663,7 +689,9 @@ public class UnixPtySession : IDisposable {
             }
             if useLinuxPidFd {
                 for entry in descendants {
-                    sent = TrySignalIdentityLinux(entry, UnixPtyNative.SigKill) || sent
+                    if descendantTracker.IsActive(entry) {
+                        sent = TrySignalIdentityLinux(entry, UnixPtyNative.SigKill) || sent
+                    }
                 }
             }
             return (groupRequest && supervisorPid > 1, sent)
@@ -685,7 +713,8 @@ public class UnixPtySession : IDisposable {
             var confirmed = cleanupPreviouslyConfirmed
             let deadline = Stopwatch.StartNew()
             var scanComplete = false
-            var descendants = RefreshTrackedDescendants(out scanComplete)
+            var captureCount = 0
+            var descendants = RefreshTrackedDescendants(out scanComplete, out captureCount)
             while !reaped && (!supervisorLost || useLinuxPidFd) && deadline.ElapsedMilliseconds < 2000L {
                 let pending = HasAnyLiveMatchingDescendant(descendants) || !CanConfirmReservedGroupEmptyLocked()
                 if pending {
@@ -696,12 +725,13 @@ public class UnixPtySession : IDisposable {
                 }
                 // A survivor can fork and exit during a scan. Confirm the tracked
                 // set stopped growing after all known processes stopped running.
-                let refreshed = RefreshTrackedDescendants(out let confirmationComplete)
+                let refreshed = RefreshTrackedDescendants(out let confirmationComplete, out let confirmedCount)
                 let settled = !pending && scanComplete && confirmationComplete &&
-                    refreshed.Length == descendants.Length &&
-                    ProcessTreeScanner.CanConfirmNoLiveDescendants(refreshed) && CanConfirmReservedGroupEmptyLocked()
+                    confirmedCount == captureCount &&
+                    CanConfirmNoLiveDescendants(refreshed) && CanConfirmReservedGroupEmptyLocked()
                 descendants = refreshed
                 scanComplete = confirmationComplete
+                captureCount = confirmedCount
                 if settled {
                     confirmed = true
                     break
@@ -715,7 +745,7 @@ public class UnixPtySession : IDisposable {
                 cleanupConfirmed = cleanupConfirmed && !directRootReapFailed
                 cleanupPreviouslyConfirmed = cleanupConfirmed && !supervisorLost
             }
-            return descendants
+            return descendantTracker.History()
         }
     }
 
@@ -734,9 +764,7 @@ public class UnixPtySession : IDisposable {
         var empty = true
         for pid in members {
             if pid != rootPid {
-                if pid > 1 {
-                    ProcessTreeScanner.RememberDarwinMembership(darwinMembership, pid, DarwinMembershipSource.ProcessGroup)
-                }
+                let _ = ProcessTreeScanner.RememberDarwinMembership(darwinMembership, rootPid, pid, DarwinMembershipSource.ProcessGroup)
                 empty = false
             }
         }
@@ -772,7 +800,7 @@ public class UnixPtySession : IDisposable {
         )
     }
 
-    private func WaitForProcessesGoneBestEffort(descendants []DescendantEntry) {
+    private func WaitForProcessesGoneBestEffort() {
         let deadline = Stopwatch.StartNew()
         while deadline.ElapsedMilliseconds < 2000L {
             var anyPresent = if sessionStart != nil {
@@ -781,10 +809,13 @@ public class UnixPtySession : IDisposable {
                 ProcessTreeScanner.IsProcessPresent(ProcessId)
             }
             if !anyPresent {
-                for entry in descendants {
-                    if ProcessTreeScanner.MatchesCapturedIdentity(entry) {
-                        anyPresent = true
-                        break
+                lock signalLock {
+                    for entry in descendantTracker.Active() {
+                        let state = ObserveActiveDescendant(entry)
+                        if state == CapturedProcessState.Live || state == CapturedProcessState.Zombie {
+                            anyPresent = true
+                            break
+                        }
                     }
                 }
             }
@@ -1125,7 +1156,7 @@ public class UnixPtySession : IDisposable {
 
         let descendants = FinishCleanup(true, out _, out _, out _, out let liveSurvivors, out _)
         if liveSurvivors.Length == 0 && descendants.Length > 0 {
-            WaitForProcessesGoneBestEffort(descendants)
+            WaitForProcessesGoneBestEffort()
         }
 
         try {

@@ -28,6 +28,8 @@
     "SessionEvent": {
       "properties": { "data": { "additionalProperties": true } },
       "oneOf": [
+        { "properties": { "type": { "const": "session.tagged" }, "data": { "$ref": "#/definitions/TaggedEventBody" } } },
+        { "properties": { "type": { "const": "session.taggedRetained" }, "data": { "$ref": "#/definitions/TaggedRetainedBody" } } },
         { "properties": { "type": { "const": "session.closed" }, "data": { "$ref": "#/definitions/ClosedEventPayload" } } },
         { "properties": { "type": { "const": "session.open" }, "data": {
           "type": "object", "properties": { "count": { "type": "integer" }, "ambient": { "type": "string" } }
@@ -55,6 +57,28 @@
           "additionalProperties": false,
           "anyOf": [{ "$ref": "#/definitions/OpenEventPayload" }, { "type": "null" }]
         } } }
+      ]
+    },
+    "TaggedClosedBody": {
+      "type": "object",
+      "required": ["kind", "count"],
+      "properties": { "kind": { "const": "fixed" }, "count": { "type": "integer" }, "ambient": { "type": "string" } },
+      "additionalProperties": false
+    },
+    "TaggedEventBody": {
+      "oneOf": [
+        { "$ref": "#/definitions/TaggedClosedBody" },
+        { "type": "object", "required": ["kind", "count"],
+          "properties": { "kind": { "const": "loose" }, "count": { "type": "integer" }, "ambient": { "type": "string" } }
+        }
+      ]
+    },
+    "TaggedRetainedBody": {
+      "oneOf": [
+        { "$ref": "#/definitions/TaggedClosedBody" },
+        { "type": "object", "required": ["kind", "count"], "additionalProperties": true,
+          "properties": { "kind": { "const": "loose" }, "count": { "type": "integer" }, "ambient": { "type": "string" } }
+        }
       ]
     },
     "ClosedEventPayload": {

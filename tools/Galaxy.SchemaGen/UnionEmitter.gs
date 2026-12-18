@@ -135,6 +135,9 @@ internal partial class WireEmitter {
         let (branch, branchAnchor, projection) = ValueBranch(references, data, anchor)
         let payload = if projection == nil { ObjectShape(references, branch, branchAnchor) }
                       else { ObjectShape(references, data, anchor, nullableChoice: projection) }
+        let tagged = if projection == nil && !MixedAlternatives(references, branch, branchAnchor) {
+            FindKindUnion(branch, branchAnchor)
+        } else { nil }
         let closesExtras = ExcludesExtraObjectKeys(data, anchor, HashSet[(JsonElement, JsonElement?)]())
         for (declared, _, declaredAnchor) in declarations {
             if common.EquivalentField(declared, declaredAnchor, data, anchor) {
@@ -143,21 +146,68 @@ internal partial class WireEmitter {
             let shared = ObjectShape(references, declared, declaredAnchor)
             let sharedExtras = shared.ConflictingAdditional || shared.Additional.ValueKind == JsonValueKind.True ||
                                shared.Additional.ValueKind == JsonValueKind.Object
-            if sharedExtras && !closesExtras && !payload.HasExtensionData {
-                return true
+            if shared.Fields.Count == 0 && !sharedExtras {
+                continue
             }
-            for field, schema in shared.Fields {
-                if !payload.Fields.TryGetValue(field, out let member) {
-                    if !payload.HasExtensionData {
-                        return true
+            if let union = tagged {
+                for arm in union.Cases.Values {
+                    let shape = SharedUnionPayload(branch, branchAnchor, union.Schema, arm, union.Anchor)
+                    let armClosed = closesExtras ||
+                        ExcludesExtraObjectKeys(arm, union.Anchor, HashSet[(JsonElement, JsonElement?)]())
+                    if let emitted = shape {
+                        if LosesSharedEventData(shared, sharedExtras, emitted, armClosed) {
+                            return true
+                        }
+                    } else {
+                        let (value, valueAnchor, choice) = ValueBranch(references, arm, union.Anchor)
+                        if choice == nil && !MixedAlternatives(references, value, valueAnchor) &&
+                           FindKindUnion(value, valueAnchor) != nil {
+                            // Do not infer preservation from another tagged union's flattened fields.
+                            if shared.Fields.Count > 0 || (sharedExtras && !armClosed) {
+                                return true
+                            }
+                            continue
+                        }
+                        let emitted = if choice == nil { ObjectShape(references, value, valueAnchor) }
+                                      else { ObjectShape(references, arm, union.Anchor, nullableChoice: choice) }
+                        if LosesSharedEventData(shared, sharedExtras, emitted, armClosed) {
+                            return true
+                        }
                     }
-                } else if shared.ConflictingFields.Contains(field) ||
-                          !common.EquivalentField(schema, shared.Anchors[field], member, payload.Anchors[field]) {
-                    return true
                 }
+            } else if LosesSharedEventData(shared, sharedExtras, payload, closesExtras) {
+                return true
             }
         }
         return false
+    }
+
+    private func LosesSharedEventData(shared ObjectShape, sharedExtras bool, payload ObjectShape, closesExtras bool) bool {
+        if sharedExtras && !closesExtras && !payload.HasExtensionData {
+            return true
+        }
+        for field, schema in shared.Fields {
+            if !payload.Fields.TryGetValue(field, out let member) {
+                if !payload.HasExtensionData {
+                    return true
+                }
+            } else if shared.ConflictingFields.Contains(field) ||
+                      !shared.EquivalentField(schema, shared.Anchors[field], member, payload.Anchors[field]) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func SharedUnionPayload(
+        site JsonElement, siteAnchor JsonElement?, unionSchema JsonElement, arm JsonElement, armAnchor JsonElement?
+    ) ObjectShape? {
+        let shared = ObjectShape(references, site, siteAnchor, unionSchema)
+        if shared.Fields.Count == 0 && shared.Required.Count == 0 && shared.Additional.ValueKind == JsonValueKind.Undefined {
+            return nil
+        }
+        shared.Include(arm, armAnchor)
+        return shared
     }
 
     // Prove that no object arm can supply extra keys. An unsupported or cyclic
@@ -238,16 +288,16 @@ internal partial class WireEmitter {
             }
             let payload = if raw { "JsonElement" } else if events { stem + "Data" } else { variant + "Payload" }
             if !raw {
-                let shared = ObjectShape(references, site, siteAnchor, unionSchema)
-                let reference = ReferenceName(root, schema, anchor)
-                if shared.Fields.Count > 0 || shared.Required.Count > 0 || shared.Additional.ValueKind != JsonValueKind.Undefined {
-                    shared.Include(schema, anchor)
+                if let shared = SharedUnionPayload(site, siteAnchor, unionSchema, schema, anchor) {
                     Register(payload)
                     ObjectDto(root, payload, shared)
-                } else if reference == "" {
-                    Emit(root, payload, schema, false, anchor)
                 } else {
-                    payloads[tag] = reference
+                    let reference = ReferenceName(root, schema, anchor)
+                    if reference == "" {
+                        Emit(root, payload, schema, false, anchor)
+                    } else {
+                        payloads[tag] = reference
+                    }
                 }
             }
             let _ = payloads.TryAdd(tag, payload)

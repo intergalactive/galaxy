@@ -370,6 +370,26 @@ func CheckEventObjectClosure() {
           "raw and typed nullable event payloads retain wire null")
 }
 
+func CheckTaggedEventPayloads() {
+    let info = SessionEventsJsonContext.Default.SessionEvent
+    let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
+    for data in []string{"{\"kind\":\"fixed\",\"count\":8}", "{\"kind\":\"loose\",\"count\":8,\"extra\":\"kept\"}"} {
+        let wire = prefix + "\"type\":\"session.tagged\",\"data\":$data}"
+        let value = cast[SessionTaggedEvent](JsonSerializer.Deserialize(wire, info))
+        Check(value.Type == "session.tagged" && value.Envelope.Type == value.Type &&
+              value.Data.GetRawText() == data && JsonSerializer.Serialize(value, info) == wire,
+              "known outer tag preserves raw data when an open tagged arm drops extras")
+    }
+    let retainedWire = prefix + "\"type\":\"session.taggedRetained\",\"data\":{\"kind\":\"loose\",\"count\":8,\"extra\":\"kept\"}}"
+    let retained = cast[SessionTaggedRetainedEvent](JsonSerializer.Deserialize(retainedWire, info))
+    let body TaggedRetainedBody = retained.Data
+    let loose = cast[TaggedRetainedBodyLoose](body)
+    Check(retained.Type == "session.taggedRetained" && loose.Data.Count == 8 &&
+          loose.Data.AdditionalProperties["extra"].GetString() == "kept" &&
+          JsonSerializer.Serialize(retained, info) == retainedWire,
+          "known event remains typed when each tagged arm closes extras or retains them")
+}
+
 func CheckReferenceSiteUnions() {
     let rpc = RpcJsonContext.Default
     let alias = "{\"label\":\"outer\",\"kind\":\"sample\",\"child\":{\"label\":\"plain\"}}"
@@ -743,6 +763,7 @@ func Main() {
     CheckRecursiveShapes()
     CheckUnions()
     CheckEventObjectClosure()
+    CheckTaggedEventPayloads()
     CheckReferenceSiteUnions()
     CheckTables()
     CheckCancellationDirections()

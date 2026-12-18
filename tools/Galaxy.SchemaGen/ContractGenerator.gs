@@ -150,14 +150,17 @@ func Text(schema JsonElement, key string) string {
 }
 
 func Target(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement {
+    return TryTarget(references, site, keyword, anchor) ??
+        throw InvalidDataException("Unresolved schema reference '${Field(site, keyword).GetString()}'.")
+}
+
+func TryTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
     let reference = Field(site, keyword)
-    let target = if keyword == "$$recursiveRef" {
+    return if keyword == "$$recursiveRef" {
         references.ResolveRecursive(site, reference, anchor)
     } else {
         references.Resolve(site, reference)
     }
-    return target ??
-        throw InvalidDataException("Unresolved schema reference '${reference.GetString()}'.")
 }
 
 // Merge only the constraints on this object. Do not descend into properties:

@@ -96,7 +96,7 @@ public class GenerationTests {
     @InlineData("\"patternProperties\":{\"^kind$\":{\"type\":\"string\"}},", "", "second", false)
     @InlineData("\"additionalProperties\":{\"type\":\"string\"},", "", "second", false)
     @InlineData("", "\"allOf\":[{\"additionalProperties\":false}],", "second", false)
-    @InlineData("", "\"allOf\":[{\"patternProperties\":{\"^kind$\":true}}],", "second", false)
+    @InlineData("", "\"allOf\":[{\"patternProperties\":{\"^kind$\":true}}],", "second", true)
     @InlineData("", "", "first", false)
     public func KindDispatchRequiresDistinctUnconstrainedRequiredTags(
         enclosing string, firstSibling string, secondTag string, dispatch bool
@@ -153,6 +153,46 @@ public class GenerationTests {
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
         Assert.Contains("session-events.schema.json#/oneOf/0: $reason discriminator 'type' (see #43)", error, StringComparison.Ordinal)
         Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
+    @InlineData("\"patternProperties\":{\"^type$\":true},", "")
+    @InlineData("\"additionalProperties\":{},", "")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"description\":\"Event tag\",\"deprecated\":false}},", "")
+    @InlineData("\"additionalProperties\":{\"title\":\"Any member\",\"examples\":[\"sample\"]},", "")
+    @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},", "")
+    @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "Unresolved schema reference '#/$$defs/Missing'")
+    public func EventDispatchIgnoresInertTagScopes(enclosing string, errorText string) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+                          "${enclosing}\"oneOf\":[{\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{}}}]}")
+        let output = Path.Combine(schema.Dir, "generated")
+        let errors = ContractGenerator.Generate(schema.Dir, output)
+        if errorText != "" {
+            Assert.Contains(errorText, Assert.Single(errors), StringComparison.Ordinal)
+        } else {
+            Assert.Empty(errors)
+            let events = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
+            Assert.Contains("case \"sample\": SampleEvent(", events, StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
+    @InlineData("", true)
+    @InlineData(",\"then\":true", false)
+    public func KindInferenceDoesNotFailOnAnUnresolvedConditionalReference(thenClause string, dispatch bool) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+                          "\"definitions\":{\"Choice\":{\"type\":\"object\",\"required\":[\"kind\"]," +
+                          "\"if\":{\"$$ref\":\"#/definitions/Missing\"}$thenClause,\"oneOf\":[" +
+                          "{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}," +
+                          "\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{\"$$ref\":\"#/definitions/Choice\"}}}]}")
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
+        Assert.Equal(dispatch, types.Contains("case \"first\": ChoiceFirst(", StringComparison.Ordinal))
     }
 
     @Theory

@@ -64,7 +64,7 @@ internal partial class WireEmitter {
         let alternatives = Field(schema, "oneOf")
         // Required only applies to objects. Nullable wrappers are handled by ValueBranch.
         if !ExplicitObject(references, enclosing, enclosingAnchor, HashSet[(JsonElement, JsonElement?)](), nil) ||
-           HasDiscriminatorMapConstraint(references, enclosing, enclosingAnchor, "kind") {
+           HasDiscriminatorMapConstraint(references, enclosing, enclosingAnchor, "kind", requireReferences: false) {
             return nil
         }
         let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
@@ -480,7 +480,8 @@ func RequireEventDiscriminator(result StringLiteralResolution, name string, path
 }
 
 func HasDiscriminatorMapConstraint(
-    references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, name string, skipChoice bool = false
+    references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, name string,
+    skipChoice bool = false, requireReferences bool = true
 ) bool {
     let visited = HashSet[(JsonElement, JsonElement?)]()
     let pending = Stack[(JsonElement, JsonElement?)]()
@@ -495,14 +496,21 @@ func HasDiscriminatorMapConstraint(
         let extra = Field(schema, "additionalProperties")
         // A named property exempts the tag from additionalProperties only at this exact schema site.
         if (patterns.ValueKind == JsonValueKind.Object &&
-            patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, name))) ||
-           ((extra.ValueKind == JsonValueKind.Object || extra.ValueKind == JsonValueKind.False) &&
+            patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, name) && !AllowsAllPropertyValues(pattern.Value))) ||
+           (!AllowsAllPropertyValues(extra) &&
             Field(Field(schema, "properties"), name).ValueKind == JsonValueKind.Undefined) {
             return true
         }
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                pending.Push((Target(references, schema, keyword, anchor), anchor))
+                let target JsonElement? = if requireReferences { Target(references, schema, keyword, anchor) }
+                                          else { TryTarget(references, schema, keyword, anchor) }
+                if let resolved = target {
+                    pending.Push((resolved, anchor))
+                } else {
+                    // Without resolution, inference cannot prove the tag is unconstrained.
+                    return true
+                }
             }
         }
         // Follow applicators on the same JSON object, not schemas for its member values.
@@ -515,9 +523,16 @@ func HasDiscriminatorMapConstraint(
                 }
             }
         }
-        for keyword in []string{"if", "then", "else", "not"} {
-            pending.Push((Field(schema, keyword), anchor))
+        let condition = Field(schema, "if")
+        let thenCase = Field(schema, "then")
+        let elseCase = Field(schema, "else")
+        if condition.ValueKind != JsonValueKind.Undefined &&
+           (thenCase.ValueKind != JsonValueKind.Undefined || elseCase.ValueKind != JsonValueKind.Undefined) {
+            pending.Push((condition, anchor))
+            pending.Push((thenCase, anchor))
+            pending.Push((elseCase, anchor))
         }
+        pending.Push((Field(schema, "not"), anchor))
         for keyword in []string{"dependentSchemas", "dependencies"} {
             let branches = Field(schema, keyword)
             if branches.ValueKind == JsonValueKind.Object {
@@ -529,6 +544,11 @@ func HasDiscriminatorMapConstraint(
     }
     return false
 }
+
+func AllowsAllPropertyValues(schema JsonElement) bool ->
+    (schema.ValueKind is JsonValueKind.True or JsonValueKind.Undefined) ||
+    (schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().All(entry ->
+        IsSchemaAnnotation(entry.Name) || (entry.Name is "contentEncoding" or "contentMediaType" or "contentSchema")))
 
 func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement, JsonElement?)] {
     if shape.Declarations.TryGetValue(name, out let declarations) {

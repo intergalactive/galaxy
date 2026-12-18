@@ -25,11 +25,14 @@ require `kind` (directly or through its enclosing intersection) and resolve
 all unconditional declarations of `kind` to a distinct, nonempty supported
 string literal. An explicit nullable wrapper may project its non-null
 value as before; a null arm is not part of a dispatch table. A
-`patternProperties` rule that can match `kind` (including a pattern the
-generator cannot rule out), or a constraining `additionalProperties` rule
-at a schema site that does not name `kind`, prevents dispatch. A named field
-at another site does not exempt it from that rule. Unproved choices use
-the existing DTO or raw JSON representation instead of failing generation.
+constraining `patternProperties` rule that may match `kind`, or a
+constraining `additionalProperties` rule at a schema site that does not
+name `kind`, prevents dispatch. A named field at another site does not
+exempt it from that rule. Allow-all rules (`true`, empty schemas, and
+annotation-only schemas) and standalone `if` without `then` or `else`
+do not restrict the tag. Unproved choices, including references unresolved
+only by the inference scan, use the existing DTO or raw JSON representation
+instead of failing generation.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a

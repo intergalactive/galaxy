@@ -53,7 +53,8 @@ public class EventLintTests {
     @Fact
     public func OpaqueBooleanPinStillAppliesToTheProtocol() {
         using let fixture = SchemaFixture()
-        let schema = "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+        let schema = "\"type\":\"object\",\"properties\":{\"ephemeral\":{\"type\":\"boolean\"}}," +
+            "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
             "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true},\"ephemeral\":{\"type\":\"boolean\"}}}," +
             "\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/Idle\"}]}," +
             "\"Idle\":{\"type\":\"object\",\"stability\":\"stable\",\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}]," +

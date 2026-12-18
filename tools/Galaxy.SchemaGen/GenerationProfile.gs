@@ -83,18 +83,21 @@ internal shared class GenerationProfile {
         }
         if inputs.Errors.Count == 0 {
             let checkedExtras = HashSet[JsonElement]()
-            CheckEventEnvelope(document, references, inputs.Errors, checkedExtras)
+            CheckEventEnvelope(document, references, inputs.Errors, checkedExtras, variants)
             for (root, path) in sites {
                 if !IsRawJson(root) {
                     CheckRepresentation(references, root, path, inputs.Errors)
-                    if Field(root, "allOf").ValueKind == JsonValueKind.Array {
-                        if ObjectShape(references, root, unconditionalOnly: true, opaqueRaw: true).Fields.Count > 0 {
+                    let composed = Field(root, "allOf").ValueKind == JsonValueKind.Array
+                    if !root.Equals(document) && (composed || Text(root, "type") == "object") {
+                        let shape = ObjectShape(references, root, unconditionalOnly: true, opaqueRaw: true)
+                        if composed { CheckComposedExtras(references, root, inputs.Errors) }
+                        if shape.Fields.Count > 0 {
                             CheckTypedExtras(references, root, inputs.Errors, checkedExtras)
                         }
-                    } else {
-                        let properties = Field(root, "properties")
-                        if properties.ValueKind == JsonValueKind.Object && properties.GetPropertyCount() > 0 {
-                            CheckTypedExtras(references, root, inputs.Errors, checkedExtras)
+                        let parent = path.LastIndexOf('/')
+                        let inline = parent >= 0 && path.Substring(0, parent).EndsWith("/allOf", StringComparison.Ordinal)
+                        if !inline && !variants.Contains(root) {
+                            CheckObjectRequirements(references, root, shape, inputs.Errors)
                         }
                     }
                 }
@@ -120,7 +123,8 @@ internal shared class GenerationProfile {
         }
     }
 
-    private func CheckEventEnvelope(document JsonElement, references ApiReferences, errors List[string], checkedExtras HashSet[JsonElement]) {
+    private func CheckEventEnvelope(document JsonElement, references ApiReferences, errors List[string],
+                                    checkedExtras HashSet[JsonElement], variants HashSet[JsonElement]) {
         let (dispatch, dispatchLocation, _) = SpecialEventDefinition(document, "SessionEvent")
         if dispatch.ValueKind == JsonValueKind.Object && Field(dispatch, "oneOf").ValueKind != JsonValueKind.Array {
             Error(errors, "session-events.schema.json#$dispatchLocation", "SessionEvent must declare its dispatch choice directly")
@@ -146,11 +150,7 @@ internal shared class GenerationProfile {
                 }
             }
         }
-        let rootShape = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
-        if rootShape.Fields.TryGetValue("data", out let rootData) &&
-           !rootData.Equals(common.Fields.GetValueOrDefault("data")) {
-            Error(errors, references.PathOf(rootData), "root event data declarations are not generated; put the shared data marker on SessionEventEnvelope and payload constraints on each variant")
-        }
+        CheckEventRoot(document, envelope, common, variants, references, errors)
         if common.Fields.TryGetValue("type", out let tag) {
             let tagType = ResolveSchema(references, tag, common.Anchors.GetValueOrDefault("type"))
             if IsRawJson(tagType) || Text(tagType, "type") != "string" {
@@ -163,6 +163,55 @@ internal shared class GenerationProfile {
         }
         CheckTypedExtras(references, envelope, errors, checkedExtras)
         CheckVariantEnvelopes(document, dispatch, envelope, common, references, errors)
+    }
+
+    private func CheckEventRoot(document JsonElement, envelope JsonElement, common ObjectShape, variants HashSet[JsonElement],
+                                references ApiReferences, errors List[string]) {
+        let root = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
+        let projections = List[ObjectShape]()
+        for variant in variants {
+            projections.Add(if EventMarkers(references, variant).Internal { common }
+                else { ObjectShape(references, variant, unconditionalOnly: true, opaqueRaw: true) })
+        }
+        if projections.Count == 0 || Field(document, "events").ValueKind == JsonValueKind.Object {
+            projections.Add(common)
+        }
+        let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
+        for (wire, declarations) in root.Declarations {
+            for (field, _, anchor) in declarations {
+                let projected = if wire == "data" { field.Equals(common.Fields.GetValueOrDefault(wire)) }
+                    else { projections.All(shape -> {
+                        let owner = if common.Fields.ContainsKey(wire) { common } else { shape }
+                        return owner.Fields.TryGetValue(wire, out let other) &&
+                            (!root.Required.Contains(wire) || shape.Required.Contains(wire)) &&
+                            (field.Equals(other) ||
+                             emitter.SameMemberRepresentation(document, wire, field, anchor, other, owner.Anchors.GetValueOrDefault(wire)))
+                    }) }
+                if !projected {
+                    Error(errors, references.PathOf(field), "root event member is not projected by the generated envelope and variants; declare it on SessionEventEnvelope or the applicable variants")
+                }
+            }
+        }
+        let sharedSites = HashSet[JsonElement](EventSites(references, envelope, nil, opaqueRaw: true).Select(site -> site.Item1))
+        for (site, _) in EventSites(references, document, nil, opaqueRaw: true) {
+            if sharedSites.Contains(site) { continue }
+            let path = references.PathOf(site)
+            let extra = Field(site, "additionalProperties")
+            if extra.ValueKind is JsonValueKind.True or JsonValueKind.Object {
+                Error(errors, "$path/additionalProperties", "root event extension data is not projected; declare it on SessionEventEnvelope or the applicable variants")
+            }
+            let required = Field(site, "required")
+            if required.ValueKind == JsonValueKind.Array {
+                for i in Enumerable.Range(0, required.GetArrayLength()) {
+                    let wire = required[i].GetString()!!
+                    if !root.Fields.ContainsKey(wire) &&
+                       !projections.All(shape -> shape.Fields.ContainsKey(wire) && shape.Required.Contains(wire)) {
+                        Error(errors, "$path/required/$i", "root event requirement is not projected; declare it on SessionEventEnvelope or the applicable variants")
+                    }
+                }
+                CheckProjectedDependencies(references, site, wire -> projections.All(shape -> shape.Fields.ContainsKey(wire)), errors)
+            }
+        }
     }
 
     private func CheckVariantEnvelopes(document JsonElement, dispatch JsonElement, envelope JsonElement,
@@ -182,6 +231,11 @@ internal shared class GenerationProfile {
                 let undeclared = variant.Required.Where(wire -> !variant.Fields.ContainsKey(wire)).Order(StringComparer.Ordinal).ToArray()
                 if undeclared.Length > 0 {
                     Error(errors, references.PathOf(declaration), "event variant requires fields with no inherited or own schema: ${string.Join(", ", undeclared)}")
+                }
+                if !variant.HasExtensionData {
+                    for (site, _) in EventSites(references, declaration, anchor, opaqueRaw: true) {
+                        CheckProjectedDependencies(references, site, wire -> variant.Fields.ContainsKey(wire), errors)
+                    }
                 }
                 for property in properties.EnumerateObject() {
                     let wire = property.Name
@@ -219,7 +273,7 @@ internal shared class GenerationProfile {
                 continue
             }
             let extra = Field(owner, "additionalProperties")
-            if extra.ValueKind == JsonValueKind.Object && !IsRawJson(ResolveSchema(references, extra)) {
+            if TypedExtra(references, extra) {
                 Error(errors, references.PathOf(extra), "typed additionalProperties require a map-only object; mark extra values x-raw-json: true on a DTO")
             }
             let parts = Field(owner, "allOf")
@@ -227,6 +281,38 @@ internal shared class GenerationProfile {
                 for part in parts.EnumerateArray() {
                     pending.Push(part)
                 }
+            }
+        }
+    }
+
+    private func CheckObjectRequirements(references ApiReferences, node JsonElement, shape ObjectShape, errors List[string]) {
+        if shape.HasExtensionData || (shape.Fields.Count == 0 && shape.Additional.ValueKind != JsonValueKind.False) {
+            return
+        }
+        for (site, _) in EventSites(references, node, nil, opaqueRaw: true) {
+            CheckProjectedDependencies(references, site, wire -> shape.Fields.ContainsKey(wire), errors)
+            let required = Field(site, "required")
+            if required.ValueKind != JsonValueKind.Array { continue }
+            for i in Enumerable.Range(0, required.GetArrayLength()) {
+                if !shape.Fields.ContainsKey(required[i].GetString()!!) {
+                    let path = references.PathOf(site)
+                    let diagnostic = "SG028 $path/required/$i: required field has no generated property or extension data."
+                    if !errors.Contains(diagnostic) { errors.Add(diagnostic) }
+                }
+            }
+        }
+    }
+
+    private func CheckProjectedDependencies(references ApiReferences, site JsonElement, projected Func[string, bool],
+                                            errors List[string]) {
+        let dependencies = Field(site, "dependentRequired")
+        if dependencies.ValueKind != JsonValueKind.Object { return }
+        let path = references.PathOf(site)
+        for dependency in dependencies.EnumerateObject() {
+            let here = "$path/dependentRequired/${SchemaRules.Escape(dependency.Name)}"
+            if !projected(dependency.Name) || dependency.Value.EnumerateArray().Any(name -> !projected(name.GetString()!!)) {
+                let diagnostic = "SG028 $here: dependent required fields must have generated properties or extension data."
+                if !errors.Contains(diagnostic) { errors.Add(diagnostic) }
             }
         }
     }
@@ -463,6 +549,28 @@ internal shared class GenerationProfile {
             }
         }
     }
+
+    private func CheckComposedExtras(references ApiReferences, node JsonElement, errors List[string]) {
+        let parts = Field(node, "allOf")
+        let baseArm = parts.EnumerateArray().First(part -> RefArm(part))
+        let baseNode = ResolveSchema(references, baseArm)
+        let own = if parts.GetArrayLength() == 1 { node } else { parts[if baseArm.Equals(parts[0]) { 1 } else { 0 }] }
+        let inherited = EventSites(references, baseNode, nil, opaqueRaw: true, requireReferences: false)
+            .Select(site -> Field(site.Item1, "additionalProperties"))
+            .Where(extra -> extra.ValueKind is JsonValueKind.Object or JsonValueKind.False).ToList()
+        for site in if own.Equals(node) { []JsonElement{node} } else { []JsonElement{own, node} } {
+            let extra = Field(site, "additionalProperties")
+            if !(extra.ValueKind is JsonValueKind.Object or JsonValueKind.False) { continue }
+            if inherited.Count > 0 && (TypedExtra(references, extra) || inherited.Any(previous -> TypedExtra(references, previous))) {
+                Error(errors, "${references.PathOf(site)}/additionalProperties",
+                    "composition cannot combine typed additionalProperties with another value restriction")
+            }
+            inherited.Add(extra)
+        }
+    }
+
+    private func TypedExtra(references ApiReferences, extra JsonElement) bool ->
+        extra.ValueKind == JsonValueKind.Object && !IsRawJson(ResolveSchema(references, extra))
 
     private func IsDefinition(path string) bool {
         let tokens = path.Split('/')

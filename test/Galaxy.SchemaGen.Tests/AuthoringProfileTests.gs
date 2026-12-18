@@ -10,8 +10,10 @@ import Xunit
 public class AuthoringProfileTests {
     private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
 
-    @Fact
-    public func SharedRootEventDataCannotBypassTheNamedDispatch() {
+    @Theory
+    @InlineData("data", "{\"type\":\"object\",\"required\":[\"shared\"],\"properties\":{\"shared\":{\"type\":\"string\"}}}")
+    @InlineData("traceId", "{\"type\":\"string\"}")
+    public func RootMembersMustHaveAnEquivalentEventProjection(member string, schema string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(path))!!
@@ -23,11 +25,28 @@ public class AuthoringProfileTests {
         Assert.Empty(SchemaLint.Check(fixture.Dir))
 
         root["type"] = JsonValue.Create("object")
-        root["properties"] = JsonNode.Parse("{\"data\":{\"type\":\"object\",\"required\":[\"shared\"]," +
-            "\"properties\":{\"shared\":{\"type\":\"string\"}}}}")
+        root["required"] = JsonNode.Parse("[\"$member\"]")
+        root["properties"] = JsonNode.Parse("{\"$member\":$schema}")
         File.WriteAllText(path, root.ToJsonString())
-        Assert.StartsWith("SG028 session-events.schema.json#/properties/data:",
+        Assert.StartsWith("SG028 session-events.schema.json#/properties/$member:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        if member != "data" {
+            let variant = definitions["Case"]!!
+            variant["properties"]!![member] = JsonNode.Parse("{\"type\":\"integer\"}")
+            variant["required"] = JsonNode.Parse("[\"$member\"]")
+            File.WriteAllText(path, root.ToJsonString())
+            Assert.StartsWith("SG028 session-events.schema.json#/properties/$member:",
+                Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+            variant["properties"]!![member] = JsonNode.Parse(schema)
+            File.WriteAllText(path, root.ToJsonString())
+            Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+            root["additionalProperties"] = JsonValue.Create(true)
+            File.WriteAllText(path, root.ToJsonString())
+            Assert.StartsWith("SG028 session-events.schema.json#/additionalProperties:",
+                Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+        }
     }
 
     @Theory
@@ -236,6 +255,41 @@ public class AuthoringProfileTests {
         fixture.Save()
         Assert.Contains("api.schema.json#/definitions/Variant/properties/kind:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func MapCompositionCannotSelectOneOfTwoTypedValueSchemas() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!
+        definitions["BaseMap"] = JsonNode.Parse("{\"type\":\"object\",\"additionalProperties\":" +
+            "{\"type\":\"object\",\"required\":[\"a\"],\"properties\":{\"a\":{\"type\":\"string\"}}}}")
+        definitions["DerivedMap"] = JsonNode.Parse("{\"allOf\":[{\"$$ref\":\"#/definitions/BaseMap\"}," +
+            "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":" +
+            "{\"type\":\"object\",\"required\":[\"b\"],\"properties\":{\"b\":{\"type\":\"string\"}}}}]}")
+        fixture.Save()
+        Assert.StartsWith("SG028 api.schema.json#/definitions/DerivedMap/allOf/1/additionalProperties:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        definitions["DerivedMap"]!!["allOf"]!![1]!!["additionalProperties"] = JsonValue.Create(true)
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
+    @InlineData("\"required\":[\"other\"]", "/required/0")
+    @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id")
+    public func RequiredObjectMemberNeedsAPropertyOrExtensionData(requirement string, pointer string) {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!
+        let record = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},$requirement}")!!
+        definitions["Record"] = record
+        fixture.Save()
+        Assert.StartsWith("SG028 api.schema.json#/definitions/Record$pointer:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        record["additionalProperties"] = JsonValue.Create(true)
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Fact

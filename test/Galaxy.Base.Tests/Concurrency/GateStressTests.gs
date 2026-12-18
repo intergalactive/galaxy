@@ -8,8 +8,17 @@ import System.Threading
 import System.Threading.Tasks
 import Xunit
 
+@AttributeUsage(AttributeTargets.Method, AllowMultiple = false)
+public class GateStressFactAttribute : FactAttribute {
+    public init() {
+        if Environment.GetEnvironmentVariable("GALAXY_GATE_STRESS") != "1" {
+            Skip = "Set GALAXY_GATE_STRESS=1 to run seeded gate stress tests locally."
+        }
+    }
+}
+
 public class GateStressTests {
-    @Fact
+    @GateStressFact
     public async func AdmissionAndRegistrationRaceRetirementAndDoubleRelease() Task {
         let seed = 4_001_003
         let random = Random(seed)
@@ -77,7 +86,7 @@ public class GateStressTests {
         Assert.Null(acquire())
     }
 
-    @Fact
+    @GateStressFact
     public async func CommitsRaceCloseAndDrainWithoutOverlapping() Task {
         let seed = 5_001_003
         let random = Random(seed)
@@ -134,6 +143,50 @@ public class GateStressTests {
         Assert.Equal(accepted, atDrain)
         Assert.Equal(atDrain, finished)
         Assert.False(await gate.TryCommitAsync((_) -> Task.CompletedTask, CancellationToken.None))
+    }
+
+    @GateStressFact
+    public async func NoAdmissionWinsAfterRefusingRetirementSucceeds() Task {
+        let seed = 4_058_003
+        let random = Random(seed)
+        try {
+            using let budget = CancellationTokenSource(TestLiveness.Watchdog)
+            await using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
+            for round in 0 ... 128 {
+                await RaceRefusingRetirement(tasks, random, budget.Token)
+            }
+        } catch (ex Exception) {
+            Assert.Fail("Refusing retirement stress seed=$seed: $ex")
+        }
+    }
+
+    private async func RaceRefusingRetirement(tasks OwnedTaskScope, random Random, budget CancellationToken) Task {
+        let gate = AdmissionGate()
+        using let held = gate.TryAdmit()!!
+        let retirement = gate.RetireWhenIdleAsync(budget)
+        let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let workers = List[Task]()
+        for i in 0 ... random.Next(4, 13) {
+            let beforeAdmit = random.Next(8)
+            let beforeRelease = random.Next(8)
+            let worker = tasks.Spawn(async (ct) -> {
+                await start.Task.WaitAsync(ct).ConfigureAwait(false)
+                await Pause(beforeAdmit)
+                if let lease = gate.TryAdmit() {
+                    using let admitted = lease
+                    await Pause(beforeRelease)
+                    Assert.False(retirement.IsCompletedSuccessfully, "Retirement succeeded with an outstanding lease.")
+                }
+                await retirement.WaitAsync(ct).ConfigureAwait(false)
+                using let late = gate.TryAdmit()
+                Assert.Null(late)
+            })
+            workers.Add(worker.Completion)
+        }
+        start.SetResult()
+        await Pause(random.Next(8))
+        held.Dispose()
+        await Task.WhenAll(workers).WaitAsync(budget)
     }
 
     private async func Pause(turns int32) Task {

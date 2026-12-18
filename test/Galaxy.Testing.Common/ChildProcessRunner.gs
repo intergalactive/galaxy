@@ -133,7 +133,7 @@ internal class UnixChildReservation : IDisposable {
     }
 }
 
-public class RunningChildProcess : IDisposable {
+public class RunningChildProcess : IDisposable, IAsyncDisposable {
     private const StateRunning int32 = 0
     private const StateCompleted int32 = 1
     private const StateTimedOut int32 = 2
@@ -353,9 +353,11 @@ public class RunningChildProcess : IDisposable {
     private async func CleanupAfterDrainFaultAsync(exitTask Task) Task {
         let _ = Interlocked.CompareExchange(ref state, StateTimedOut, StateRunning)
         timeoutTimer?.Dispose()
-        CancelAndCloseStdin()
-        KillProcessTree()
-        CancelAndCloseOutputStreams()
+        await RunBlockingCleanup(() -> {
+            CancelAndCloseStdin()
+            KillProcessTree()
+            CancelAndCloseOutputStreams()
+        })
         try {
             let _ = await Task.WhenAny(exitTask, Task.Delay(5000))
         } catch (Exception) { }
@@ -430,6 +432,16 @@ public class RunningChildProcess : IDisposable {
     }
 
     public func WaitForExitAsync() Task[ChildProcessResult] -> completionTask
+
+    public func DisposeAsync() ValueTask {
+        // Cleanup may wait for Unix reaping, a descendant scan, or a clock-hook socket.
+        return ValueTask(RunBlockingCleanup(() -> Dispose()))
+    }
+
+    private func RunBlockingCleanup(cleanup Action) Task {
+        return Task.Factory.StartNew(cleanup, CancellationToken.None,
+            TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
+    }
 
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
@@ -1212,7 +1224,7 @@ public shared class ChildProcessRunner {
     }
 
     public async func RunAsync(options ChildProcessOptions) Task[ChildProcessResult] {
-        using let running = Start(options)
+        await using let running = Start(options)
         return await running.WaitForExitAsync()
     }
 

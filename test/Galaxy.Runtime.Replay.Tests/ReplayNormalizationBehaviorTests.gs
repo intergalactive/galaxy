@@ -8,6 +8,57 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class ReplayNormalizationBehaviorTests {
+    @Theory
+    @InlineData("{}")
+    @InlineData("{\"messages\":null}")
+    @InlineData("{\"messages\":\"broken\"}")
+    @InlineData("{\"messages\":{}}")
+    public func InvalidMessagesAreRejectedByAllRequestEntryPoints(json string) {
+        let body = JsonNode.Parse(json)!!.AsObject()
+        let input = ReplayRequestInput(body)
+        let jsonError = Assert.Throws[ArgumentException](() -> {
+            let _ = Galaxy.Runtime.Replay.ReplayRequestNormalizer.NormalizeJson(json)
+        })
+        let objectError = Assert.Throws[ArgumentException](() -> {
+            let _ = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input)
+        })
+        let compareError = Assert.Throws[ArgumentException](() -> {
+            let _ = Galaxy.Runtime.Replay.ReplayRequestComparer.CompareRaw(json, "{\"messages\":[]}")
+        })
+        Assert.Contains("'messages' array", jsonError.Message)
+        Assert.Equal(jsonError.Message, objectError.Message)
+        Assert.Equal(jsonError.Message, compareError.Message)
+    }
+
+    @Theory
+    @InlineData("\n")
+    @InlineData("\r\n")
+    public func EmptyFrontmatterDoesNotConsumeInstructionsBeforeALaterHorizontalRule(newline string) {
+        let opening = "<skill-context>\nBase directory for this skill: /skill\n"
+        let instructions = "Keep these instructions.\n---\nAnd these.\n</skill-context>"
+        let input = UserTextFixture(opening + "---" + newline + "---" + newline + instructions)
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal(opening + instructions, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func UnixRootWorkdirAliasesStandaloneAndQuotedRootsButNotDivision() {
+        let root = ReplayNormalizationOptions(workingDirectory: "/")
+        for pair in [](string, string){
+            ("/", ReplayPlaceholders.Workdir),
+            ("Working directory: /", "Working directory: ${ReplayPlaceholders.Workdir}"),
+            ("Working directory: \"/\" and '/' and `/`.", "Working directory: \"${ReplayPlaceholders.Workdir}\" and '${ReplayPlaceholders.Workdir}' and `${ReplayPlaceholders.Workdir}`."),
+            ("Compute a / b; mismatched quotes: '/\".", "Compute a / b; mismatched quotes: '/\".")
+        } {
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(pair.Item1), root)
+            Assert.Equal(pair.Item2, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+        let other = ReplayNormalizationOptions(workingDirectory: "/repo")
+        Assert.True(ReplayRequestComparer.Compare(
+            ReplayRequestNormalizer.NormalizeJson(UserTextFixture("Working directory: \"/\""), root),
+            ReplayRequestNormalizer.NormalizeJson(UserTextFixture("Working directory: \"/repo\""), other)).IsEqual)
+    }
+
     @Fact
     public func FrontmatterClosingFenceMustOccupyAWholeLine() {
         let prefix = "<skill-context>\nBase directory for this skill: /skill\n\n---\n"
@@ -880,21 +931,23 @@ public class ReplayNormalizationBehaviorTests {
             "{\"role\":\"tool\",\"tool_call_id\":\"cA\",\"content\":" + JsonValue.Create(blockA).ToJsonString() + "}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"cB\",\"content\":" + JsonValue.Create(blockB).ToJsonString() + "}" +
         "]}"
-        let reversedEnveloped = "{\"messages\":[" +
+        let reversedStart = "{\"messages\":[" +
             "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" +
                 "{\"id\":\"rA\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"a\\\"}\"}}," +
                 "{\"id\":\"rB\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"skill\\\":\\\"b\\\"}\"}}" +
             "]}," +
-            "{\"role\":\"tool\",\"tool_call_id\":\"rB\",\"content\":$envB}," +
-            "{\"role\":\"tool\",\"tool_call_id\":\"rA\",\"content\":$envA}" +
-        "]}"
+            "{\"role\":\"tool\",\"tool_call_id\":\"rB\",\"content\":$envB},"
+        let reversedEnd = "{\"role\":\"tool\",\"tool_call_id\":\"rA\",\"content\":$envA}]}"
 
         let nForward = ReplayRequestNormalizer.NormalizeJson(forwardPlain)
-        let nReversed = ReplayRequestNormalizer.NormalizeJson(reversedEnveloped)
-        let diff = ReplayRequestComparer.Compare(nForward, nReversed)
-        Assert.True(diff.IsEqual, diff.FormatReport())
-        Assert.Contains("server-id=\"mcp-server-0\"", nReversed.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
-        Assert.Contains("server-id=\"mcp-server-1\"", nReversed.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        for intervening in []string{"", "{\"role\":\"user\",\"content\":\"<reminder>transient</reminder>\"},",
+            "{\"role\":\"user\",\"content\":[\" \",\"<reminder>transient</reminder>\"]},"} {
+            let nReversed = ReplayRequestNormalizer.NormalizeJson(reversedStart + intervening + reversedEnd)
+            let diff = ReplayRequestComparer.Compare(nForward, nReversed)
+            Assert.True(diff.IsEqual, diff.FormatReport())
+            Assert.Contains("server-id=\"mcp-server-0\"", nReversed.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+            Assert.Contains("server-id=\"mcp-server-1\"", nReversed.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        }
     }
 
     @Fact

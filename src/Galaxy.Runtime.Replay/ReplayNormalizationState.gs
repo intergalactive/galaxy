@@ -78,6 +78,16 @@ public class ReplayNormalizationState {
         }
     }
 
+    internal func WillDropEmptyUserMessage(msg JsonObject) bool {
+        if !UserMessageHadRemovals.Contains(msg) || ReplayJson.GetStringOrEmpty(msg, "role") != "user" {
+            return false
+        }
+        if UserParts.TryGetValue(msg, out let parts) {
+            return parts.All(part -> !part.IsImage && string.IsNullOrWhiteSpace(part.Text))
+        }
+        return ReplayJson.TryGetString(msg["content"], out let text) && string.IsNullOrWhiteSpace(text)
+    }
+
     internal func StripUserNotices(tagName string) {
         for item in Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {

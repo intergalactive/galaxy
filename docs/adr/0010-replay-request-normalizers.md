@@ -51,6 +51,8 @@ reflection.
    owning behavior test in `Galaxy.Runtime.Replay.Tests`.
 4. **Canonical request shape, pure string path normalization, and deep JSON
    diagnostics.**
+   - Require a `messages` array. Malformed requests do not compare equal to
+     an empty conversation.
    - `response_format` flattens `json_schema` / `jsonSchema` wrappers and
      recursively sorts all object keys. Explicit `null` remains distinct
      from omission.
@@ -105,7 +107,9 @@ reflection.
      carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
      embedded JSON) and array order. Successful envelopes allocate aliases
-     only from their retained payload. Scan skill blocks across adjacent user
+     only from their retained payload. Notice-only messages that will be
+     dropped do not split parallel tool runs for alias allocation.
+     Scan skill blocks across adjacent user
      text parts without crossing memory, image, or structured JSON boundaries.
      Aliases only change identity attributes and
      MCP URIs under the declared skill root on that server, not other resources

@@ -11,11 +11,13 @@ internal class MessagesComparisonRule : IReplayNormalizationRule {
     public prop Order int32 -> 1
 
     public func Apply(state ReplayNormalizationState) {
-        if state.SourceBody.TryGetPropertyValue("messages", out let node) && node is JsonArray arr {
-            let cloned = ReplayJson.Clone(arr)
-            state.Messages = if cloned is JsonArray copy { copy } else { JsonArray() }
+        if !(state.SourceBody["messages"] is JsonArray arr) {
+            throw ArgumentException("Canonical replay request must contain a 'messages' array.")
+        }
+        if ReplayJson.Clone(arr) is JsonArray copy {
+            state.Messages = copy
         } else {
-            state.Messages = JsonArray()
+            throw InvalidOperationException("Cloning the replay messages did not produce an array.")
         }
     }
 }

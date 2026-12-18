@@ -463,7 +463,7 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
 
     private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
     private let frontmatter Regex = Regex(
-        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n",
+        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
         RegexOptions.CultureInvariant
     )
 
@@ -531,16 +531,23 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
                     continue
                 }
                 if role == "user" {
-                    NormalizeUserMessage(state, msg)
+                    if !state.WillDropEmptyUserMessage(msg) {
+                        NormalizeUserMessage(state, msg)
+                    }
                     i += 1
                     continue
                 }
                 if role == "tool" {
                     let run = List[(int32, int32, JsonObject)]()
                     var offset = 0
-                    while i < state.Messages.Count &&
-                          state.Messages[i] is JsonObject toolMsg &&
-                          ReplayJson.GetStringOrEmpty(toolMsg, "role") == "tool" {
+                    while i < state.Messages.Count && state.Messages[i] is JsonObject toolMsg {
+                        if state.WillDropEmptyUserMessage(toolMsg) {
+                            i += 1
+                            continue
+                        }
+                        if ReplayJson.GetStringOrEmpty(toolMsg, "role") != "tool" {
+                            break
+                        }
                         let id = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
                         let rank = if lastCallOrder.TryGetValue(id, out let r) { r } else { int32.MaxValue }
                         run.Add((rank, offset, toolMsg))
@@ -747,7 +754,10 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
         let kept = JsonArray()
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
-                let hadRemoval = state.UserMessageHadRemovals.Contains(msg)
+                if state.WillDropEmptyUserMessage(msg) {
+                    let _ = state.UserParts.Remove(msg)
+                    continue
+                }
                 if state.UserParts.TryGetValue(msg, out let parts) {
                     let rendered = List[UserPartState]()
                     let ranges = MessageBlockHelper.UserMemoryRanges(parts)
@@ -776,10 +786,6 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
                         offset = end + 1
                     }
                     let joined = string.Join("\n", rendered.Select(part -> part.Text)).Trim()
-                    if joined.Length == 0 && hadRemoval {
-                        let _ = state.UserParts.Remove(msg)
-                        continue
-                    }
                     state.UserParts[msg] = rendered
                     msg["content"] = JsonValue.Create(joined)
                     kept.Add(state.CloneMessage(msg))
@@ -787,9 +793,6 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
                 }
                 if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
                     let trimmed = text.Trim()
-                    if trimmed.Length == 0 && hadRemoval {
-                        continue
-                    }
                     msg["content"] = JsonValue.Create(trimmed)
                 }
                 kept.Add(ReplayJson.Clone(msg))

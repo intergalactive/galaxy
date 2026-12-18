@@ -424,7 +424,8 @@ internal shared class ReplayJson {
             return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
                 ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:<-])(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
                 "(?=$|\\.(?:$|\\s)|[^" + ReplayPathTokens.nameCharacters + "./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
-                "))/(?=" + ReplayPathTokens.componentStart + ")", RegexOptions.CultureInvariant)
+                "))(?:(?<=\")/(?=\")|(?<=')/(?=')|(?<=`)/(?=`)|/(?=" +
+                ReplayPathTokens.componentStart + "|\\z))", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
             let drive = Regex.Escape(canonical.Substring(0, 2))

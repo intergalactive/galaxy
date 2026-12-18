@@ -4,6 +4,7 @@ import Galaxy.Contracts
 import System
 import System.Diagnostics.CodeAnalysis
 import System.Reflection
+import System.Runtime.CompilerServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -111,10 +112,54 @@ func CheckTransport() {
     } catch (OperationCanceledException) { }
 }
 
+@MethodImpl(MethodImplOptions.NoInlining)
+func FaultTransportAfterCallerCancels(fault Exception) WeakReference {
+    let transport = RecordingTransport()
+    using let cancel = CancellationTokenSource()
+    let request = SessionRpcProxy(transport, "bound").SendAsync(
+        SessionSendParams{SessionId: "caller", Prompt: "hello"}, cancel.Token)
+    cancel.Cancel()
+    try {
+        let _ = request.GetAwaiter().GetResult()
+        throw InvalidOperationException("Expected cancellation")
+    } catch (OperationCanceledException) { }
+    Check(!transport.Response.Task.IsCompleted, "cancelling the caller does not complete the transport task")
+    transport.Response.SetException(fault)
+    return WeakReference(transport.Response.Task)
+}
+
+func CheckLateTransportFaultIsObserved() {
+    let fault = InvalidOperationException("late transport fault")
+    var unobserved = false
+    let handler = EventHandler[UnobservedTaskExceptionEventArgs]((_, args) -> {
+        for error in args.Exception.Flatten().InnerExceptions {
+            if Object.ReferenceEquals(error, fault) {
+                unobserved = true
+                args.SetObserved()
+            }
+        }
+    })
+    TaskScheduler.UnobservedTaskException += handler
+    try {
+        let taskReference = FaultTransportAfterCallerCancels(fault)
+        let collected = SpinWait.SpinUntil(() -> {
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            return !taskReference.IsAlive
+        }, TimeSpan.FromSeconds(5))
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        Check(collected && !unobserved, "a late transport fault must be observed after caller cancellation")
+    } finally {
+        TaskScheduler.UnobservedTaskException -= handler
+    }
+}
+
 func Main() {
     CheckSerialization()
     CheckCancellationIds()
     CheckExperimentalMetadata()
     CheckTransport()
+    CheckLateTransportFaultIsObserved()
     Console.WriteLine("contract fixture passed")
 }

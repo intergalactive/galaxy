@@ -252,6 +252,20 @@ func CheckNamedAndMapAlternatives() {
     Check(typed == 7 && equivalent.AdditionalProperties["other"].GetInt32() == 8 &&
           JsonSerializer.Serialize(equivalent, rpc.NamedOrEquivalentMap) == equivalentWire,
           "equivalent named and map declarations keep the known member typed")
+
+    for nestedWire in []string{integerWire, mapWire, "{\"value\":true}"} {
+        let nested = JsonSerializer.Deserialize(nestedWire, rpc.NamedOrNestedMap)
+        Check(JsonSerializer.Serialize(nested, rpc.NamedOrNestedMap) == nestedWire,
+              "nested map alternatives preserve integers, strings, and booleans")
+    }
+    let restricted = JsonSerializer.Deserialize(integerWire, rpc.EnclosedNamedMap)
+    let enclosedValue int64? = restricted.Value
+    Check(enclosedValue == 7 && JsonSerializer.Serialize(restricted, rpc.EnclosedNamedMap) == integerWire,
+          "an enclosing map that applies to the named key keeps its exact representation typed")
+    let patternWire = "{\"value\":\"sample\"}"
+    let pattern = JsonSerializer.Deserialize(patternWire, rpc.PatternExemptNamedMap)
+    Check(pattern.Value.GetString() == "sample" && JsonSerializer.Serialize(pattern, rpc.PatternExemptNamedMap) == patternWire,
+          "pattern properties can exempt a key from the enclosing map restriction")
 }
 
 func CheckComposedKindUnion() {

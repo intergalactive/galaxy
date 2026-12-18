@@ -65,7 +65,10 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   unless an enclosing constraint restricts all alternatives. An omitted or
   `true` value in an arm does not override an enclosing typed map.
   When a map arm can supply an incompatible value for another arm's named
-  field, that field holds raw JSON; equivalent declarations stay typed.
+  field, including through a nested choice, that field holds raw JSON.
+  Equivalent declarations stay typed. An enclosing map can also preserve
+  the type when its value schema exactly matches the named declaration and
+  the key is not exempted by named or pattern properties.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,

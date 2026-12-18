@@ -303,26 +303,80 @@ internal class ObjectShape {
     }
 
     private func CompareMapAlternatives(site JsonElement, arms List[JsonElement], anchor JsonElement?) {
-        // Compare each arm's own unconditional declarations, not the merged Additional value.
         let shapes = arms.Select(arm -> ObjectShape(references, arm, anchor, unconditionalOnly: true)).ToArray()
-        if !shapes.Any(shape -> shape.Additional.ValueKind == JsonValueKind.Object || shape.Additional.ValueKind == JsonValueKind.True) {
+        let alternatives = arms.Select(arm -> MapSites(arm, anchor, true)).ToArray()
+        if !alternatives.Any(maps -> maps.Count > 0) {
             return
         }
         let common = ObjectShape(references, site, anchor, unconditionalOnly: true)
-        for mapShape in shapes {
-            if mapShape.Additional.ValueKind != JsonValueKind.Object && mapShape.Additional.ValueKind != JsonValueKind.True {
+        let enclosing = List[(JsonElement, JsonElement?)]()
+        let visited = HashSet[(JsonElement, JsonElement?)]()
+        for (outer, outerAnchor) in active {
+            CollectMapSites(outer, outerAnchor, false, visited, enclosing)
+        }
+        var index = 0
+        for maps in alternatives {
+            let mapShape = shapes[index]
+            index++
+            if maps.Count == 0 {
                 continue
             }
             for arm in shapes {
                 for wire, field in arm.Fields {
-                    if !common.Fields.ContainsKey(wire) && !mapShape.Fields.ContainsKey(wire) &&
-                       (mapShape.ConflictingAdditional || !EquivalentField(mapShape.Additional, mapShape.AdditionalAnchor, field, arm.Anchors[wire])) {
+                    if common.Fields.ContainsKey(wire) || mapShape.Fields.ContainsKey(wire) {
+                        continue
+                    }
+                    let fieldAnchor = arm.Anchors[wire]
+                    // Only an applicable, equivalent enclosing rule proves the type.
+                    let restricted = enclosing.Any(rule ->
+                        HasNoNamedProperty(rule.Item1, wire) &&
+                        Field(rule.Item1, "patternProperties").ValueKind == JsonValueKind.Undefined &&
+                        EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, fieldAnchor))
+                    if !restricted && maps.Any(rule ->
+                        HasNoNamedProperty(rule.Item1, wire) &&
+                        !EquivalentField(Field(rule.Item1, "additionalProperties"), rule.Item2, field, fieldAnchor)) {
                         let _ = ConflictingFields.Add(wire)
                     }
                 }
             }
         }
     }
+
+    private func MapSites(schema JsonElement, anchor JsonElement?, alternatives bool) List[(JsonElement, JsonElement?)] {
+        let sites = List[(JsonElement, JsonElement?)]()
+        CollectMapSites(schema, anchor, alternatives, HashSet[(JsonElement, JsonElement?)](), sites)
+        return sites
+    }
+
+    private func CollectMapSites(
+        schema JsonElement, inheritedAnchor JsonElement?, alternatives bool,
+        visited HashSet[(JsonElement, JsonElement?)], sites List[(JsonElement, JsonElement?)]
+    ) {
+        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
+            return
+        }
+        let extras = Field(schema, "additionalProperties")
+        if extras.ValueKind == JsonValueKind.Object || extras.ValueKind == JsonValueKind.True {
+            sites.Add((schema, anchor))
+        }
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if Field(schema, keyword).ValueKind == JsonValueKind.String {
+                CollectMapSites(Target(references, schema, keyword, anchor), anchor, alternatives, visited, sites)
+            }
+        }
+        for key in []string{"allOf", "oneOf", "anyOf"} {
+            let branches = Field(schema, key)
+            if (alternatives || key == "allOf") && branches.ValueKind == JsonValueKind.Array {
+                for branch in branches.EnumerateArray() {
+                    CollectMapSites(branch, anchor, alternatives, visited, sites)
+                }
+            }
+        }
+    }
+
+    private func HasNoNamedProperty(site JsonElement, wire string) bool ->
+        Field(Field(site, "properties"), wire).ValueKind == JsonValueKind.Undefined
 
     internal func EquivalentField(first JsonElement, firstAnchor JsonElement?, second JsonElement, secondAnchor JsonElement?) bool {
         // Equal schema text can refer to different definitions in another resource.

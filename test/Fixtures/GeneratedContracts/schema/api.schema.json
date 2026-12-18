@@ -349,6 +349,29 @@
         { "$ref": "#/definitions/EquivalentMap" }
       ]
     },
+    "MapValueChoice": {
+      "anyOf": [
+        { "$ref": "#/definitions/Headers" },
+        { "type": "object", "additionalProperties": { "type": "boolean" } }
+      ]
+    },
+    "NamedOrNestedMap": {
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } },
+          "additionalProperties": false },
+        { "allOf": [{ "$ref": "#/definitions/MapValueChoice" }] }
+      ]
+    },
+    "EnclosedNamedMap": {
+      "$ref": "#/definitions/EquivalentMap",
+      "allOf": [{ "$ref": "#/definitions/NamedOrMap" }]
+    },
+    "PatternExemptNamedMap": {
+      "type": "object",
+      "additionalProperties": { "type": "integer" },
+      "patternProperties": { "^value$": {} },
+      "allOf": [{ "$ref": "#/definitions/NamedOrMap" }]
+    },
     "EnclosedMapOmitted": {
       "$ref": "#/definitions/EquivalentMap",
       "anyOf": [

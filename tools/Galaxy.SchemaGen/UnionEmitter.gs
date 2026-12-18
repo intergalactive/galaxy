@@ -9,30 +9,47 @@ import System.Text.Json
 internal partial class WireEmitter {
     private func KindUnion(root JsonElement, name string, site JsonElement, anchor JsonElement?) bool {
         if let choice = FindKindUnion(site, anchor) {
-            Union(root, name, choice.Cases, nil, site, anchor, choice.Schema, choice.Anchor)
+            if choice.ThroughAllOf {
+                // Keep future arms intact when the enclosing intersection cannot be projected as a flat union.
+                Scalar(name, site, "JsonElement")
+            } else {
+                Union(root, name, choice.Cases, nil, site, anchor, choice.Schema, choice.Anchor)
+            }
             return true
         }
         return false
     }
 
     private func FindKindUnion(site JsonElement, inheritedAnchor JsonElement?) KindUnionSite? {
-        var schema = site
-        var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         var found KindUnionSite? = nil
         let visited = HashSet[(JsonElement, JsonElement?)]()
-        while visited.Add((schema, anchor)) {
+        let pending = Stack[(JsonElement, JsonElement?, bool)]()
+        pending.Push((site, inheritedAnchor, false))
+        while pending.TryPop(out let node) {
+            let (schema, inherited, throughAllOf) = node
+            let anchor = references.UpdateDynamicAnchor(schema, inherited)
+            if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
+                continue
+            }
             if let cases = KindCases(schema, anchor) {
                 if found != nil {
-                    throw InvalidDataException("Multiple kind-discriminated oneOf groups in the same reference chain.")
+                    throw InvalidDataException("Multiple kind-discriminated oneOf groups in the same unconditional schema.")
                 }
-                found = KindUnionSite(schema, anchor, cases)
+                found = KindUnionSite(schema, anchor, cases, throughAllOf)
             }
+            let parts = Field(schema, "allOf")
+            if parts.ValueKind == JsonValueKind.Array {
+                var index = parts.GetArrayLength()
+                while index > 0 {
+                    index = index - 1
+                    pending.Push((parts[index], anchor, true))
+                }
+            }
+            // Process the direct reference chain before allOf arms.
             let keyword = ReferenceKeyword(schema)
-            if keyword == "" {
-                break
+            if keyword != "" {
+                pending.Push((Target(references, schema, keyword, anchor), anchor, throughAllOf))
             }
-            schema = Target(references, schema, keyword, anchor)
-            anchor = references.UpdateDynamicAnchor(schema, anchor)
         }
         return found
     }
@@ -146,6 +163,11 @@ internal partial class WireEmitter {
         let tagged = if projection == nil && !MixedAlternatives(references, branch, branchAnchor) {
             FindKindUnion(branch, branchAnchor)
         } else { nil }
+        if let discovered = tagged {
+            if discovered.ThroughAllOf {
+                return false
+            }
+        }
         let closesExtras = ExcludesExtraObjectKeys(data, anchor, HashSet[(JsonElement, JsonElement?)]())
         for (declared, _, declaredAnchor) in declarations {
             if common.EquivalentField(declared, declaredAnchor, data, anchor) {
@@ -408,7 +430,7 @@ internal partial class WireEmitter {
     }
 }
 
-internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
+internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
 
 func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
     let shape = ObjectShape(references, branch, anchor, unconditionalOnly: true)

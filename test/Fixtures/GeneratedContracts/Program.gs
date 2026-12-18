@@ -236,6 +236,37 @@ func CheckOverlappingDeclarations() {
           "enclosing typed map restricts both explicit and implicit open alternatives")
 }
 
+func CheckNamedAndMapAlternatives() {
+    let rpc = RpcJsonContext.Default
+    let integerWire = "{\"value\":7}"
+    let integer = JsonSerializer.Deserialize(integerWire, rpc.NamedOrMap)
+    Check(integer.Value.GetInt32() == 7 && JsonSerializer.Serialize(integer, rpc.NamedOrMap) == integerWire,
+          "explicit integer stays lossless beside a map alternative")
+    let mapWire = "{\"value\":\"sample\",\"other\":\"kept\"}"
+    let fromMap = JsonSerializer.Deserialize(mapWire, rpc.NamedOrMap)
+    Check(fromMap.Value.GetString() == "sample" && fromMap.AdditionalProperties["other"].GetString() == "kept" &&
+          JsonSerializer.Serialize(fromMap, rpc.NamedOrMap) == mapWire, "map values remain valid at named and unnamed keys")
+    let equivalentWire = "{\"value\":7,\"other\":8}"
+    let equivalent = JsonSerializer.Deserialize(equivalentWire, rpc.NamedOrEquivalentMap)
+    let typed int64? = equivalent.Value
+    Check(typed == 7 && equivalent.AdditionalProperties["other"].GetInt32() == 8 &&
+          JsonSerializer.Serialize(equivalent, rpc.NamedOrEquivalentMap) == equivalentWire,
+          "equivalent named and map declarations keep the known member typed")
+}
+
+func CheckComposedKindUnion() {
+    let rpc = RpcJsonContext.Default
+    let future = "{\"kind\":\"future\",\"payload\":{\"count\":42}}"
+    let result = JsonSerializer.Deserialize(future, rpc.StatusReadDecisionResult)
+    Check(result.Value.GetProperty("kind").GetString() == "future" &&
+          result.Value.GetProperty("payload").GetProperty("count").GetInt32() == 42 &&
+          JsonSerializer.Serialize(result, rpc.StatusReadDecisionResult) == future, "allOf result keeps a future union arm")
+    let nestedWire = "{\"decision\":$future}"
+    let nested = JsonSerializer.Deserialize(nestedWire, rpc.WrappedDecisionContainer)
+    Check(nested.Decision!!.Value.GetProperty("payload").GetProperty("count").GetInt32() == 42 &&
+          JsonSerializer.Serialize(nested, rpc.WrappedDecisionContainer) == nestedWire, "allOf field keeps a future union arm")
+}
+
 func CheckDecimalAliases() {
     let rpc = RpcJsonContext.Default
     let unsigned = "18446744073709551615"
@@ -759,6 +790,8 @@ func Main() {
     CheckNullRequestId()
     CheckObjectComposition()
     CheckOverlappingDeclarations()
+    CheckNamedAndMapAlternatives()
+    CheckComposedKindUnion()
     CheckDecimalAliases()
     CheckRecursiveShapes()
     CheckUnions()

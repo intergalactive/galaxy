@@ -212,6 +212,7 @@ internal class ObjectShape {
             if branches.ValueKind == JsonValueKind.Array {
                 var openArm = false
                 var constrainedArm = false
+                let objectArms = List[JsonElement]()
                 for part in branches.EnumerateArray() {
                     let (partOpen, partMixed) = Collect(part, anchor, required && key == "allOf", alternative || key != "allOf", conditional)
                     mixed = mixed || partMixed
@@ -222,12 +223,18 @@ internal class ObjectShape {
                         if partType == "" || partType == "object" {
                             openArm = openArm || partOpen
                             constrainedArm = constrainedArm || !partOpen
+                            if !conditional {
+                                objectArms.Add(part)
+                            }
                         }
                     }
                 }
                 if key != "allOf" && (openArm || constrainedArm) {
                     openExtras = openExtras && openArm
                     mixed = mixed || (openArm && constrainedArm)
+                }
+                if objectArms.Count > 1 {
+                    CompareMapAlternatives(schema, objectArms, anchor)
                 }
             }
         }
@@ -284,6 +291,28 @@ internal class ObjectShape {
         }
         let _ = active.Remove(position)
         return (openExtras, mixed)
+    }
+
+    private func CompareMapAlternatives(site JsonElement, arms List[JsonElement], anchor JsonElement?) {
+        // Compare each arm's own unconditional declarations, not the merged Additional value.
+        let shapes = arms.Select(arm -> ObjectShape(references, arm, anchor, unconditionalOnly: true)).ToArray()
+        if !shapes.Any(shape -> shape.Additional.ValueKind == JsonValueKind.Object || shape.Additional.ValueKind == JsonValueKind.True) {
+            return
+        }
+        let common = ObjectShape(references, site, anchor, unconditionalOnly: true)
+        for mapShape in shapes {
+            if mapShape.Additional.ValueKind != JsonValueKind.Object && mapShape.Additional.ValueKind != JsonValueKind.True {
+                continue
+            }
+            for arm in shapes {
+                for wire, field in arm.Fields {
+                    if !common.Fields.ContainsKey(wire) && !mapShape.Fields.ContainsKey(wire) &&
+                       (mapShape.ConflictingAdditional || !EquivalentField(mapShape.Additional, mapShape.AdditionalAnchor, field, arm.Anchors[wire])) {
+                        let _ = ConflictingFields.Add(wire)
+                    }
+                }
+            }
+        }
     }
 
     internal func EquivalentField(first JsonElement, firstAnchor JsonElement?, second JsonElement, secondAnchor JsonElement?) bool {

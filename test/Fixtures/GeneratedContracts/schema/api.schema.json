@@ -172,6 +172,11 @@
         { "required": ["kind"], "properties": { "kind": { "const": "allow" } } }
       ]
     },
+    "WrappedDecisionContainer": {
+      "properties": {
+        "decision": { "allOf": [{ "$ref": "#/definitions/Decision" }] }
+      }
+    },
     "AliasedDecision": { "$ref": "#/definitions/AliasUnionSite" },
     "AliasUnionSite": {
       "$ref": "#/definitions/PlainDecisionBase",
@@ -330,6 +335,20 @@
         { "type": "object", "additionalProperties": { "type": "integer" } }
       ]
     },
+    "NamedOrMap": {
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } },
+          "additionalProperties": false },
+        { "$ref": "#/definitions/Headers" }
+      ]
+    },
+    "NamedOrEquivalentMap": {
+      "anyOf": [
+        { "type": "object", "required": ["value"], "properties": { "value": { "type": "integer" } },
+          "additionalProperties": false },
+        { "$ref": "#/definitions/EquivalentMap" }
+      ]
+    },
     "EnclosedMapOmitted": {
       "$ref": "#/definitions/EquivalentMap",
       "anyOf": [
@@ -361,6 +380,10 @@
     }
   },
   "server": {
+    "status.readDecision": {
+      "rpcMethod": "status.readDecision", "description": "Composed decision fixture", "stability": "experimental", "feature": "status",
+      "result": { "allOf": [{ "allOf": [{ "$ref": "#/definitions/Decision" }] }] }
+    },
     "settings.read": {
       "rpcMethod": "settings.read", "description": "Read settings fixture", "stability": "experimental", "feature": "settings",
       "params": { "properties": { "key": { "type": "string" } } }, "result": { "type": "object" }

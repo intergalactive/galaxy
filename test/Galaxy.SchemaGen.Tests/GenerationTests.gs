@@ -14,12 +14,15 @@ import Xunit
 public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
 
-    @Fact
-    public func MultipleDiscriminatedOneOfGroupsAreRejected() {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func MultipleDiscriminatedOneOfGroupsAreRejected(throughAllOf bool) {
         using let schema = SchemaFixture()
+        let composed = if throughAllOf { "\"allOf\":[{\"$$ref\":\"#/$$defs/Base\"}]," } else { "\"$$ref\":\"#/$$defs/Base\"," }
         schema.Api["$$defs"] = JsonNode.Parse(
             "{\"Base\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}," +
-            "\"Choice\":{\"$$ref\":\"#/$$defs/Base\",\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
+            "\"Choice\":{$composed\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
         )
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")

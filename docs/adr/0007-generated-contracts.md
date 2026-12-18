@@ -63,6 +63,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   An unconstrained object alternative also keeps a competing typed map raw
   unless an enclosing constraint restricts all alternatives. An omitted or
   `true` value in an arm does not override an enclosing typed map.
+  When a map arm can supply an incompatible value for another arm's named
+  field, that field holds raw JSON; equivalent declarations stay typed.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,
@@ -92,7 +94,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   or its raw `data` slot.
   Flat payloads include shared enclosing fields and reference siblings.
   A `oneOf` can sit alongside a `$ref` to shared fields; multiple
-  kind-discriminated groups in one reference chain are rejected with SG024.
+  kind-discriminated groups in the unconditional schema are rejected with
+  SG024. A group reached only through `allOf` keeps its whole value as raw
+  JSON rather than projecting a union that could discard future-arm fields.
   Tags alone do not narrow mixed value alternatives to objects. A mixed
   composition remains raw unless its types and composition require an object;
   for example, `type: object` can narrow a referenced mixed type. Only

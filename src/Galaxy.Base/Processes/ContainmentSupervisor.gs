@@ -16,20 +16,23 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class ContainmentSupervisor : ContainmentBackend {
-    private let host SupervisorHost
-    private let pipe NamedPipeServerStream
-    private let input NamedPipeServerStream
-    private let output NamedPipeServerStream
-    private let error NamedPipeServerStream
+    private let waitForSupervisor Func[Task[int32]]
+    private let pipe Stream
+    private let input Stream
+    private let output Stream
+    private let error Stream
     private let reader StreamReader
     private let writer StreamWriter
     private let pid int32
+    private let windows bool
     private var inFlight Task[string]?
     private var released bool
+    private var rootExitCode int32?
+    private var confirmedShutdown Task?
 
-    private init(host SupervisorHost, pipe NamedPipeServerStream, input NamedPipeServerStream, output NamedPipeServerStream,
-                 error NamedPipeServerStream, reader StreamReader, writer StreamWriter, pid int32) {
-        this.host = host
+    internal init(waitForSupervisor Func[Task[int32]], pipe Stream, input Stream, output Stream,
+                  error Stream, reader StreamReader, writer StreamWriter, pid int32, windows bool) {
+        this.waitForSupervisor = waitForSupervisor
         this.pipe = pipe
         this.input = input
         this.output = output
@@ -37,6 +40,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
         this.reader = reader
         this.writer = writer
         this.pid = pid
+        this.windows = windows
     }
 
     public prop RootPid int32 { get { return pid } }
@@ -51,10 +55,14 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
     }
 
-    private func RequestAsync(command string, token CancellationToken) Task[string] {
+    private func RequestAsync(command string, token CancellationToken) Task[string?] {
         let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
         deadline.CancelAfter(TimeSpan.FromSeconds(5))
-        return FinishRequestAsync(QueueRequestAsync(command, deadline.Token), deadline)
+        if let shutdown = confirmedShutdown {
+            return FinishRequestAsync(CompletedReplyAsync(shutdown, deadline.Token), deadline)
+        }
+        return FinishRequestAsync(CollectReplyAsync(CaptureReplyAsync(QueueRequestAsync(command, deadline.Token)),
+                                                    deadline.Token), deadline)
     }
 
     private async func QueueRequestAsync(command string, token CancellationToken) Task[string] {
@@ -76,13 +84,55 @@ internal class ContainmentSupervisor : ContainmentBackend {
         return await ReadLineAsync(reader, CancellationToken.None)
     }
 
-    private async func FinishRequestAsync(request Task[string], timeout CancellationTokenSource) Task[string] {
+    private async func FinishRequestAsync(request Task[string?], timeout CancellationTokenSource) Task[string?] {
         using let deadline = timeout
         return await request
     }
 
-    public async func SnapshotAsync(token CancellationToken) Task[ContainmentSnapshot] {
-        let fields = CheckedReply(await RequestAsync("list", token)).Split(' ')
+    private async func CaptureReplyAsync(request Task[string]) Task[string?] {
+        try {
+            return await request
+        } catch (ex Exception) when ex is IOException || ex is ObjectDisposedException {
+            // EOF tells the isolated supervisor to hard-kill and reap its tree.
+            pipe.Dispose()
+            if !windows || rootExitCode == nil {
+                rethrow
+            }
+        }
+        return nil
+    }
+
+    private async func CollectReplyAsync(request Task[string?], token CancellationToken) Task[string?] {
+        let reply = await request
+        if let response = reply {
+            // A valid error reply does not break transport ownership; a retry
+            // can still confirm cleanup if the underlying observation recovers.
+            return ValidateReply(response)
+        }
+        await ConfirmShutdownAsync().WaitAsync(token)
+        return nil
+    }
+
+    private func ConfirmShutdownAsync() Task {
+        if let shutdown = confirmedShutdown {
+            return shutdown
+        }
+        let confirmation = ConfirmReleaseAsync(waitForSupervisor(), inFlight)
+        confirmedShutdown = confirmation
+        return confirmation
+    }
+
+    private async func CompletedReplyAsync(shutdown Task, token CancellationToken) Task[string?] {
+        await shutdown.WaitAsync(token)
+        return nil
+    }
+
+    public async func SnapshotAsync(token CancellationToken = default(CancellationToken)) Task[ContainmentSnapshot] {
+        let reply = await RequestAsync("list", token)
+        if reply == nil {
+            return ContainmentSnapshot(rootExitCode, Array.Empty[int32](), false)
+        }
+        let fields = reply.Split(' ')
         let members = List[int32]()
         let suspected = List[int32]()
         for i in 1 ... (fields.Length - 1) {
@@ -93,16 +143,19 @@ internal class ContainmentSupervisor : ContainmentBackend {
             }
         }
         let exitCode int32? = if fields[0] == "-" { nil } else { Int32.Parse(fields[0], CultureInfo.InvariantCulture) }
+        if exitCode != nil {
+            rootExitCode = exitCode
+        }
         return ContainmentSnapshot(exitCode, members, fields[fields.Length - 1] == "+", suspected)
     }
 
-    public async func SignalAsync(hard bool, token CancellationToken) Task {
-        if !hard && OperatingSystem.IsWindows() {
+    public async func SignalAsync(hard bool, token CancellationToken = default(CancellationToken)) Task {
+        if !hard && windows {
             // Windows provides no cooperative, job-scoped process-tree signal.
             input.Dispose()
             return
         }
-        let _ = CheckedReply(await RequestAsync(if hard { "kill" } else { "term" }, token))
+        let _ = await RequestAsync(if hard { "kill" } else { "term" }, token)
     }
 
     public func ReleaseAsync() Task {
@@ -115,7 +168,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
         input.Dispose()
         output.Dispose()
         error.Dispose()
-        return ConfirmReleaseAsync(WaitForSupervisorAsync(host), inFlight)
+        return ConfirmShutdownAsync()
     }
 
     shared {
@@ -170,7 +223,8 @@ internal class ContainmentSupervisor : ContainmentBackend {
             pipes.StartMayHaveBeenSent = true
             await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
-            return ContainmentSupervisor(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
+            return ContainmentSupervisor(() -> WaitForSupervisorAsync(host), pipes.Control, pipes.Input, pipes.Output,
+                                         pipes.Error, reader, writer, pid, OperatingSystem.IsWindows())
         }
 
         private func ConnectControlAsync(control NamedPipeServerStream, host SupervisorHost, token CancellationToken) Task {
@@ -277,18 +331,18 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
 
         private async func ReadReplyAsync(reader StreamReader, token CancellationToken) Task[string] {
-            return CheckedReply(await ReadLineAsync(reader, token))
+            return ValidateReply(await ReadLineAsync(reader, token))
         }
 
         private async func ReadLineAsync(reader StreamReader, token CancellationToken) Task[string] {
             let reply = await reader.ReadLineAsync(token)
             if reply == nil {
-                throw IOException("The containment supervisor disconnected.")
+                throw EndOfStreamException("The containment supervisor disconnected.")
             }
             return reply
         }
 
-        private func CheckedReply(reply string) string {
+        private func ValidateReply(reply string) string {
             if reply.StartsWith("error:", StringComparison.Ordinal) {
                 throw IOException(reply.Substring(6))
             }

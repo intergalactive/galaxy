@@ -6,9 +6,10 @@
     <RootNamespace>Galaxy.Contracts</RootNamespace>
   </PropertyGroup>
 
-  <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
   <ItemGroup>
+    <!-- Compile isolated build outputs, not the committed golden copy. -->
     <Compile Remove="Generated/**/*.gs" />
+    <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
     <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
                       ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
                       Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"

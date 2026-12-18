@@ -146,6 +146,9 @@ internal shared class GenerationProfile {
                 case "properties" or "definitions": IsSchemaMap(value)
                 case "required": IsStringList(value)
                 case "minLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
+                case "deprecated": SchemaRules.IsBoolean(value)
+                case "x-deprecated-since": IsDeprecationDate(value)
+                case "x-replaced-by": value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
                 case "format": value.ValueKind == JsonValueKind.String &&
                                value.GetString() is "date-time" or "uuid"
                 default: false
@@ -163,6 +166,10 @@ internal shared class GenerationProfile {
 
     private func IsSchema(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(value)
+
+    internal func IsDeprecationDate(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.String &&
+        DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
 
     private func IsSchemaMap(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Object && value.EnumerateObject().All(entry -> IsSchema(entry.Value))

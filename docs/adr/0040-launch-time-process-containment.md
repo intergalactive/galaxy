@@ -76,7 +76,11 @@ and permission to signal the tree. Hard termination has a separate bounded
 confirmation period. If cleanup cannot be confirmed (for example a task
 stuck in the kernel), the primitive raises an error rather than declaring
 success. Async disposal requests cleanup even after root exit and always
-releases resources. Native declarations use explicit layouts and no
+releases resources. On Windows, post-launch command errors are reported on
+the control channel; the supervisor exit status reports job cleanup. If the
+channel closes after the owner has observed the root's exit, the owner can
+use successful job-drain confirmation instead of a final snapshot.
+Native declarations use explicit layouts and no
 reflection-dependent marshalling.
 
 ## Integration with the conformance runner

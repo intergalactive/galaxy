@@ -1,0 +1,121 @@
+# ADR-0011: Schema Compatibility and Generated-Code Golden Gates
+
+- **Status:** Accepted
+- **Date:** 2026-12-17
+- **Updated:** 2026-12-18
+
+## Context
+
+[ADR-0006](0006-contract-schema-bundle-and-lint.md) and
+[ADR-0007](0007-generated-contracts.md) establish lint, deterministic bundle
+digests and G# generation. Lint does not compare the candidate's behavior to
+the previous contract. A compatibility checker that only looks for known bad
+edits can silently miss a constraint, a composed branch or a stable caller
+of an experimental definition.
+
+## Decision
+
+### Compatibility defaults to deny
+
+`Galaxy.SchemaGen compat (--base-git <ref> | --base-dir <dir>) [--candidate <dir>]`
+compares the API, session events, lifecycle diagnostics and optional remote
+contract. The candidate defaults to `schema/`. Git mode verifies and resolves
+a commit in the candidate's repository and reads its schema blobs directly.
+It never consults a directory with the supplied ref's name. Directory
+baselines require `--base-dir` and are not used in CI.
+
+Unchanged schemas pass. Changed schemas pass only for explicit safe edits:
+
+| Edit | Proof required |
+| --- | --- |
+| Descriptive or deprecation annotations | Only established annotations such as `title`, `description`, `examples`, `$comment`, `deprecated`, `x-deprecated-since`, and `x-replaced-by`. |
+| New named surfaces | Definitions, RPC method leaves and named event payloads in the `events` map may be added. Adding a branch to a schema union is not a named-map addition. |
+| Optional property additions | A direct object shape with no restrictive extra-property rule; existing keys retain their relative order and existing fields are checked independently. |
+| Simple scalar edits | Request widening or response narrowing, proven by scalar type-set inclusion, scalar enum-set inclusion or exact integer bounds on the same keyword. Closed enum comparisons do not infer equality from numeric rounding. Definitions and persisted data are invariant; a declared open string enum may add values outside persisted data. |
+| Stability and removals | Promotions are allowed and demotions are never waived. Stable RPC or field removal through the explicit deprecation path requires a protocol bump and an existing `deprecated: true` / `x-deprecated-since` annotation at least two calendar months old. A protocol version decrease is an error. Only an increase at the recognized remote version marker or handshake literal (`const` or singleton `enum`) is exempt from the usual compatibility checks. |
+| Required persisted rename | The old key remains declared and is marked deprecated, and its sole unclaimed replacement is a newly added **optional** key with the same direct wire shape. Use `x-replaced-by` to disambiguate. Historical records containing only the old key must still validate. Later removal requires the two-month window and an open candidate object or an extra-property rule matching the old key's direct wire shape. Persisted findings are never waived. |
+
+Adding an optional typed property to an open object is additive under the
+Galaxy contract. This assumes persisted records contain only keys Galaxy
+declared in some revision, not arbitrary values under undeclared keys. A
+record with an undeclared `source: 42`, for example, would fail a new
+optional `source` string constraint. The gate compares two snapshots and
+cannot detect a key removed before the baseline. Do not reuse a retired
+persisted key for a different type.
+
+Any other edit is a finding, including changes under `allOf`, `anyOf`,
+`oneOf` or other opaque applicators, `$ref` retargeting, ref sibling changes,
+and edits to constraint keywords outside the proven profile. An unchanged
+reference does not hide edits to its target. The resolver tracks local
+references in their authored resource and combines use sites from both
+revisions. A stable path to an experimental target stays stable, including
+references to boolean schemas. Replacing or removing a parent, changing
+its requiredness, or reordering its fields is not waivable if it has a
+stable descendant, inline or reachable through resolved references.
+Requiredness checks use the named rule, or the effective extra-property
+rule when the key is not declared. Pattern-bearing objects remain opaque:
+the whole-object check protects all pattern and extra-property rules in
+both revisions. An explicit property cannot waive a break to stable uses
+of an extra-property or pattern rule it replaces or narrows; that includes
+inline rules inheriting stability, including boolean schemas. A target
+used in both request and response positions is structurally invariant, even
+when those uses occur in different revisions. References from named
+definitions also carry invariance to their targets. A target used by
+composition cannot use the simple edit proofs for that dependency.
+Unresolved, external or dynamic recursive references cannot establish
+compatibility for changed contracts.
+
+Findings block by default. `schema-break-ok` can waive a finding only when
+all affected uses are experimental and the finding is neither a stability
+demotion nor a persisted-event change. The gate conservatively protects
+session event schema changes as persisted unless proven additive, even if an
+opaque schema might imply ephemerality. CLI users can supply
+`--waive-experimental`, `--labels` or `GITHUB_PR_LABELS`; `--as-of` controls
+the deprecation clock for reproducibility.
+
+### Generated goldens and CI
+
+Commit the canonical generated G# files under
+[`src/Galaxy.Contracts/Generated/`](../../src/Galaxy.Contracts/Generated/).
+`Galaxy.SchemaGen golden --check` generates in memory and compares the files
+byte-for-byte, including UTF-8 and LF; `golden --update` regenerates them
+and removes stale `.g.gs` files. Never hand-edit them.
+[`Galaxy.Contracts.gsproj`](../../src/Galaxy.Contracts/Galaxy.Contracts.gsproj)
+compiles its isolated `obj/` outputs, not the golden copies.
+
+[CI](../../.github/workflows/ci.yml) runs `lint`, Git-only `compat` and
+`golden --check` in a lightweight job for contract, generator, golden or
+related toolchain changes. PRs compare to their merge base. CI reads the PR
+event's label array with case-sensitive membership, and label-only events
+recheck the gate without canceling or rerunning the product matrix. Main
+pushes compare to the prior commit from the event, fetching it if needed
+and failing if it cannot be loaded. A push without a prior SHA can use
+`HEAD^`. Tags compare to the previous reachable release tag, and dispatches
+to `HEAD^` when available. Non-PR
+runs waive experimental findings so reviewed breaks do not fail again;
+stable and persisted findings still block.
+
+## Alternatives considered
+
+- **Infer compatibility by composing and matching union arms.** Rejected:
+  pairwise comparisons can miss interactions, and definition de-duplication
+  can discard stricter callers.
+- **Trust the generated diff alone.** Rejected: some validation constraints
+  change without changing generated code.
+- **Compile committed outputs directly.** Rejected: isolated build
+  generation avoids races and keeps schema inputs authoritative.
+
+## Consequences
+
+- An unproved edit can block even if it is semantically safe. Extend the
+  proof rules with focused tests rather than broadening the waiver.
+- The persisted rename check verifies schema evidence, not deployed writers
+  or readers. Deliver dual-writing and verify old records when applying a
+  rename. Review authored dates; the gate checks the base annotation and
+  evaluation date, not the commit that first introduced it.
+- The gate does not broaden the
+  [interim authoring profile](0037-conservative-string-literal-codegen.md)
+  or add version-2 lint rules.
+- [`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover
+  baseline isolation, directional proofs, persisted renames, scoped
+  stability and fail-closed edits.

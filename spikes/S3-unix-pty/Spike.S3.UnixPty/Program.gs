@@ -736,7 +736,8 @@ public shared class SpikeS3AcceptanceChecks {
         listChildren Func[DescendantEntry, (bool, []int32)],
         pending IEnumerable[int32]? = nil,
         readSessionId Func[int32, int32]? = nil,
-        unresolved Dictionary[int32, string?]? = nil
+        unresolved Dictionary[int32, string?]? = nil,
+        inspectSnapshot Action[ProcessSnapshot]? = nil
     ) bool {
         let tracked = tracker.Active()
         let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
@@ -744,8 +745,10 @@ public shared class SpikeS3AcceptanceChecks {
             pending ?? Array.Empty[int32](), read, listChildren,
             (_ DescendantEntry) -> true,
             (pid int32, token string?) -> tracker.ObserveIdentity(pid, token),
-            readSessionId
+            readSessionId,
+            (entry DescendantEntry) -> tracker.RecordResolved(entry)
         )
+        inspectSnapshot?.Invoke(snapshot)
         for entry in ProcessTreeScanner.CaptureVerifiedDescendants(
             10, 10, 10, tracked, () -> snapshot.Entries, (_ DescendantEntry) -> true
         ) {
@@ -862,6 +865,8 @@ public shared class SpikeS3AcceptanceChecks {
                                 throw InvalidOperationException(
                                     "Unexpected Darwin decision for $first/${sidReads[sidIndex]}/${rechecks[recheckIndex]} (owned=$owned, reported=$reported): $decision.")
                             }
+                            VerifyDarwinPublishedPidOutcome(
+                                first, sidReads[sidIndex], rechecks[recheckIndex], owned, reported, expected)
                         }
                     }
                 }
@@ -869,8 +874,80 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    private func VerifyDarwinPublishedPidOutcome(
+        first DarwinFirstRead, sid DarwinSidRead, recheck DarwinRecheck, owned bool, reported bool, expected char
+    ) {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let unresolved = Dictionary[int32, string?]()
+        let member = DescendantEntry(20, 1, "20")
+        unresolved[20] = nil
+        if owned {
+            tracker.Record(member)
+            evidence[20] = DarwinMembershipEvidence(DarwinMembershipSource.ParentQuery, "20")
+        }
+        var peekedSid = false
+        var published = false
+        let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+            if pid == 10 {
+                return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, -1, "10"), true)
+            }
+            if peekedSid {
+                if recheck == DarwinRecheck.Disappeared {
+                    return (ProcessReadState.Disappeared, nil, false)
+                }
+                if recheck == DarwinRecheck.Unreadable {
+                    return (ProcessReadState.Failed, nil, false)
+                }
+                let token = if recheck == DarwinRecheck.DifferentToken { "40" } else { "20" }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(
+                    20, 1, 20, -1, token), recheck == DarwinRecheck.Zombie)
+            }
+            if first == DarwinFirstRead.Disappeared {
+                return (ProcessReadState.Disappeared, nil, false)
+            }
+            if first == DarwinFirstRead.Unreadable {
+                return (ProcessReadState.Failed, nil, false)
+            }
+            let pgid = if first == DarwinFirstRead.Group { 10 } else { 20 }
+            return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, pgid, -1, "20"), first == DarwinFirstRead.Zombie)
+        }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+        if reported { []int32{20} } else { Array.Empty[int32]() },
+        (_ int32) -> {
+            peekedSid = true
+            Marshal.SetLastPInvokeError(if sid == DarwinSidRead.Disappeared { UnixPtyNative.Esrch } else { UnixPtyNative.EIo })
+            return if sid == DarwinSidRead.Match { 10 } else if sid == DarwinSidRead.NoMatch { 20 } else { -1 }
+        }, unresolved, (snapshot ProcessSnapshot) -> {
+            published = snapshot.Entries.Any(e -> e.Pid == 20)
+            if published && !snapshot.Entries.Any(e ->
+                e.Pid == 20 && e.StartTimeToken == "20" && e.HasMembershipEvidence) {
+                throw InvalidOperationException("The published row must be the corroborated BSD identity.")
+            }
+        })
+        let expectedRow = expected == 'O' || expected == 'S'
+        let expectedPending = expected == 'F' || expected == 'P' || expected == 'U'
+        let expectedToken string? = if expected == 'F' { "20" } else if expected == 'P' { "40" } else { nil }
+        let expectedActive = expectedRow || (first == DarwinFirstRead.Unreadable && owned)
+        let liveFirst = first == DarwinFirstRead.Group || first == DarwinFirstRead.OutsideGroup
+        let failedScopedSid = (sid == DarwinSidRead.Disappeared || sid == DarwinSidRead.Error) &&
+            (reported || owned || first == DarwinFirstRead.Group)
+        let expectedComplete = !expectedPending && !(liveFirst &&
+            (failedScopedSid || (sid == DarwinSidRead.Match && recheck != DarwinRecheck.SameToken)))
+        let expectedHistory = owned || expectedRow ||
+            (liveFirst && sid == DarwinSidRead.Match && recheck == DarwinRecheck.Zombie)
+        if published != expectedRow || tracker.IsActive(member) != expectedActive ||
+            tracker.History().Any(e -> e.Pid == member.Pid && e.StartTimeToken == member.StartTimeToken) != expectedHistory ||
+            evidence.ContainsKey(20) != expectedActive || unresolved.ContainsKey(20) != expectedPending ||
+            (expectedPending && unresolved[20] != expectedToken) || complete != expectedComplete {
+            throw InvalidOperationException("Unexpected Darwin publication/blockers for $first/$sid/$recheck (owned=$owned, reported=$reported): $expected.")
+        }
+    }
+
     public func VerifyDarwinSidRecheckPreservesOnlyLiveOwnership() {
-        for result in []DarwinRecheck{DarwinRecheck.Unreadable, DarwinRecheck.Disappeared, DarwinRecheck.Zombie} {
+        for (result, sameZombieToken) in [](DarwinRecheck, bool){
+            (DarwinRecheck.Unreadable, false), (DarwinRecheck.Disappeared, false),
+            (DarwinRecheck.Zombie, false), (DarwinRecheck.Zombie, true)
+        } {
             let tracker = DescendantTracker()
             let evidence = Dictionary[int32, DarwinMembershipEvidence]()
             let unresolved = Dictionary[int32, string?]()
@@ -888,7 +965,8 @@ public shared class SpikeS3AcceptanceChecks {
                             return (ProcessReadState.Disappeared, nil, false)
                         }
                         if result == DarwinRecheck.Zombie {
-                            return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, -1, "40"), true)
+                            return (ProcessReadState.Present, ProcessSnapshotEntry(
+                                20, 1, 20, -1, if sameZombieToken { "20" } else { "40" }), true)
                         }
                         return (ProcessReadState.Failed, nil, false)
                     }
@@ -907,7 +985,10 @@ public shared class SpikeS3AcceptanceChecks {
                     return if step == 0 { 10 } else { 20 }
                 }, unresolved)
                 let stillOwned = step < 2 && result == DarwinRecheck.Unreadable
+                let history = if result == DarwinRecheck.Unreadable ||
+                    (result == DarwinRecheck.Zombie && sameZombieToken) { 1 } else { 0 }
                 if complete != (step != 0) || unresolved.Count != 0 || tracker.IsActive(member) != stillOwned ||
+                    tracker.History().Length != history ||
                     (stillOwned && evidence[20].Source != DarwinMembershipSource.ProcessGroup) ||
                     probed != (step == 0 || result == DarwinRecheck.Unreadable) {
                     throw InvalidOperationException("SID recheck $result misclassified group ownership on scan $step.")

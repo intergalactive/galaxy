@@ -123,6 +123,11 @@ internal class DescendantTracker {
         }
     }
 
+    public func RecordResolved(entry DescendantEntry) {
+        Retire(entry)
+        Record(entry)
+    }
+
     private func DeepestFirst(entries IEnumerable[DescendantEntry]) []DescendantEntry ->
         entries.OrderByDescending(e -> e.Depth).ThenByDescending(e -> e.Pid).ToArray()
 }
@@ -150,13 +155,14 @@ public shared class ProcessTreeScanner {
         darwinMembership Dictionary[int32, DarwinMembershipEvidence]? = nil,
         darwinPending Dictionary[int32, string?]? = nil,
         observeIdentity Action[int32, string?]? = nil,
-        retireIdentity Action[DescendantEntry, CapturedProcessState]? = nil
+        retireIdentity Action[DescendantEntry, CapturedProcessState]? = nil,
+        recordResolved Action[DescendantEntry]? = nil
     ) []DescendantEntry {
         let snapshot = if OperatingSystem.IsMacOS() {
             ReadProcessSnapshotMacOS(
                 rootPid, processGroupId, sessionId, tracked,
                 darwinMembership ?? Dictionary[int32, DarwinMembershipEvidence](),
-                darwinPending ?? Dictionary[int32, string?](), observeIdentity, retireIdentity
+                darwinPending ?? Dictionary[int32, string?](), observeIdentity, retireIdentity, recordResolved
             )
         } else if OperatingSystem.IsLinux() {
             ReadProcessSnapshotLinux(observeIdentity)
@@ -406,7 +412,8 @@ public shared class ProcessTreeScanner {
         rootPid int32, pgid int32, sid int32?, tracked []DescendantEntry,
         evidence Dictionary[int32, DarwinMembershipEvidence], unresolved Dictionary[int32, string?],
         observeIdentity Action[int32, string?]?,
-        retireIdentity Action[DescendantEntry, CapturedProcessState]?
+        retireIdentity Action[DescendantEntry, CapturedProcessState]?,
+        recordResolved Action[DescendantEntry]?
     ) ProcessSnapshot {
         let pending = HashSet[int32]()
         var complete = true
@@ -456,7 +463,8 @@ public shared class ProcessTreeScanner {
             },
             (parent DescendantEntry) -> VerifyCapturedIdentity(parent, retireIdentity),
             observeIdentity,
-            (pid int32) -> UnixPtyNative.DarwinGetSessionId(pid)
+            (pid int32) -> UnixPtyNative.DarwinGetSessionId(pid),
+            recordResolved
         )
         return ProcessSnapshot(snapshot.Entries, complete && snapshot.Complete)
     }
@@ -519,7 +527,8 @@ public shared class ProcessTreeScanner {
         listChildren Func[DescendantEntry, (bool, []int32)],
         verifyParent Func[DescendantEntry, bool],
         observeIdentity Action[int32, string?]? = nil,
-        readSessionId Func[int32, int32]? = nil
+        readSessionId Func[int32, int32]? = nil,
+        recordResolved Action[DescendantEntry]? = nil
     ) ProcessSnapshot {
         let entries = Dictionary[int32, ProcessSnapshotEntry]()
         let expanded = HashSet[(int32, string)]()
@@ -649,11 +658,15 @@ public shared class ProcessTreeScanner {
                 let _ = parentCandidates.Remove(pid)
                 if recheck == DarwinRecheck.Zombie || recheck == DarwinRecheck.Disappeared {
                     observeIdentity?.Invoke(pid, afterToken)
-                    if afterToken != entry.StartTimeToken {
-                        let _ = evidence.Remove(pid)
-                        let _ = entries.Remove(pid)
-                        continue
+                }
+                if pid != rootPid {
+                    if (zombie && (source != DarwinMembershipSource.None || isTracked)) ||
+                        (recheck == DarwinRecheck.Zombie && afterToken == entry.StartTimeToken) {
+                        recordResolved?.Invoke(DescendantEntry(pid, 1, entry.StartTimeToken))
                     }
+                    let _ = evidence.Remove(pid)
+                    let _ = entries.Remove(pid)
+                    continue
                 }
             } else if decision == DarwinPidDecision.OwnedWithSession && pid != rootPid {
                 source = source | DarwinMembershipSource.Session
@@ -695,6 +708,7 @@ public shared class ProcessTreeScanner {
                 if decision == DarwinPidDecision.OwnedWithSession { observedSid } else { -1 },
                 entry.StartTimeToken, retain
             )
+            // The reserved root is still present in the snapshot until reaped.
             if decision == DarwinPidDecision.Resolved {
                 continue
             }

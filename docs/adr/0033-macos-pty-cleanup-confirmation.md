@@ -116,6 +116,9 @@ outstanding membership report.
   **N** = not a member unless a current report or matching pending token
   requires keeping the first BSD token pending. A confirmed matching
   identity or verified parent query also supplies independent ownership.
+- A corroborated descendant confirmed as a BSD zombie is recorded in capture
+  history, not published as active. This also applies when the SID recheck
+  confirms the same token is now a zombie. The root reservation is unaffected.
 - A failed SID recheck never erases independent BSD ownership unless the
   identity is proven gone or replaced. Pending entries are never signal
   targets. The reserved-group check is separate and still applies to

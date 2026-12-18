@@ -525,7 +525,8 @@ public class UnixPtySession : IDisposable {
                 darwinMembership,
                 darwinPending,
                 (pid int32, token string?) -> descendantTracker.ObserveIdentity(pid, token),
-                (entry DescendantEntry, state CapturedProcessState) -> RetireDescendantLocked(entry, state)
+                (entry DescendantEntry, state CapturedProcessState) -> RetireDescendantLocked(entry, state),
+                (entry DescendantEntry) -> descendantTracker.RecordResolved(entry)
             )
             if reserved && !HasReservationLocked() {
                 // Discard observations made while ownership could have changed.

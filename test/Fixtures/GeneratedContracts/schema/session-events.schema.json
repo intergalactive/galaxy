@@ -4,6 +4,8 @@
     "SessionEventEnvelope": {
       "type": "object",
       "required": ["id", "timestamp", "parentId", "type", "data"],
+      "additionalProperties": false,
+      "patternProperties": { "^label$": { "type": "string" } },
       "allOf": [{ "properties": { "data": { "properties": { "ambient": { "type": "string" } } } } }],
       "properties": {
         "id": { "type": "string" },
@@ -13,7 +15,9 @@
         "data": {},
         "ephemeral": { "type": "boolean" },
         "agentId": { "type": "string" },
-        "checkpoint": { "type": "boolean" }
+        "checkpoint": { "type": "boolean" },
+        "additionalProperties": { "type": "integer" },
+        "additionalProperties1": { "type": "string" }
       },
       "oneOf": [
         { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },

@@ -2,6 +2,7 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Text
@@ -179,6 +180,18 @@ internal class ObjectShape {
 
     internal func RequiresRawAdditional(kind string = "") bool ->
         conflictingAdditional || (HasPatternValues && (kind == "" || kind == "object"))
+
+    internal func ExtensionDataMember() string {
+        let authored = HashSet[string](Fields.Keys.Select(wire -> Identifier(wire)), StringComparer.Ordinal)
+        let prefix = "AdditionalProperties"
+        var member = prefix
+        var suffix = 1
+        while authored.Contains(member) {
+            member = prefix + suffix.ToString(CultureInfo.InvariantCulture)
+            suffix++
+        }
+        return member
+    }
 
     internal func Include(schema JsonElement, anchor JsonElement?) {
         let (openExtras, mixed) = Collect(schema, anchor, true, false)

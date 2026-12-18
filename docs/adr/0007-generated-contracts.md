@@ -57,6 +57,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Nonempty `patternProperties` also preserves extras: named fields stay typed
   where possible, and map-only shapes use raw JSON rather than one dictionary
   value type. The generator does not evaluate patterns to select value types.
+  The extension-data member defaults to `AdditionalProperties`; if an authored
+  member uses that name, the bag takes the first free numeric suffix instead.
 - Local references use the enclosing schema resource, including named
   and recursive anchors. Recursive edges reuse the generated type for
   the target in that anchor scope. Properties alongside a field reference extend the

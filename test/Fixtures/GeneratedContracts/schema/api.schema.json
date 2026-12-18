@@ -645,7 +645,13 @@
     },
     "hidden": {
       "rpcMethod": "session.hidden", "description": "Private", "stability": "experimental", "feature": "session",
-      "visibility": "internal", "params": { "$ref": "#/definitions/SessionParams" }, "result": { "type": "object" }
+      "visibility": "internal",
+      "params": {
+        "$ref": "#/definitions/SessionParams",
+        "patternProperties": { "^label$": { "type": "string" } },
+        "properties": { "additionalProperties": { "type": "integer" } }
+      },
+      "result": { "type": "object" }
     }
   },
   "clientSession": {

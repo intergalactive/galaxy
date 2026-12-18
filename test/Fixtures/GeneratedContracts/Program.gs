@@ -398,7 +398,7 @@ func CheckUnions() {
           JsonSerializer.Serialize(summary, context.SessionEvent) == summaryWire,
           "known variant preserves common envelope data alongside its case fields")
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
-    let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
+    let unknown = JsonSerializer.Deserialize(prefix + "\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")
     Check(cast[UnknownSessionEvent](unknown).RawData.GetRawText() == raw, "opaque event data")
     let roundTrip = JsonSerializer.Serialize(unknown, context.SessionEvent)
@@ -409,11 +409,19 @@ func CheckUnions() {
         let checkpoint = JsonSerializer.Deserialize(eventJson, context.SessionEvent)
         Check(checkpoint.Envelope.Checkpoint == true && JsonSerializer.Serialize(checkpoint, context.SessionEvent) == eventJson, "additive envelope field")
     }
-    let known = JsonSerializer.Deserialize(prefix + "\"ignored\":1,\"data\":{\"ignored\":2,\"text\":\"ok\"," +
+    let known = JsonSerializer.Deserialize(prefix + "\"data\":{\"ignored\":2,\"text\":\"ok\"," +
         "\"details\":{\"ignored\":3,\"n\":7},\"raw\":$raw},\"type\":\"user.message\",\"ephemeral\":false}", context.SessionEvent)
     Check(known is UserMessageEvent && known.Envelope.Type == "user.message" && cast[UserMessageEvent](known).Data.Text == "ok", "event payload")
     Check(JsonSerializer.Serialize(known, context.SessionEvent) == prefix + "\"type\":\"user.message\",\"data\":" +
           "{\"text\":\"ok\",\"details\":{\"n\":7},\"raw\":$raw},\"ephemeral\":false}", "known event unknown fields")
+
+    let patternedWire = prefix + "\"type\":\"user.message\",\"data\":{\"text\":\"ok\"}," +
+        "\"additionalProperties\":7,\"additionalProperties1\":\"note\",\"label\":\"sample\"}"
+    let patterned = JsonSerializer.Deserialize(patternedWire, context.SessionEvent)
+    let authoredCount int64? = patterned.Envelope.AdditionalProperties
+    Check(authoredCount == 7 && patterned.Envelope.AdditionalProperties1 == "note" &&
+          JsonSerializer.Serialize(patterned, context.SessionEvent) == patternedWire,
+          "closed envelope copy preserves authored names and the patterned key across two bag-name collisions")
 
     let nullNote = prefix + "\"type\":\"session.note\",\"data\":null}"
     let note = cast[SessionNoteEvent](JsonSerializer.Deserialize(nullNote, context.SessionEvent))
@@ -820,8 +828,13 @@ func CheckTransport() {
     Check(transport.LastMethod == "preview" && transport.Parameters.ValueKind == JsonValueKind.Undefined, "unsuppressed call")
     let _ = InternalServerRpcProxy(transport).HiddenAsync(none).GetAwaiter().GetResult()
     Check(transport.LastMethod == "hidden", "internal server proxy")
-    let _ = InternalSessionRpcProxy(transport, "bound").HiddenAsync(SessionHiddenParams(), none).GetAwaiter().GetResult()
-    Check(transport.LastMethod == "session.hidden" && transport.Parameters.GetProperty("sessionId").GetString() == "bound", "internal session proxy")
+    let hidden = JsonSerializer.Deserialize("{\"sessionId\":\"caller\",\"additionalProperties\":7,\"label\":\"sample\"}",
+                                            RpcJsonContext.Default.SessionHiddenParams)
+    let authoredCount int64? = hidden.AdditionalProperties
+    let _ = InternalSessionRpcProxy(transport, "bound").HiddenAsync(hidden, none).GetAwaiter().GetResult()
+    Check(authoredCount == 7 && hidden.SessionId == "caller" && transport.LastMethod == "session.hidden" &&
+          transport.Parameters.GetRawText() == "{\"sessionId\":\"bound\",\"additionalProperties\":7,\"label\":\"sample\"}",
+          "internal session proxy copies both the authored member and the renamed extension bag")
     using let completed = CancellationTokenSource()
     let _ = SessionRpcProxy(transport, "bound").HistoryReadAsync(SessionHistoryReadParams(), completed.Token).GetAwaiter().GetResult()
     completed.Cancel()

@@ -165,9 +165,10 @@ internal class RpcEmitter {
                     copy.Add("$member: $expression")
                 }
                 if shape.HasExtensionData {
-                    output.Line("        let extensions = Dictionary[string, JsonElement](parameters.AdditionalProperties)")
+                    let member = shape.ExtensionDataMember()
+                    output.Line("        let extensions = Dictionary[string, JsonElement](parameters.$member)")
                     output.Line("        let _ = extensions.Remove(\"sessionId\")")
-                    copy.Add("AdditionalProperties: extensions")
+                    copy.Add("$member: extensions")
                 }
                 output.Line("        let bound = ${leaf.ParamsName}{${string.Join(", ", copy)}}")
                 value = "bound"

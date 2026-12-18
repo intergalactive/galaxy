@@ -191,12 +191,10 @@ internal partial class WireEmitter {
             order++
         }
         if shape.HasExtensionData {
-            if !unique.Add("AdditionalProperties") {
-                throw InvalidDataException("Duplicate generated property '$name.AdditionalProperties'.")
-            }
+            let member = shape.ExtensionDataMember()
             members.Add("    @JsonExtensionData")
-            members.Add("    public prop AdditionalProperties Dictionary[string, JsonElement]\n")
-            initializers.Add("        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)")
+            members.Add("    public prop $member Dictionary[string, JsonElement]\n")
+            initializers.Add("        $member = Dictionary[string, JsonElement](StringComparer.Ordinal)")
         }
         // Ordinary classes inherit Object.ToString and have no DebuggerDisplay:
         // neither diagnostics path can enumerate x-secret properties.

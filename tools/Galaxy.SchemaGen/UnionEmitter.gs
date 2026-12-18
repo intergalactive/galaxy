@@ -416,7 +416,8 @@ internal partial class WireEmitter {
                 copy.Add("$member: $expression")
             }
             if shape.HasExtensionData {
-                copy.Add("AdditionalProperties: envelope.AdditionalProperties")
+                let member = shape.ExtensionDataMember()
+                copy.Add("$member: envelope.$member")
             }
             source.Line("        let wire = SessionEventEnvelope{${string.Join(", ", copy)}}")
             source.Line("        JsonSerializer.Serialize(writer, wire, $context.Default.SessionEventEnvelope)")

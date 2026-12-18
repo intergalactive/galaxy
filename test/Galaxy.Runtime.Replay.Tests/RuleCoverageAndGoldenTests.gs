@@ -510,8 +510,9 @@ public class RuleCoverageAndGoldenTests {
     @Fact
     public func BuiltInNormalizationIsIdempotentAcrossGoldenCorpus() {
         for testCase in cases {
-            let first = ReplayRequestNormalizer.NormalizeJson(testCase.BeforeJson, testCase.Options, testCase.Headers, testCase.Endpoint).ToJson()
-            let second = ReplayRequestNormalizer.NormalizeJson(first, testCase.Options).ToJson()
+            let normalized = ReplayRequestNormalizer.NormalizeJson(testCase.BeforeJson, testCase.Options, testCase.Headers, testCase.Endpoint)
+            let first = normalized.ToJson()
+            let second = ReplayRequestNormalizer.Normalize(normalized.ToReplayInput(), testCase.Options).ToJson()
             Assert.True(first == second, "[${testCase.RuleId}: ${testCase.Label}]\nFirst: $first\nSecond: $second")
         }
     }

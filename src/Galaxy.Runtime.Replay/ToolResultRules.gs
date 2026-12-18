@@ -171,18 +171,16 @@ internal class BackgroundAgentStartSentenceRule : IReplayNormalizationRule {
     public prop Order int32 -> 40
 
     public func Apply(state ReplayNormalizationState) {
+        if state.AgentIdsAreNormalized {
+            return
+        }
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
                 let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
                 let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
                 state.TransformMessageTextParts(msg, text -> {
-                    if CatalogRecognizers.TryNormalizeBackgroundStart(text, rawId -> {
-                        return if state.IsAllocatedAgentName(rawId) {
-                            rawId
-                        } else {
-                            state.MapBackgroundAgentId(rawId, configuredName)
-                        }
-                    }, out let normalized) {
+                    if CatalogRecognizers.TryNormalizeBackgroundStart(text,
+                        rawId -> state.MapBackgroundAgentId(rawId, configuredName), out let normalized) {
                         return normalized
                     }
                     return text

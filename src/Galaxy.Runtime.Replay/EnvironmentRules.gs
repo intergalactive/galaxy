@@ -254,6 +254,9 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
     private let quotedAgentId Regex = Regex("\\bagent_id\\s+\"([^\"]+)\"", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
+        if state.AgentIdsAreNormalized {
+            return
+        }
         for item in state.Messages {
             if item is JsonObject msg {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
@@ -298,12 +301,19 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                             DiscoverReadAgentIds(state, msg, register)
                         } else {
                             state.TransformMessageTextParts(msg, text -> {
-                                RegisterIdsFromText(state, text, configuredName, register)
+                                RegisterIdsFromText(text, register)
                                 return text
                             })
                         }
                     }
-                    state.TransformMessageTextParts(msg, text -> state.ApplyAgentIdReplacements(text))
+                    state.TransformMessageTextParts(msg, text -> {
+                        // S4.04 consumes the raw ID itself; do not make it resolve an alias as a raw ID.
+                        if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
+                            let _ = state.MapBackgroundAgentId(startId, configuredName)
+                            return text
+                        }
+                        return state.ApplyAgentIdReplacements(text)
+                    })
                 }
             }
         }
@@ -327,7 +337,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
             }
         } else {
             for text in otherText {
-                RegisterIdsFromText(state, text, nil, register)
+                RegisterIdsFromText(text, register)
             }
         }
     }
@@ -366,14 +376,13 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
         }
     }
 
-    private func RegisterIdsFromText(state ReplayNormalizationState, text string, configuredName string?, register Action[string]) {
+    private func RegisterIdsFromText(text string, register Action[string]) {
         if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
             register(startId)
             return
         }
         for m in agentIdToken.Matches(text) {
-            let token = m.Groups[1]
-            register(state.MatchCanonicalAgentField(text, token.Index, configuredName) ?? token.Value)
+            register(m.Groups[1].Value)
         }
         for m in quotedAgentId.Matches(text) {
             register(m.Groups[1].Value)

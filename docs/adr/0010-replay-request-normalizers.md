@@ -90,6 +90,10 @@ reflection.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
+     Raw agent IDs are always registered separately from allocated alias names.
+     Re-normalize a result with `NormalizedReplayRequest.ToReplayInput()` so
+     its aliases are not mistaken for raw IDs. Serialized wire JSON does not
+     carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
      embedded JSON) and array order. Successful envelopes allocate aliases
      only from their retained payload. Aliases only change identity attributes and

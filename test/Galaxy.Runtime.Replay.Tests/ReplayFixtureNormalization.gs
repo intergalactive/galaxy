@@ -21,8 +21,9 @@ internal shared class ReplayRequestNormalizer {
             // Arbitrary caller callbacks need not be idempotent and can have observable side effects.
             let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: basis.SessionDirectory,
                 windowsPathFlavor: basis.WindowsPathFlavor)
-            let first = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, builtIns).ToJson()
-            let second = Galaxy.Runtime.Replay.ReplayRequestNormalizer.NormalizeJson(first, builtIns).ToJson()
+            let normalized = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, builtIns)
+            let first = normalized.ToJson()
+            let second = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(normalized.ToReplayInput(), builtIns).ToJson()
             Assert.True(first == second, "Working directory: $root\nFirst: $first\nSecond: $second")
         }
         return Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, options)

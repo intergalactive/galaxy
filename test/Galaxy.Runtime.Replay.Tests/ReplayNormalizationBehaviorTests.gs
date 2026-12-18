@@ -241,7 +241,7 @@ public class ReplayNormalizationBehaviorTests {
             "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"agent_id: ag-1\"}]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(input)
         Assert.Equal("agent_id: Code Reviewer", normalized.Messages[1]!!["content"]!!.GetValue[string]())
-        let second = ReplayRequestNormalizer.NormalizeJson(normalized.ToJson())
+        let second = ReplayRequestNormalizer.Normalize(normalized.ToReplayInput())
         Assert.Equal(normalized.ToJson(), second.ToJson())
         Assert.False(second.Mappings.AgentIds.ContainsKey("Code"))
     }
@@ -364,6 +364,49 @@ public class ReplayNormalizationBehaviorTests {
             "{\"role\":\"tool\",\"content\":\"sent to ag-1, ag-10, scanner, and other-ag-1.\"}]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(input)
         Assert.Equal("sent to scanner, ag-10, reviewer, and other-ag-1.", normalized.Messages[3]!!["content"]!!.GetValue[string]())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func AliasLikeRawTaskIdsStayDistinctInResultsAndLaterCalls(startSentence bool) {
+        let first = AgentResultText("raw-first", startSentence)
+        let second = AgentResultText("scanner", startSentence)
+        let input = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[" +
+            "{\"id\":\"one\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"scanner\\\"}\"}}," +
+            "{\"id\":\"two\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"scanner\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"one\",\"content\":$first}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"two\",\"content\":$second}," +
+            "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"read\",\"type\":\"function\",\"function\":{\"name\":\"read_agent\"," +
+            "\"arguments\":\"{\\\"agent_id\\\":\\\"scanner\\\"}\"}}]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("scanner", normalized.Mappings.AgentIds["raw-first"])
+        Assert.Equal("scanner-1", normalized.Mappings.AgentIds["scanner"])
+        Assert.Equal(AgentResultText("scanner", startSentence), normalized.Messages[1]!!["content"]!!.ToJsonString())
+        Assert.Equal(AgentResultText("scanner-1", startSentence), normalized.Messages[2]!!["content"]!!.ToJsonString())
+        let retargeted = input.Replace("\\\"agent_id\\\":\\\"scanner\\\"", "\\\"agent_id\\\":\\\"raw-first\\\"", StringComparison.Ordinal)
+        Assert.False(ReplayRequestComparer.CompareRaw(input, retargeted).IsEqual)
+    }
+
+    private func AgentResultText(id string, startSentence bool) string {
+        let text = if startSentence {
+            "Agent started in background with agent_id: $id. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified."
+        } else { "agent_id: $id" }
+        return JsonValue.Create(text).ToJsonString()
+    }
+
+    @Fact
+    public func AliasLikeRawApiIdsStayDistinctInArgumentsAndResults() {
+        let input = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[" +
+            "{\"id\":\"one\",\"type\":\"function\",\"function\":{\"name\":\"read_agent\",\"arguments\":\"{\\\"agent_id\\\":\\\"external\\\"}\"}}," +
+            "{\"id\":\"two\",\"type\":\"function\",\"function\":{\"name\":\"write_agent\",\"arguments\":\"{\\\"agent_ids\\\":[\\\"external\\\",\\\"api-agent\\\"]}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"two\",\"content\":\"sent to external and api-agent\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("api-agent", normalized.Mappings.AgentIds["external"])
+        Assert.Equal("api-agent-1", normalized.Mappings.AgentIds["api-agent"])
+        Assert.Equal("sent to api-agent and api-agent-1", normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        let retargeted = input.Replace("\\\"external\\\",\\\"api-agent\\\"", "\\\"external\\\",\\\"external\\\"", StringComparison.Ordinal)
+        Assert.False(ReplayRequestComparer.CompareRaw(input, retargeted).IsEqual)
     }
 
     @Fact

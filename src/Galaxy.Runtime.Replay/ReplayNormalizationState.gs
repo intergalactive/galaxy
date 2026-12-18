@@ -20,6 +20,7 @@ public class ReplayNormalizationState {
     internal let SourceBody JsonObject
     internal let Headers IReadOnlyDictionary[string, string]?
     internal let Endpoint string?
+    internal let AgentIdsAreNormalized bool
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
     internal var ResponseFormat JsonNode? = nil
@@ -33,7 +34,7 @@ public class ReplayNormalizationState {
     internal let TaskConfiguredNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let ToolCallIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    internal let AllocatedAgentNames HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let allocatedAgentNames HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let McpServerIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let McpSkillHashMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let McpManifestMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -57,6 +58,7 @@ public class ReplayNormalizationState {
         SourceBody = if cloned is JsonObject obj { obj } else { JsonObject() }
         Headers = input.Headers
         Endpoint = input.Endpoint
+        AgentIdsAreNormalized = input.AgentIdsAreNormalized
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
         CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory, options.WindowsPathFlavor)
@@ -305,57 +307,18 @@ public class ReplayNormalizationState {
         }
     }
 
-    internal func IsAllocatedAgentName(candidate string) bool -> AllocatedAgentNames.Contains(candidate)
-
-    internal func MatchCanonicalAgentField(text string, start int32, configuredName string?) string? {
-        let value = text.Substring(start)
-        var best string? = nil
-        if configuredName != nil && value.StartsWith(configuredName, StringComparison.Ordinal) {
-            var end = configuredName.Length
-            if end + 1 < value.Length && value[end] == '-' && char.IsAsciiDigit(value[end + 1]) {
-                end += 1
-                while end < value.Length && char.IsAsciiDigit(value[end]) {
-                    end += 1
-                }
-            }
-            if IsAgentFieldBoundary(value, end) {
-                best = value.Substring(0, end)
-            }
-        }
-        for name in AllocatedAgentNames {
-            if (best == nil || name.Length > best.Length) && value.StartsWith(name, StringComparison.Ordinal) &&
-               IsAgentFieldBoundary(value, name.Length) {
-                best = name
-            }
-        }
-        return best
-    }
-
-    private func IsAgentFieldBoundary(value string, length int32) bool {
-        var end = length
-        while end < value.Length && (value[end] == ' ' || value[end] == '\t') {
-            end += 1
-        }
-        return end == value.Length || value[end] == ',' || value[end] == ')' ||
-            value[end] == '\r' || value[end] == '\n' ||
-            (value[end] == '.' && (end + 1 == value.Length || char.IsWhiteSpace(value[end + 1])))
-    }
-
     internal func MapBackgroundAgentId(rawId string, configuredName string?) string {
         if AgentIdMap.TryGetValue(rawId, out let existing) {
             return existing
         }
-        if AllocatedAgentNames.Contains(rawId) {
-            return rawId
-        }
         var stable string = ""
         if !string.IsNullOrWhiteSpace(configuredName) {
             let baseName = configuredName.Trim()
-            if AllocatedAgentNames.Add(baseName) {
+            if allocatedAgentNames.Add(baseName) {
                 stable = baseName
             } else {
                 var suffix = 1
-                while !AllocatedAgentNames.Add("$baseName-$suffix") {
+                while !allocatedAgentNames.Add("$baseName-$suffix") {
                     suffix += 1
                 }
                 stable = "$baseName-$suffix"
@@ -364,7 +327,7 @@ public class ReplayNormalizationState {
             while true {
                 let candidate = if nextBackgroundAgentIndex == 0 { "background-agent" } else { "background-agent-$nextBackgroundAgentIndex" }
                 nextBackgroundAgentIndex += 1
-                if AllocatedAgentNames.Add(candidate) {
+                if allocatedAgentNames.Add(candidate) {
                     stable = candidate
                     break
                 }
@@ -378,14 +341,11 @@ public class ReplayNormalizationState {
         if AgentIdMap.TryGetValue(rawId, out let existing) {
             return existing
         }
-        if AllocatedAgentNames.Contains(rawId) {
-            return rawId
-        }
         var stable string = ""
         while true {
             let candidate = if nextApiAgentIndex == 0 { "api-agent" } else { "api-agent-$nextApiAgentIndex" }
             nextApiAgentIndex += 1
-            if AllocatedAgentNames.Add(candidate) {
+            if allocatedAgentNames.Add(candidate) {
                 stable = candidate
                 break
             }

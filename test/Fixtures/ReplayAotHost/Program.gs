@@ -35,8 +35,8 @@ func Main() {
         "]}"
     for root in []string{"/", "/repo"} {
         let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: options.SessionDirectory)
-        let first = ReplayRequestNormalizer.NormalizeJson(request, builtIns).ToJson()
-        if first != ReplayRequestNormalizer.NormalizeJson(first, builtIns).ToJson() {
+        let first = ReplayRequestNormalizer.NormalizeJson(request, builtIns)
+        if first.ToJson() != ReplayRequestNormalizer.Normalize(first.ToReplayInput(), builtIns).ToJson() {
             throw InvalidOperationException("Native replay fixture is not idempotent for workdir $root.")
         }
     }

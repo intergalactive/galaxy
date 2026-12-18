@@ -89,6 +89,7 @@ public class ReplayRequestInput {
     public let Body JsonObject
     public let Headers IReadOnlyDictionary[string, string]?
     public let Endpoint string?
+    internal var AgentIdsAreNormalized bool = false
 
     public init(
         body JsonObject,
@@ -161,4 +162,11 @@ public class NormalizedReplayRequest {
     }
 
     public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
+
+    // Preserve provenance for re-normalization; raw JSON cannot distinguish aliases from runtime IDs.
+    public func ToReplayInput() ReplayRequestInput {
+        let input = ReplayRequestInput(ToJsonObject())
+        input.AgentIdsAreNormalized = true
+        return input
+    }
 }

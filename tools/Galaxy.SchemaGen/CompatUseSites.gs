@@ -53,7 +53,7 @@ internal class CompatUseSites {
             }
         } else if node.ValueKind == JsonValueKind.Object {
             for entry in node.EnumerateObject() {
-                if (entry.Name is "definitions" or "$$defs") && index.SiteKey(node) != "" &&
+                if (entry.Name is "definitions" or "$$defs") && index.IsSchemaSite(node) &&
                    entry.Value.ValueKind == JsonValueKind.Object {
                     for declaration in entry.Value.EnumerateObject() {
                         AddRoot(declaration.Value, false, CompatDirection.Invariant)
@@ -114,7 +114,7 @@ internal class CompatUseSites {
     }
 
     private func WalkChildren(value JsonElement, experimental bool, referenced bool, direction CompatDirection) {
-        if index.SiteKey(value) != "" {
+        if index.IsSchemaSite(value) {
             Walk(value, experimental, referenced, true, direction)
         } else if value.ValueKind == JsonValueKind.Object {
             for entry in value.EnumerateObject() {

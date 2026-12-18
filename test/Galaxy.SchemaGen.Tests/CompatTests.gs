@@ -5,6 +5,7 @@ import Galaxy.Tools.SchemaGen
 import System
 import System.IO
 import System.Linq
+import System.Text.Json
 import System.Threading.Tasks
 import Xunit
 
@@ -38,6 +39,44 @@ public class CompatTests {
         Assert.Equal(0, explicitDirectory.ExitCode)
         let ambiguous = await RunCompat(repo.Path, []string{"--base-git", commit, "--base-dir", commit})
         Assert.Equal(2, ambiguous.ExitCode)
+    }
+
+    @Theory
+    @InlineData(false, "stable", false)
+    @InlineData(false, "experimental", true)
+    @InlineData(true, "stable", false)
+    public func BooleanExtraPropertyRulesInheritStability(allowsExtras bool, parentStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let rule = if allowsExtras { "true" } else { "false" }
+        let before = ExtraRuleObject(false, rule, "")
+            .Replace("\"x-stability\":\"experimental\"", "\"x-stability\":\"$parentStability\"")
+        let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\",\"x-stability\":\"experimental\"}}")
+        pair.Change("api.schema.json", Api("", before), Api("", after))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if allowsExtras {
+            Assert.Empty(report.Findings)
+        } else {
+            let finding = Assert.Single(report.Findings)
+            Assert.Equal("/server/ping/result/properties/count", finding.Path)
+            Assert.Equal(canWaive, finding.Waivable)
+            Assert.Equal(canWaive, finding.Waived)
+        }
+    }
+
+    @Fact
+    public func BooleanSchemaSitesExcludeBooleanAnnotationsAndInstanceData() {
+        using let doc = JsonDocument.Parse("{\"type\":\"object\",\"additionalProperties\":false,\"propertyNames\":true," +
+            "\"readOnly\":true,\"examples\":[false],\"const\":false}")
+        let schema = doc.RootElement
+        let index = CompatSchemaIndex(schema)
+        let uses = CompatUseSites(index)
+        uses.AddRoot(schema, false, CompatDirection.Response)
+        Assert.True(uses.Stable(schema.GetProperty("additionalProperties")))
+        Assert.True(uses.Stable(schema.GetProperty("propertyNames")))
+        Assert.False(uses.Stable(schema.GetProperty("readOnly")))
+        Assert.False(uses.Stable(schema.GetProperty("const")))
+        Assert.False(uses.Stable(schema.GetProperty("examples")[0]))
     }
 
     @Theory
@@ -322,6 +361,7 @@ public class CompatTests {
     @InlineData(false, false, "stable", "experimental", false)
     @InlineData(false, false, "experimental", "stable", false)
     @InlineData(false, false, "experimental", "experimental", true)
+    @InlineData(false, true, "stable", "experimental", false)
     @InlineData(false, true, "experimental", "stable", false)
     @InlineData(false, true, "experimental", "experimental", true)
     @InlineData(true, false, "stable", "stable", false)

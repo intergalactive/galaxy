@@ -57,7 +57,7 @@ rule when the key is not declared. Pattern-bearing objects remain opaque:
 the whole-object check protects all pattern and extra-property rules in
 both revisions. An explicit property cannot waive a break to stable uses
 of an extra-property or pattern rule it replaces or narrows; that includes
-inline rules inheriting stability. A target
+inline rules inheriting stability, including boolean schemas. A target
 used in both request and response positions is structurally invariant, even
 when those uses occur in different revisions. References from named
 definitions also carry invariance to their targets. A target used by

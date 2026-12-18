@@ -37,6 +37,7 @@ internal class ApiReferences {
     private let positions Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let anchors Dictionary[(string, string), JsonElement] = Dictionary[(string, string), JsonElement]()
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
+    private let booleanSchemas HashSet[JsonElement] = HashSet[JsonElement]()
     internal let ContractRoots List[(JsonElement, string)] = List[(JsonElement, string)]()
 
     shared {
@@ -55,6 +56,8 @@ internal class ApiReferences {
                !anchors.TryAdd((resource, anchor.GetString()!!), node) {
                 errors.Add("SG003 $path/$$anchor: duplicate anchor in this schema resource.")
             }
+        } else if SchemaRules.IsBoolean(node) {
+            let _ = booleanSchemas.Add(node)
         }
         return position
     }
@@ -107,8 +110,7 @@ internal class ApiReferences {
         }
     }
 
-    internal func IndexedPath(node JsonElement) string ->
-        if schemas.TryGetValue(node, out let position) { position.Path } else { "" }
+    internal func IsSchemaSite(node JsonElement) bool -> schemas.ContainsKey(node) || booleanSchemas.Contains(node)
 
     internal func CheckCompatTargets(file string, errors List[string]) {
         for entry in schemas {

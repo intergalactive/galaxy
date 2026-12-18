@@ -115,5 +115,5 @@ internal class CompatSchemaIndex {
         }
     }
 
-    internal func SiteKey(site JsonElement) string -> references.IndexedPath(site)
+    internal func IsSchemaSite(site JsonElement) bool -> references.IsSchemaSite(site)
 }

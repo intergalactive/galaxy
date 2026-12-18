@@ -20,6 +20,9 @@ Galaxy Agent Runtime.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
 
+`Galaxy.Base` also provides
+[launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
+
 ## Building and Testing
 
 Requires `.NET SDK 11.0.101` (pinned in `global.json`) and `Gsharp.NET.Sdk 0.6.85`:

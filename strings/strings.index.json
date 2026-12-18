@@ -1009,6 +1009,19 @@
       ]
     },
     {
+      "id": "S02-021",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Message nesting exceeds 1000 levels"
+        },
+        {
+          "separator": "·",
+          "text": "Message id exceeds 4096 bytes"
+        }
+      ]
+    },
+    {
       "id": "S03-001",
       "aliasOf": "S18-019",
       "slots": {},

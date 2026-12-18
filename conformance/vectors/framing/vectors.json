@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "decode": [
+    {
+      "name": "leading-plus-and-case-insensitive-headers",
+      "framing": "content-length",
+      "wire": "cOnTeNt-LeNgTh: \t+12 \r\nIgnored: a:b\r\n\r\n{\"value\":42}",
+      "frames": [{"body": "{\"value\":42}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "trailing-length-suffix-and-lsp-type",
+      "framing": "content-length",
+      "wire": "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 12abc\r\n\r\n{\"value\":42}",
+      "frames": [{"body": "{\"value\":42}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "per-frame-encoding",
+      "framing": "content-length",
+      "wire": "Content-Length: 1\r\nContent-Type: application/msgpack\r\n\r\n*Content-Length: 2\r\nContent-Type: application/json\r\n\r\n{}",
+      "frames": [{"bodyHex": "2a", "encoding": "msgpack"}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "negative-length",
+      "framing": "content-length",
+      "wire": "Content-Length: -1\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "empty-length",
+      "framing": "content-length",
+      "wire": "Content-Length: \t\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "non-numeric-length",
+      "framing": "content-length",
+      "wire": "Content-Length: abc\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "unsupported-content-type-after-valid-frame",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\n\r\n{}Content-Length: 0\r\nContent-Type: text/plain\r\n\r\n",
+      "frames": [{"body": "{}", "encoding": "json"}],
+      "terminal": "fatal",
+      "message": "Unsupported Content-Type 'text/plain'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack"
+    },
+    {
+      "name": "header-without-colon",
+      "framing": "content-length",
+      "wire": "Content-Length: 0\r\nMissing colon\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "lf-only-header",
+      "framing": "content-length",
+      "wire": "Content-Length: 0\n\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "duplicate-length-same-value-with-valid-frame-after-fault",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\ncontent-length: 2\r\n\r\n{}Content-Length: 2\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "duplicate-length-different-value",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "duplicate-content-type",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\nContent-Type: application/json\r\ncontent-type: application/json\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "length-integer-overflow",
+      "framing": "content-length",
+      "wire": "Content-Length: 99999999999999999999999\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "eof-mid-header",
+      "framing": "content-length",
+      "wire": "Content-Length: 2\r\n\r",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "truncated-body",
+      "framing": "content-length",
+      "wire": "Content-Length: 3\r\n\r\n{}",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
+      "name": "ndjson-bom-blank-and-crlf",
+      "framing": "ndjson",
+      "wire": "\ufeff\n \t\r\n{\"value\":42}\r\n{}\n",
+      "frames": [{"body": "{\"value\":42}", "encoding": "json"}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-invalid-utf8-body-is-delimited",
+      "framing": "ndjson",
+      "wireHex": "ff0a7b7d0a",
+      "frames": [{"bodyHex": "ff", "encoding": "json"}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-partial-stream-bom-is-not-stripped",
+      "framing": "ndjson",
+      "wireHex": "efbb7b7d0a7b7d0a",
+      "frames": [{"bodyHex": "efbb7b7d", "encoding": "json", "rpcError": -32700}, {"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-bom-on-second-row-is-not-stripped",
+      "framing": "ndjson",
+      "wire": "{}\n\ufeff{}\n{}\n",
+      "frames": [
+        {"body": "{}", "encoding": "json"},
+        {"body": "\ufeff{}", "encoding": "json", "rpcError": -32700},
+        {"body": "{}", "encoding": "json"}
+      ],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-truncated-line",
+      "framing": "ndjson",
+      "wire": "{}",
+      "frames": [],
+      "terminal": "fatal"
+    }
+  ],
+  "encode": [
+    {"framing": "content-length", "body": "{\"value\":\"é\"}", "wire": "Content-Length: 14\r\n\r\n{\"value\":\"é\"}"},
+    {"framing": "ndjson", "body": "{\r\n \"text\" : \"A\u2028B\u2029C\\r\\n\" \r\n}", "wire": "{\"text\":\"A\\u2028B\\u2029C\\r\\n\"}\n"}
+  ]
+}

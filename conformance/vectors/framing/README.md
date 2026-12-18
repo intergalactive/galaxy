@@ -1,0 +1,13 @@
+# Byte-stream framing vectors (v1)
+
+`vectors.json` contains transport-only cases for shared use by the .NET, Python
+and TypeScript SDKs. For every byte field (`body` or `wire`), encode the JSON
+string as UTF-8 verbatim, or decode its corresponding `*Hex` field into bytes.
+Do not normalize line ends, escapes or BOMs. `decode` lists the frames in
+order; after providing all input and signaling EOF, expect the given terminal
+state. `fatal` is reported once, and no further frames can be read. If present,
+`message` is the exact error text. Payload validation is separate: for example,
+the invalid UTF-8 NDJSON row is still a delimited frame. Optional `rpcError`
+fields specify the JSON-RPC error code once a delimited body is classified.
+
+`encode` provides a JSON body and the exact expected wire bytes.

@@ -14,14 +14,18 @@ public class StringSlot {
 
     public init(name string, value string) {
         ValidateName(name)
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException(nameof(value)) }
         Name = name
         Value = value
     }
 
     shared {
         // Literal model-visible XML tags and markers must never become formatter variables.
-        private let reserved HashSet[string] = HashSet[string]((
+        private let reserved HashSet[string] = ReservedNames()
+
+        private func ReservedNames() HashSet[string] {
+            let names = HashSet[string](StringComparer.Ordinal)
+            for name in (
             "system_reminder current_datetime ide_selection working_directory_changed additional_directories_changed " +
             "tools_changed_notice mode_changed_notice plan_mode autopilot_mode todo_status lsp_servers code_context " +
             "additional_tool_instructions available_skills skill name description location untrusted_mcp_metadata " +
@@ -37,13 +41,17 @@ public class StringSlot {
             "cleared_tool_result user_messages message fleet_mode_instructions completion_checks check_output " +
             "worktree delegated_instructions skill-result review-result galaxy_runtime conversation_checkpoint " +
             "memory_consolidation stored_memories session_transcript"
-        ).Split(' '), StringComparer.Ordinal)
+            ).Split(' ') {
+                let _ = names.Add(name)
+            }
+            return names
+        }
 
         private let slotName Regex = Regex("\\A[A-Za-z][A-Za-z0-9 _.-]*\\z", RegexOptions.CultureInvariant)
 
         private func ValidateAsciiName(name string) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(name)
-            if !slotName.IsMatch(name) || name.EndsWith(' ') {
+            if name == nil { throw ArgumentNullException(nameof(name)) }
+            if !slotName.IsMatch(name) || name.EndsWith(" ", StringComparison.Ordinal) {
                 throw ArgumentException("Expected an ASCII slot name beginning with a letter.", "name")
             }
         }
@@ -100,14 +108,15 @@ public class StringEntry {
             declared.Add(binding.Spelling, binding.Name)
         }
         for pattern in Patterns {
-            let text = if contract == "" { pattern } else { pattern.Replace("{contract}", contract, StringComparison.Ordinal) }
+            let text = if contract == "" { pattern } else { pattern.Replace("{contract}", contract) }
             templates.Add(StringTemplate(text, declared))
         }
     }
 
     private init(id string, target string, line int32) {
-        ArgumentException.ThrowIfNullOrWhiteSpace(target)
-        ArgumentOutOfRangeException.ThrowIfNegative(line)
+        if target == nil { throw ArgumentNullException(nameof(target)) }
+        if string.IsNullOrWhiteSpace(target) { throw ArgumentException("Expected a nonblank target.", nameof(target)) }
+        if line < 0 { throw ArgumentOutOfRangeException(nameof(line)) }
         Id = id
         AliasOf = target
         AliasLine = line
@@ -176,14 +185,14 @@ internal class StringTemplate {
     }
 
     shared {
-        private let tokens Regex = Regex("<([^<>\\r\\n]+)>", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+        private let tokens Regex = Regex("<([^<>\\r\\n]+)>", RegexOptions.CultureInvariant)
 
         private func Compile(text string, bindings IReadOnlyDictionary[string, string]) []TemplateSpan {
             if bindings.Count == 0 {
                 return Array.Empty[TemplateSpan]()
             }
             let spans = List[TemplateSpan]()
-            for token in tokens.Matches(text) {
+            for token in tokens.Matches(text).Cast[Match]() {
                 if bindings.TryGetValue(token.Groups[1].Value, out let name) {
                     spans.Add(TemplateSpan(token.Index, token.Length, name))
                 }
@@ -201,9 +210,10 @@ internal class StringTemplate {
     internal func Format(id string, values []StringSlot) string {
         let supplied = Dictionary[string, string](StringComparer.Ordinal)
         for slot in values {
-            if !names.Contains(slot.Name) || !supplied.TryAdd(slot.Name, slot.Value) {
+            if !names.Contains(slot.Name) || supplied.ContainsKey(slot.Name) {
                 throw ArgumentException("$id: unknown or repeated slot <${slot.Name}>.", "values")
             }
+            supplied.Add(slot.Name, slot.Value)
         }
         for name in names {
             if !supplied.ContainsKey(name) {

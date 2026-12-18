@@ -65,43 +65,48 @@ public class JsonRpcMessage : IDisposable {
 }
 
 public shared class JsonRpcClassifier {
-    private enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse, DepthLimit, IdLimit }
-    private enum Member { Other, Version, Id, Method, Result, Error }
-
     public const InvalidRequestCode int32 = -32600
     public const ParseErrorCode int32 = -32700
     private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
     private let nullId JsonElement = JsonElement.Parse("null")
     private let invalidRequestFailure JsonRpcFailure = JsonRpcFailure(InvalidRequestCode, nullId)
     private let invalidRequest JsonRpcClassification = InvalidRequest(invalidRequestFailure)
-    private let depthLimit JsonRpcClassification =
-        FatalLimit("MaxJsonNestingDepth", Limits.MaxJsonNestingDepth, invalidRequestFailure)
-    private let idLimit JsonRpcClassification =
-        FatalLimit("MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes, invalidRequestFailure)
+    internal let DepthLimit JsonRpcClassification =
+        FatalLimit("nesting", Limits.MaxJsonNestingDepth, invalidRequestFailure)
+    internal let IdLimit JsonRpcClassification =
+        FatalLimit("id", Limits.MaxRawRequestIdBytes, invalidRequestFailure)
     private let parseError JsonRpcClassification = ParseError(JsonRpcFailure(ParseErrorCode, nullId))
 
     // Keep the input stable until classification returns. Accepted outcomes own a
     // message that the caller disposes after dispatch. The response hook only borrows its id.
     public func Classify(utf8 ReadOnlyMemory[uint8], tryAcceptResponse Func[JsonRpcIdToken, bool]? = nil) JsonRpcClassification {
-        var kind EnvelopeKind
-        var id JsonTokenType
-        var idStart int32
-        var idLength int32
+        let inspection = Inspect(utf8)
+        return Classify(utf8, inspection, tryAcceptResponse)
+    }
+
+    internal func Inspect(utf8 ReadOnlyMemory[uint8]) RpcInspection {
         try {
             let _ = strictUtf8.GetCharCount(utf8.Span)
-            kind = ScanEnvelope(utf8.Span, out id, out idStart, out idLength)
+            return ScanEnvelope(utf8.Span)
         } catch (JsonException) {
-            return parseError
+            return RpcInspection(EnvelopeKind.Malformed, JsonTokenType.None, 0, 0)
         } catch (DecoderFallbackException) {
-            return parseError
+            return RpcInspection(EnvelopeKind.Malformed, JsonTokenType.None, 0, 0)
         }
+    }
 
-        if kind == EnvelopeKind.DepthLimit { return depthLimit }
-        if kind == EnvelopeKind.IdLimit { return idLimit }
+    internal func Classify(utf8 ReadOnlyMemory[uint8], inspection RpcInspection,
+                           tryAcceptResponse Func[JsonRpcIdToken, bool]?) JsonRpcClassification {
+        let kind = inspection.Kind
+        let idStart = inspection.IdStart
+        let idLength = inspection.IdLength
+        if kind == EnvelopeKind.DepthLimit { return DepthLimit }
+        if kind == EnvelopeKind.IdLimit { return IdLimit }
+        if kind == EnvelopeKind.Malformed { return parseError }
         if kind == EnvelopeKind.Invalid { return invalidRequest }
         let isReply = kind == EnvelopeKind.Response || kind == EnvelopeKind.ErrorResponse
         if kind == EnvelopeKind.Unknown || (isReply &&
-            (tryAcceptResponse == nil || !tryAcceptResponse(JsonRpcIdToken(id, utf8.Slice(idStart, idLength))))) {
+            (tryAcceptResponse == nil || !tryAcceptResponse(JsonRpcIdToken(inspection.IdType, utf8.Slice(idStart, idLength))))) {
             return Unknown{}
         }
 
@@ -131,81 +136,45 @@ public shared class JsonRpcClassifier {
         }
     }
 
-    private func ScanEnvelope(
-        utf8 ReadOnlySpan[uint8], out id JsonTokenType, out idStart int32, out idLength int32
-    ) EnvelopeKind {
-        id = JsonTokenType.None
-        idStart = 0
-        idLength = 0
+    private func ScanEnvelope(utf8 ReadOnlySpan[uint8]) RpcInspection {
+        var id = JsonTokenType.None
+        var idStart = 0
+        var idLength = 0
         // Read one extra opener so the fatal violation is not confused with invalid JSON.
         var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth + 1})
         if !reader.Read() { throw JsonException("Expected a JSON body.") }
         if reader.TokenType != JsonTokenType.StartObject {
-            if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
+            if !SkipValue(ref reader) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
             let _ = reader.Read()
-            return EnvelopeKind.Invalid
+            return RpcInspection(EnvelopeKind.Invalid, id, 0, 0)
         }
 
-        var versionSeen = false
-        var method = JsonTokenType.None
-        var hasResult = false
-        var hasError = false
-        var validError = false
-        var valid = true
+        let shape = RpcEnvelopeShape()
         while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
             let member = GetMember(reader.ValueSpan)
             let _ = reader.Read()
             let token = reader.TokenType
+            shape.Record(member, token, reader.ValueSpan)
             switch member {
-                case Member.Version {
-                    valid = valid && !versionSeen && token == JsonTokenType.String && EqualsAscii(reader.ValueSpan, "2.0")
-                    versionSeen = true
-                }
-                case Member.Method {
-                    valid = valid && method == JsonTokenType.None
-                    method = token
-                }
-                case Member.Id {
-                    valid = valid && id == JsonTokenType.None
+                case RpcMember.Id {
                     id = token
                     idStart = int32(reader.TokenStartIndex)
-                    if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
+                    if !SkipValue(ref reader) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
                     idLength = int32(reader.BytesConsumed) - idStart
-                    if idLength > Limits.MaxRawRequestIdBytes { return EnvelopeKind.IdLimit }
+                    if idLength > Limits.MaxRawRequestIdBytes { return RpcInspection(EnvelopeKind.IdLimit, id, 0, 0) }
                     continue
                 }
-                case Member.Result {
-                    valid = valid && !hasResult
-                    hasResult = true
-                }
-                case Member.Error {
-                    valid = valid && !hasError
-                    hasError = true
-                    if !ReadErrorObject(ref reader, out validError) { return EnvelopeKind.DepthLimit }
+                case RpcMember.Error {
+                    if !ReadErrorObject(ref reader, out let validError) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
+                    shape.ValidError = validError
                     continue
                 }
-                case Member.Other { }
+                default { }
             }
-            if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
+            if !SkipValue(ref reader) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
         }
         let _ = reader.Read()
-        if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
-        if method != JsonTokenType.None {
-            if method != JsonTokenType.String || hasResult || hasError { return EnvelopeKind.Invalid }
-            if id == JsonTokenType.None { return EnvelopeKind.Notification }
-            return id == JsonTokenType.String ||
-                (id == JsonTokenType.Number && IsInteger(utf8.Slice(idStart, idLength)))
-                ? EnvelopeKind.Request : EnvelopeKind.Invalid
-        }
-
-        if !hasResult && !hasError {
-            return id == JsonTokenType.None ? EnvelopeKind.Unknown : EnvelopeKind.Invalid
-        }
-        if id != JsonTokenType.String && id != JsonTokenType.Number && id != JsonTokenType.Null {
-            return EnvelopeKind.Invalid
-        }
-        if hasResult { return EnvelopeKind.Response }
-        return validError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
+        return RpcInspection(shape.Kind, id, idStart, idLength)
     }
 
     private func SkipValue(ref reader Utf8JsonReader) bool {
@@ -226,39 +195,34 @@ public shared class JsonRpcClassifier {
         if reader.TokenType != JsonTokenType.StartObject {
             return SkipValue(ref reader)
         }
-        var hasCode = false
-        var hasMessage = false
-        var valid = true
+        let shape = RpcErrorShape()
         while reader.Read() && reader.TokenType != JsonTokenType.EndObject {
-            let name = reader.ValueSpan
-            let isCode = EqualsAscii(name, "code")
-            let isMessage = EqualsAscii(name, "message")
+            let member = GetErrorMember(reader.ValueSpan)
             let _ = reader.Read()
-            if isCode {
-                valid = valid && !hasCode && reader.TokenType == JsonTokenType.Number && IsInteger(reader.ValueSpan)
-                hasCode = true
-            } else if isMessage {
-                valid = valid && !hasMessage && reader.TokenType == JsonTokenType.String
-                hasMessage = true
-            }
+            shape.Record(member, reader.TokenType, reader.ValueSpan)
             if !SkipValue(ref reader) { return false }
         }
-        validError = valid && hasCode && hasMessage
+        validError = shape.IsValid
         return true
     }
 
-    private func GetMember(name ReadOnlySpan[uint8]) Member {
-        if EqualsAscii(name, "jsonrpc") { return Member.Version }
-        if EqualsAscii(name, "id") { return Member.Id }
-        if EqualsAscii(name, "method") { return Member.Method }
-        if EqualsAscii(name, "result") { return Member.Result }
-        if EqualsAscii(name, "error") { return Member.Error }
-        return Member.Other
+    internal func GetMember(name ReadOnlySpan[uint8]) RpcMember {
+        if EqualsAscii(name, "jsonrpc") { return RpcMember.Version }
+        if EqualsAscii(name, "id") { return RpcMember.Id }
+        if EqualsAscii(name, "method") { return RpcMember.Method }
+        if EqualsAscii(name, "result") { return RpcMember.Result }
+        if EqualsAscii(name, "error") { return RpcMember.Error }
+        return RpcMember.Other
     }
 
+    internal func GetErrorMember(name ReadOnlySpan[uint8]) RpcErrorMember {
+        if EqualsAscii(name, "code") { return RpcErrorMember.Code }
+        if EqualsAscii(name, "message") { return RpcErrorMember.Message }
+        return RpcErrorMember.Other
+    }
     // Envelope names are ASCII. Compare escapes without decoding unrelated names,
     // which can contain the lone surrogates we repair only for accepted bodies.
-    private func EqualsAscii(escaped ReadOnlySpan[uint8], expected string) bool {
+    internal func EqualsAscii(escaped ReadOnlySpan[uint8], expected string) bool {
         if escaped.Length < expected.Length || escaped.Length > 6 * expected.Length { return false }
         var offset = 0
         for c in expected {
@@ -275,7 +239,7 @@ public shared class JsonRpcClassifier {
         return offset == escaped.Length
     }
 
-    private func IsInteger(number ReadOnlySpan[uint8]) bool {
+    internal func IsInteger(number ReadOnlySpan[uint8]) bool {
         let (_, digits, power) = DecimalLayout(number)
         return digits == 0 || power >= 0L
     }
@@ -405,4 +369,95 @@ public class RuntimeRequestIds {
 
     public func TryAcceptResponse(id JsonRpcIdToken) bool ->
         id.TryGetPositiveInt64(out let number) && TryRemove(number)
+}
+internal struct RpcInspection {
+    internal let Kind EnvelopeKind
+    internal let IdType JsonTokenType
+    internal let IdStart int32
+    internal let IdLength int32
+
+    internal init(kind EnvelopeKind, idType JsonTokenType, idStart int32, idLength int32) {
+        Kind = kind
+        IdType = idType
+        IdStart = idStart
+        IdLength = idLength
+    }
+}
+
+internal enum EnvelopeKind { Malformed, Invalid, Unknown, Request, Notification, Response, ErrorResponse, DepthLimit, IdLimit }
+internal enum RpcMember { Other, Version, Id, Method, Result, Error }
+internal enum RpcErrorMember { Other, Code, Message }
+
+internal class RpcEnvelopeShape {
+    private var versionSeen bool
+    private var method JsonTokenType
+    private var id JsonTokenType
+    private var integerId bool
+    private var hasResult bool
+    private var hasError bool
+    private var valid bool = true
+    internal var ValidError bool
+
+    internal func Record(member RpcMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
+        switch member {
+            case RpcMember.Version {
+                valid = valid && !versionSeen && token == JsonTokenType.String && JsonRpcClassifier.EqualsAscii(value, "2.0")
+                versionSeen = true
+            }
+            case RpcMember.Method {
+                valid = valid && method == JsonTokenType.None
+                method = token
+            }
+            case RpcMember.Id {
+                valid = valid && id == JsonTokenType.None
+                id = token
+                integerId = token == JsonTokenType.Number && JsonRpcClassifier.IsInteger(value)
+            }
+            case RpcMember.Result {
+                valid = valid && !hasResult
+                hasResult = true
+            }
+            case RpcMember.Error {
+                valid = valid && !hasError
+                hasError = true
+            }
+            default { }
+        }
+    }
+
+    internal prop Kind EnvelopeKind {
+        get {
+            if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
+            if method != JsonTokenType.None {
+                if method != JsonTokenType.String || hasResult || hasError { return EnvelopeKind.Invalid }
+                if id == JsonTokenType.None { return EnvelopeKind.Notification }
+                return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
+            }
+            if !hasResult && !hasError {
+                return id == JsonTokenType.None ? EnvelopeKind.Unknown : EnvelopeKind.Invalid
+            }
+            if id != JsonTokenType.String && id != JsonTokenType.Number && id != JsonTokenType.Null {
+                return EnvelopeKind.Invalid
+            }
+            if hasResult { return EnvelopeKind.Response }
+            return ValidError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
+        }
+    }
+}
+
+internal class RpcErrorShape {
+    private var hasCode bool
+    private var hasMessage bool
+    private var valid bool = true
+    internal prop IsValid bool -> valid && hasCode && hasMessage
+
+    internal func Record(member RpcErrorMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
+        if member == RpcErrorMember.Code {
+            valid = valid && !hasCode && token == JsonTokenType.Number && JsonRpcClassifier.IsInteger(value)
+            hasCode = true
+        } else if member == RpcErrorMember.Message {
+            valid = valid && !hasMessage && token == JsonTokenType.String
+            hasMessage = true
+        }
+    }
 }

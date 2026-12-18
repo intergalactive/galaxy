@@ -21,7 +21,8 @@ Galaxy Agent Runtime.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
 
 `Galaxy.Base` also provides
-[launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
+[shared byte-stream framing](docs/adr/0024-content-length-and-ndjson-framing.md)
+and [launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
 
 ## Building and Testing
 

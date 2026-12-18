@@ -33,7 +33,7 @@ public shared class Limits {
 
     public const ConnectionCloseAttempts int32 = 30
     public prop ConnectionCloseAttemptTimeout TimeSpan -> TimeSpan.FromSeconds(1)
-    public prop ConnectionCloseTotalTimeout TimeSpan -> ConnectionCloseAttemptTimeout * ConnectionCloseAttempts
+    public prop ConnectionCloseTotalTimeout TimeSpan -> TimeSpan.FromTicks(ConnectionCloseAttemptTimeout.Ticks * ConnectionCloseAttempts)
     public prop ConnectionCloseCleanupTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop CAbiCloseQuiesceTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop ServerShutdownTimeout TimeSpan -> TimeSpan.FromSeconds(30)

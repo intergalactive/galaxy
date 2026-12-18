@@ -1,0 +1,416 @@
+package Galaxy.Base.Tests.Protocol
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
+import Galaxy.Base.Time
+import System
+import System.Buffers
+import System.IO
+import System.IO.Pipelines
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+import Xunit
+
+@CollectionDefinition("Framing allocation", DisableParallelization = true)
+public class FramingAllocationCollection {}
+
+@Collection("Framing allocation")
+public class FramedJsonRpcConnectionTests {
+    @Theory
+    @InlineData(FramingKind.ContentLength, "-1")
+    @InlineData(FramingKind.ContentLength, "")
+    @InlineData(FramingKind.ContentLength, "abc")
+    @InlineData(FramingKind.ContentLength, "oversize-header")
+    @InlineData(FramingKind.Ndjson, "xxxxxxxxxxxxxxxxx")
+    public async func FatalFaultAttemptsOneFlushAndClosesAtFiveVirtualSeconds(framing FramingKind, invalid string) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(true)
+        var closed = 0
+        let start = clock.GetTimestamp()
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {
+            closed += 1
+            Assert.Equal(TimeSpan.FromSeconds(5), clock.GetElapsedTime(start))
+        }, maxNdjsonLineBytes: 16)
+        let running = connection.RunAsync(_ -> throw InvalidOperationException("Nothing should be dispatched."), CancellationToken.None)
+
+        let wire = invalid == "oversize-header" ? String('x', 65 * 1024) :
+            framing == FramingKind.ContentLength ? "Content-Length: " + invalid + "\r\n\r\n" : invalid
+        await WriteText(pipe, wire)
+        await sink.FlushStarted.Task
+        Assert.False(connection.TrySend(Bytes("{}")))
+        clock.Advance(TimeSpan.FromMilliseconds(4999))
+        Assert.False(running.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        await running
+        pipe.Writer.Complete()
+
+        Assert.Equal(1, closed)
+        using let error = await ReadReply(sink, framing)
+        AssertError(error, -32700)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+        Assert.False(connection.TrySend(Bytes("{}")))
+    }
+
+    @Fact
+    public async func EarlierFramesAreAnsweredBeforeTheExactContentTypeError() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        var closed = 0
+        let start = clock.GetTimestamp()
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock,
+            () -> { closed += 1 })
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        await WriteText(pipe, Request(FramingKind.ContentLength, 1) +
+            "Content-Length: 0\r\nContent-Type: text/plain\r\n\r\n" + Request(FramingKind.ContentLength, 2))
+        await running
+        pipe.Writer.Complete()
+
+        using let earlier = await ReadReply(sink, FramingKind.ContentLength)
+        AssertResult(earlier, 1)
+        using let error = await ReadReply(sink, FramingKind.ContentLength)
+        AssertError(error, -32700)
+        Assert.Equal("Unsupported Content-Type 'text/plain'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack",
+            error.RootElement.GetProperty("error").GetProperty("message").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S02_008, []StringSlot{StringSlot("value", "text/plain")}),
+            error.RootElement.GetProperty("error").GetProperty("message").GetString())
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+        Assert.True(sink.FlushStarted.Task.IsCompleted)
+        Assert.Equal(1, closed)
+        Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(start))
+    }
+
+    @Fact
+    public async func InvalidNdjsonRowsAreRecoverableOnTheSameConnection() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, sink, tasks, clock, () -> closed.SetResult())
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        await WriteText(pipe, "\ufeff\r\n \t\nnot-json\r\n")
+        let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8]([]uint8{0xc3, 0x28, 10}))
+        await WriteText(pipe, Request(FramingKind.Ndjson, 1))
+
+        using let invalidJson = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(invalidJson, -32700)
+        using let invalidUtf8 = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(invalidUtf8, -32700)
+        using let next = await ReadReply(sink, FramingKind.Ndjson)
+        AssertResult(next, 1)
+        Assert.False(closed.Task.IsCompleted)
+        Assert.False(running.IsCompleted)
+        pipe.Writer.Complete()
+        await running
+        Assert.True(closed.Task.IsCompleted)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func PartialAndMisplacedNdjsonBomsAreRecoverable() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, sink, tasks, clock, () -> {})
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+
+        let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8]([]uint8{0xef, 0xbb}))
+        await WriteText(pipe, Request(FramingKind.Ndjson, 1) + "\ufeff" + Request(FramingKind.Ndjson, 2) + Request(FramingKind.Ndjson, 3))
+        using let partial = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(partial, -32700)
+        using let misplaced = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(misplaced, -32700)
+        using let next = await ReadReply(sink, FramingKind.Ndjson)
+        AssertResult(next, 3)
+        pipe.Writer.Complete()
+        await running
+    }
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func BudgetRefusalDoesNotCloseAndDisposingTheHandlerLeaseRestoresAdmission(framing FramingKind) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let first = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        let wire = Request(framing, 1)
+        let charge = int64(Limits.RetainedRequestOverheadBytes + wire.Length - (framing == FramingKind.Ndjson ? 1 : 0))
+        let budget = RetainedBytesBudget(charge)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> closed.SetResult(), budget)
+        let running = connection.RunAsync(message -> {
+            let request = Assert.IsType[Request](message.Classification)
+            if request.Message.Id.GetInt32() == 1 { first.SetResult(message) }
+            else { Reply(connection, message) }
+        }, CancellationToken.None)
+
+        await WriteText(pipe, wire)
+        using let inFlight = await first.Task
+        Assert.Equal(charge, budget.RetainedBytes)
+        let largeId = IdOfLength(Limits.MaxRawRequestIdBytes)
+        await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$largeId,\"method\":\"ping\"}"))
+        using let rejected = await ReadReply(sink, framing)
+        Assert.Equal(largeId, rejected.RootElement.GetProperty("id").GetRawText())
+        let error = rejected.RootElement.GetProperty("error")
+        Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+        Assert.Equal("over its retained-request byte budget", error.GetProperty("message").GetString())
+        Assert.False(closed.Task.IsCompleted)
+
+        inFlight.Dispose()
+        Assert.Equal(0L, budget.RetainedBytes)
+        await WriteText(pipe, Request(framing, 3))
+        using let allowed = await ReadReply(sink, framing)
+        AssertResult(allowed, 3)
+        Assert.False(closed.Task.IsCompleted)
+        pipe.Writer.Complete()
+        await running
+        Assert.Equal(0L, budget.RetainedBytes)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength, true, false)
+    @InlineData(FramingKind.ContentLength, false, false)
+    @InlineData(FramingKind.ContentLength, true, true)
+    @InlineData(FramingKind.ContentLength, false, true)
+    @InlineData(FramingKind.Ndjson, true, false)
+    @InlineData(FramingKind.Ndjson, false, false)
+    @InlineData(FramingKind.Ndjson, true, true)
+    @InlineData(FramingKind.Ndjson, false, true)
+    public async func ProtocolLimitWinsOverBudgetAndClosesAfterOneFinalFrame(
+        framing FramingKind, depth bool, overBudget bool
+    ) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(true, afterFrames: 2)
+        let budget = RetainedBytesBudget(overBudget ? 4300L : Limits.MaxRetainedRequestBytesPerConnection)
+        var closed = 0
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> { closed += 1 }, budget)
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+
+        let id = depth ? "1" : IdOfLength(Limits.MaxRawRequestIdBytes + 1)
+        let params = depth ? Nested(Limits.MaxJsonNestingDepth) : "{}"
+        let bad = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$id,\"params\":$params}")
+        await WriteText(pipe, Request(framing, 7) + bad + Request(framing, 8))
+        using let earlier = await ReadReply(sink, framing)
+        AssertResult(earlier, 7)
+        using let reply = await ReadReply(sink, framing)
+        AssertError(reply, -32600)
+        let error = reply.RootElement.GetProperty("error")
+        let message = depth ? "Message nesting exceeds 1000 levels" : "Message id exceeds 4096 bytes"
+        Assert.Equal(message, error.GetProperty("message").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S02_021, depth ? 0 : 1), error.GetProperty("message").GetString())
+        let data = error.GetProperty("data")
+        Assert.Equal(depth ? "nesting" : "id", data.GetProperty("limit").GetString())
+        Assert.Equal(depth ? Limits.MaxJsonNestingDepth : Limits.MaxRawRequestIdBytes, data.GetProperty("max").GetInt32())
+        await sink.FlushStarted.Task
+        clock.Advance(TimeSpan.FromMilliseconds(4999))
+        Assert.False(running.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        await running
+        pipe.Writer.Complete()
+        Assert.Equal(1, closed)
+        Assert.Equal(0L, budget.RetainedBytes)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func ExactIdAndNestingBoundariesAreAccepted(framing FramingKind) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        let id = IdOfLength(Limits.MaxRawRequestIdBytes)
+        let params = Nested(Limits.MaxJsonNestingDepth - 1)
+        await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$id,\"params\":$params}"))
+        pipe.Writer.Complete()
+        using let reply = await ReadReply(sink, framing)
+        Assert.Equal(id, reply.RootElement.GetProperty("id").GetRawText())
+        Assert.True(reply.RootElement.GetProperty("result").GetBoolean())
+        await running
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func RefusalDoesNotAllocateTheBody(framing FramingKind) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let sink = RecordingSink(false)
+        let pipe = Pipe(PipeOptions(pauseWriterThreshold: 64 * 1024, resumeWriterThreshold: 32 * 1024))
+        let budget = RetainedBytesBudget(8192)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {}, budget)
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"blob\":\""
+        let id = IdOfLength(Limits.MaxRawRequestIdBytes)
+        let suffix = "\"},\"id\":" + id + "}"
+        let blobBytes = 8 * 1024 * 1024
+        let block = [16384]uint8
+        block.AsSpan().Fill(uint8('x'))
+        let before = GC.GetTotalAllocatedBytes(true)
+        let length = prefix.Length + blobBytes + suffix.Length
+        await WriteText(pipe, framing == FramingKind.Ndjson ? prefix : "Content-Length: $length\r\n\r\n" + prefix)
+        for i in 0 ... blobBytes / block.Length {
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](block))
+        }
+        await WriteText(pipe, framing == FramingKind.Ndjson ? suffix + "\n" : suffix)
+        using let refused = await ReadReply(sink, framing)
+        Assert.Equal(id, refused.RootElement.GetProperty("id").GetRawText())
+        Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.InRange(GC.GetTotalAllocatedBytes(true) - before, 0L, int64(blobBytes / 2))
+        Assert.Equal(0L, budget.RetainedBytes)
+        await WriteText(pipe, Request(framing, 3))
+        using let next = await ReadReply(sink, framing)
+        AssertResult(next, 3)
+        pipe.Writer.Complete()
+        await running
+    }
+
+    @Fact
+    public async func OversizeUnterminatedNdjsonIsFatalAtTheProductionLimit() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let input = RepeatedPipeReader(Limits.MaxNdjsonLineBytes + 1L)
+        let sink = RecordingSink(true)
+        var closed = 0
+        let connection = FramedJsonRpcConnection(input, FramingKind.Ndjson, sink, tasks, clock,
+            () -> { closed += 1 }, RetainedBytesBudget(8192))
+        let running = connection.RunAsync(_ -> throw InvalidOperationException("Nothing should be dispatched."), CancellationToken.None)
+        using let error = await ReadReply(sink, FramingKind.Ndjson)
+        AssertError(error, -32700)
+        Assert.Contains("byte limit", error.RootElement.GetProperty("error").GetProperty("message").GetString())
+        await sink.FlushStarted.Task
+        Assert.False(running.IsCompleted)
+        clock.Advance(TimeSpan.FromSeconds(5))
+        await running
+        Assert.Equal(Limits.MaxNdjsonLineBytes + 1L, input.BytesDelivered)
+        Assert.Equal(1, closed)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    private func IdOfLength(length int32) string -> "\"\\u0061" + String('x', length - 8) + "\""
+
+    private func Nested(depth int32) string -> String('[', depth) + "0" + String(']', depth)
+
+    private func Request(framing FramingKind, id int32) string {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}"
+        return FrameText(framing, body)
+    }
+
+    private func FrameText(framing FramingKind, body string) string ->
+        framing == FramingKind.Ndjson ? body + "\n" : "Content-Length: ${Encoding.UTF8.GetByteCount(body)}\r\n\r\n" + body
+
+    private func Reply(connection FramedJsonRpcConnection, message InboundJsonRpcMessage) {
+        using let owned = message
+        let request = Assert.IsType[Request](owned.Classification)
+        let output = ArrayBufferWriter[uint8]()
+        using let json = Utf8JsonWriter(output)
+        json.WriteStartObject()
+        json.WriteString("jsonrpc", "2.0")
+        json.WritePropertyName("id")
+        request.Message.WriteIdValue(json)
+        json.WriteBoolean("result", true)
+        json.WriteEndObject()
+        json.Flush()
+        Assert.True(connection.TrySend(output.WrittenMemory))
+    }
+
+    private func AssertError(reply JsonDocument, code int32) {
+        Assert.Equal("2.0", reply.RootElement.GetProperty("jsonrpc").GetString())
+        Assert.Equal(JsonValueKind.Null, reply.RootElement.GetProperty("id").ValueKind)
+        Assert.Equal(code, reply.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    private func AssertResult(reply JsonDocument, id int32) {
+        Assert.Equal(id, reply.RootElement.GetProperty("id").GetInt32())
+        Assert.True(reply.RootElement.GetProperty("result").GetBoolean())
+    }
+
+    private async func WriteText(pipe Pipe, text string) Task {
+        let _ = await pipe.Writer.WriteAsync(Bytes(text))
+    }
+
+    private func Bytes(text string) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(text))
+
+    private async func ReadReply(sink RecordingSink, framing FramingKind) Task[JsonDocument] {
+        let bytes = await sink.Frames.Reader.ReadAsync()
+        using let stream = MemoryStream(bytes.ToArray())
+        let reader = PipeReader.Create(stream)
+        try {
+            let codec = FramingSelector.Create(framing, reader)
+            let frame = Assert.IsType[Frame](await codec.ReadNextAsync(CancellationToken.None))
+            return JsonDocument.Parse(frame.Body)
+        } finally { reader.Complete() }
+    }
+
+    private class RecordingSink : IOutboundFrameSink {
+        internal let Frames Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        internal let FlushStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let gate TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let stall bool
+        private let afterFrames int32
+        private var written int32
+
+        internal init(stall bool, afterFrames int32 = 1) {
+            this.stall = stall
+            this.afterFrames = afterFrames
+        }
+
+        public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            cancellationToken.ThrowIfCancellationRequested()
+            written += 1
+            Assert.True(Frames.Writer.TryWrite(frame))
+            return ValueTask.CompletedTask
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask {
+            if written < afterFrames { return ValueTask.CompletedTask }
+            let _ = FlushStarted.TrySetResult()
+            return stall ? ValueTask(gate.Task.WaitAsync(cancellationToken)) : ValueTask.CompletedTask
+        }
+    }
+
+    private class RepeatedPipeReader : PipeReader {
+        private let length int64
+        private let block []uint8 = [64 * 1024]uint8
+        internal prop BytesDelivered int64
+
+        internal init(length int64) {
+            this.length = length
+            block.AsSpan().Fill(uint8(' '))
+        }
+
+        public override func ReadAsync(cancellationToken CancellationToken = default(CancellationToken)) ValueTask[ReadResult] {
+            cancellationToken.ThrowIfCancellationRequested()
+            let _ = TryRead(out let result)
+            return ValueTask[ReadResult](result)
+        }
+
+        public override func TryRead(out result ReadResult) bool {
+            let count = int32(Math.Min(length - BytesDelivered, block.Length))
+            BytesDelivered += count
+            result = ReadResult(ReadOnlySequence[uint8](ReadOnlyMemory[uint8](block, 0, count)), false, count == 0)
+            return true
+        }
+
+        public override func AdvanceTo(consumed SequencePosition) {}
+        public override func AdvanceTo(consumed SequencePosition, examined SequencePosition) {}
+        public override func CancelPendingRead() {}
+        public override func Complete(exception Exception? = nil) {}
+    }
+}

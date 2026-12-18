@@ -115,7 +115,9 @@ internal class ContainmentSupervisor : ContainmentBackend {
             let launch = PrepareHost(hostStart, pipeName)
             let pipes = SupervisorChannels.Create(pipeName)
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
-            deadline.CancelAfter(TimeSpan.FromSeconds(5))
+            // A cold supervisor startup and all four pipe connections share this
+            // budget. The caller can still enforce an earlier deadline.
+            deadline.CancelAfter(TimeSpan.FromSeconds(30))
             var host SupervisorHost
             try {
                 host = SupervisorHost.Start(launch)

@@ -83,6 +83,33 @@ public class ContainmentDecisionsTests {
     }
 
     @Fact
+    public func MacKeepsFreshPendingIdentityWhenOldTokenIsRetiredInTheSameScan() {
+        var listed = true
+        var gone = false
+        var identity = UnixIdentity(13, 1, 1, 21, 21, true)
+        let tracker = MacTreeTracker(10, 5,
+            (_, group) -> MacPidListing(true, if group && listed { []int32{21} } else { []int32{} }),
+            _ -> MacIdentityRead(if gone { nil } else { identity }, gone))
+
+        tracker.Refresh(true)
+        Assert.Contains(21, tracker.Suspects())
+
+        // The second listing sees the new incarnation before the pending sweep retires the old one.
+        identity = UnixIdentity(13, 2, 1, 21, 21, true)
+        tracker.Refresh(true)
+        listed = false
+        tracker.Refresh(true)
+        Assert.True(tracker.Unconfirmed)
+        Assert.Contains(21, tracker.Suspects())
+        tracker.SignalMembers(_ -> { throw InvalidOperationException("An unresolved incarnation must not be signaled.") })
+
+        gone = true
+        tracker.Refresh(true)
+        Assert.False(tracker.Unconfirmed)
+        Assert.Empty(tracker.Suspects())
+    }
+
+    @Fact
     public func MacRetainsKnownButUnreadableDetachedIdentityAndNeverSignalsItsReplacement() {
         var groupHasChild = true
         var identity UnixIdentity? = UnixIdentity(13, 0, 10, 10, 0, true)

@@ -47,7 +47,9 @@ failed or nonempty independent listing of the original group (except for
 the reserved root). If a parent exits during a successful child listing,
 the returned PIDs stay pending and cannot authorize signaling. A pending
 start token, when readable, lets a later scan distinguish the original
-sighting from PID reuse. A timeout reports what is still observed or unresolved.
+sighting from PID reuse. Each incarnation has its own pending entry: retiring
+an older token does not resolve a newer sighting of the same PID. A timeout
+reports what is still observed or unresolved.
 
 On Windows, only the supervisor opens inheritable driver pipe clients,
 passes them via an explicit handle list, and closes its copies immediately
@@ -58,7 +60,9 @@ on a process-wide lock or writing into a suspended process.
 
 The supervisor uses current-user-only control and stdio channels. It starts
 the driver only after the owner acknowledges the stdio connections, so
-even a driver that exits immediately cannot race connection setup. EOF on the control channel
+even a driver that exits immediately cannot race connection setup. Cold
+startup has a separate bounded handshake; caller cancellation may end it
+earlier. EOF on the control channel
 triggers hard cleanup if the owner disconnects. The supervisor is not a
 security sandbox and must remain alive; Linux also needs visible procfs
 and permission to signal the tree. Hard termination has a separate bounded

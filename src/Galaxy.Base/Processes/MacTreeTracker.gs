@@ -31,7 +31,7 @@ internal class MacTreeTracker {
     private let list Func[int32, bool, MacPidListing]
     private let read Func[int32, MacIdentityRead]
     private let known Dictionary[int32, UnixIdentity] = Dictionary[int32, UnixIdentity]()
-    private let pending Dictionary[int32, UnixIdentity?] = Dictionary[int32, UnixIdentity?]()
+    private let pending Dictionary[int32, HashSet[(int64, int64)?]] = Dictionary[int32, HashSet[(int64, int64)?]]()
     private let unreadableKnown HashSet[int32] = HashSet[int32]()
     private let live HashSet[int32] = HashSet[int32]()
     private let groupSurvivors HashSet[int32] = HashSet[int32]()
@@ -84,11 +84,14 @@ internal class MacTreeTracker {
             if observation.Gone {
                 let _ = pending.Remove(pid)
             } else if let identity = observation.Identity {
-                let previous = pending[pid]
-                if !identity.Live || (previous != nil && !previous.SameProcess(identity)) {
+                let tokens = pending[pid]
+                let current = identity.StartToken()
+                if !identity.Live || (!tokens.Contains(current) && !tokens.Contains(nil)) {
                     let _ = pending.Remove(pid)
                 } else {
-                    pending[pid] = identity
+                    // This lookup retires older incarnations and pins any unreadable sighting.
+                    tokens.Clear()
+                    let _ = tokens.Add(current)
                 }
             }
         }
@@ -98,7 +101,7 @@ internal class MacTreeTracker {
             let observation = read(pid)
             if let identity = observation.Identity {
                 if known[pid].SameProcess(identity) && identity.Live {
-                    let _ = pending.Remove(pid)
+                    ConfirmPending(pid, identity.StartToken())
                     let _ = live.Add(pid)
                     queue.Enqueue(pid)
                     continue
@@ -167,7 +170,7 @@ internal class MacTreeTracker {
                     return
                 }
                 known[pid] = identity
-                let _ = pending.Remove(pid)
+                ConfirmPending(pid, identity.StartToken())
                 return
             }
             if known.TryGetValue(pid, out let previous) && previous.SameProcess(identity) {
@@ -179,8 +182,21 @@ internal class MacTreeTracker {
 
     private func RememberPending(pid int32, observation MacIdentityRead) {
         if !observation.Gone && (observation.Identity?.Live ?? true) {
-            if !pending.TryGetValue(pid, out let previous) || previous == nil {
-                pending[pid] = observation.Identity
+            if !pending.TryGetValue(pid, out var tokens) {
+                tokens = HashSet[(int64, int64)?]()
+                pending.Add(pid, tokens)
+            }
+            let token (int64, int64)? = if let identity = observation.Identity { identity.StartToken() } else { nil }
+            let _ = tokens.Add(token)
+        }
+    }
+
+    private func ConfirmPending(pid int32, token (int64, int64)) {
+        if pending.TryGetValue(pid, out let tokens) {
+            let _ = tokens.Remove(nil)
+            let _ = tokens.Remove(token)
+            if tokens.Count == 0 {
+                let _ = pending.Remove(pid)
             }
         }
     }

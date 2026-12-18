@@ -489,6 +489,10 @@ internal class UnixIdentity {
     internal func SameProcess(other UnixIdentity) bool {
         return secondsOrTicks == other.secondsOrTicks && micros == other.micros
     }
+
+    internal func StartToken() (int64, int64) {
+        return (secondsOrTicks, micros)
+    }
 }
 
 internal class UnixMember : IDisposable {

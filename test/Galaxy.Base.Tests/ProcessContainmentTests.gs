@@ -139,7 +139,9 @@ public class ProcessContainmentTests {
     }
 
     shared {
-        private func Watchdog() CancellationTokenSource -> CancellationTokenSource(TimeSpan.FromSeconds(15))
+        // The orphan test starts two supervisors; this bounds failures without
+        // imposing a shorter cold-start limit than the production launcher.
+        private func Watchdog() CancellationTokenSource -> CancellationTokenSource(TimeSpan.FromSeconds(75))
 
         private func Fixture(mode string = "", detail string = "") ContainmentLaunch {
             let args = List[string]{Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")}

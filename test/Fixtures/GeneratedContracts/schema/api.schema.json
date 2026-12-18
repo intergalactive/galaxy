@@ -270,9 +270,18 @@
     "FixtureAnyTag": { "$ref": "#/definitions/FixtureAny", "const": "fixed" },
     "FixtureNullableTag": {
       "$id": "fixture-nullable-tag",
-      "$defs": { "Value": { "oneOf": [{ "type": "string" }, { "type": "null" }] } },
+      "$defs": { "Value": { "type": ["string", "null"] } },
       "$ref": "#/$defs/Value",
       "const": "fixed"
+    },
+    "FixtureAutoMode": { "const": "auto" },
+    "FixtureObjectShapedMode": {
+      "$ref": "#/definitions/FixtureAutoMode",
+      "properties": { "label": { "type": "string" } }
+    },
+    "FixtureModeContainer": {
+      "required": ["mode"],
+      "properties": { "mode": { "$ref": "#/definitions/FixtureObjectShapedMode" } }
     },
     "LiteralDefaults": {
       "required": ["authored", "inherited", "nullableTag", "tag", "viaConstAlias", "viaEnumAlias"],

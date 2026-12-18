@@ -94,8 +94,12 @@ internal partial class WireEmitter {
         }
         Register(name)
         let literal = ResolveStringLiteral(references, node, anchor)
-        if literal.State == StringLiteralState.Conflict {
+        if literal.State is StringLiteralState.Conflict or StringLiteralState.Unsupported {
             Scalar(name, node, "JsonElement")
+            return
+        }
+        if literal.State == StringLiteralState.Literal {
+            Scalar(name, node, "string")
             return
         }
         let (branch, branchAnchor, projection) = ValueBranch(references, node, anchor)
@@ -113,7 +117,7 @@ internal partial class WireEmitter {
                 } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
                 } else {
-                    Scalar(name, schema, ProjectedLiteralType(branch, schema, name, literal.Value))
+                    Scalar(name, schema, "JsonElement")
                 }
                 return
             }
@@ -137,7 +141,7 @@ internal partial class WireEmitter {
             } else {
                 let representation = NumericRepresentation(references, node, anchor, branch, branchAnchor, name)
                 let kind = if representation != "" { representation }
-                           else { ComposedValueType(branch, schema, name, literal.Value) }
+                           else { ComposedValueType(branch, schema, name) }
                 Scalar(name, schema, kind)
             }
         } finally {
@@ -224,8 +228,11 @@ internal partial class WireEmitter {
     private func MemberType(
         root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?, literal StringLiteralResolution
     ) string {
-        if literal.State == StringLiteralState.Conflict {
+        if literal.State is StringLiteralState.Conflict or StringLiteralState.Unsupported {
             return "JsonElement"
+        }
+        if literal.State == StringLiteralState.Literal {
+            return "string"
         }
         let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
@@ -235,7 +242,7 @@ internal partial class WireEmitter {
                 return representation
             }
             if ProjectNullableObject(field, anchor, branch, branchAnchor, schema, choice) == nil {
-                return ProjectedLiteralType(branch, schema, wire, literal.Value)
+                return "JsonElement"
             }
             let key = (field, references.UpdateDynamicAnchor(field, anchor))
             if activeNames.TryGetValue(key, out let active) {
@@ -298,7 +305,7 @@ internal partial class WireEmitter {
             inlineNames.Add(key, suggested)
             return suggested
         }
-        return ComposedValueType(branch, schema, wire, literal.Value)
+        return ComposedValueType(branch, schema, wire)
     }
 
     private func ProjectNullableObject(
@@ -823,7 +830,7 @@ func ValueType(schema JsonElement, wire string) string {
         return "decimal"
     }
 
-    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || StringLiteralOrNone(schema) != nil {
+    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
         return "string"
     }
     return switch SchemaType(schema) {
@@ -835,15 +842,7 @@ func ValueType(schema JsonElement, wire string) string {
     }
 }
 
-func ComposedValueType(site JsonElement, target JsonElement, wire string, literal string?) string {
+func ComposedValueType(site JsonElement, target JsonElement, wire string) string {
     let authored = ValueType(site, wire)
-    if authored != "JsonElement" {
-        return authored
-    }
-    let resolved = ValueType(target, wire)
-    return if resolved == "JsonElement" && literal != nil { "string" } else { resolved }
-}
-
-func ProjectedLiteralType(site JsonElement, target JsonElement, wire string, literal string?) string {
-    return if literal != nil && ComposedValueType(site, target, wire, literal) == "string" { "string" } else { "JsonElement" }
+    return if authored == "JsonElement" { ValueType(target, wire) } else { authored }
 }

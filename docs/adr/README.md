@@ -28,6 +28,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0004](0004-ci-minute-discipline-and-pr-gating.md) | CI Minute Discipline and PR Gating | Accepted | 2026-12-17 |
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
+| [0037](0037-conservative-string-literal-codegen.md) | Conservative String Literal Codegen | Accepted | 2026-12-17 |
 
 ## Template
 

@@ -59,13 +59,20 @@ internal partial class WireEmitter {
         if alternatives.ValueKind != JsonValueKind.Array {
             return nil
         }
-        let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        let branches = List[ObjectShape]()
         for branch in alternatives.EnumerateArray() {
-            let kind = Discriminator(references, branch, "kind", anchor).Value ?? ""
-            if kind == "" {
-                return nil
-            }
-            AddCase(cases, kind, branch)
+            branches.Add(ObjectShape(references, branch, anchor, unconditionalOnly: true))
+        }
+        // Ordinary oneOf schemas without branch-local kind declarations are not tagged unions.
+        if !branches.Any(shape -> shape.Declarations.ContainsKey("kind")) {
+            return nil
+        }
+        let common = ObjectShape(references, schema, anchor, unconditionalOnly: true)
+        let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        for i in 0 ... branches.Count {
+            let path = "${references.PathOf(schema)}/oneOf/$i"
+            let kind = Discriminator(references, common, branches[i], "kind", path)
+            AddCase(cases, kind, alternatives[i])
         }
         return cases
     }
@@ -120,18 +127,17 @@ internal partial class WireEmitter {
             }
         }
         let unionCommon = ObjectShape(references, union, unconditionalOnly: true)
-        for candidate in []JsonElement{root, union, envelope} {
+        for (candidate, common) in [](JsonElement, ObjectShape){(root, rootCommon), (union, unionCommon), (envelope, envelopeCommon)} {
             let alternatives = Field(candidate, "oneOf")
             if alternatives.ValueKind == JsonValueKind.Array {
-                for branch in alternatives.EnumerateArray() {
-                    let discriminator = Discriminator(references, branch, "type")
-                    if discriminator.State == StringLiteralState.Conflict {
-                        continue
-                    }
-                    let tag = discriminator.Value ?? ""
+                for i in 0 ... alternatives.GetArrayLength() {
+                    let branch = alternatives[i]
+                    let path = "${references.PathOf(candidate)}/oneOf/$i"
+                    let tagShape = ObjectShape(references, branch, unconditionalOnly: true)
+                    let tag = Discriminator(references, common, tagShape, "type", path)
                     let branchShape = ObjectShape(references, branch)
-                    if tag == "" || !branchShape.Fields.TryGetValue("data", out let data) {
-                        throw InvalidDataException("Session event branches require type.const and data.")
+                    if !branchShape.Fields.TryGetValue("data", out let data) {
+                        throw InvalidDataException("$path: session event branch requires data.")
                     }
                     AddCase(cases, tag, data)
                     let anchor = branchShape.Anchors.GetValueOrDefault("data")
@@ -438,21 +444,27 @@ internal partial class WireEmitter {
 
 internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
 
-func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) StringLiteralResolution {
-    let shape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
-    if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
-        return ResolveStringLiteral(references, field, shape.Anchors.GetValueOrDefault(name))
+func Discriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string, path string) string {
+    let sites = List[(JsonElement, JsonElement?)]()
+    for shape in []ObjectShape{common, branch} {
+        if shape.Declarations.TryGetValue(name, out let declarations) {
+            for (field, _, anchor) in declarations {
+                sites.Add((field, anchor))
+            }
+        }
     }
-    return StringLiteralResolution(StringLiteralState.Absent, nil)
-}
-
-func StringLiteralOrNone(schema JsonElement) string? {
-    let values = Field(schema, "enum")
-    if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
-        return values[0].GetString()!!
+    let result = IntersectStringLiterals(references, sites, requireLiteral: true)
+    if let tag = result.Value {
+        if tag != "" {
+            return tag
+        }
     }
-    let constant = Field(schema, "const")
-    return if constant.ValueKind == JsonValueKind.String { constant.GetString() } else { nil }
+    let reason = switch result.State {
+        case StringLiteralState.Conflict: "conflicting"
+        case StringLiteralState.Unsupported: "unsupported"
+        default: "ambiguous"
+    }
+    throw InvalidDataException("$path: $reason discriminator '$name' (see #43); expected one supported nonempty string literal.")
 }
 
 func AddCase(cases SortedDictionary[string, JsonElement], tag string, node JsonElement) {

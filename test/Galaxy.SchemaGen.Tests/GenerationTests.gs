@@ -24,7 +24,13 @@ public class GenerationTests {
             "\"Conflict\":{\"$$ref\":\"#/$$defs/Single\",\"enum\":[\"other\"]}," +
             "\"LocalConflict\":{\"const\":\"fixed\",\"enum\":[null]}," +
             "\"AllOfConflict\":{\"allOf\":[{\"$$ref\":\"#/$$defs/Single\"},{\"const\":\"other\"}]}," +
-            "\"NullableExcluded\":{\"$$ref\":\"#/$$defs/Absent\",\"const\":\"only-one-arm\"}," +
+            "\"Nullable\":{\"type\":[\"null\",\"string\"]}," +
+            "\"NullableExcluded\":{\"$$ref\":\"#/$$defs/Nullable\",\"const\":\"only-one-arm\"}," +
+            "\"MultiEnum\":{\"const\":\"fixed\",\"enum\":[\"fixed\",\"other\"]}," +
+            "\"Integer\":{\"const\":\"fixed\",\"type\":[\"integer\",\"null\"]}," +
+            "\"NestedChoice\":{\"$$ref\":\"#/$$defs/Absent\",\"const\":\"only-one-arm\"}," +
+            "\"ObjectHints\":{\"const\":\"fixed\",\"properties\":{\"label\":{\"type\":\"string\"}}}," +
+            "\"Negation\":{\"const\":\"fixed\",\"not\":{\"const\":\"other\"}}," +
             "\"Cycle\":{\"const\":\"fixed\",\"$$ref\":\"#/$$defs/Cycle\"}}"
         )
         schema.Save()
@@ -39,7 +45,12 @@ public class GenerationTests {
             ("Conflict", StringLiteralState.Conflict, nil, false),
             ("LocalConflict", StringLiteralState.Conflict, nil, false),
             ("AllOfConflict", StringLiteralState.Conflict, nil, false),
-            ("NullableExcluded", StringLiteralState.Literal, "only-one-arm", false)
+            ("NullableExcluded", StringLiteralState.Literal, "only-one-arm", false),
+            ("MultiEnum", StringLiteralState.Unsupported, nil, false),
+            ("Integer", StringLiteralState.Unsupported, nil, false),
+            ("NestedChoice", StringLiteralState.Unsupported, nil, false),
+            ("ObjectHints", StringLiteralState.Unsupported, nil, false),
+            ("Negation", StringLiteralState.Unsupported, nil, false)
         } {
             let site = definitions.GetProperty(name)
             let result = ResolveStringLiteral(input.References, site, nil)
@@ -49,6 +60,36 @@ public class GenerationTests {
         }
         let cycle = Assert.Throws[InvalidDataException](() -> ResolveStringLiteral(input.References, definitions.GetProperty("Cycle"), nil))
         Assert.Contains("Cyclic schema alias", cycle.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{\"const\":\"one\"}", "{\"const\":\"other\"}", "conflicting")
+    @InlineData("{\"const\":\"one\"}", "{\"type\":\"integer\"}", "unsupported")
+    @InlineData("{\"enum\":[\"one\",\"other\"]}", "{}", "unsupported")
+    @InlineData("{\"type\":\"string\"}", "{}", "ambiguous")
+    public func EventDiscriminatorDiagnosticNamesBranch(first string, second string, reason string) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",\"oneOf\":[" +
+                          "{\"properties\":{\"type\":$first,\"data\":{}},\"allOf\":[{\"properties\":{\"type\":$second}}]}]}")
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Contains("session-events.schema.json#/oneOf/0: $reason discriminator 'type' (see #43)", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func KindDiscriminatorDiagnosticNamesUntaggedBranchInTaggedUnion() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Choice\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
+            "{\"properties\":{\"note\":{\"type\":\"string\"}}}]}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Contains("api.schema.json#/$$defs/Choice/oneOf/1: ambiguous discriminator 'kind' (see #43)", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     @Theory

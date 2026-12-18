@@ -23,6 +23,11 @@ func CheckLiteralDefaults() {
     Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"nullableTag\":\"fixed\",\"tag\":\"fixed\"," +
                   "\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
           "required literal reference defaults: $wire")
+    let modeWire = "{\"mode\":\"auto\"}"
+    let info = RpcJsonContext.Default.FixtureModeContainer
+    let container = JsonSerializer.Deserialize(modeWire, info)
+    Check(container.Mode.GetString() == "auto" && JsonSerializer.Serialize(container, info) == modeWire,
+          "an unsupported object-shaped literal remains raw JSON")
 }
 
 func CheckInvoice() {

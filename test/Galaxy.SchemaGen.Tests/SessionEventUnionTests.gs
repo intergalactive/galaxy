@@ -492,9 +492,18 @@ public class SessionEventUnionTests {
     @InlineData("not-a-date")
     @InlineData("2026-02-29T12:00:00Z")
     @InlineData("2026-12-17T12:00:00")
+    @InlineData("9000-01-16T04:15:60Z")
     public func ResumeBuilderRejectsInvalidPayloadDateTime(value string) {
         let error = Assert.Throws[InvalidOperationException](() -> SessionResumeEventBuilder(value, 1).BuildData())
         Assert.Contains("resumeTime", error.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("6000-12-31T23:59:60Z")
+    @InlineData("9999-12-31T23:59:60Z")
+    @InlineData("6000-12-31T22:59:60-01:00")
+    public func ResumeBuilderAcceptsLateYearMonthEndLeapSeconds(value string) {
+        Assert.Equal(value, SessionResumeEventBuilder(value, 1).BuildData().ResumeTime)
     }
 
     @Fact

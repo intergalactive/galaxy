@@ -74,14 +74,16 @@ internal shared class ContractValidation {
         }
         if text[17] != '6' { return true }
         // A leap second can occur only in the final UTC minute of a month.
-        var minute = date.DayNumber * 1440 + TwoDigits(text, 11) * 60 + TwoDigits(text, 14)
+        // The full calendar range exceeds Int32 when expressed in minutes.
+        var minute = int64(date.DayNumber) * 1440 + int64(TwoDigits(text, 11)) * 60 + int64(TwoDigits(text, 14))
         if !(text[text.Length - 1] is 'Z' or 'z') {
             let offset = text.Length - 6
-            let minutes = TwoDigits(text, offset + 1) * 60 + TwoDigits(text, offset + 4)
+            let minutes = int64(TwoDigits(text, offset + 1)) * 60 + int64(TwoDigits(text, offset + 4))
             minute += if text[offset] == '-' { minutes } else { -minutes }
         }
-        if minute < 0 || minute % 1440 != 1439 || minute / 1440 > DateOnly.MaxValue.DayNumber { return false }
-        let utcDate = DateOnly.FromDayNumber(minute / 1440)
+        let utcDay = minute / 1440
+        if minute < 0 || minute % 1440 != 1439 || utcDay > int64(DateOnly.MaxValue.DayNumber) { return false }
+        let utcDate = DateOnly.FromDayNumber(int32(utcDay))
         return utcDate.Day == DateTime.DaysInMonth(utcDate.Year, utcDate.Month)
     }
 

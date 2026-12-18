@@ -1,5 +1,6 @@
 package Galaxy.Base.Processes
 
+import Galaxy.Base.Configuration
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -520,10 +521,7 @@ internal class SupervisorHost : IDisposable {
             }
             let start = ProcessStartInfo(launch.FileName)
             start.WorkingDirectory = launch.WorkingDirectory
-            start.Environment.Clear()
-            for entry in launch.Environment {
-                start.Environment[entry.Key] = entry.Value
-            }
+            OperationalKnobEnvironment.SetChildEnvironment(start, launch.Environment)
             for arg in launch.Arguments {
                 start.ArgumentList.Add(arg)
             }

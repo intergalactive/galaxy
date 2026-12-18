@@ -1,9 +1,9 @@
 package Galaxy.Base.Processes
 
+import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Collections.ObjectModel
-import System.Diagnostics
 import System.IO
 
 // An owned snapshot. Callers may reuse it for concurrent launches.
@@ -31,7 +31,7 @@ public class ContainmentLaunch {
         Arguments = args.AsReadOnly()
         let variables = Dictionary[string, string?](if OperatingSystem.IsWindows() { StringComparer.OrdinalIgnoreCase }
                                                      else { StringComparer.Ordinal })
-        let source = environment ?? ProcessStartInfo(fileName).Environment
+        let source = environment ?? OperationalKnobEnvironment.InheritForChild(fileName)
         for entry in source {
             variables[WithoutNul(entry.Key)] = if let value = entry.Value { WithoutNul(value) } else { nil }
         }

@@ -33,6 +33,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0011](0011-schema-compat-and-golden-gates.md) | Schema Compatibility and Generated-Code Golden Gates | Accepted | 2026-12-17 |
 | [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0014](0014-event-envelope-persistence-and-stability.md) | Event Envelope, Persistence and Stability | Accepted | 2026-12-17 |
+| [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
 | [0017](0017-event-union-record-checks-and-lifecycle-events.md) | Event Union, NativeAOT Record Checks, and Lifecycle/Diagnostic Events | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |

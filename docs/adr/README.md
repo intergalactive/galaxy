@@ -43,6 +43,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0038](0038-s7-sidecar-build-form-measurements.md) | Measure both S11 build forms on the same runner | Accepted | 2026-12-17 |
 | [0039](0039-tier2-string-catalog-and-test-map.md) | Tier-2 String Catalog and Test Map | Accepted | 2026-12-17 |
 | [0040](0040-launch-time-process-containment.md) | Launch-time process containment | Accepted | 2026-12-18 |
+| [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
 
 ## Template
 

@@ -58,21 +58,18 @@ public class GenerationTests {
 
     @Fact
     public func SharedWireNameKeepsScopeAndDeclarationsInBothDirections() {
-        using let schema = SchemaFixture()
-        let incoming = schema.Leaf("server", "settings.read", "settings.read", "experimental", "settings")
-        let outgoing = schema.Leaf("clientGlobal", "settings.read", "settings.read", "experimental", "settings")
-        incoming["params"] = JsonNode.Parse("{\"properties\":{\"key\":{\"type\":\"string\"}}}")
-        outgoing["params"] = JsonNode.Parse("{\"properties\":{\"index\":{\"type\":\"integer\"}}}")
-        schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        using let temp = TestTempDirectory("shared-wire")
+        let output = temp.ChildPath("generated")
+        Assert.Empty(ContractGenerator.Generate(Path.Combine(fixture, "schema"), output))
         let tables = File.ReadAllText(Path.Combine(output, "ContractTables.g.gs"))
         Assert.Contains("(\"settings.read\", true), ContractRoute(\"server\",", tables, StringComparison.Ordinal)
         Assert.Contains("(\"settings.read\", false), ContractRoute(\"clientGlobal\",", tables, StringComparison.Ordinal)
         let declarations = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         Assert.Contains("public partial class SettingsReadParams {", declarations, StringComparison.Ordinal)
+        Assert.Contains("public partial class Outgoing_SettingsRead_Params {", declarations, StringComparison.Ordinal)
         Assert.Contains("public partial class OutgoingSettingsReadParams {", declarations, StringComparison.Ordinal)
         Assert.Contains("public partial class SettingsReadResult {", declarations, StringComparison.Ordinal)
+        Assert.Contains("public partial class Outgoing_SettingsRead_Result {", declarations, StringComparison.Ordinal)
         Assert.Contains("public partial class OutgoingSettingsReadResult {", declarations, StringComparison.Ordinal)
     }
 

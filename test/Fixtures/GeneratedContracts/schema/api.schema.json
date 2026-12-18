@@ -323,6 +323,14 @@
     }
   },
   "server": {
+    "settings.read": {
+      "rpcMethod": "settings.read", "description": "Read settings fixture", "stability": "experimental", "feature": "settings",
+      "params": { "properties": { "key": { "type": "string" } } }, "result": { "type": "object" }
+    },
+    "outgoing.settingsRead": {
+      "rpcMethod": "outgoing.settingsRead", "description": "Ordinary prefixed method fixture", "stability": "experimental", "feature": "outgoing",
+      "params": { "properties": { "note": { "type": "string" } } }, "result": { "type": "object" }
+    },
     "$/cancelRequest": {
       "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the server", "stability": "stable", "feature": "core",
       "params": { "$ref": "#/definitions/CancelRequestParams" }, "notification": true, "handling": "engine"
@@ -468,6 +476,15 @@
     }
   },
   "clientGlobal": {
+    "settings.read": {
+      "rpcMethod": "settings.read", "description": "Read settings callback fixture", "stability": "experimental", "feature": "settings",
+      "params": { "properties": { "index": { "type": "integer" } } }, "result": { "type": "object" }
+    },
+    "connect": {
+      "rpcMethod": "connect", "description": "Connection callback fixture", "stability": "experimental", "feature": "connect",
+      "params": { "properties": { "label": { "type": "string" } } },
+      "result": { "type": "object" }
+    },
     "$/cancelRequest": {
       "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the client", "stability": "stable", "feature": "core",
       "params": { "$ref": "#/definitions/CancelRequestParams" }, "notification": true, "handling": "engine"

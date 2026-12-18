@@ -350,7 +350,12 @@ func CheckTables() {
         }
     }
     Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask", "highlight"}), "resume callbacks")
-    Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose", "connect field")
+    Check(ContractExperimentalFieldsTable.Lookup("connect")!!.Single() == "purpose" &&
+          ContractExperimentalFieldsTable.LookupIncoming("connect")!!.Single() == "purpose" &&
+          ContractExperimentalFieldsTable.LookupOutgoing("connect") == nil, "inbound field table is unambiguous")
+    Check(ContractMetadataTable.Lookup("connect") == nil &&
+          ContractMetadataTable.LookupIncoming("connect")!!.Feature == "core" &&
+          ContractMetadataTable.LookupOutgoing("connect")!!.Feature == "connect", "metadata retains both directions")
     Check(ContractExperimentalFieldsTable.Lookup("session.send")!!.Single() == "extra", "send field")
     Check(typeof(ServerRpcProxy).GetMethod("HiddenAsync") == nil && typeof(SessionRpcProxy).GetMethod("HiddenAsync") == nil, "internal method leaked")
     Check(!typeof(InternalServerRpcProxy).IsPublic && !typeof(InternalSessionRpcProxy).IsPublic, "internal proxy leaked")
@@ -391,10 +396,19 @@ func CheckCancellationDirections() {
           "typed outbound cancellation preserves the inherited numeric ID without a result")
 }
 
+func CheckDirectionalTypeNames() {
+    let rpc = RpcJsonContext.Default
+    let incoming = JsonSerializer.Deserialize("{\"key\":\"sample\"}", rpc.SettingsReadParams)
+    let outgoing = JsonSerializer.Deserialize("{\"index\":7}", rpc.Outgoing_SettingsRead_Params)
+    let ordinary = JsonSerializer.Deserialize("{\"note\":\"distinct\"}", rpc.OutgoingSettingsReadParams)
+    Check(incoming.Key == "sample" && outgoing.Index == 7 && ordinary.Note == "distinct",
+          "shared types do not take names from ordinary wire methods")
+}
+
 class CancellationRecorder : ICancelRequestHandler {
     public var Id JsonElement = default(JsonElement)
 
-    public func CancelRequestAsync(parameters OutgoingCancelRequestParams, token CancellationToken) Task {
+    public func CancelRequestAsync(parameters Outgoing_CancelRequest_Params, token CancellationToken) Task {
         Id = parameters.Id
         return Task.CompletedTask
     }
@@ -649,6 +663,7 @@ func Main() {
     CheckReferenceSiteUnions()
     CheckTables()
     CheckCancellationDirections()
+    CheckDirectionalTypeNames()
     CheckSettledCancellation()
     CheckSessionChoices()
     CheckComposedSessionBinding()

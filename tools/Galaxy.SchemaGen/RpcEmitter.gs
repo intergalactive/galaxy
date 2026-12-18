@@ -27,8 +27,6 @@ internal class RpcEmitter {
 
     internal func Tables() string {
         let output = Source()
-        let shared = methods.GroupBy(leaf -> leaf.Method, StringComparer.Ordinal)
-            .Where(group -> group.Count() > 1).Select(group -> Quote(group.Key)).ToArray()
         output.Line("import System")
         output.Line("import System.Collections.Generic\n")
         for table in []string{"Router", "Metadata", "ExperimentalFields"} {
@@ -43,10 +41,9 @@ internal class RpcEmitter {
             output.Line("public shared class $name {")
             output.Line("    private let entries $dictionary = Create()")
             output.Line("    public func Lookup(method string) $kind? {")
-            if shared.Length > 0 {
-                output.Line("        if method is ${string.Join(" or ", shared)} { return nil }")
-            }
-            output.Line("        return LookupIncoming(method) ?? LookupOutgoing(method)")
+            output.Line("        let incoming = LookupIncoming(method)")
+            output.Line("        let outgoing = LookupOutgoing(method)")
+            output.Line("        return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }")
             output.Line("    }")
             output.Line("    public func LookupIncoming(method string) $kind? -> entries.GetValueOrDefault((method, true))")
             output.Line("    public func LookupOutgoing(method string) $kind? -> entries.GetValueOrDefault((method, false))")

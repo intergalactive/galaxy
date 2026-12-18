@@ -305,7 +305,9 @@ func RpcMethods(api JsonElement, references ApiReferences) []RpcLeaf {
     }
     for leaf in methods.Values {
         if leaf.Direction == RpcDirection.Outgoing && methods.ContainsKey((RpcDirection.Incoming, leaf.Method)) {
-            leaf.TypeStem = "Outgoing" + leaf.TypeStem
+            // Identifier emits only alphanumerics. Delimit the synthetic stem
+            // so neither ordinary DTOs nor their derived helper names can claim it.
+            leaf.TypeStem = "Outgoing_${leaf.TypeStem}_"
         }
     }
     return methods.Values.OrderBy(leaf -> leaf.Method, StringComparer.Ordinal).ThenBy(leaf -> leaf.Direction).ToArray()

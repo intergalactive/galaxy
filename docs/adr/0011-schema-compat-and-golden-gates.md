@@ -32,8 +32,8 @@ Unchanged schemas pass. Changed schemas pass only for explicit safe edits:
 | New named surfaces | Definitions, RPC method leaves and named event payloads in the `events` map may be added. Adding a branch to a schema union is not a named-map addition. |
 | Optional property additions | A direct object shape with no restrictive extra-property rule; existing keys retain their relative order and existing fields are checked independently. |
 | Simple scalar edits | Request widening or response narrowing, proven by scalar type-set inclusion, scalar enum-set inclusion or exact integer bounds on the same keyword. Closed enum comparisons do not infer equality from numeric rounding. Definitions and persisted data are invariant; a declared open string enum may add values outside persisted data. |
-| Stability and removals | Promotions are allowed and demotions are never waived. Stable RPC or field removal through the explicit deprecation path requires a protocol bump and an existing `deprecated: true` / `x-deprecated-since` annotation at least two calendar months old. A protocol version decrease is an error. |
-| Required persisted rename | The old key remains declared and is marked deprecated, and its sole unclaimed replacement is a newly added **optional** key with the same direct wire shape. Use `x-replaced-by` to disambiguate. Historical records containing only the old key must still validate. Later removal of the deprecated optional key requires the two-month window and is never waived. |
+| Stability and removals | Promotions are allowed and demotions are never waived. Stable RPC or field removal through the explicit deprecation path requires a protocol bump and an existing `deprecated: true` / `x-deprecated-since` annotation at least two calendar months old. A protocol version decrease is an error. Only an increase at the recognized remote version marker or handshake literal (`const` or singleton `enum`) is exempt from the usual compatibility checks. |
+| Required persisted rename | The old key remains declared and is marked deprecated, and its sole unclaimed replacement is a newly added **optional** key with the same direct wire shape. Use `x-replaced-by` to disambiguate. Historical records containing only the old key must still validate. Later removal requires the two-month window and an open candidate object or an extra-property rule matching the old key's direct wire shape. Persisted findings are never waived. |
 
 Adding an optional typed property to an open object is additive under the
 Galaxy contract. This assumes persisted records contain only keys Galaxy
@@ -49,11 +49,11 @@ and edits to constraint keywords outside the proven profile. An unchanged
 reference does not hide edits to its target. The resolver tracks local
 references in their authored resource and combines use sites from both
 revisions. A stable path to an experimental target stays stable, including
-references to boolean schemas. Replacing or removing a parent, or changing
-its requiredness, is not waivable if it has a stable descendant, whether
-inline or reachable through resolved references. A target used in both
-request and response positions is structurally invariant, even when those
-uses occur in different revisions. References from named
+references to boolean schemas. Replacing or removing a parent, changing
+its requiredness, or reordering its fields is not waivable if it has a
+stable descendant, inline or reachable through resolved references. A target
+used in both request and response positions is structurally invariant, even
+when those uses occur in different revisions. References from named
 definitions also carry invariance to their targets. A target used by
 composition cannot use the simple edit proofs for that dependency.
 Unresolved, external or dynamic recursive references cannot establish

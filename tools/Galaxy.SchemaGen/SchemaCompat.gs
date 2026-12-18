@@ -32,6 +32,8 @@ public data class CompatReport(
         Errors.Length > 0 || Findings.Any(f -> !f.Waived)
 }
 
+internal data class CompatRemoteVersion(Number int32, Schema JsonElement, Keyword string)
+
 internal class CompatSchemaSet {
     internal var Exists bool = true
     internal var ProtocolVersion int32 = 1
@@ -39,7 +41,7 @@ internal class CompatSchemaSet {
     internal var SessionEvents JsonElement? = nil
     internal var LifecycleDiagnostics JsonElement? = nil
     internal var Remote JsonElement? = nil
-    internal var RemoteProtocolVersion int32? = nil
+    internal var RemoteProtocolVersion CompatRemoteVersion? = nil
 }
 
 public shared class SchemaCompat {
@@ -107,9 +109,12 @@ public shared class SchemaCompat {
         if candSet.ProtocolVersion < baseSet.ProtocolVersion {
             errors.Add("COMPAT protocol-version.json: protocol version decreased from ${baseSet.ProtocolVersion} to ${candSet.ProtocolVersion}.")
         }
+        var remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)? = nil
         if let baseRemoteVer = baseSet.RemoteProtocolVersion, let candRemoteVer = candSet.RemoteProtocolVersion {
-            if candRemoteVer < baseRemoteVer {
-                errors.Add("COMPAT remote.schema.json: remote protocol version decreased from $baseRemoteVer to $candRemoteVer.")
+            if candRemoteVer.Number < baseRemoteVer.Number {
+                errors.Add("COMPAT remote.schema.json: remote protocol version decreased from ${baseRemoteVer.Number} to ${candRemoteVer.Number}.")
+            } else if candRemoteVer.Number > baseRemoteVer.Number {
+                remoteIncrease = (baseRemoteVer, candRemoteVer)
             }
         }
         if errors.Count > 0 {
@@ -118,12 +123,6 @@ public shared class SchemaCompat {
 
         let hasBreakOk = labels.Any(l -> string.Equals(l.Trim(), BreakOkLabel, StringComparison.OrdinalIgnoreCase))
         let apiVersionBumped = candSet.ProtocolVersion > baseSet.ProtocolVersion
-        let remoteVersionBumped = if let bv = baseSet.RemoteProtocolVersion, let cv = candSet.RemoteProtocolVersion {
-            cv > bv
-        } else {
-            false
-        }
-
         let differ = SchemaDiffEngine(hasBreakOk, asOf)
         if let baseApi = baseSet.Api, let candApi = candSet.Api {
             differ.DiffApiDocument("api.schema.json", baseApi, candApi, false, apiVersionBumped)
@@ -136,7 +135,7 @@ public shared class SchemaCompat {
         }
         if let baseRemote = baseSet.Remote {
             if let candRemote = candSet.Remote {
-                differ.DiffApiDocument("remote.schema.json", baseRemote, candRemote, true, remoteVersionBumped)
+                differ.DiffApiDocument("remote.schema.json", baseRemote, candRemote, true, remoteIncrease != nil, remoteIncrease)
             } else {
                 differ.DiffRemovedRemoteDocument("remote.schema.json", baseRemote)
             }
@@ -251,13 +250,13 @@ public shared class SchemaCompat {
         }
     }
 
-    private func ExtractRemoteProtocolVersion(remoteDoc JsonElement) int32? {
+    private func ExtractRemoteProtocolVersion(remoteDoc JsonElement) CompatRemoteVersion? {
         if remoteDoc.ValueKind != JsonValueKind.Object {
             return nil
         }
         for key in []string{"x-protocol-version", "protocolVersion"} {
             if remoteDoc.TryGetProperty(key, out let val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out let n) {
-                return n
+                return CompatRemoteVersion(n, remoteDoc, key)
             }
         }
         // Check remote.hello's result.properties.protocolVersion.const (or single-value enum).
@@ -275,12 +274,12 @@ public shared class SchemaCompat {
                 let version = ResolveVersionAlias(index, Field(Field(shape, "properties"), "protocolVersion"))
                 let literal = Field(version, "const")
                 if literal.ValueKind == JsonValueKind.Number && literal.TryGetInt32(out let n) {
-                    return n
+                    return CompatRemoteVersion(n, version, "const")
                 }
                 let values = Field(version, "enum")
                 if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 &&
                    values[0].ValueKind == JsonValueKind.Number && values[0].TryGetInt32(out let singleton) {
-                    return singleton
+                    return CompatRemoteVersion(singleton, version, "enum")
                 }
             }
         }

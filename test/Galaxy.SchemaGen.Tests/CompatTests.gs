@@ -217,6 +217,44 @@ public class CompatTests {
         Assert.Equal("/server/ping/params/maximum", finding.Path)
     }
 
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public func RemoteHandshakeVersionIncreaseOnlyExemptsTheRecognizedLiteral(singletonEnum bool, referenced bool) {
+        using let pair = CompatFixturePair()
+        let version = if singletonEnum { "\"enum\":[1]" } else { "\"const\":1" }
+        let increased = if singletonEnum { "\"enum\":[2]" } else { "\"const\":2" }
+        let shape = "{\"type\":\"object\",\"properties\":{\"protocolVersion\":{\"type\":\"integer\",$version}," +
+            "\"other\":{\"type\":\"integer\",\"const\":7}}}"
+        let result = if referenced { "{\"$$ref\":\"#/definitions/Handshake\"}" } else { shape }
+        let method = "{\"rpcMethod\":\"remote.hello\",\"stability\":\"stable\",\"result\":$result}"
+        let before = if referenced {
+            "{\"definitions\":{\"Handshake\":$shape},\"server\":{\"remote\":{\"hello\":$method}}}"
+        } else { "{\"server\":{\"remote.hello\":$method}}" }
+        let after = before.Replace(version, increased)
+        pair.Change("remote.schema.json", before, after)
+        Assert.False(pair.Check().HasBlocking)
+
+        pair.WriteCandidate("remote.schema.json", after.Replace("\"const\":7", "\"const\":8"))
+        Assert.EndsWith("/properties/other/const", Assert.Single(pair.Check().BlockingFindings).Path, StringComparison.Ordinal)
+
+        pair.Change("remote.schema.json", after, before)
+        Assert.Contains("remote protocol version decreased from 2 to 1", Assert.Single(pair.Check().Errors), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func RemoteRootVersionIncreaseDoesNotExemptASecondaryMarker() {
+        using let pair = CompatFixturePair()
+        let before = "{\"x-protocol-version\":1,\"protocolVersion\":1}"
+        let after = "{\"x-protocol-version\":2,\"protocolVersion\":1}"
+        pair.Change("remote.schema.json", before, after)
+        Assert.False(pair.Check().HasBlocking)
+        pair.WriteCandidate("remote.schema.json", "{\"x-protocol-version\":2,\"protocolVersion\":2}")
+        Assert.Equal("/protocolVersion", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
     @Fact
     public func UnchangedExternalUsePreventsAProofForAnEditedContractSet() {
         using let pair = CompatFixturePair()
@@ -261,6 +299,53 @@ public class CompatTests {
         let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\"}}")
         pair.Change("api.schema.json", Api(before, "{}"), Api(after, "{}"))
         Assert.Equal("/server/ping/params/properties/count", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Theory
+    @InlineData("stable", "experimental", false)
+    @InlineData("experimental", "stable", false)
+    @InlineData("experimental", "experimental", true)
+    public func ExperimentalFieldReorderingUsesReferencedDescendantStabilityInBothRevisions(
+        oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let defs = "{\"Record\":{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{" +
+            "\"id\":{\"type\":\"string\",\"x-stability\":\"CHILD_STABILITY\"}}}}"
+        let left = "\"record\":{\"$$ref\":\"#/definitions/Record\"}"
+        let right = "\"label\":{\"type\":\"string\"}"
+        let before = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{$left,$right}}"
+        let after = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{$right,$left}}"
+        pair.Change("api.schema.json", Api("", before, defs.Replace("CHILD_STABILITY", oldStability)),
+            Api("", after, defs.Replace("CHILD_STABILITY", newStability)))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings.Where(f -> f.Kind == "property-order-changed"))
+        Assert.Equal("/server/ping/result/properties", finding.Path)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
+    @InlineData("", true)
+    @InlineData("{}", true)
+    @InlineData("{\"type\":\"string\"}", true)
+    @InlineData("false", false)
+    @InlineData("{\"type\":\"integer\"}", false)
+    public func DeprecatedPersistedFieldRemovalMustPreserveHistoricalValues(extra string, compatible bool) {
+        using let pair = CompatFixturePair()
+        let rule = if extra == "" { "" } else { "\"additionalProperties\":$extra," }
+        let before = "{\"type\":\"object\",${rule}\"properties\":{" +
+            "\"old\":{\"type\":\"string\",\"deprecated\":true,\"x-deprecated-since\":\"2026-09-01\"}}}"
+        let after = "{\"type\":\"object\",${rule}\"properties\":{}}"
+        pair.Change("session-events.schema.json", Event(before), Event(after))
+        let elapsed = FixedCompatClock(DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero))
+        let report = SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, []string{"schema-break-ok"}, elapsed)
+        Assert.Empty(report.Errors)
+        if compatible {
+            Assert.Empty(report.Findings)
+        } else {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/events/example/properties/old", finding.Path)
+            Assert.False(finding.Waivable)
+        }
     }
 
     @Theory

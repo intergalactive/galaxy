@@ -12,14 +12,17 @@ internal class DocumentProof {
     private let candUses CompatUseSites
     private let persisted bool
     private let bumped bool
+    private let remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)?
 
-    internal init(owner SchemaDiffEngine, file string, baseUses CompatUseSites, candUses CompatUseSites, persisted bool, bumped bool) {
+    internal init(owner SchemaDiffEngine, file string, baseUses CompatUseSites, candUses CompatUseSites, persisted bool,
+                  bumped bool, remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)?) {
         this.owner = owner
         this.file = file
         this.baseUses = baseUses
         this.candUses = candUses
         this.persisted = persisted
         this.bumped = bumped
+        this.remoteIncrease = remoteIncrease
     }
 
     internal func CompareRoot(before JsonElement, after JsonElement, groups HashSet[string]) {
@@ -148,10 +151,7 @@ internal class DocumentProof {
                 CompareProperties(before, after, here, experimental, direction)
             } else if key == "required" && simpleObject {
                 CompareRequired(before, after, path, experimental)
-            } else if rootGroups != nil && file == "remote.schema.json" && bumped &&
-                      (key is "x-protocol-version" or "protocolVersion") && r.ValueKind == JsonValueKind.Number &&
-                      r.TryGetInt32(out let newVersion) && l.ValueKind == JsonValueKind.Number &&
-                      l.TryGetInt32(out let oldVersion) && newVersion > oldVersion {
+            } else if IsRemoteVersionIncrease(before, after, key) {
                 continue
             } else if key == "x-extensible-enum" && !persisted &&
                       Text(before, "type") == "string" && Text(after, "type") == "string" &&
@@ -165,6 +165,14 @@ internal class DocumentProof {
                 Reject("unproven-change", here, wholeNodeExperimental)
             }
         }
+    }
+
+    private func IsRemoteVersionIncrease(before JsonElement, after JsonElement, keyword string) bool {
+        if let increase = remoteIncrease {
+            let (old, next) = increase
+            return old.Keyword == keyword && next.Keyword == keyword && old.Schema.Equals(before) && next.Schema.Equals(after)
+        }
+        return false
     }
 
     private func UsedInDirection(before JsonElement, after JsonElement, direction CompatDirection) bool ->
@@ -206,11 +214,12 @@ internal class DocumentProof {
         let leftKeys = Keys(left).Where(key -> Field(right, key).ValueKind != JsonValueKind.Undefined)
         let rightKeys = Keys(right).Where(key -> Field(left, key).ValueKind != JsonValueKind.Undefined)
         if !leftKeys.SequenceEqual(rightKeys, StringComparer.Ordinal) {
-            Reject("property-order-changed", path, inherited)
+            Reject("property-order-changed", path, IsWholeNodeExperimental(before, after, inherited))
         }
         let wasRequired = StringSet(Field(before, "required")) ?? HashSet[string](StringComparer.Ordinal)
         let nowRequired = StringSet(Field(after, "required")) ?? HashSet[string](StringComparer.Ordinal)
         let extra = Field(before, "additionalProperties").ValueKind
+        let candidateExtra = Field(after, "additionalProperties")
         for key in ChangedKeys(left, right) {
             let l = Field(left, key)
             let r = Field(right, key)
@@ -221,7 +230,9 @@ internal class DocumentProof {
             }
             let experimental = IsExperimental(l, r, inherited)
             if r.ValueKind == JsonValueKind.Undefined {
-                let eligible = owner.WindowElapsed(l) && (if persisted { !wasRequired.Contains(key) } else { bumped })
+                let eligible = owner.WindowElapsed(l) && (if persisted {
+                    !wasRequired.Contains(key) && AcceptsRemainingField(candidateExtra, l)
+                } else { bumped })
                 if !eligible {
                     Reject(if persisted && wasRequired.Contains(key) { "required-persisted-field-removed" } else { "field-removed" },
                         here, experimental && !baseUses.HasStableUse(l))
@@ -233,6 +244,10 @@ internal class DocumentProof {
             }
         }
     }
+
+    private func AcceptsRemainingField(extra JsonElement, field JsonElement) bool ->
+        (extra.ValueKind is JsonValueKind.Undefined or JsonValueKind.True) ||
+        (extra.ValueKind == JsonValueKind.Object && (extra.GetPropertyCount() == 0 || SameWireShape(field, extra)))
 
     private func CompareRequired(before JsonElement, after JsonElement, path string, inherited bool) {
         let left = StringSet(Field(before, "required")) ?? HashSet[string](StringComparer.Ordinal)

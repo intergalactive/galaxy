@@ -34,8 +34,9 @@ internal class SchemaDiffEngine {
         index.Validate(file, Errors)
     }
 
-    internal func DiffApiDocument(file string, baseRoot JsonElement, candRoot JsonElement, remote bool, versionBumped bool) {
-        DiffDocument(file, baseRoot, candRoot, true, remote, false, versionBumped)
+    internal func DiffApiDocument(file string, baseRoot JsonElement, candRoot JsonElement, remote bool, versionBumped bool,
+                                  remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)? = nil) {
+        DiffDocument(file, baseRoot, candRoot, true, remote, false, versionBumped, remoteIncrease)
     }
 
     internal func DiffDefinitionsDocument(file string, baseRoot JsonElement, candRoot JsonElement, versionBumped bool) {
@@ -46,7 +47,8 @@ internal class SchemaDiffEngine {
         DiffDocument(file, baseRoot, candRoot, false, false, true, false)
     }
 
-    private func DiffDocument(file string, baseRoot JsonElement, candRoot JsonElement, api bool, remote bool, persisted bool, bumped bool) {
+    private func DiffDocument(file string, baseRoot JsonElement, candRoot JsonElement, api bool, remote bool, persisted bool,
+                               bumped bool, remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)? = nil) {
         let baseIndex = CompatSchemaIndex(baseRoot)
         let candIndex = CompatSchemaIndex(candRoot)
         if api {
@@ -72,7 +74,7 @@ internal class SchemaDiffEngine {
         }
         AddUses(baseRoot, baseUses, groups, persisted)
         AddUses(candRoot, candUses, groups, persisted)
-        let policy = DocumentProof(this, file, baseUses, candUses, persisted, bumped)
+        let policy = DocumentProof(this, file, baseUses, candUses, persisted, bumped, remoteIncrease)
         policy.CompareRoot(baseRoot, candRoot, groups)
     }
 

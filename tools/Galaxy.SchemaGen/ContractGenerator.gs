@@ -21,7 +21,17 @@ public shared class ContractGenerator {
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
-                "IContractRpcTransport", "JsonElement", "OptionalMoney"
+                "IContractRpcTransport", "OptionalMoney",
+                // Unqualified framework names used by the emitters or ContractSupport.gs.
+                "Array", "CancellationToken", "Dictionary", "Encoding", "Experimental", "ExperimentalAttribute",
+                "Func", "Guid", "IReadOnlyList", "JsonConverter", "JsonConverterAttribute", "JsonElement",
+                "JsonEncodedText", "JsonException", "JsonExtensionData", "JsonExtensionDataAttribute", "JsonIgnore",
+                "JsonIgnoreAttribute", "JsonIgnoreCondition", "JsonPropertyName", "JsonPropertyNameAttribute",
+                "JsonPropertyOrder", "JsonPropertyOrderAttribute", "JsonSerializable", "JsonSerializableAttribute",
+                "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
+                "JsonSourceGenerationOptions", "JsonSourceGenerationOptionsAttribute", "JsonTokenType",
+                "JsonTypeInfo", "JsonValueKind", "List", "MemoryStream", "Stream", "StringComparer", "Task", "Type",
+                "Utf8JsonReader", "Utf8JsonWriter"
             }, StringComparer.Ordinal)
             let rpc = WireEmitter("RpcJsonContext", types, references)
             let session = WireEmitter("SessionEventsJsonContext", types, references)

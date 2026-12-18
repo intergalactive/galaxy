@@ -109,6 +109,22 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData("Type")
+    @InlineData("JsonSerializerOptions")
+    @InlineData("Task")
+    @InlineData("JsonPropertyNameAttribute")
+    @InlineData("Stream")
+    public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Duplicate generated type '$symbol'.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
     @InlineData("#/$$defs/Local")
     @InlineData("#parameters")
     public func ReferencesInSessionParamsUseTheEnclosingResource(reference string) {

@@ -9,6 +9,101 @@ public static class RethrowFixture
     public static int Unrelated() => 23;
 #endif
 
+    private sealed class Gate<T>
+    {
+        internal static readonly object Sync = new();
+    }
+
+    public static async Task DifferentInstantiationDoesNotReleaseAsync()
+    {
+        Monitor.Enter(Gate<int>.Sync);
+        Monitor.Exit(Gate<string>.Sync);
+        await Task.Yield();
+    }
+
+    public static async Task MatchingInstantiationReleasesAsync()
+    {
+        Monitor.Enter(Gate<int>.Sync);
+        Monitor.Exit(Gate<int>.Sync);
+        await Task.Yield();
+    }
+
+    public static bool DropsTaskStoredInArgument(Task argument, bool replace)
+    {
+        if (replace)
+            argument = Task.Delay(1);
+        return argument.IsCompleted;
+    }
+
+    public static Task ReturnsTaskStoredInArgument(Task argument, bool replace)
+    {
+        if (replace)
+            argument = Task.Delay(1);
+        return argument;
+    }
+
+    private static Task firstOwner, secondOwner;
+
+    public static void StoresThroughStaticAddress(bool select)
+    {
+        ref Task slot = ref (select ? ref firstOwner : ref secondOwner);
+        slot = Task.Delay(1);
+    }
+
+    public static bool DropsTaskStoredThroughLocalAlias(bool select)
+    {
+        Task first = null, second = null;
+        ref Task slot = ref (select ? ref first : ref second);
+        slot = Task.Delay(1);
+        return slot.IsCompleted;
+    }
+
+    public static Task ReturnsTaskStoredThroughLocalAlias(bool select)
+    {
+        Task first = null, second = null;
+        ref Task slot = ref (select ? ref first : ref second);
+        slot = Task.Delay(1);
+        return slot;
+    }
+
+    private static ValueTask ProduceValueTask() => new(Task.Delay(1));
+
+    public static Task DropsValueTaskWhenReset()
+    {
+        ValueTask pending = ProduceValueTask();
+        ref ValueTask slot = ref pending;
+        slot = default;
+        return slot.AsTask();
+    }
+
+    public static void PollingInRejectedFilter(CancellationToken token)
+    {
+        while (true)
+        {
+            try { throw new InvalidOperationException(); }
+            catch (InvalidOperationException) when (token.IsCancellationRequested) { return; }
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    public static void PollingWithOnlyInterlockedRead(CancellationToken token, ref long observed)
+    {
+        while (!token.IsCancellationRequested)
+            _ = Interlocked.Read(ref observed);
+    }
+
+    public static void PollingWithOnlyVolatileRead(CancellationToken token, ref long observed)
+    {
+        while (!token.IsCancellationRequested)
+            _ = Volatile.Read(ref observed);
+    }
+
+    public static void PollingWithInterlockedWrite(CancellationToken token, ref long observed)
+    {
+        while (!token.IsCancellationRequested)
+            _ = Interlocked.Increment(ref observed);
+    }
+
     public static async Task RefAliasClearsLockTakenAsync(object gate, bool selectGuard)
     {
         bool lockTaken = false;

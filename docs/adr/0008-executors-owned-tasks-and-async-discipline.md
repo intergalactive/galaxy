@@ -112,6 +112,7 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         `SpinWait.SpinOnce`, or tight-spin on `CancellationToken.IsCancellationRequested`.
         To detect tight cancellation polling, the graph cuts paths at work
         or suspension instructions and checks whether any polling cycle remains.
+        `Volatile.Read` and `Interlocked.Read` do not count as work.
         Leaves and exceptional routes traverse cleanup before their target.
         Awaiter readiness calls are exempt only at the matched compiler sites.
      4. **No sync lock held across `await`:** `gsc 0.6.85` rejects `await`
@@ -155,6 +156,11 @@ a callee only on normal completion; failed dispatch may not reach the callee.
 Indirect calls use their standalone signatures for arguments and returned
 tasks. An unreadable indirect signature is a finding. An `isinst` result of
 null is not proof that the original task was null.
+Argument assignments and indirect writes through known local or argument
+addresses retain ownership in their slots. `initobj` overwrites the slot.
+An indirect write only transfers ownership when its destination is proven to
+escape, such as a static field address; an unknown destination retains the
+obligation and invalidates slot provenance.
 The analysis does not check direct
 implicit exceptional exits without cleanup. An exception that leaves an inner
 cleanup but stays in an outer one invalidates the pending continuation; the
@@ -164,10 +170,13 @@ match; identical rendered type names do not prove generic or assembly identity.
 A typed rethrow uses its innermost catch's type handle as an upper bound. If a
 match cannot be proved, the exception is considered possibly uncaught. The
 task and lock analyses report reachable filters because they do not prove
-safety after filter rejection. Lock analysis treats
+safety after filter rejection. The polling analysis also reports a reachable
+filter in a method with both polling and a reachable cycle, even if the
+acceptance-only graph does not put the poll in that cycle. Lock analysis treats
 unclassified IL as potentially throwing, treats guard values at joins as
 unknown, and credits release only while the same receiver remains provable
-along the path. A guard addressed outside a proven direct `ref lockTaken`
+along the path. Field receiver keys include the constructed declaring type.
+A guard addressed outside a proven direct `ref lockTaken`
 argument to `Monitor` or `SpinLock` `Enter` / `TryEnter` is unknown throughout
 the method.
 Unresolved indirect stores also disable storage-backed guard facts.

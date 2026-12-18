@@ -7,33 +7,47 @@ import System.Reflection.Metadata
 
 internal class DiscardedTaskAnalyzer {
     private const MaxPathsPerInstruction int32 = 64
+    private const StaticAddress string = "static"
+
+    private class Value {
+        internal let Prods HashSet[int32]
+        internal let Address string?
+
+        internal init(prods HashSet[int32], address string? = nil) {
+            Prods = prods
+            Address = address
+        }
+
+        internal func Copy() Value -> Value(HashSet[int32](Prods), Address)
+        internal func Equivalent(other Value) bool -> Address == other.Address && Prods.SetEquals(other.Prods)
+    }
 
     private class FlowState {
-        internal let Stack List[HashSet[int32]]
-        internal let Slots Dictionary[string, HashSet[int32]]
+        internal let Stack List[Value]
+        internal let Slots Dictionary[string, Value]
         internal let Pending HashSet[int32]
         internal var Unwind []IlDestination = Array.Empty[IlDestination]()
 
-        internal init(stack List[HashSet[int32]], slots Dictionary[string, HashSet[int32]], pending HashSet[int32]) {
+        internal init(stack List[Value], slots Dictionary[string, Value], pending HashSet[int32]) {
             Stack = stack
             Slots = slots
             Pending = pending
         }
 
         internal init() {
-            Stack = List[HashSet[int32]]()
-            Slots = Dictionary[string, HashSet[int32]](StringComparer.Ordinal)
+            Stack = List[Value]()
+            Slots = Dictionary[string, Value](StringComparer.Ordinal)
             Pending = HashSet[int32]()
         }
 
         internal func Clone() FlowState {
-            let stackCopy = List[HashSet[int32]](Stack.Count)
+            let stackCopy = List[Value](Stack.Count)
             for item in Stack {
-                stackCopy.Add(HashSet[int32](item))
+                stackCopy.Add(item.Copy())
             }
-            let slotsCopy = Dictionary[string, HashSet[int32]](Slots.Count, StringComparer.Ordinal)
+            let slotsCopy = Dictionary[string, Value](Slots.Count, StringComparer.Ordinal)
             for kv in Slots {
-                slotsCopy[kv.Key] = HashSet[int32](kv.Value)
+                slotsCopy[kv.Key] = kv.Value.Copy()
             }
             let copy = FlowState(stackCopy, slotsCopy, HashSet[int32](Pending))
             copy.Unwind = Unwind
@@ -51,12 +65,12 @@ internal class DiscardedTaskAnalyzer {
                 }
             }
             for i in 0 ... Stack.Count {
-                if !Stack[i].SetEquals(other.Stack[i]) {
+                if !Stack[i].Equivalent(other.Stack[i]) {
                     return false
                 }
             }
             for kv in Slots {
-                if !other.Slots.TryGetValue(kv.Key, out let value) || !kv.Value.SetEquals(value) {
+                if !other.Slots.TryGetValue(kv.Key, out let value) || !kv.Value.Equivalent(value) {
                     return false
                 }
             }
@@ -64,16 +78,16 @@ internal class DiscardedTaskAnalyzer {
         }
 
         internal func Push(set HashSet[int32]) {
-            Stack.Add(set)
+            Stack.Add(Value(set))
         }
 
         internal func PushEmpty() {
-            Stack.Add(HashSet[int32]())
+            Stack.Add(Value(HashSet[int32]()))
         }
 
-        internal func Pop() HashSet[int32] {
+        internal func PopValue() Value {
             if Stack.Count == 0 {
-                return HashSet[int32]()
+                return Value(HashSet[int32]())
             }
             let last = Stack.Count - 1
             let value = Stack[last]
@@ -81,21 +95,42 @@ internal class DiscardedTaskAnalyzer {
             return value
         }
 
+        internal func Pop() HashSet[int32] -> Productions(PopValue())
+
         internal func Peek() HashSet[int32] {
             if Stack.Count == 0 {
                 return HashSet[int32]()
             }
-            return HashSet[int32](Stack[Stack.Count - 1])
+            return Productions(Stack[Stack.Count - 1])
+        }
+
+        private func Productions(value Value) HashSet[int32] {
+            if let address = value.Address {
+                if Slots.TryGetValue(address, out let stored) {
+                    return HashSet[int32](stored.Prods)
+                }
+            }
+            return HashSet[int32](value.Prods)
+        }
+
+        internal func Load(slot string, address bool) {
+            if address {
+                Stack.Add(Value(HashSet[int32](), slot))
+            } else if Slots.TryGetValue(slot, out let value) {
+                Stack.Add(value.Copy())
+            } else {
+                PushEmpty()
+            }
         }
 
         internal func RemoveProdFromAllSlots(prod int32) {
             for item in Stack {
-                let _ = item.Remove(prod)
+                let _ = item.Prods.Remove(prod)
             }
             let emptyKeys = List[string]()
             for kv in Slots {
-                let _ = kv.Value.Remove(prod)
-                if kv.Value.Count == 0 {
+                let _ = kv.Value.Prods.Remove(prod)
+                if kv.Value.Prods.Count == 0 && kv.Value.Address == nil {
                     emptyKeys.Add(kv.Key)
                 }
             }
@@ -106,12 +141,12 @@ internal class DiscardedTaskAnalyzer {
 
         internal func IsProdAliasedOutsideSlot(prod int32, excludedSlot string) bool {
             for item in Stack {
-                if item.Contains(prod) {
+                if item.Prods.Contains(prod) {
                     return true
                 }
             }
             for kv in Slots {
-                if kv.Key != excludedSlot && kv.Value.Contains(prod) {
+                if kv.Key != excludedSlot && kv.Value.Prods.Contains(prod) {
                     return true
                 }
             }
@@ -382,22 +417,30 @@ internal class DiscardedTaskAnalyzer {
         }
 
         if inst.IsLocalStore && inst.LocalOrArgIndex >= 0 {
-            let value = state.Pop()
+            let value = state.PopValue()
             StoreSlot("L:${inst.LocalOrArgIndex}", value, state, overwrittenProds)
             return
         }
 
         if (inst.IsLocalLoad || inst.IsLocalAddressLoad) && inst.LocalOrArgIndex >= 0 {
-            if state.Slots.TryGetValue("L:${inst.LocalOrArgIndex}", out let existing) {
-                state.Push(HashSet[int32](existing))
-            } else {
-                state.PushEmpty()
-            }
+            state.Load("L:${inst.LocalOrArgIndex}", inst.IsLocalAddressLoad)
+            return
+        }
+
+        if op == ILOpCode.Starg || op == ILOpCode.Starg_s {
+            StoreSlot("A:${inst.LocalOrArgIndex}", state.PopValue(), state, overwrittenProds)
+            return
+        }
+
+        if op == ILOpCode.Ldarg_0 || op == ILOpCode.Ldarg_1 || op == ILOpCode.Ldarg_2 ||
+           op == ILOpCode.Ldarg_3 || op == ILOpCode.Ldarg_s || op == ILOpCode.Ldarg ||
+           op == ILOpCode.Ldarga_s || op == ILOpCode.Ldarga {
+            state.Load("A:${inst.LocalOrArgIndex}", op == ILOpCode.Ldarga || op == ILOpCode.Ldarga_s)
             return
         }
 
         if op == ILOpCode.Stfld {
-            let value = state.Pop()
+            let value = state.PopValue()
             let _ = state.Pop()
             if let field = typeNames.ResolveFieldTarget(inst.Token) {
                 if isMoveNext && field.OwnerType == rawTypeName {
@@ -405,7 +448,7 @@ internal class DiscardedTaskAnalyzer {
                     return
                 }
             }
-            MarkConsumed(value, state)
+            MarkConsumed(value.Prods, state)
             return
         }
 
@@ -413,10 +456,8 @@ internal class DiscardedTaskAnalyzer {
             let _ = state.Pop()
             if let field = typeNames.ResolveFieldTarget(inst.Token) {
                 if isMoveNext && field.OwnerType == rawTypeName {
-                    if state.Slots.TryGetValue("F:${field.FieldName}", out let existing) {
-                        state.Push(HashSet[int32](existing))
-                        return
-                    }
+                    state.Load("F:${field.FieldName}", op == ILOpCode.Ldflda)
+                    return
                 }
             }
             state.PushEmpty()
@@ -424,7 +465,21 @@ internal class DiscardedTaskAnalyzer {
         }
 
         if op == ILOpCode.Dup {
-            state.Push(state.Peek())
+            if state.Stack.Count == 0 {
+                state.PushEmpty()
+            } else {
+                state.Stack.Add(state.Stack[state.Stack.Count - 1].Copy())
+            }
+            return
+        }
+
+        if op == ILOpCode.Ldsflda {
+            state.Stack.Add(Value(HashSet[int32](), StaticAddress))
+            return
+        }
+
+        if op == ILOpCode.Ldind_ref || op == ILOpCode.Ldobj {
+            state.Push(state.Pop())
             return
         }
 
@@ -444,21 +499,26 @@ internal class DiscardedTaskAnalyzer {
 
         if op == ILOpCode.Ret {
             if state.Stack.Count > 0 {
-                MarkConsumed(state.Pop(), state)
+                MarkConsumed(state.PopValue().Prods, state)
             }
             return
         }
 
-        if op == ILOpCode.Stsfld || op == ILOpCode.Starg || op == ILOpCode.Starg_s {
-            MarkConsumed(state.Pop(), state)
+        if op == ILOpCode.Stsfld {
+            MarkConsumed(state.PopValue().Prods, state)
             return
         }
 
         if op == ILOpCode.Stind_ref || op == ILOpCode.Stind_i1 || op == ILOpCode.Stind_i2 ||
            op == ILOpCode.Stind_i4 || op == ILOpCode.Stind_i8 || op == ILOpCode.Stind_r4 ||
            op == ILOpCode.Stind_r8 || op == ILOpCode.Stind_i || op == ILOpCode.Stobj {
-            MarkConsumed(state.Pop(), state)
-            let _ = state.Pop()
+            let incoming = state.PopValue()
+            StoreIndirect(state.PopValue(), incoming, state, overwrittenProds)
+            return
+        }
+
+        if op == ILOpCode.Initobj {
+            StoreIndirect(state.PopValue(), Value(HashSet[int32]()), state, overwrittenProds)
             return
         }
 
@@ -478,18 +538,16 @@ internal class DiscardedTaskAnalyzer {
                  ILOpCode.Volatile or ILOpCode.Tail or ILOpCode.Unaligned or
                  ILOpCode.Constrained or ILOpCode.Readonly {
             }
-            case ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or
-                 ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Ldarga_s or ILOpCode.Ldarga or
-                 ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or
+            case ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or
                  ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3 or
                  ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 or
                  ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4 or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or
-                 ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldstr or ILOpCode.Ldtoken or
+                 ILOpCode.Ldsfld or ILOpCode.Ldstr or ILOpCode.Ldtoken or
                  ILOpCode.Ldftn or ILOpCode.Arglist or ILOpCode.Sizeof {
                 state.PushEmpty()
             }
             case ILOpCode.Brfalse or ILOpCode.Brfalse_s or ILOpCode.Brtrue or ILOpCode.Brtrue_s or
-                 ILOpCode.Switch or ILOpCode.Throw or ILOpCode.Endfilter or ILOpCode.Initobj {
+                 ILOpCode.Switch or ILOpCode.Throw or ILOpCode.Endfilter {
                 let _ = state.Pop()
             }
             case ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bge or ILOpCode.Bge_s or
@@ -528,21 +586,39 @@ internal class DiscardedTaskAnalyzer {
         }
     }
 
+    private func StoreIndirect(
+        destination Value,
+        incoming Value,
+        state FlowState,
+        overwrittenProds HashSet[int32]
+    ) {
+        if let slot = destination.Address {
+            if slot == StaticAddress {
+                MarkConsumed(incoming.Prods, state)
+            } else {
+                StoreSlot(slot, incoming, state, overwrittenProds)
+            }
+        } else {
+            // An unproven address may overwrite a tracked slot, but does not transfer ownership.
+            state.Slots.Clear()
+        }
+    }
+
     private func StoreSlot(
         slotKey string,
-        incoming HashSet[int32],
+        incoming Value,
         state FlowState,
         overwrittenProds HashSet[int32]
     ) {
         if state.Slots.TryGetValue(slotKey, out let existing) {
-            for oldProd in existing {
-                if !incoming.Contains(oldProd) && !state.IsProdAliasedOutsideSlot(oldProd, slotKey) {
+            for oldProd in existing.Prods {
+                if !incoming.Prods.Contains(oldProd) && !state.IsProdAliasedOutsideSlot(oldProd, slotKey) {
                     let _ = overwrittenProds.Add(oldProd)
                 }
             }
         }
-        if incoming.Count > 0 {
-            state.Slots[slotKey] = HashSet[int32](incoming)
+        if incoming.Prods.Count > 0 || incoming.Address != nil {
+            state.Slots[slotKey] = incoming.Copy()
         } else {
             let _ = state.Slots.Remove(slotKey)
         }
@@ -610,13 +686,20 @@ internal class DiscardedTaskAnalyzer {
                 let target = call.Target
                 if i >= 3 && ins[i - 1].IsLocalLoad &&
                    ins[i - 2].OpCode == ILOpCode.Ldflda && ins[i - 3].OpCode == ILOpCode.Ldarg_0 &&
-                   typeNames.ResolveFieldName(ins[i - 2].Token) == "$rawTypeName::<>t__builder" &&
+                   IsBuilderField(ins[i - 2].Token) &&
                    target.MethodName == "SetException" &&
                    target.DeclaringType.StartsWith("System.Runtime.CompilerServices.Async", StringComparison.Ordinal) &&
                    target.DeclaringType.Contains("MethodBuilder", StringComparison.Ordinal) {
                     return true
                 }
             }
+        }
+        return false
+    }
+
+    private func IsBuilderField(token EntityHandle) bool {
+        if let field = typeNames.ResolveFieldTarget(token) {
+            return field.OwnerType == rawTypeName && field.FieldName == "<>t__builder"
         }
         return false
     }

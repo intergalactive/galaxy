@@ -56,8 +56,8 @@ public data class MethodOrigin(TypeName string, MethodName string, Signature str
     public func MethodKey() string -> "$MethodName$Signature"
 }
 
-public data class FieldTarget(OwnerType string, FieldName string) {
-    public func FullKey() string -> "$OwnerType::$FieldName"
+public data class FieldTarget(OwnerType string, FieldName string, OwnerIdentity string) {
+    public func FullKey() string -> "$OwnerIdentity::$FieldName"
 }
 
 public class CallInfo {
@@ -177,15 +177,16 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         if handle.Kind == HandleKind.FieldDefinition {
             let field = reader.GetFieldDefinition(FieldDefinitionHandle(handle))
             let owner = assembly.TypeName(reader.GetTypeDefinition(field.GetDeclaringType()))
-            return FieldTarget(owner, reader.GetString(field.Name))
+            return FieldTarget(owner, reader.GetString(field.Name), owner)
         }
         if handle.Kind == HandleKind.MemberReference {
             let member = reader.GetMemberReference(MemberReferenceHandle(handle))
-            let owner = ResolveParentResolvedType(member.Parent).Name
+            let owner = ResolveType(member.Parent).Name
             if owner.Length == 0 {
                 return nil
             }
-            return FieldTarget(owner, reader.GetString(member.Name))
+            let identity = SignatureNames(assembly, true).TypeName(member.Parent)
+            return FieldTarget(owner, reader.GetString(member.Name), identity)
         }
         return nil
     }
@@ -193,6 +194,10 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     public func ResolveFieldName(handle EntityHandle) string? -> ResolveFieldTarget(handle)?.FullKey()
 
     public func IsReadOnlyField(field FieldTarget) bool {
+        if field.OwnerIdentity != field.OwnerType &&
+           !field.OwnerIdentity.StartsWith("${field.OwnerType}<", StringComparison.Ordinal) {
+            return false
+        }
         let reader = assembly.Metadata
         for typeHandle in reader.TypeDefinitions {
             let typeDef = reader.GetTypeDefinition(typeHandle)

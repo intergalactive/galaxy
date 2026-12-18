@@ -297,6 +297,56 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    public func ConstructedGenericOwnersDoNotShareLockIdentity() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|DifferentInstantiationDoesNotReleaseAsync():System.Threading.Tasks.Task holds Monitor", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|MatchingInstantiationReleasesAsync(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func WritingATaskToAnArgumentSlotIsNotAHandoff() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|DropsTaskStoredInArgument(System.Threading.Tasks.Task, Boolean):Boolean discards", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|ReturnsTaskStoredInArgument(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func LocalIndirectStoresRetainOwnershipButStaticStoresEscape() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|DropsTaskStoredThroughLocalAlias(Boolean):Boolean discards", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|ReturnsTaskStoredThroughLocalAlias(", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|StoresThroughStaticAddress(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func InitobjOverwritesTheTrackedValueTask() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+        let diagnostic = Assert.Single(report.Where(item -> item.Contains("|DropsValueTaskWhenReset(", StringComparison.Ordinal)))
+        Assert.Contains("overwrites unconsumed RethrowFixture::ProduceValueTask", diagnostic, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func PollingGateDoesNotAssumeExceptionFiltersAccept() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|PollingInRejectedFilter(", report, StringComparison.Ordinal)
+        Assert.Contains("cannot prove absence of polling after exception filter rejection", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func AtomicReadsDoNotExcuseCancellationPolling() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|PollingWithOnlyInterlockedRead(", report, StringComparison.Ordinal)
+        Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|PollingWithOnlyVolatileRead(", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|PollingWithInterlockedWrite(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitAwaitersAndAsyncVoidDoNotInheritCompilerExemptions() {
         using let assembly = fixture.Open()
         let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))

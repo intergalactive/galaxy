@@ -3,6 +3,7 @@ package Galaxy.Architecture.Tests
 import Galaxy.Architecture.Metadata
 import System
 import System.Collections.Generic
+import System.Linq
 import System.Reflection.Metadata
 
 internal class PollingLoopAnalyzer {
@@ -66,28 +67,34 @@ internal class PollingLoopAnalyzer {
         }
         let adjacency = [nodes.Count][]int32
         let withoutWork = [nodes.Count][]int32
+        var reachableFilter = false
         for i in 0 ... nodes.Count {
             let node = nodes[i]
+            reachableFilter = reachableFilter || flow.FilterOffsets.Contains(ins[node.Index].Offset)
             adjacency[i] = node.Edges.ToArray()
             withoutWork[i] = adjacency[i]
             if let target = targets[node.Index] {
                 if awaits.Continuations.ContainsKey(node.Index) ||
                    (!IsCancellationPoll(target) && !IsStrictPoll(node.Index, target) &&
-                    !IsAwaiterIsCompletedPoll(target) && !IsPureMemoryFenceOrVolatileRead(target)) {
+                    !IsAwaiterIsCompletedPoll(target) && !IsMemoryFenceOrAtomicRead(target)) {
                     withoutWork[i] = Array.Empty[int32]()
                 }
             }
         }
+        let cycles = FindStronglyConnectedComponents(nodes.Count, adjacency)
+        if reachableFilter && cycles.Any(component -> IsCycle(component, adjacency)) {
+            violations.Add("PollingLoop: $siteKey cannot prove absence of polling after exception filter rejection")
+        }
         let reported = HashSet[int32]()
-        ReportCycles(adjacency, nodes, ins, targets, false, reported, violations)
-        ReportCycles(withoutWork, nodes, ins, targets, true, reported, violations)
+        ReportCycles(cycles, adjacency, nodes, ins, targets, false, reported, violations)
+        ReportCycles(FindStronglyConnectedComponents(nodes.Count, withoutWork), withoutWork, nodes, ins, targets, true, reported, violations)
     }
 
     private func ReportCycles(
-        graph [][]int32, nodes List[Node], ins []ILInstruction, targets []CallTarget?,
+        components List[List[int32]], graph [][]int32, nodes List[Node], ins []ILInstruction, targets []CallTarget?,
         cancellationOnly bool, reported HashSet[int32], violations List[string]
     ) {
-        for scc in FindStronglyConnectedComponents(nodes.Count, graph) {
+        for scc in components {
             if IsCycle(scc, graph) {
                 for id in scc {
                     let index = nodes[id].Index
@@ -360,8 +367,9 @@ internal class PollingLoopAnalyzer {
                target.MethodName == "get_IsCancellationRequested"
     }
 
-    private func IsPureMemoryFenceOrVolatileRead(target CallTarget) bool {
-        if target.DeclaringType == "System.Threading.Volatile" && target.MethodName == "Read" {
+    private func IsMemoryFenceOrAtomicRead(target CallTarget) bool {
+        if (target.DeclaringType == "System.Threading.Volatile" || target.DeclaringType == "System.Threading.Interlocked") &&
+           target.MethodName == "Read" {
             return true
         }
         if target.DeclaringType == "System.Threading.Thread" && target.MethodName == "MemoryBarrier" {

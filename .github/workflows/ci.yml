@@ -314,7 +314,13 @@ jobs:
             elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
               BASE_REF="$(git rev-parse HEAD^)"
             fi
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              if ! git fetch --no-tags -- origin "$PUSH_BEFORE" || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::error::Cannot load prior push commit $PUSH_BEFORE."
+                exit 1
+              fi
+            fi
             BASE_REF="$PUSH_BEFORE"
           elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
             BASE_REF="$(git rev-parse HEAD^)"

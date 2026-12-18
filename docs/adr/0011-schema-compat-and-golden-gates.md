@@ -82,8 +82,10 @@ compiles its isolated `obj/` outputs, not the golden copies.
 related toolchain changes. PRs compare to their merge base. CI reads the PR
 event's label array with case-sensitive membership, and label-only events
 recheck the gate without canceling or rerunning the product matrix. Main
-pushes compare to the prior commit from the event, tags to the previous
-reachable release tag, and dispatches to `HEAD^` when available. Non-PR
+pushes compare to the prior commit from the event, fetching it if needed
+and failing if it cannot be loaded. A push without a prior SHA can use
+`HEAD^`. Tags compare to the previous reachable release tag, and dispatches
+to `HEAD^` when available. Non-PR
 runs waive experimental findings so reviewed breaks do not fail again;
 stable and persisted findings still block.
 

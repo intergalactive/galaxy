@@ -463,12 +463,12 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
-    public func ProcessTreeScanner_RetainsDarwinMembersThatLeaveScopeBeforeMetadataRead() {
+    public func ProcessTreeScanner_RetainsCorroboratedDarwinMembersThatLeaveScope() {
         SpikeS3AcceptanceChecks.VerifyDarwinMembershipHandoff()
     }
 
     @Fact
-    public func ProcessTreeScanner_RetainsDarwinChildrenThatLeaveScopeAfterParentQuery() {
+    public func ProcessTreeScanner_RequiresDarwinParentQueryCorroboration() {
         SpikeS3AcceptanceChecks.VerifyDarwinParentQueryHandoff()
     }
 
@@ -480,6 +480,16 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     @Fact
     public func ProcessTreeScanner_RetainsAndRetiresDarwinEvidenceAcrossRetries() {
         SpikeS3AcceptanceChecks.VerifyDarwinMembershipAcrossRetries()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinPendingPidDoesNotOwnReplacement() {
+        SpikeS3AcceptanceChecks.VerifyDarwinPendingPidDoesNotOwnReplacement()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinFailedParentQueryDoesNotOwnChildren() {
+        SpikeS3AcceptanceChecks.VerifyDarwinFailedParentQueryDoesNotOwnChildren()
     }
 
     @Fact

@@ -686,50 +686,20 @@ public shared class SpikeS3AcceptanceChecks {
     }
 
     public func VerifyDarwinMembershipHandoff() {
+        let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
-        let _ = ProcessTreeScanner.RememberDarwinMembership(evidence, 10, 20, DarwinMembershipSource.ProcessGroup)
-        let _ = ProcessTreeScanner.RememberDarwinMembership(evidence, 10, 30, DarwinMembershipSource.Session)
-        var refresh = 0
-        let read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)] = (pid int32) -> {
-            if pid == 10 {
-                return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
-            }
-            if pid == 30 && refresh == 0 {
-                return (ProcessReadState.Failed, nil, false)
-            }
-            if pid == 30 && refresh == 2 {
-                return (ProcessReadState.Disappeared, nil, false)
-            }
-            // Both members have reparented and left the observed group/session.
-            let token = if pid == 20 && refresh == 2 { "40" } else { pid.ToString() }
-            return (ProcessReadState.Present, ProcessSnapshotEntry(pid, 1, pid, pid, token), false)
-        }
-        for i in 0 ... 3 {
-            refresh = i
-            let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
-                10, 10, 10, "10", Array.Empty[DescendantEntry](), evidence, read,
-                (_ DescendantEntry) -> (true, Array.Empty[int32]())
-            )
-            let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
-                10, 10, 10, "10", Array.Empty[DescendantEntry](), () -> snapshot.Entries,
-                (_ DescendantEntry) -> true
-            )
-            if i == 0 {
-                if snapshot.Complete || captured.Length != 1 || captured[0].Pid != 20 ||
-                    !evidence.TryGetValue(30, out let pending) ||
-                    pending.Source != DarwinMembershipSource.Session || pending.StartTimeToken != nil {
-                    throw InvalidOperationException("The escaped group member must be captured and the unreadable session member kept pending.")
-                }
-            } else if i == 1 {
-                if !snapshot.Complete || captured.Length != 2 ||
-                    !captured.Any(e -> e.Pid == 20 && e.StartTimeToken == "20") ||
-                    !captured.Any(e -> e.Pid == 30 && e.StartTimeToken == "30") ||
-                    evidence[20].Source != DarwinMembershipSource.ProcessGroup ||
-                    evidence[30].Source != DarwinMembershipSource.Session {
-                    throw InvalidOperationException("Later refreshes must retain both identities and their original membership evidence.")
-                }
-            } else if !snapshot.Complete || captured.Length != 0 || evidence.Count != 0 {
-                throw InvalidOperationException("A vanished or replaced identity must not block cleanup.")
+        let noChildren = (_ DescendantEntry) -> (true, Array.Empty[int32]())
+        for step in 0 ... 2 {
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                let pgid = if step == 0 && pid == 20 { 10 } else { pid }
+                let sid = if step == 0 { 10 } else { pid }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(pid, 1, pgid, sid, pid.ToString()), pid == 10)
+            }, noChildren, if step == 0 { []int32{20, 30} } else { Array.Empty[int32]() })
+            if !complete || tracker.Active().Length != 2 ||
+                evidence[20].Source != (DarwinMembershipSource.ProcessGroup | DarwinMembershipSource.Session) ||
+                evidence[20].StartTimeToken != "20" ||
+                evidence[30].Source != DarwinMembershipSource.Session || evidence[30].StartTimeToken != "30" {
+                throw InvalidOperationException("Corroborated group and session members must stay owned after leaving scope.")
             }
         }
     }
@@ -738,11 +708,13 @@ public shared class SpikeS3AcceptanceChecks {
         tracker DescendantTracker,
         evidence Dictionary[int32, DarwinMembershipEvidence],
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
-        listChildren Func[DescendantEntry, (bool, []int32)]
+        listChildren Func[DescendantEntry, (bool, []int32)],
+        pending IEnumerable[int32]? = nil
     ) bool {
         let tracked = tracker.Active()
         let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
-            10, 10, 10, "10", tracked, evidence, read, listChildren,
+            10, 10, 10, "10", tracked, evidence, pending ?? Array.Empty[int32](), read, listChildren,
+            (_ DescendantEntry) -> true,
             (pid int32, token string?) -> tracker.ObserveIdentity(pid, token)
         )
         for entry in ProcessTreeScanner.CaptureVerifiedDescendants(
@@ -757,12 +729,13 @@ public shared class SpikeS3AcceptanceChecks {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
         let complete = ScanSyntheticDarwin(tracker, evidence,
-            (pid int32) -> (ProcessReadState.Present, ProcessSnapshotEntry(pid, 1, pid, pid, pid.ToString()), false),
-            (parent DescendantEntry) -> (true, if parent.Pid == 10 { []int32{20} } else { Array.Empty[int32]() })
+            (pid int32) -> (ProcessReadState.Present, ProcessSnapshotEntry(
+                pid, if pid == 20 { 10 } else { 1 }, pid, pid, pid.ToString()), false),
+            (parent DescendantEntry) -> (true, if parent.Pid == 10 { []int32{20, 30} } else { Array.Empty[int32]() })
         )
-        if !complete || !tracker.IsActive(DescendantEntry(20, 1, "20")) ||
-            evidence[20].Source != DarwinMembershipSource.ParentQuery {
-            throw InvalidOperationException("A verified parent query must retain the child after reparenting and leaving scope.")
+        if complete || !tracker.IsActive(DescendantEntry(20, 1, "20")) ||
+            evidence[20].Source != DarwinMembershipSource.ParentQuery || evidence.ContainsKey(30) {
+            throw InvalidOperationException("A parent query only owns a child whose metadata corroborates that relationship.")
         }
     }
 
@@ -796,32 +769,74 @@ public shared class SpikeS3AcceptanceChecks {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
         for step in 0 ... 6 {
-            if step == 4 {
-                let _ = ProcessTreeScanner.RememberDarwinMembership(evidence, 10, 20, DarwinMembershipSource.ProcessGroup)
-            }
             let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
                 if pid == 10 {
-                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), step != 0)
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), step >= 2)
                 }
-                if step == 0 || step == 1 || step == 4 {
+                if step == 0 || step == 4 {
                     return (ProcessReadState.Failed, nil, false)
                 }
                 if step == 3 {
                     return (ProcessReadState.Disappeared, nil, false)
                 }
-                let token = if step == 2 { "20" } else { "40" }
-                return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, 20, token), false)
-            }, (_ DescendantEntry) -> (true, if step == 0 { []int32{20} } else { Array.Empty[int32]() }))
-            let expectedComplete = step == 2 || step == 3 || step == 5
-            let expectedActive = if step == 2 || step == 5 { 1 } else { 0 }
-            if complete != expectedComplete || tracker.Active().Length != expectedActive ||
-                (step < 2 && (!evidence.TryGetValue(20, out let pending) ||
-                              pending.Source != DarwinMembershipSource.ParentQuery)) {
+                let token = if step < 3 { "20" } else { "40" }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(
+                    20, if step == 1 { 10 } else { 1 },
+                    if step == 5 { 10 } else { 20 }, if step == 5 { 10 } else { 20 }, token), false)
+            }, (parent DescendantEntry) -> (true, if step < 2 && parent.Pid == 10 {
+                []int32{20}
+            } else { Array.Empty[int32]() }), if step >= 4 { []int32{20} } else { Array.Empty[int32]() })
+            let expectedComplete = step == 1 || step == 2 || step == 3 || step == 5
+            let expectedActive = if step == 1 || step == 2 || step == 5 { 1 } else { 0 }
+            if complete != expectedComplete || tracker.Active().Length != expectedActive || evidence.Count != expectedActive {
                 throw InvalidOperationException("Unexpected Darwin cleanup observation on retry $step.")
             }
         }
         if tracker.History().Length != 2 || !tracker.IsActive(DescendantEntry(20, 1, "40")) {
             throw InvalidOperationException("New evidence for a reused PID must not be masked by retirement of the old identity.")
+        }
+    }
+
+    public func VerifyDarwinPendingPidDoesNotOwnReplacement() {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let noChildren = (_ DescendantEntry) -> (true, Array.Empty[int32]())
+        for step in 0 ... 3 {
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                if pid == 10 {
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+                }
+                if step == 2 {
+                    return (ProcessReadState.Failed, nil, false)
+                }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(
+                    20, 1, if step == 0 { 10 } else { 20 },
+                    if step == 0 { 10 } else { 20 }, if step == 0 { "20" } else { "40" }), false)
+            }, noChildren, if step < 2 { []int32{20} } else { Array.Empty[int32]() })
+            let expectedActive = if step == 0 { 1 } else { 0 }
+            if complete != (step != 1) || tracker.Active().Length != expectedActive ||
+                evidence.Count != expectedActive || tracker.History().Length != 1 {
+                throw InvalidOperationException("A repeated PID-only hit must not bind an unrelated replacement on scan $step.")
+            }
+        }
+    }
+
+    public func VerifyDarwinFailedParentQueryDoesNotOwnChildren() {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        for step in 0 ... 2 {
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                if pid == 10 {
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), false)
+                }
+                if step == 1 {
+                    return (ProcessReadState.Failed, nil, false)
+                }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(30, 10, 30, 30, "30"), false)
+            }, (_ DescendantEntry) -> if step == 0 { (false, []int32{30}) } else { (true, Array.Empty[int32]()) })
+            if complete != (step == 1) || tracker.History().Length != 0 || evidence.Count != 0 {
+                throw InvalidOperationException("An unverified parent query must veto only the current scan.")
+            }
         }
     }
 

@@ -761,14 +761,13 @@ public class UnixPtySession : IDisposable {
         if !UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, reservedPgid, out let members) {
             return false
         }
-        var empty = true
         for pid in members {
             if pid != rootPid {
-                let _ = ProcessTreeScanner.RememberDarwinMembership(darwinMembership, rootPid, pid, DarwinMembershipSource.ProcessGroup)
-                empty = false
+                // This probe has no start token; it vetoes this scan only.
+                return false
             }
         }
-        return empty
+        return true
     }
 
     private func BuildCleanupException(

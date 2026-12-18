@@ -24,9 +24,12 @@ candidate. A root exit status is not a cleanup result.
   `getsid` on the PID list to find candidates in other groups in that session.
   Stdio-only mode does not own its shared session and does not expand into it.
   Read full identity metadata only for these candidates and tracked PIDs.
-  Keep positive group, session, and parent-query observations across refreshes
-  even if a process changes scope before the identity read. An unreadable
-  identity remains unconfirmed until it can be checked or the PID disappears.
+  An identity is durably owned only when a read binds its start token to
+  membership in the owned group or session, or to a parent whose owned
+  identity is verified around the parent query and at binding. A PID-only
+  observation never replaces a bound identity. Uncorroborated observations and
+  results from an unverified parent query make the current scan unconfirmed
+  but do not persist. A corroborated identity stays tracked if it changes scope.
   Stop probing a captured identity once its PID disappears or its start token
   changes; keep it in capture history. Fresh ownership evidence for a reused
   PID is a new candidate.

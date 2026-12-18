@@ -30,7 +30,7 @@ internal enum DarwinMembershipSource {
     ParentQuery = 4
 }
 
-internal data class DarwinMembershipEvidence(Source DarwinMembershipSource, StartTimeToken string?)
+internal data class DarwinMembershipEvidence(Source DarwinMembershipSource, StartTimeToken string)
 
 internal enum ProcessReadState {
     Present,
@@ -372,11 +372,12 @@ public shared class ProcessTreeScanner {
         evidence Dictionary[int32, DarwinMembershipEvidence], observeIdentity Action[int32, string?]?,
         retireIdentity Action[DescendantEntry]?
     ) ProcessSnapshot {
+        let pending = HashSet[int32]()
         var complete = true
         if pgid > 1 {
             if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, pgid, out let members) {
                 for pid in members {
-                    let _ = RememberDarwinMembership(evidence, rootPid, pid, DarwinMembershipSource.ProcessGroup)
+                    let _ = pending.Add(pid)
                 }
             } else {
                 complete = false
@@ -393,7 +394,7 @@ public shared class ProcessTreeScanner {
                     }
                     let observedSid = UnixPtyNative.DarwinGetSessionId(pid)
                     if observedSid == ownedSid {
-                        let _ = RememberDarwinMembership(evidence, rootPid, pid, DarwinMembershipSource.Session)
+                        let _ = pending.Add(pid)
                     } else if observedSid < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
                         complete = false
                     }
@@ -403,7 +404,7 @@ public shared class ProcessTreeScanner {
             }
         }
         let snapshot = ReadDarwinCandidates(
-            rootPid, pgid, sid, sessionStart, tracked, evidence,
+            rootPid, pgid, sid, sessionStart, tracked, evidence, pending,
             (pid int32) -> {
                 let (state, entry) = ReadSnapshotEntry(pid, out let zombie, sid != nil)
                 return (state, entry, zombie)
@@ -413,41 +414,27 @@ public shared class ProcessTreeScanner {
                     return (false, Array.Empty[int32]())
                 }
                 let ok = UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPpidOnly, parent.Pid, out let children)
-                // If the parent vanishes after a positive query, retain its reported
-                // children conservatively, but do not confirm this scan.
                 return (ok && VerifyCapturedIdentity(parent, retireIdentity), children)
             },
+            (parent DescendantEntry) -> VerifyCapturedIdentity(parent, retireIdentity),
             observeIdentity
         )
         return ProcessSnapshot(snapshot.Entries, complete && snapshot.Complete)
     }
 
-    internal func RememberDarwinMembership(
-        evidence Dictionary[int32, DarwinMembershipEvidence], rootPid int32, pid int32, source DarwinMembershipSource,
-        token string? = nil
-    ) bool {
-        if pid <= 1 || pid == rootPid {
-            return false
-        }
-        let combined = if evidence.TryGetValue(pid, out let previous) &&
-            (token == nil || previous.StartTimeToken == nil || previous.StartTimeToken == token) {
-            source | previous.Source
-        } else { source }
-        // A new PID-only observation cannot exclude reuse since the last bound token.
-        evidence[pid] = DarwinMembershipEvidence(combined, token)
-        return true
-    }
-
     internal func ReadDarwinCandidates(
         rootPid int32, pgid int32, sid int32?, sessionStart string?, tracked []DescendantEntry,
-        evidence Dictionary[int32, DarwinMembershipEvidence],
+        evidence Dictionary[int32, DarwinMembershipEvidence], pending IEnumerable[int32],
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
         listChildren Func[DescendantEntry, (bool, []int32)],
+        verifyParent Func[DescendantEntry, bool],
         observeIdentity Action[int32, string?]? = nil
     ) ProcessSnapshot {
         let entries = Dictionary[int32, ProcessSnapshotEntry]()
         let expanded = HashSet[(int32, string)]()
         let candidates = HashSet[int32]()
+        let scopeCandidates = HashSet[int32](pending)
+        let parentCandidates = Dictionary[int32, List[DescendantEntry]]()
         let queue = Queue[int32]()
         let enqueue = (pid int32) -> {
             if pid > 1 && candidates.Add(pid) {
@@ -456,6 +443,9 @@ public shared class ProcessTreeScanner {
         }
         var complete = true
         enqueue(rootPid)
+        for pid in scopeCandidates {
+            enqueue(pid)
+        }
         for pid in evidence.Keys {
             enqueue(pid)
         }
@@ -479,8 +469,7 @@ public shared class ProcessTreeScanner {
             }
             observeIdentity?.Invoke(pid, entry.StartTimeToken)
             var source = DarwinMembershipSource.None
-            if evidence.TryGetValue(pid, out let previous) &&
-                (previous.StartTimeToken == nil || previous.StartTimeToken == entry.StartTimeToken) {
+            if evidence.TryGetValue(pid, out let previous) && previous.StartTimeToken == entry.StartTimeToken {
                 source = previous.Source
             }
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
@@ -498,11 +487,34 @@ public shared class ProcessTreeScanner {
                     }
                 }
             }
-            let retain = source != DarwinMembershipSource.None
+            let queriedParent = parentCandidates.TryGetValue(pid, out let parents)
+            if queriedParent {
+                for parent in parents {
+                    if parent.Pid == entry.ParentPid {
+                        if StartedNoEarlierThan(entry.StartTimeToken, parent.StartTimeToken) && verifyParent(parent) {
+                            source = source | DarwinMembershipSource.ParentQuery
+                            break
+                        }
+                        complete = false
+                    }
+                }
+            }
+            let retain = pid != rootPid && source != DarwinMembershipSource.None
+            // Only a corroborated identity can be durably owned. A PID-only hit
+            // can veto this scan, but cannot overwrite a binding or own a replacement.
             if retain {
-                let _ = RememberDarwinMembership(evidence, rootPid, pid, source, entry.StartTimeToken)
+                evidence[pid] = DarwinMembershipEvidence(source, entry.StartTimeToken)
             } else {
                 let _ = evidence.Remove(pid)
+            }
+            let known = pid == rootPid || retain ||
+                tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken)
+            if !known {
+                let _ = entries.Remove(pid)
+                if scopeCandidates.Contains(pid) || queriedParent {
+                    complete = false
+                }
+                continue
             }
             entries[pid] = ProcessSnapshotEntry(
                 pid, entry.ParentPid, entry.ProcessGroupId, entry.SessionId, entry.StartTimeToken, retain
@@ -510,21 +522,27 @@ public shared class ProcessTreeScanner {
             if zombie {
                 continue
             }
-            if pid != rootPid && !retain &&
-                !tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken) {
-                continue
-            }
             if !expanded.Add((pid, entry.StartTimeToken)) {
                 continue
             }
-            let (listed, children) = listChildren(DescendantEntry(pid, 0, entry.StartTimeToken))
+            let parentIdentity = DescendantEntry(pid, 0, entry.StartTimeToken)
+            let (listed, children) = listChildren(parentIdentity)
+            if !listed {
+                // A failed post-check may mean the query used a reused parent PID.
+                complete = false
+                continue
+            }
             for child in children {
-                if RememberDarwinMembership(evidence, rootPid, child, DarwinMembershipSource.ParentQuery) {
+                if child > 1 && child != rootPid {
+                    if parentCandidates.TryGetValue(child, out let seenParents) {
+                        seenParents.Add(parentIdentity)
+                    } else {
+                        let parents = List[DescendantEntry]()
+                        parents.Add(parentIdentity)
+                        parentCandidates[child] = parents
+                    }
                     enqueue(child)
                 }
-            }
-            if !listed {
-                complete = false
             }
         }
         // CaptureVerifiedDescendants checks parent identities around each set of edges

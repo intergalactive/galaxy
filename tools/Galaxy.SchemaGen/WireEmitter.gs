@@ -163,7 +163,7 @@ internal partial class WireEmitter {
             let anchor = shape.Anchors.GetValueOrDefault(wire)
             let literal = WireLiteral(field, anchor)
             var kind = MemberType(root, name + member, wire, field, anchor)
-            let allowsNull = kind != "JsonElement" && literal.State != StringLiteralState.Literal && AllowsNull(references, field, anchor)
+            let allowsNull = MemberAllowsNull(kind, literal, field, anchor)
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && allowsNull
             if optionalNull {
@@ -230,6 +230,16 @@ internal partial class WireEmitter {
         }
         return StringLiteralResolution(StringLiteralState.Absent, nil)
     }
+
+    internal func MemberRepresentation(root JsonElement, wire string, field JsonElement, anchor JsonElement?)
+        (string, bool, string) {
+        let kind = MemberType(root, "EventMemberProjection", wire, field, anchor)
+        let nullable = MemberAllowsNull(kind, WireLiteral(field, anchor), field, anchor)
+        return (kind, nullable, source.Finish())
+    }
+
+    private func MemberAllowsNull(kind string, literal StringLiteralResolution, field JsonElement, anchor JsonElement?) bool ->
+        kind != "JsonElement" && literal.State != StringLiteralState.Literal && AllowsNull(references, field, anchor)
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
         let (branch, branchAnchor) = ValueBranch(references, field, anchor)

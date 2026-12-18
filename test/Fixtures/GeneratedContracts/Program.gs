@@ -77,6 +77,12 @@ func CheckSerialization() {
     notice.AdditionalProperties["__galaxyOriginatingMessageId"] = JsonElement.Parse("\"private\"")
     Check(JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire.Replace("\"terminal\"", "\"api\""),
           "variant extras cannot shadow named fields or leak private envelope state")
+    Check(notice.Envelope.AdditionalProperties.Count == 0, "dispatch puts open-variant extras only in the variant")
+    notice.Envelope.AdditionalProperties["trace"] = JsonElement.Parse("\"stale shared copy\"")
+    Check(notice.AdditionalProperties.Remove("trace") &&
+          JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) ==
+              noticeWire.Replace("\"terminal\",\"trace\":{\"id\":9007199254740993}", "\"api\""),
+          "open variants own their extras; deleting an extra leaves no stale copy in the shared envelope")
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)

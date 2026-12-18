@@ -186,10 +186,13 @@ internal partial class WireEmitter {
 
         source.Line("public class ${name}Converter : JsonConverter[$name] {")
         let hasVariantExtras = variantFields?.Values.Any(projection -> projection.PreserveExtras) == true
+        let sharedExtraMember = if envelopeShape != nil && envelopeShape.HasExtensionData { envelopeShape.ExtensionDataMember() } else { "" }
+        let readVariantObject = variantFields?.Values.Any(projection -> projection.Named.Fields.Count > 0) == true ||
+                                (hasVariantExtras && sharedExtraMember == "")
         let commonKeys = if envelopeShape != nil { string.Join(", ", envelopeShape.Fields.Keys.Select(Quote)) } else { "" }
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
         if events {
-            if (variantFields?.Count ?? 0) > 0 {
+            if readVariantObject {
                 source.Line("        var eventReader = reader")
             }
             source.Line("        let envelope = JsonSerializer.Deserialize(ref reader, $context.Default.SessionEventEnvelope) ?? throw JsonException()")
@@ -216,8 +219,13 @@ internal partial class WireEmitter {
                     ", JsonSerializer.Deserialize(ref eventReader, $context.Default.${variant}Fields) ?? throw JsonException()"
                 } else { "" }
                 let extras = if projection != nil && projection.PreserveExtras {
-                    let keys = string.Join(", ", envelopeShape!!.Fields.Keys.Concat(projection.Named.Fields.Keys).Select(Quote))
-                    ", ReadEventExtras(eventReader, []string{$keys})"
+                    if sharedExtraMember != "" {
+                        let keys = string.Join(", ", projection.Named.Fields.Keys.Select(Quote))
+                        ", TakeEventExtras(envelope, []string{$keys})"
+                    } else {
+                        let keys = string.Join(", ", envelopeShape!!.Fields.Keys.Concat(projection.Named.Fields.Keys).Select(Quote))
+                        ", ReadEventExtras(eventReader, []string{$keys})"
+                    }
                 } else { "" }
                 source.Line("            case ${Quote(tag)}: $variant($prefix$data$extras$fields)")
             }
@@ -270,6 +278,9 @@ internal partial class WireEmitter {
                         let fields = projection.Named
                         let keys = string.Join(", ", fields.Fields.Keys.Select(Quote))
                         source.Line("            case item is $variant {")
+                        if projection.PreserveExtras && sharedExtraMember != "" {
+                            source.Line("                wire.$sharedExtraMember = Dictionary[string, JsonElement](StringComparer.Ordinal)")
+                        }
                         source.Line("                let common = JsonSerializer.SerializeToElement(wire, $context.Default.SessionEventEnvelope)")
                         let own = if fields.Fields.Count > 0 {
                             "JsonSerializer.SerializeToElement(item.Fields, $context.Default.${variant}Fields)"
@@ -290,7 +301,13 @@ internal partial class WireEmitter {
             source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }\n        }")
         }
         source.Line("    }")
-        if hasVariantExtras {
+        if hasVariantExtras && sharedExtraMember != "" {
+            source.Line("\n    private func TakeEventExtras(envelope SessionEventEnvelope, names []string) Dictionary[string, JsonElement] {")
+            source.Line("        let extra = envelope.$sharedExtraMember")
+            source.Line("        envelope.$sharedExtraMember = Dictionary[string, JsonElement](StringComparer.Ordinal)")
+            source.Line("        for name in names { let _ = extra.Remove(name) }")
+            source.Line("        return extra\n    }")
+        } else if hasVariantExtras {
             source.Line("\n    private func ReadEventExtras(reader Utf8JsonReader, names []string) Dictionary[string, JsonElement] {")
             source.Line("        var copy = reader")
             source.Line("        let extra = Dictionary[string, JsonElement](StringComparer.Ordinal)")
@@ -303,8 +320,7 @@ internal partial class WireEmitter {
             source.Line("                                  names []string, sharedNames []string, extra Dictionary[string, JsonElement]?) {")
             source.Line("        writer.WriteStartObject()")
             source.Line("        for member in common.EnumerateObject() {")
-            source.Line("            if Array.IndexOf(names, member.Name) < 0 &&")
-            source.Line("               (Array.IndexOf(sharedNames, member.Name) >= 0 || extra?.ContainsKey(member.Name) != true) {")
+            source.Line("            if Array.IndexOf(names, member.Name) < 0 {")
             source.Line("                writer.WritePropertyName(member.Name)")
             source.Line("                writer.WriteRawValue(member.Value.GetRawText())\n            }\n        }")
             source.Line("        if own.ValueKind == JsonValueKind.Object {")

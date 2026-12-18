@@ -31,6 +31,29 @@ public class AuthoringProfileTests {
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
+    @Fact
+    public func EventVariantMustMatchTheNestedResolvedWireType() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        definitions["Count"] = JsonNode.Parse("{\"type\":\"integer\"}")
+        definitions["SessionEventEnvelope"]!!["properties"]!!["metrics"] =
+            JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}}}")
+        definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}," +
+            "\"metrics\":{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\",\"x-raw-json\":true}}}}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/metrics:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        definitions["Case"]!!["properties"]!!["metrics"]!!["properties"]!!["count"] =
+            JsonNode.Parse("{\"$$ref\":\"#/definitions/Count\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
     @Theory
     @InlineData("{\"properties\":{}}", "/properties")
     @InlineData("{\"required\":[]}", "/required")

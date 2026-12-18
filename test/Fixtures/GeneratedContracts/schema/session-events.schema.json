@@ -17,6 +17,7 @@
     },
     "SessionEventEnvelope": {
       "type": "object",
+      "additionalProperties": true,
       "required": ["id", "timestamp", "parentId", "type", "data"],
       "properties": {
         "id": { "type": "string", "format": "uuid" },

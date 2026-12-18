@@ -148,17 +148,31 @@ internal shared class GenerationProfile {
                     if wire is "type" or "data" { continue }
                     let sharedField = common.Fields.GetValueOrDefault(wire, Field(defaults, wire))
                     if sharedField.ValueKind == JsonValueKind.Undefined || field.Equals(sharedField) { continue }
-                    let matches = IsRawJson(field) == IsRawJson(sharedField) &&
-                                  JsonElement.DeepEquals(AssertionShape(field), AssertionShape(sharedField))
+                    let sharedAnchor = common.Anchors.GetValueOrDefault(wire)
+                    let variantAnchor = variant.Anchors.GetValueOrDefault(wire)
                     let pin = wire == "ephemeral" &&
-                              DeclaredTypes.ForWire(references, sharedField, common.Anchors.GetValueOrDefault(wire),
-                                  opaqueRaw: true) == DeclaredTypes.Boolean &&
-                              IsBooleanPin(references, field, variant.Anchors.GetValueOrDefault(wire))
-                    if !matches && !pin && reported.Add(field) {
-                        Error(errors, references.PathOf(field), "variant field must agree with the shared event envelope declaration")
+                              DeclaredTypes.ForWire(references, sharedField, sharedAnchor, opaqueRaw: true) == DeclaredTypes.Boolean &&
+                              IsBooleanPin(references, field, variantAnchor)
+                    if !pin && !SameEventRepresentation(references, document, wire, sharedField, sharedAnchor, field, variantAnchor) &&
+                       reported.Add(field) {
+                        Error(errors, references.PathOf(field), "variant field must have the same generated representation as the shared event envelope field")
                     }
                 }
             }
+        }
+    }
+
+    private func SameEventRepresentation(references ApiReferences, document JsonElement, wire string,
+                                         sharedField JsonElement, sharedAnchor JsonElement?,
+                                         field JsonElement, anchor JsonElement?) bool {
+        // Compare isolated projections with the same synthetic stem, including any nested declarations.
+        let sharedEmitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
+        let variantEmitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
+        try {
+            return sharedEmitter.MemberRepresentation(document, wire, sharedField, sharedAnchor) ==
+                   variantEmitter.MemberRepresentation(document, wire, field, anchor)
+        } catch (_ InvalidDataException) {
+            return false
         }
     }
 

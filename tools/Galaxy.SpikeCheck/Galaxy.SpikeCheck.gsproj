@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="plan-ids.txt" LogicalName="plan-ids.txt" />
+    <PackageReference Include="Markdig" />
   </ItemGroup>
 
 </Project>

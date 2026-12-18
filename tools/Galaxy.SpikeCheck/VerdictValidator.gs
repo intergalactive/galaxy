@@ -29,8 +29,6 @@ internal data class MarkdownTable(
 )
 
 public shared class VerdictValidator {
-    private let fencePrefix Regex = Regex("^\\s*(?:(?:>|[-+*]\\s+|[0-9]+[.)]\\s+)\\s*)*")
-    private let blockedId Regex = Regex("(?<![A-Za-z0-9])P[0-9]{2}(?:\\.[0-9]+)?(?![A-Za-z0-9]|\\.[0-9])", RegexOptions.IgnoreCase)
     private let blockedNames []string = []string{"blocked phases", "blocked phase", "blocked slices"}
 
     internal func ParseP00ExitFile(path string, runners RunnerRecord, blockedIds HashSet[string]) ParsedVerdict {
@@ -82,13 +80,13 @@ public shared class VerdictValidator {
         let errors = List[string]()
         let parsedRows = List[VerdictTargetRow]()
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
-        let lines = normalized.Split('\n')
-        if exitBlockedIds != nil {
-            StripHiddenExitLines(lines)
-        }
-        let fencedMask = SpikeCheckConstants.BuildFencedLineMask(lines)
-        if exitBlockedIds != nil {
-            ReadExitBlockedIds(lines, fencedMask, exitBlockedIds)
+        let sourceLines = normalized.Split('\n')
+        let (lines, fencedMask, tables) = if let blockers = exitBlockedIds {
+            let (visibleLines, visibleTables) = P00ExitMarkdown.Parse(normalized, sourceLines.Length, blockedNames, blockers)
+            (visibleLines, [visibleLines.Length]bool, visibleTables)
+        } else {
+            let mask = SpikeCheckConstants.BuildFencedLineMask(sourceLines)
+            (sourceLines, mask, ExtractTables(sourceLines, mask))
         }
 
         let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, fencedMask, parentDirName, sourceName, errors)
@@ -97,7 +95,6 @@ public shared class VerdictValidator {
         }
 
         let documentCiRun = ExtractFieldValue(lines, fencedMask, []string{"ci run", "ci run url", "ci"})
-        let tables = ExtractTables(lines, fencedMask)
 
         // 1. Validate Target Verdicts table.
         var verdictTable MarkdownTable? = nil
@@ -248,102 +245,6 @@ public shared class VerdictValidator {
         }
 
         return ParsedVerdict(parsedRows.ToArray(), errors.ToArray())
-    }
-
-    private func StripHiddenExitLines(lines []string) {
-        var fenceChar char = '`'
-        var fenceLen = 0
-        var inComment = false
-        for i in 0 ... lines.Length {
-            let raw = lines[i]
-            let fenceLine = fencePrefix.Replace(raw, "")
-            if fenceLen != 0 {
-                if SpikeCheckConstants.IsClosingFence(fenceLine, fenceChar, fenceLen) {
-                    fenceLen = 0
-                }
-                lines[i] = ""
-                continue
-            }
-            if !inComment && SpikeCheckConstants.TryParseOpeningFence(fenceLine, out let ch, out let len) {
-                fenceChar = ch
-                fenceLen = len
-                lines[i] = ""
-                continue
-            }
-
-            if !inComment && !raw.Contains("<!--", StringComparison.Ordinal) {
-                continue
-            }
-            let visible = StringBuilder()
-            var start = 0
-            while start < raw.Length {
-                if inComment {
-                    let end = raw.IndexOf("-->", start, StringComparison.Ordinal)
-                    if end < 0 {
-                        break
-                    }
-                    inComment = false
-                    start = end + 3
-                } else {
-                    let end = raw.IndexOf("<!--", start, StringComparison.Ordinal)
-                    if end < 0 {
-                        let _ = visible.Append(raw.Substring(start))
-                        break
-                    }
-                    let _ = visible.Append(raw, start, end - start)
-                    inComment = true
-                    start = end + 4
-                }
-            }
-            let stripped = visible.ToString()
-            if !inComment && SpikeCheckConstants.TryParseOpeningFence(fencePrefix.Replace(stripped, ""), out let visibleChar, out let visibleLen) {
-                fenceChar = visibleChar
-                fenceLen = visibleLen
-                lines[i] = ""
-            } else {
-                lines[i] = stripped
-            }
-        }
-    }
-
-    private func ReadExitBlockedIds(lines []string, fencedMask []bool, ids HashSet[string]) {
-        var inSection = false
-        var inField = false
-        var indent = 0
-        var afterBlank = false
-        for i in 0 ... lines.Length {
-            if fencedMask[i] {
-                continue
-            }
-            let raw = lines[i]
-            let line = raw.Trim()
-            if line.StartsWith("#", StringComparison.Ordinal) {
-                inSection = blockedNames.Contains(line.Trim('#', '*', '_', ':', ' '), StringComparer.OrdinalIgnoreCase)
-                inField = false
-                continue
-            }
-            if line.Length == 0 {
-                afterBlank = true
-                continue
-            }
-            let (key, value) = ParseFieldLine(if line.StartsWith("+ ", StringComparison.Ordinal) { line.Substring(2) } else { line })
-            var text = line
-            if blockedNames.Contains(key.Trim('_'), StringComparer.Ordinal) {
-                inField = true
-                indent = raw.Length - raw.TrimStart().Length
-                text = value
-            } else if inField && !inSection && raw.Length - raw.TrimStart().Length <= indent &&
-                (afterBlank || line.StartsWith("- ", StringComparison.Ordinal) ||
-                 line.StartsWith("* ", StringComparison.Ordinal) || line.StartsWith("+ ", StringComparison.Ordinal)) {
-                inField = false
-            }
-            afterBlank = false
-            if inSection || inField {
-                for match in blockedId.Matches(text) {
-                    let _ = ids.Add(match.Value.ToUpperInvariant())
-                }
-            }
-        }
     }
 
     private func ValidateBuildForm(lines []string, fencedMask []bool, source string, errors List[string]) bool {

@@ -20,17 +20,20 @@ sample result:
 ```
 
 Use the spike ID from the directory name and include all eight target keys.
-Each verdict must have one visible target table; tables in HTML comments and
-code fences do not count. Every JSON status must match its table row. Use `pass`
-for `pass` or `pass-with-workaround` in the table, and `fail` for a failed
-target. A `not-run` table row corresponds to `excluded` or `not-run` in JSON
-only when excluded by the fixed scope or the runner record. S3 covers Unix,
+Each verdict must have one visible Markdown pipe table for target results;
+tables in HTML comments and code blocks do not count. Every JSON status must
+match its table row. Use `pass` for `pass` or `pass-with-workaround` in the
+table, and `fail` for a failed target. A `not-run` table row corresponds to
+`excluded` or `not-run` in JSON only when excluded by the fixed scope or the
+runner record. S3 covers Unix,
 S4 covers Windows, and the other spikes cover all targets. Neither verdict
 file may narrow the scope.
 
 Keep `p00Acceptance` at `open` until the spike's P00 acceptance is complete.
 Use `blocks` for the same set of phase and slice IDs recorded in the visible
-`Blocked Phases` or `Blocked Slices` field of the verdict, or `[]` if none.
+`Blocked Phases` or `Blocked Slices` field or section of the verdict, or `[]`
+if none. A section includes subheadings until a heading of the same or higher
+level. Put IDs in visible text or link labels, not just in link destinations.
 For exit, every failed target needs a recorded later-phase deferral:
 the `blocks` list must be nonempty and contain only known later IDs. `P00`
 and its slices always block exit. Use strict JSON with no extra or repeated

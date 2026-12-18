@@ -1083,11 +1083,15 @@ public class SpikeCheckTests {
     @InlineData("table-mismatch", "target 'osx-arm64' status 'pass' disagrees with")
     @InlineData("commented-table", "target 'osx-arm64' status 'pass' disagrees with")
     @InlineData("fenced-table", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("inline-code-comment", "")
+    @InlineData("blockquote-fence", "")
     @InlineData("duplicate-table", "multiple visible target verdict tables")
     @InlineData("hidden-only-table", "missing target verdicts table")
     @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
     @InlineData("block-mismatch", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-continuation", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-link-label", "")
     @InlineData("hidden-blocks", "")
     @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
     @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
@@ -1145,7 +1149,7 @@ public class SpikeCheckTests {
             Assert.Contains("verdicts=11", result.StdoutUtf8, StringComparison.Ordinal)
         } else {
             Assert.Equal(1, result.ExitCode)
-            Assert.Contains(expectedError, result.StderrUtf8, StringComparison.Ordinal)
+            Assert.True(result.StderrUtf8.Contains(expectedError, StringComparison.Ordinal), result.StderrUtf8)
             if scenario == "unicode" {
                 Assert.Contains("S3-fixture/p00-exit.json:".Replace('/', Path.DirectorySeparatorChar), result.StderrUtf8, StringComparison.Ordinal)
                 Assert.Contains("Unknown key 'extra'", result.StderrUtf8, StringComparison.Ordinal)
@@ -1160,8 +1164,12 @@ public class SpikeCheckTests {
             if scenario == "commented-table" {
                 verdict = "<div><!--\n$verdict\n--></div>\n\n" + ChangePassingRow(verdict, "osx-arm64", "not-run")
             } else if scenario == "fenced-table" {
-                verdict = "- ````markdown\n  ```markdown\n$verdict\n  ```\n  ````\n\n" +
+                verdict = "- ````markdown\n  ```markdown\n  " + verdict.Replace("\n", "\n  ") + "\n  ```\n  ````\n\n" +
                     ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "inline-code-comment" {
+                verdict = "The marker `<!--` is literal.\n\n" + verdict
+            } else if scenario == "blockquote-fence" {
+                verdict = "> ```markdown\n> ## Blocked Phases\n> P00.03\n\n" + verdict
             } else if scenario == "duplicate-table" {
                 verdict += "\n$verdict"
             } else if scenario == "hidden-only-table" {
@@ -1188,10 +1196,16 @@ public class SpikeCheckTests {
                     case "unknown-slice": "P99.99"
                     case "block-mismatch": "<!-- P22.10 --> _P00.03_"
                     case "block-continuation": "P22.10\nmacOS: _P00.03_"
+                    case "block-link-label": "[P22.10](https://example.test/P00.03)"
                     default: "P22.10"
                 }
+                let blockerText = if scenario == "block-subheading" {
+                    "\n## **Blocked Slices:**\n\nP22.10\n\n### macOS\n\n- _P00.03_\n\n## Notes\n\nP00.04 is not a blocker."
+                } else {
+                    "\n- **Blocked Phases:** $blocked"
+                }
                 verdict = ChangePassingRow(verdict, "osx-arm64", "fail") +
-                    "\n- **Owner Decision:** Retain the current workaround for later work.\n- **Blocked Phases:** $blocked\n"
+                    "\n- **Owner Decision:** Retain the current workaround for later work.\n$blockerText\n"
             }
         } else if id == "S4" {
             for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
@@ -1230,7 +1244,7 @@ public class SpikeCheckTests {
             case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
             case "open": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
             case "unicode": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"\\uD800\"")
-            case "block-mismatch" or "block-continuation": failed.Replace("[]", "[\"P22.10\"]")
+            case "block-mismatch" or "block-continuation" or "block-subheading" or "block-link-label": failed.Replace("[]", "[\"P22.10\"]")
             case "in-scope-not-run": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
             case "excluded-pass": json.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
             case "unexplained-failure": failed

@@ -13,13 +13,22 @@ failure blocks P00. Markdown prose has no unambiguous schema for that decision.
 
 Each S1–S11 directory must contain exactly one `p00-exit.json` beside its
 `VERDICT.md`, with the strict JSON shape in the [spike template](../../spikes/README.md).
-The preflight reads acceptance from JSON. It strips HTML comments and fenced
-code before using the existing parser to require one visible target table.
-It cross-checks every target and the set of recorded blocked IDs against JSON.
+The preflight reads acceptance from JSON. It uses Markdig's CommonMark AST
+with the pipe-table extension to require one visible target table; HTML
+comments and code blocks do not contribute evidence. It cross-checks every
+target and the set of recorded blocked IDs against JSON. A blocker heading
+includes its subheadings, ending at the next heading of the same or higher
+level. Blocker IDs come from visible text, including link labels, not link
+destinations.
 It normalizes a documented workaround to `pass` and `not-run` to `excluded`
 only for targets excluded by the runner record or fixed spike OS scope.
 Neither verdict file can narrow that scope. Regular spike validation remains
 unchanged.
+
+Markdig is a NuGet dependency of the offline, JIT-run SpikeCheck tool only.
+CI uses `dotnet run`; the tool is not part of the NativeAOT product publish.
+Using a CommonMark parser avoids having to maintain Markdown grammar in the
+exit gate.
 
 Phase and slice IDs are checked against the embedded
 [`plan-ids.txt`](../../tools/Galaxy.SpikeCheck/plan-ids.txt). It is a static

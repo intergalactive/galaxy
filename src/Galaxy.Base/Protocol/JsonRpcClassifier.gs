@@ -72,10 +72,17 @@ public shared class JsonRpcClassifier {
     private let invalidRequestFailure JsonRpcFailure = JsonRpcFailure(InvalidRequestCode, nullId)
     private let invalidRequest JsonRpcClassification = InvalidRequest(invalidRequestFailure)
     internal let DepthLimit JsonRpcClassification =
-        FatalLimit("nesting", Limits.MaxJsonNestingDepth, invalidRequestFailure)
+        MakeFatalLimit(EnvelopeKind.DepthLimit, invalidRequestFailure)
     internal let IdLimit JsonRpcClassification =
-        FatalLimit("id", Limits.MaxRawRequestIdBytes, invalidRequestFailure)
+        MakeFatalLimit(EnvelopeKind.IdLimit, invalidRequestFailure)
     private let parseError JsonRpcClassification = ParseError(JsonRpcFailure(ParseErrorCode, nullId))
+
+    private func MakeFatalLimit(kind EnvelopeKind, failure JsonRpcFailure) JsonRpcClassification ->
+        switch kind {
+            case EnvelopeKind.DepthLimit: FatalLimit("nesting", Limits.MaxJsonNestingDepth, failure)
+            case EnvelopeKind.IdLimit: FatalLimit("id", Limits.MaxRawRequestIdBytes, failure)
+            default: throw ArgumentOutOfRangeException("kind")
+        }
 
     // Keep the input stable until classification returns. Accepted outcomes own a
     // message that the caller disposes after dispatch. The response hook only borrows its id.
@@ -240,15 +247,15 @@ public shared class JsonRpcClassifier {
     }
 
     internal func IsInteger(number ReadOnlySpan[uint8]) bool {
-        let (_, digits, power) = DecimalLayout(number)
+        let (_, digits, power, _) = DecimalLayout(number)
         return digits == 0 || power >= 0L
     }
 
     internal func TryParsePositiveInt64(number ReadOnlySpan[uint8], out value int64) bool {
         value = 0L
         if number[0] == uint8('-') { return false }
-        let (end, digits, power) = DecimalLayout(number)
-        if digits == 0 || power < 0L || digits + power > 19L { return false }
+        let (end, digits, power, exponentOverflow) = DecimalLayout(number)
+        if exponentOverflow || digits == 0 || power < 0L || digits + power > 19L { return false }
         var parsed = 0L
         for i in 0 ... end {
             if number[i] == uint8('.') { continue }
@@ -266,7 +273,7 @@ public shared class JsonRpcClassifier {
 
     // Drop trailing zeros from the significand, then fold those zeros and the
     // decimal point into the exponent. The token has already passed JSON syntax validation.
-    private func DecimalLayout(number ReadOnlySpan[uint8]) (int32, int32, int64) {
+    private func DecimalLayout(number ReadOnlySpan[uint8]) (int32, int32, int64, bool) {
         var index = number[0] == uint8('-') ? 1 : 0
         var fractionDigits = 0
         var trailingZeroes = 0
@@ -291,17 +298,24 @@ public shared class JsonRpcClassifier {
             index += 1
         }
         let shift = int64(trailingZeroes - fractionDigits)
-        if significantDigits == 0 || index == number.Length { return (significantEnd, significantDigits, shift) }
+        if significantDigits == 0 || index == number.Length {
+            return (significantEnd, significantDigits, shift, false)
+        }
         index += 1
         let negative = number[index] == uint8('-')
         if negative || number[index] == uint8('+') { index += 1 }
         var magnitude = 0L
-        let cap = int64(number.Length) + 1L
+        // Beyond this bound neither the decimal shift nor the 19-digit Int64
+        // range can rescue the exponent. Keep its sign for IsInteger only.
+        let cap = int64(number.Length) + 19L
         for i in index ... number.Length {
-            magnitude = Math.Min(cap, 10L * magnitude + int64(number[i]) - int64('0'))
+            magnitude = 10L * magnitude + int64(number[i]) - int64('0')
+            if magnitude > cap {
+                return (significantEnd, significantDigits, negative ? -cap : cap, true)
+            }
         }
         let exponent = negative ? -magnitude : magnitude
-        return (significantEnd, significantDigits, exponent + shift)
+        return (significantEnd, significantDigits, exponent + shift, false)
     }
 
     // JSON syntax has already been checked. Only touch unpaired escapes, not literal

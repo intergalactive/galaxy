@@ -140,6 +140,7 @@ public class JsonRpcClassifierTests {
     @InlineData("1152921504606846976")
     @InlineData("92233720368547758070e-1")
     @InlineData("1.20e1")
+    @InlineData("1e99999")
     public func ExactIntegerIdsKeepTheirWireSpelling(id string) {
         using let message = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":" + id + "}")).Message
         Assert.Equal(id, message.Id.GetRawText())
@@ -224,6 +225,27 @@ public class JsonRpcClassifierTests {
         using let response = Assert.IsType[Response](Classify(body, ids.TryAcceptResponse)).Message
         EchoesOriginalId(response, id)
         Assert.IsType[Unknown](Classify(body, ids.TryAcceptResponse))
+    }
+
+    @Fact
+    public func ScientificNotationClaimsTheExactPendingIdWithoutClamping() {
+        let ids = RuntimeRequestIds()
+        for i in 1 ... 100_001 {
+            let id = ids.Allocate()
+            if id != 10_000L && id != 100_000L { let _ = ids.TryRemove(id) }
+        }
+        using let response = Assert.IsType[Response](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":1e5,\"result\":true}", ids.TryAcceptResponse)).Message
+        Assert.False(ids.TryRemove(100_000L))
+        Assert.True(ids.TryRemove(10_000L))
+    }
+
+    @Theory
+    @InlineData("1e20")
+    @InlineData("1e99999")
+    public func OutOfRangeExponentsNeverYieldAnInt64(id string) {
+        Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}",
+            token -> token.TryGetPositiveInt64(out _)))
     }
 
     @Fact

@@ -5,6 +5,7 @@ import Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text
 import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
@@ -1096,6 +1097,7 @@ public class SpikeCheckTests {
     @InlineData("block-soft-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-hard-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-soft-wrapped-heading", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-long-wrapped-paragraph", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
     @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
@@ -1148,10 +1150,14 @@ public class SpikeCheckTests {
         }
 
         let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        if scenario == "block-long-wrapped-paragraph" {
+            opts.Timeout = TimeSpan.FromSeconds(2)
+        }
         for arg in []string{typeof(SpikeCheckRunner).Assembly.Location, "--p00-exit", "--repo-root", temp.Path} {
             opts.Arguments.Add(arg)
         }
         let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.False(result.TimedOut, "P00 exit preflight timed out while scanning a wrapped verdict.")
         if expectedError == "" {
             Assert.True(result.ExitCode == 0, result.StderrUtf8)
             Assert.Contains("verdicts=11", result.StdoutUtf8, StringComparison.Ordinal)
@@ -1207,6 +1213,14 @@ public class SpikeCheckTests {
                 verdict += "\n**Blocked  \nPhases:** P00.03\n"
             } else if scenario == "block-soft-wrapped-heading" {
                 verdict += "\nBlocked\nPhases\n------\n\nP00.03\n"
+            } else if scenario == "block-long-wrapped-paragraph" {
+                let paragraph = StringBuilder()
+                let _ = paragraph.Append('\n')
+                for n in 0 ... 4000 {
+                    let _ = paragraph.Append("Wrapped observation about the target and its release configuration under test.\n")
+                }
+                let _ = paragraph.Append("Result: pass\n**Blocked\nPhases:** P00.03\n")
+                verdict += paragraph.ToString()
             } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
                 let blocked = switch scenario {
                     case "p00-slice": "P22.10, P00.06"

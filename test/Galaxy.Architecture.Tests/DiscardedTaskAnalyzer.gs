@@ -232,16 +232,21 @@ internal class DiscardedTaskAnalyzer {
             let callInfo = callInfos[i]
             let awaiterHandoff = awaits.Continuations.ContainsKey(i) || IsFrameworkAwaiterHandoff(callInfo)
             let mayWriteArguments = (inst.IsCall || op == ILOpCode.Calli) && !awaiterHandoff
+            let blockWrite = op == ILOpCode.Cpblk || op == ILOpCode.Initblk
             if mayWriteArguments {
                 InvalidateCallAddresses(state, callInfo, op == ILOpCode.Calli)
+            }
+            if blockWrite {
+                let size = state.Stack.Count
+                InvalidateAddress(state, if size >= 3 { state.Stack[size - 3].Address } else { nil })
             }
             if op == ILOpCode.Calli && callInfos[i] == nil {
                 let _ = uncertainIndirectCalls.Add(inst.Offset)
             }
             let explicitThrow = op == ILOpCode.Throw || op == ILOpCode.Rethrow
             if flow.MayThrow(inst) && !IsCompilerStorage(inst) {
-                // A callee may overwrite a ref/out slot even when it throws before returning.
-                let fault = if mayWriteArguments { state } else { snapshot }
+                // A call or block write may overwrite a slot before throwing.
+                let fault = if mayWriteArguments || blockWrite { state } else { snapshot }
                 for route in flow.Raise(inst.Offset, flow.ThrownType(i), explicitThrow, builderHandlers) {
                     let (exitsCleanup, staysInCleanup) = flow.CleanupExit(inst.Offset, route)
                     if exitsCleanup && staysInCleanup && snapshot.Unwind.Length > 0 {
@@ -455,14 +460,20 @@ internal class DiscardedTaskAnalyzer {
 
         if op == ILOpCode.Stfld {
             let value = state.PopValue()
-            let _ = state.Pop()
+            let receiver = state.PopValue()
             if let field = typeNames.ResolveFieldTarget(inst.Token) {
                 if isMoveNext && field.OwnerType == rawTypeName {
                     StoreSlot("F:${field.FieldName}", value, state, overwrittenProds)
                     return
                 }
+                if field.OwnerIsReferenceType && receiver.Address == nil {
+                    MarkConsumed(value.Prods, state)
+                    return
+                }
             }
-            MarkConsumed(value.Prods, state)
+            if receiver.Address != nil {
+                InvalidateAddress(state, receiver.Address)
+            }
             return
         }
 
@@ -536,6 +547,12 @@ internal class DiscardedTaskAnalyzer {
             return
         }
 
+        if op == ILOpCode.Cpobj {
+            let incoming = Value(state.Pop())
+            StoreIndirect(state.PopValue(), incoming, state, overwrittenProds)
+            return
+        }
+
         if op == ILOpCode.Stelem || op == ILOpCode.Stelem_ref || op == ILOpCode.Stelem_i ||
            op == ILOpCode.Stelem_i1 || op == ILOpCode.Stelem_i2 || op == ILOpCode.Stelem_i4 ||
            op == ILOpCode.Stelem_i8 || op == ILOpCode.Stelem_r4 || op == ILOpCode.Stelem_r8 {
@@ -568,15 +585,14 @@ internal class DiscardedTaskAnalyzer {
                  ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Ble or ILOpCode.Ble_s or
                  ILOpCode.Blt or ILOpCode.Blt_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s or
                  ILOpCode.Bge_un or ILOpCode.Bge_un_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s or
-                 ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s or
-                 ILOpCode.Cpobj {
+                 ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s {
                 let _ = state.Pop()
                 let _ = state.Pop()
             }
             case ILOpCode.Cpblk or ILOpCode.Initblk {
-                let _ = state.Pop()
-                let _ = state.Pop()
-                let _ = state.Pop()
+                let _ = state.PopValue()
+                let _ = state.PopValue()
+                let _ = state.PopValue()
             }
             case ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or
                  ILOpCode.Rem or ILOpCode.Rem_un or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or
@@ -607,11 +623,17 @@ internal class DiscardedTaskAnalyzer {
         for operand in 0 ... count {
             let address = state.Stack[stackCount - 1 - operand - (if info != nil { pointer } else { 0 })].Address
             let byRef = info != nil && info.ByRefParameterFromTop(operand) != nil
-            if address != nil && (info == nil || byRef || indirect) {
-                let _ = state.Slots.Remove(address)
-            } else if byRef {
-                state.Slots.Clear()
+            if byRef || (address != nil && (info == nil || indirect)) {
+                InvalidateAddress(state, address)
             }
+        }
+    }
+
+    private func InvalidateAddress(state FlowState, address string?) {
+        if address == nil {
+            state.Slots.Clear()
+        } else {
+            let _ = state.Slots.Remove(address)
         }
     }
 
@@ -819,6 +841,10 @@ internal class DiscardedTaskAnalyzer {
     }
 
     private func ObservesTask(target CallTarget) bool {
+        if target.MethodName == "Start" &&
+           (target.DeclaringType == "System.Threading.Tasks.Task" || target.DeclaringType == "System.Threading.Tasks.Task`1") {
+            return true
+        }
         if IsFrameworkTask(target.DeclaringType) && target.MethodName == "WaitAsync" {
             // The new wait is tracked independently; the receiver can outlive it.
             return true

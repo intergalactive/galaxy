@@ -111,6 +111,61 @@ public static class RethrowFixture
         return pending;
     }
 
+    private struct StructHolder
+    {
+        public Task Work;
+    }
+
+    public sealed class HeapHolder
+    {
+        public Task Work;
+    }
+
+    public static bool DropsTaskStoredInLocalStruct()
+    {
+        StructHolder holder = default;
+        holder.Work = Task.Run(static () => { });
+        return holder.Work.IsCompleted;
+    }
+
+    public static bool DropsTaskStoredInArgumentStruct(ValueTuple<Task> holder)
+    {
+        holder.Item1 = Task.Run(static () => { });
+        return holder.Item1.IsCompleted;
+    }
+
+    public static void StoresTaskInHeapField(HeapHolder holder) => holder.Work = Task.Run(static () => { });
+
+    public static void StoresTaskInGenericHeapField(System.Runtime.CompilerServices.StrongBox<Task> holder)
+        => holder.Value = Task.Run(static () => { });
+
+    public static void DropsStartedTask() => new Task(static () => { }).Start();
+
+    public static void DropsSchedulerStartedTask() => new Task(static () => { }).Start(TaskScheduler.Default);
+
+    public static Task ReturnsStartedTask()
+    {
+        Task work = new(static () => { });
+        work.Start();
+        return work;
+    }
+
+    public static void PollingThroughTokenGetter(CancellationTokenSource source)
+    {
+        while (!source.Token.IsCancellationRequested) { }
+    }
+
+    public static void PollingWithOnlyTokenGetters(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested && token.CanBeCanceled) { }
+    }
+
+    public static void PollingThroughTokenGetterWithWork(CancellationTokenSource source, Action work)
+    {
+        while (!source.Token.IsCancellationRequested)
+            work();
+    }
+
     public static bool DropsTaskStoredInArgument(Task argument, bool replace)
     {
         if (replace)

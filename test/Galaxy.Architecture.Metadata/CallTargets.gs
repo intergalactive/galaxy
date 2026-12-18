@@ -9,15 +9,18 @@ public class ResolvedType {
     public let Name string
     public let GenericArgs ImmutableArray[ResolvedType]
     public let ByRefElement ResolvedType? = nil
+    internal let IsReferenceType bool = false
 
-    public init(name string, genericArgs ImmutableArray[ResolvedType]) {
+    public init(name string, genericArgs ImmutableArray[ResolvedType], isReferenceType bool = false) {
         Name = name
         GenericArgs = genericArgs
+        IsReferenceType = isReferenceType
     }
 
-    public init(name string) {
+    public init(name string, isReferenceType bool = false) {
         Name = name
         GenericArgs = ImmutableArray[ResolvedType].Empty
+        IsReferenceType = isReferenceType
     }
 
     internal init(element ResolvedType) {
@@ -63,7 +66,7 @@ public data class MethodOrigin(TypeName string, MethodName string, Signature str
     public func MethodKey() string -> "$MethodName$Signature"
 }
 
-public data class FieldTarget(OwnerType string, FieldName string, OwnerIdentity string) {
+public data class FieldTarget(OwnerType string, FieldName string, OwnerIdentity string, OwnerIsReferenceType bool) {
     public func FullKey() string -> "$OwnerIdentity::$FieldName"
 }
 
@@ -191,17 +194,17 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         let reader = assembly.Metadata
         if handle.Kind == HandleKind.FieldDefinition {
             let field = reader.GetFieldDefinition(FieldDefinitionHandle(handle))
-            let owner = assembly.TypeName(reader.GetTypeDefinition(field.GetDeclaringType()))
-            return FieldTarget(owner, reader.GetString(field.Name), owner)
+            let owner = GetTypeFromDefinition(reader, field.GetDeclaringType(), 0)
+            return FieldTarget(owner.Name, reader.GetString(field.Name), owner.Name, owner.IsReferenceType)
         }
         if handle.Kind == HandleKind.MemberReference {
             let member = reader.GetMemberReference(MemberReferenceHandle(handle))
-            let owner = ResolveType(member.Parent).Name
-            if owner.Length == 0 {
+            let owner = ResolveType(member.Parent)
+            if owner.Name.Length == 0 {
                 return nil
             }
             let identity = SignatureNames(assembly, true).TypeName(member.Parent)
-            return FieldTarget(owner, reader.GetString(member.Name), identity)
+            return FieldTarget(owner.Name, reader.GetString(member.Name), identity, owner.IsReferenceType)
         }
         return nil
     }
@@ -317,18 +320,29 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     }
 
     public func GetTypeFromDefinition(reader MetadataReader, handle TypeDefinitionHandle, rawTypeKind uint8) ResolvedType {
-        return ResolvedType(assembly.TypeName(reader.GetTypeDefinition(handle)))
+        let definition = reader.GetTypeDefinition(handle)
+        let baseType = definition.BaseType
+        let parent = if !baseType.IsNil {
+            switch baseType.Kind {
+                case HandleKind.TypeReference: GetTypeFromReference(reader, TypeReferenceHandle(baseType), 0).Name
+                case HandleKind.TypeDefinition: assembly.TypeName(reader.GetTypeDefinition(TypeDefinitionHandle(baseType)))
+                default: ""
+            }
+        } else { "" }
+        let isReference = !baseType.IsNil && parent != "System.ValueType" && parent != "System.Enum"
+        return ResolvedType(assembly.TypeName(definition), isReference)
     }
 
     public func GetTypeFromReference(reader MetadataReader, handle TypeReferenceHandle, rawTypeKind uint8) ResolvedType {
         let reference = reader.GetTypeReference(handle)
         let name = reader.GetString(reference.Name)
         let parent = reference.ResolutionScope
+        let isReference = rawTypeKind == uint8(SignatureTypeKind.Class)
         if parent.Kind == HandleKind.TypeReference {
-            return ResolvedType("${TypeName(parent)}+$name")
+            return ResolvedType("${TypeName(parent)}+$name", isReference)
         }
         let ns = reader.GetString(reference.Namespace)
-        return ResolvedType(if ns.Length == 0 { name } else { "$ns.$name" })
+        return ResolvedType(if ns.Length == 0 { name } else { "$ns.$name" }, isReference)
     }
 
     public func GetTypeFromSpecification(
@@ -357,7 +371,7 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     }
 
     public func GetGenericInstantiation(genericType ResolvedType, arguments ImmutableArray[ResolvedType]) ResolvedType ->
-        ResolvedType(genericType.Name, arguments)
+        ResolvedType(genericType.Name, arguments, genericType.IsReferenceType)
 
     public func GetArrayType(element ResolvedType, shape ArrayShape) ResolvedType ->
         ResolvedType(SignatureNames.RenderArray(element.Format(), shape))

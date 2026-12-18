@@ -75,7 +75,7 @@ internal class PollingLoopAnalyzer {
             withoutWork[i] = adjacency[i]
             if let target = targets[node.Index] {
                 if awaits.Continuations.ContainsKey(node.Index) ||
-                   (!IsCancellationPoll(target) && !IsStrictPoll(node.Index, target) &&
+                   (!IsCancellationObservation(target) && !IsStrictPoll(node.Index, target) &&
                     !IsAwaiterIsCompletedPoll(target) && !IsMemoryFenceOrAtomicRead(target)) {
                     withoutWork[i] = Array.Empty[int32]()
                 }
@@ -366,6 +366,11 @@ internal class PollingLoopAnalyzer {
         return target.DeclaringType == "System.Threading.CancellationToken" &&
                target.MethodName == "get_IsCancellationRequested"
     }
+
+    private func IsCancellationObservation(target CallTarget) bool ->
+        (target.DeclaringType == "System.Threading.CancellationToken" ||
+         target.DeclaringType == "System.Threading.CancellationTokenSource") &&
+        target.MethodName.StartsWith("get_", StringComparison.Ordinal)
 
     private func IsMemoryFenceOrAtomicRead(target CallTarget) bool {
         if (target.DeclaringType == "System.Threading.Volatile" || target.DeclaringType == "System.Threading.Interlocked") &&

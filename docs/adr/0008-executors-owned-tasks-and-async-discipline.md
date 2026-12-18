@@ -89,7 +89,8 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         popped, unconsumed, or overwritten-before-consumption tasks in both sync
         and `async` methods. Consumption on one path does not satisfy another.
         Task, awaiter, and owned-handle status or fault reads do not transfer
-        ownership. `OwnedTaskHandle.Completion` carries its handle's obligation.
+        ownership, and neither does `Task.Start`. `OwnedTaskHandle.Completion`
+        carries its handle's obligation.
         `ConfigureAwait`, `AsTask`, and `GetAwaiter` carry the obligation to their
         result; observing or discarding that result does not consume it.
         `WaitAsync` creates a separately tracked wait: cancellation or timeout
@@ -112,7 +113,8 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         `SpinWait.SpinOnce`, or tight-spin on `CancellationToken.IsCancellationRequested`.
         To detect tight cancellation polling, the graph cuts paths at work
         or suspension instructions and checks whether any polling cycle remains.
-        `Volatile.Read` and `Interlocked.Read` do not count as work.
+        `Volatile.Read`, `Interlocked.Read`, and cancellation token or source
+        property getters do not count as work.
         Leaves and exceptional routes traverse cleanup before their target.
         Awaiter readiness calls are exempt only at the matched compiler sites.
      4. **No sync lock held across `await`:** `gsc 0.6.85` rejects `await`
@@ -158,9 +160,14 @@ tasks. An unreadable indirect signature is a finding. An `isinst` result of
 null is not proof that the original task was null.
 Argument assignments and indirect writes through known local or argument
 addresses retain ownership in their slots. `initobj` overwrites the slot.
+`cpobj` copies tracked provenance through those same slots; raw block writes
+invalidate destination provenance without settling the prior obligation.
 An indirect write only transfers ownership when its destination is proven to
 escape, such as a static field address; an unknown destination retains the
 obligation and invalidates slot provenance.
+Instance field writes only hand off ownership when the field owner is known
+to be a reference type and the receiver is not a tracked slot address. Local
+and by-value struct field writes do not count as handoffs.
 Passing a writable address to a call preserves the old task's obligation and
 invalidates the addressed slot on both normal and exceptional returns.
 Compiler await scheduling and framework builders registering framework

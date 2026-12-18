@@ -6,6 +6,8 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Reflection
+import System.Reflection.Emit
 import System.Reflection.Metadata
 import System.Reflection.Metadata.Ecma335
 import System.Threading.Tasks
@@ -302,6 +304,83 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
         Assert.Contains("|DifferentInstantiationDoesNotReleaseAsync():System.Threading.Tasks.Task holds Monitor", report, StringComparison.Ordinal)
         Assert.DoesNotContain("|MatchingInstantiationReleasesAsync(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func OnlyHeapFieldStoresTransferTaskOwnership() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"DropsTaskStoredInLocalStruct", "DropsTaskStoredInArgumentStruct"} {
+            let diagnostic = Assert.Single(report.Split('\n').Where(item -> item.Contains("|$method(", StringComparison.Ordinal)))
+            Assert.Contains("discards System.Threading.Tasks.Task::Run", diagnostic, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|StoresTaskInHeapField(", report, StringComparison.Ordinal)
+        Assert.DoesNotContain("|StoresTaskInGenericHeapField(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ObjectAndBlockWritesInvalidateOldTaskProvenance() {
+        using let directory = TestTempDirectory("task-slot-writes")
+        let builder = PersistedAssemblyBuilder(AssemblyName("TaskSlotWrites"), typeof(Object).Assembly)
+        let fixtureType = builder.DefineDynamicModule("TaskSlotWrites").DefineType("TaskSlotWrites", TypeAttributes.Public)
+        EmitTaskSlotWrite(fixtureType, "DropsTaskOnCpobj", OpCodes.Cpobj)
+        EmitTaskSlotWrite(fixtureType, "DropsTaskOnCpblk", OpCodes.Cpblk)
+        EmitTaskSlotWrite(fixtureType, "DropsTaskOnInitblk", OpCodes.Initblk)
+        EmitTaskSlotWrite(fixtureType, "ReturnsTaskCopiedByCpobj", OpCodes.Cpobj, true)
+        let _ = fixtureType.CreateType()
+        let path = Path.Combine(directory.Path, "TaskSlotWrites.dll")
+        builder.Save(path)
+        using let assembly = ManagedAssembly(path)
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"DropsTaskOnCpobj", "DropsTaskOnCpblk", "DropsTaskOnInitblk"} {
+            let diagnostic = Assert.Single(report.Split('\n').Where(item -> item.Contains("|$method(", StringComparison.Ordinal)))
+            Assert.Contains("System.Threading.Tasks.Task::Delay", diagnostic, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|ReturnsTaskCopiedByCpobj(", report, StringComparison.Ordinal)
+    }
+
+    private func EmitTaskSlotWrite(fixtureType TypeBuilder, name string, op OpCode, copyTask bool = false) {
+        let method = fixtureType.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(Task), Type.EmptyTypes)
+        let il = method.GetILGenerator()
+        let destination = il.DeclareLocal(typeof(Task))
+        let source = il.DeclareLocal(typeof(Task))
+        il.Emit(OpCodes.Ldc_I4_1)
+        il.Emit(OpCodes.Call, typeof(Task).GetMethod("Delay", []Type{typeof(Int32)})!!)
+        il.Emit(OpCodes.Stloc, if copyTask { source } else { destination })
+        il.Emit(OpCodes.Ldloca, destination)
+        if op == OpCodes.Initblk {
+            il.Emit(OpCodes.Ldc_I4_0)
+        } else {
+            il.Emit(OpCodes.Ldloca, source)
+        }
+        if op == OpCodes.Cpobj {
+            il.Emit(op, typeof(Task))
+        } else {
+            il.Emit(OpCodes.Ldc_I4, IntPtr.Size)
+            il.Emit(op)
+        }
+        il.Emit(OpCodes.Ldloc, destination)
+        il.Emit(OpCodes.Ret)
+    }
+
+    @Fact
+    public func StartingATaskDoesNotTransferItsOwnership() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"DropsStartedTask", "DropsSchedulerStartedTask"} {
+            Assert.Contains("|$method():Void discards System.Threading.Tasks.Task::.ctor", report, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|ReturnsStartedTask(", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func CancellationGettersDoNotCountAsWork() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"PollingThroughTokenGetter", "PollingWithOnlyTokenGetters"} {
+            Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|$method(", report, StringComparison.Ordinal)
+        }
+        Assert.DoesNotContain("|PollingThroughTokenGetterWithWork(", report, StringComparison.Ordinal)
     }
 
     @Fact

@@ -78,7 +78,10 @@ Place the P6–P10 primitives in
      a helper that returns a guard: `AsyncLocal` flows down into the helper,
      but changes made inside it cannot establish ownership in its caller.
      Nested scopes reuse the active owner and restore the enclosing scope on
-     disposal. Synchronous try-acquire calls use the scoped owner when present
+     disposal. Disposing the outer scope throws and leaves it active while
+     any guard or pending acquisition still belongs to it. Once a scope closes,
+     captured execution contexts cannot acquire through that frame or enter a
+     nested scope under it. Synchronous try-acquire calls use the scoped owner when present
      and otherwise keep their thread-affine ownership behavior. Contended
      awaits preserve the caller's `SynchronizationContext`/`TaskScheduler`.
      Acquisitions of different locks share the scoped owner, so rank

@@ -124,8 +124,10 @@ internal class LockOwner {
     }
 
     internal let Id int64
-    // Both queued acquisitions and granted guards retain the identity during handoff.
+    internal let OriginThreadId int32 = Environment.CurrentManagedThreadId
+    // Both queued acquisitions and granted guards retain the identity; -1 is closed.
     private var acquisitions int32 = 0
+    private var rootAttached int32 = 0
 
     internal init() {
         Id = Interlocked.Increment(ref nextId)
@@ -133,8 +135,30 @@ internal class LockOwner {
 
     internal prop HasAcquisitions bool -> Volatile.Read(in acquisitions) > 0
 
+    internal prop IsClosed bool -> Volatile.Read(in acquisitions) < 0
+
+    internal func AttachRoot() {
+        if Interlocked.Exchange(ref rootAttached, 1) != 0 {
+            throw InvalidOperationException("This lock owner already has an outer scope. Enter it before starting child work, or start a separate flow.")
+        }
+    }
+
+    internal func Close() {
+        if Interlocked.CompareExchange(ref acquisitions, -1, 0) > 0 {
+            throw InvalidOperationException("Cannot dispose the outer LockOwnerScope while lock acquisitions or guards are outstanding.")
+        }
+    }
+
     internal func Retain() {
-        let _ = Interlocked.Increment(ref acquisitions)
+        for {
+            let count = Volatile.Read(in acquisitions)
+            if count < 0 {
+                throw InvalidOperationException("The captured LockOwnerScope has been disposed.")
+            }
+            if Interlocked.CompareExchange(ref acquisitions, count + 1, count) == count {
+                return
+            }
+        }
     }
 
     internal func Release() {
@@ -186,8 +210,13 @@ internal class PendingLockClaims {
 
     internal func AddLocked(owner LockOwner, mode LockMode) PendingLockClaim {
         let claim = PendingLockClaim(owner, mode)
-        claims.Add(owner.Id, claim)
         owner.Retain()
+        try {
+            claims.Add(owner.Id, claim)
+        } catch (ex Exception) {
+            owner.Release()
+            throw ex
+        }
         if mode == LockMode.Write {
             writers += 1
         }
@@ -208,15 +237,35 @@ internal class PendingLockClaims {
 }
 
 /// Establishes a logical lock owner before calling async acquisition helpers.
-/// Keep the scope active through use of the guards; nested scopes share the owner.
+/// The outer scope cannot close until its acquisitions and guards have finished.
 public class LockOwnerScope : IDisposable {
     shared {
         private let ambient AsyncLocal[LockOwnerScope?] = AsyncLocal[LockOwnerScope?]()
 
-        internal prop CurrentOwner LockOwner? -> ambient.Value?.owner
+        internal prop CurrentOwner LockOwner? {
+            get {
+                let frame = ambient.Value
+                if frame == nil {
+                    return nil
+                }
+                if frame.owner.IsClosed {
+                    throw InvalidOperationException("The captured LockOwnerScope has been disposed.")
+                }
+                var cursor LockOwnerScope? = frame
+                while cursor != nil {
+                    if Volatile.Read(in cursor.disposed) != 0 {
+                        throw InvalidOperationException("The captured LockOwnerScope has been disposed.")
+                    }
+                    cursor = cursor.previous
+                }
+                return frame.owner
+            }
+        }
 
         public func Enter() LockOwnerScope {
-            let frame = LockOwnerScope(LockOwnerContext.ReuseOrCreateScopedOwner(), ambient.Value)
+            let previous = ambient.Value
+            let owner = CurrentOwner ?? LockOwnerContext.CreateRootOwner()
+            let frame = LockOwnerScope(owner, previous)
             ambient.Value = frame
             return frame
         }
@@ -224,6 +273,7 @@ public class LockOwnerScope : IDisposable {
 
     private let owner LockOwner
     private let previous LockOwnerScope?
+    private var disposed int32 = 0
 
     private init(owner LockOwner, previous LockOwnerScope?) {
         this.owner = owner
@@ -232,6 +282,10 @@ public class LockOwnerScope : IDisposable {
 
     public func Dispose() {
         if Object.ReferenceEquals(ambient.Value, this) {
+            if previous == nil {
+                owner.Close()
+            }
+            let _ = Interlocked.Exchange(ref disposed, 1)
             ambient.Value = previous
             return
         }
@@ -248,7 +302,17 @@ public class LockOwnerScope : IDisposable {
 internal shared class LockOwnerContext {
     private let synchronousOwner AsyncLocal[LockOwner?] = AsyncLocal[LockOwner?]()
 
-    internal prop Current LockOwner? -> LockOwnerScope.CurrentOwner ?? synchronousOwner.Value
+    internal prop Current LockOwner? -> LockOwnerScope.CurrentOwner ?? CurrentSynchronousOwner
+
+    private prop CurrentSynchronousOwner LockOwner? {
+        get {
+            let existing = synchronousOwner.Value
+            if existing != nil && existing.OriginThreadId == Environment.CurrentManagedThreadId {
+                return existing
+            }
+            return nil
+        }
+    }
 
     internal func RequireScope() LockOwner {
         if let owner = LockOwnerScope.CurrentOwner {
@@ -257,23 +321,23 @@ internal shared class LockOwnerContext {
         throw InvalidOperationException("Async lock acquisition requires a caller-owned LockOwnerScope. Call LockOwnerScope.Enter() before acquiring or calling a helper that acquires.")
     }
 
-    internal func ReuseOrCreateScopedOwner() LockOwner {
-        if let scoped = LockOwnerScope.CurrentOwner {
-            return scoped
-        }
-        if let existing = synchronousOwner.Value {
+    internal func CreateRootOwner() LockOwner {
+        if let existing = CurrentSynchronousOwner {
             if existing.HasAcquisitions {
+                existing.AttachRoot()
                 return existing
             }
         }
-        return LockOwner()
+        let fresh = LockOwner()
+        fresh.AttachRoot()
+        return fresh
     }
 
     internal func GetOrCreateForAcquire() LockOwner {
         if let scoped = LockOwnerScope.CurrentOwner {
             return scoped
         }
-        if let existing = synchronousOwner.Value {
+        if let existing = CurrentSynchronousOwner {
             if existing.HasAcquisitions {
                 return existing
             }

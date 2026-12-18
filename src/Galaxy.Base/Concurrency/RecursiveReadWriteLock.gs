@@ -723,9 +723,9 @@ public class RecursiveReadWriteLock {
         if existingDepth == 0 && pendingLocks.WriterCount > 0 {
             return nil
         }
+        owner.Retain()
         readDepths[key] = existingDepth + 1
         totalReadDepth += 1
-        owner.Retain()
         let orderGuard = TrackOrder(owner.Id, tid, true)
         return ReadLockGuard(this, owner, tid, orderGuard)
     }
@@ -734,11 +734,11 @@ public class RecursiveReadWriteLock {
         if writerHeld || totalReadDepth > 0 {
             return nil
         }
+        owner.Retain()
         writerHeld = true
         writerOwnerId = owner.Id
         writerThreadId = tid
         writerOperation = operationName
-        owner.Retain()
         let orderGuard = TrackOrder(owner.Id, tid, false)
         return WriteLockGuard(this, owner, tid, orderGuard)
     }
@@ -934,10 +934,10 @@ public class OrderedMutex {
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
             violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
             if (violation == nil || !orderChecker.ThrowsOnViolation) && !held {
+                owner.Retain()
                 held = true
                 ownerId = owner.Id
                 ownerThreadId = tid
-                owner.Retain()
                 let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
                 acquired = MutexLockGuard(this, owner, orderGuard)
             }
@@ -982,10 +982,10 @@ public class OrderedMutex {
             violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 if !held {
+                    owner.Retain()
                     held = true
                     ownerId = owner.Id
                     ownerThreadId = tid
-                    owner.Retain()
                     let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
                     acquired = MutexLockGuard(this, owner, orderGuard)
                 } else if timeout != TimeSpan.Zero {
@@ -1039,10 +1039,10 @@ public class OrderedMutex {
                             violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
                             if violation == nil || !orderChecker.ThrowsOnViolation {
                                 if !held {
+                                    owner.Retain()
                                     held = true
                                     ownerId = owner.Id
                                     ownerThreadId = tid
-                                    owner.Retain()
                                     let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
                                     acquired = MutexLockGuard(this, owner, orderGuard)
                                     let _ = pendingLocks.RemoveLocked(claim)

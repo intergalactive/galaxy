@@ -434,6 +434,7 @@ public class BoundedTeardownTests {
         private let triggerCount int32
         private let delta TimeSpan
         private var reads int32 = 0
+        internal var InitialDueTime TimeSpan? = nil
 
         internal init(inner ManualTimeProvider, triggerCount int32, delta TimeSpan) {
             this.inner = inner
@@ -454,8 +455,40 @@ public class BoundedTeardownTests {
             return inner.GetTimestamp()
         }
 
-        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
-            inner.CreateTimer(callback, state, dueTime, period)
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            InitialDueTime = dueTime
+            return inner.CreateTimer(callback, state, dueTime, period)
+        }
+    }
+
+    @Theory
+    @InlineData(2)
+    @InlineData(5)
+    public async func BudgetTimerUsesRemainingTimeAndSkipsArmingAtDeadline(elapsedSeconds int32) Task {
+        let inner = ManualTimeProvider()
+        let clock = AdvanceOnNthTimestampTimeProvider(inner, 2, TimeSpan.FromSeconds(elapsedSeconds))
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let blocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let budget = TimeSpan.FromSeconds(5)
+        let drain = BoundedTeardown.DrainAsync("arming", budget, clock, (_ CancellationToken) -> {
+            started.SetResult()
+            return blocked.Task
+        })
+        try {
+            if elapsedSeconds == 5 {
+                Assert.Null(clock.InitialDueTime)
+                Assert.False(started.Task.IsCompleted)
+            } else {
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(10))
+                Assert.Equal(TimeSpan.FromSeconds(3), clock.InitialDueTime!!)
+                inner.Advance(TimeSpan.FromSeconds(3))
+            }
+            let report = await drain.WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.True(report.TimedOut)
+            Assert.Equal(budget, report.Elapsed)
+        } finally {
+            let _ = blocked.TrySetResult()
+        }
     }
 
     @Fact
@@ -463,10 +496,10 @@ public class BoundedTeardownTests {
         // Reproduce delayed continuation scheduling: the budget timer fires AFTER the step
         // wins StepCompleted and BEFORE ExecuteStepsAsync disposes the timer and constructs the report.
         // Timestamp reads in ExecuteStepsAsync/RunStepObservedAsync:
-        // The seventh timestamp read builds the report, after the worker's deadline
+        // The eighth timestamp read builds the report, after the worker's deadline
         // check and completion claim but while the budget timer is still armed.
         let baseClock = ManualTimeProvider()
-        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 7, TimeSpan.FromSeconds(4))
+        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 8, TimeSpan.FromSeconds(4))
         let expectedFault = InvalidOperationException("disk full")
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

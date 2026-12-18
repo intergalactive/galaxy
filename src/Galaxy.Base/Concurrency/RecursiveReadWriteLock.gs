@@ -380,15 +380,14 @@ public class RecursiveReadWriteLock {
     public func AcquireReadAsync(cancellationToken CancellationToken) Task[ReadLockGuard] ->
         AcquireReadAsync(defaultTimeout, cancellationToken)
 
-    // Non-async entry point so assigning the caller's LockOwner persists in the caller's ExecutionContext.
     public func AcquireReadAsync(timeout TimeSpan, cancellationToken CancellationToken) Task[ReadLockGuard] {
         ValidateTimeout(timeout, "timeout")
+        let owner = LockOwnerContext.RequireScope()
         if cancellationToken.IsCancellationRequested {
             return Task.FromCanceled[ReadLockGuard](cancellationToken)
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired ReadLockGuard? = nil
@@ -433,19 +432,18 @@ public class RecursiveReadWriteLock {
     public func AcquireWriteAsync(operationName string?, cancellationToken CancellationToken) Task[WriteLockGuard] ->
         AcquireWriteAsync(defaultTimeout, operationName, cancellationToken)
 
-    // Non-async entry point so assigning the caller's LockOwner persists in the caller's ExecutionContext.
     public func AcquireWriteAsync(
         timeout TimeSpan,
         operationName string?,
         cancellationToken CancellationToken
     ) Task[WriteLockGuard] {
         ValidateTimeout(timeout, "timeout")
+        let owner = LockOwnerContext.RequireScope()
         if cancellationToken.IsCancellationRequested {
             return Task.FromCanceled[WriteLockGuard](cancellationToken)
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired WriteLockGuard? = nil
@@ -955,8 +953,8 @@ public class OrderedMutex {
     public func AcquireAsync(cancellationToken CancellationToken) Task[MutexLockGuard] ->
         AcquireAsync(defaultTimeout, cancellationToken)
 
-    // Non-async entry point so assigning the caller's LockOwner persists in the caller's ExecutionContext.
     public func AcquireAsync(timeout TimeSpan, cancellationToken CancellationToken) Task[MutexLockGuard] {
+        let owner = LockOwnerContext.RequireScope()
         if timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan {
             throw ArgumentOutOfRangeException("timeout", "Mutex timeout must be non-negative or Timeout.InfiniteTimeSpan.")
         }
@@ -965,7 +963,6 @@ public class OrderedMutex {
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
         let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired MutexLockGuard? = nil

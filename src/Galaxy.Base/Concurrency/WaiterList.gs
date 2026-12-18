@@ -207,21 +207,79 @@ internal class PendingLockClaims {
     }
 }
 
+/// Establishes a logical lock owner before calling async acquisition helpers.
+/// Keep the scope active through use of the guards; nested scopes share the owner.
+public class LockOwnerScope : IDisposable {
+    shared {
+        private let ambient AsyncLocal[LockOwnerScope?] = AsyncLocal[LockOwnerScope?]()
+
+        internal prop CurrentOwner LockOwner? -> ambient.Value?.owner
+
+        public func Enter() LockOwnerScope {
+            let frame = LockOwnerScope(LockOwnerContext.ReuseOrCreateScopedOwner(), ambient.Value)
+            ambient.Value = frame
+            return frame
+        }
+    }
+
+    private let owner LockOwner
+    private let previous LockOwnerScope?
+
+    private init(owner LockOwner, previous LockOwnerScope?) {
+        this.owner = owner
+        this.previous = previous
+    }
+
+    public func Dispose() {
+        if Object.ReferenceEquals(ambient.Value, this) {
+            ambient.Value = previous
+            return
+        }
+        var cursor = ambient.Value
+        while cursor != nil {
+            if Object.ReferenceEquals(cursor, this) {
+                throw InvalidOperationException("Dispose lock owner scopes in reverse order in the flow that entered them.")
+            }
+            cursor = cursor.previous
+        }
+    }
+}
+
 internal shared class LockOwnerContext {
-    private let current AsyncLocal[LockOwner?] = AsyncLocal[LockOwner?]()
+    private let synchronousOwner AsyncLocal[LockOwner?] = AsyncLocal[LockOwner?]()
 
-    internal prop Current LockOwner? -> current.Value
+    internal prop Current LockOwner? -> LockOwnerScope.CurrentOwner ?? synchronousOwner.Value
 
-    // Must be called from a non-async entry point so assigning a fresh LockOwner
-    // persists in the caller's ExecutionContext after any subsequent await.
+    internal func RequireScope() LockOwner {
+        if let owner = LockOwnerScope.CurrentOwner {
+            return owner
+        }
+        throw InvalidOperationException("Async lock acquisition requires a caller-owned LockOwnerScope. Call LockOwnerScope.Enter() before acquiring or calling a helper that acquires.")
+    }
+
+    internal func ReuseOrCreateScopedOwner() LockOwner {
+        if let scoped = LockOwnerScope.CurrentOwner {
+            return scoped
+        }
+        if let existing = synchronousOwner.Value {
+            if existing.HasAcquisitions {
+                return existing
+            }
+        }
+        return LockOwner()
+    }
+
     internal func GetOrCreateForAcquire() LockOwner {
-        if let existing = current.Value {
+        if let scoped = LockOwnerScope.CurrentOwner {
+            return scoped
+        }
+        if let existing = synchronousOwner.Value {
             if existing.HasAcquisitions {
                 return existing
             }
         }
         let fresh = LockOwner()
-        current.Value = fresh
+        synchronousOwner.Value = fresh
         return fresh
     }
 }

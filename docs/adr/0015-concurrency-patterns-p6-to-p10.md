@@ -70,11 +70,18 @@ Place the P6–P10 primitives in
      and cross-process operation-lock constants.
    - `RecursiveReadWriteLock` tracks `(LockOwner.Id, ManagedThreadId)` read
      depths and writer ownership without poisoning on exceptions inside held
-     `IDisposable` guards. Non-`async` entry points establish the caller's
-     `AsyncLocal` `LockOwner` and contended awaits preserve the caller's
-     `SynchronizationContext`/`TaskScheduler`. A flow keeps one owner while
-     any acquisition is pending or held, including across failed probes of
-     other locks. Acquisitions of different locks share that owner, so rank
+     `IDisposable` guards. Before using `AcquireReadAsync`, `AcquireWriteAsync`,
+     or `OrderedMutex.AcquireAsync`, enter a caller-owned
+     `using let owner = LockOwnerScope.Enter()` and keep the scope active while
+     using its guards. The acquisition APIs throw `InvalidOperationException`
+     immediately if there is no scope. Open it in the caller before invoking
+     a helper that returns a guard: `AsyncLocal` flows down into the helper,
+     but changes made inside it cannot establish ownership in its caller.
+     Nested scopes reuse the active owner and restore the enclosing scope on
+     disposal. Synchronous try-acquire calls use the scoped owner when present
+     and otherwise keep their thread-affine ownership behavior. Contended
+     awaits preserve the caller's `SynchronizationContext`/`TaskScheduler`.
+     Acquisitions of different locks share the scoped owner, so rank
      checks apply across held guards. A queued acquisition records its owner
      and mode on that lock. Until it is granted, canceled, or timed out, any
      second acquisition by that owner on the same lock throws
@@ -84,9 +91,9 @@ Place the P6–P10 primitives in
      prevents same-flow acquisitions from waiting behind one another when
      writers have priority.
      Work that needs independent ownership must start in a separate execution
-     context without inheriting the caller's owner. For example, suppress
-     `ExecutionContext` flow around `Task.Run` and restore it before awaiting;
-     `Task.Run` alone inherits the owner. See [#62](https://github.com/intergalactive/galaxy/issues/62)
+     context without inheriting the caller's scope and enter a new scope there.
+     For example, suppress `ExecutionContext` flow around `Task.Run` and restore
+     it before awaiting; `Task.Run` alone inherits the scope. See [#62](https://github.com/intergalactive/galaxy/issues/62)
      for ownership across thread hops. A caller
      already holding a read lock enters nested reads immediately even while a
      writer is queued; new readers wait behind queued writers. Same-owner write-to-read,
@@ -126,8 +133,11 @@ Place the P6–P10 primitives in
 5. **Bounded teardown (`BoundedTeardown`, `TeardownStartupExecutor`,
    `TeardownStep`, `TeardownStepReport`, `BoundedTeardownReport`).** Require an explicit finite, non-negative
    `TimeSpan` budget and an injected `TimeProvider`. `DrainAsync` and
-   `DrainStepsAsync` arm the budget deadline timer before starting each delegate
-   on a dedicated background thread. A shared executor caps concurrent startup
+   `DrainStepsAsync` arm the deadline timer once, using the budget remaining
+   since the original start, before dispatching delegates on dedicated
+   background threads. If the remaining budget is exhausted before arming,
+   cancel immediately without creating a timer or starting any delegate.
+   A shared executor caps concurrent startup
    at four threads by default; callers can share a separately configured executor.
    A slot is released when the delegate returns or throws, not when the drain
    times out. At capacity, a new step is reported as `StartupCapacityExhausted`

@@ -493,12 +493,17 @@ public shared class BoundedTeardown {
             if cancellationToken.CanBeCanceled {
                 callerReg = cancellationToken.Register(() -> state.TriggerCancellation(false))
             }
-            timer = timeProvider.CreateTimer(
-                (_) -> state.TriggerCancellation(true),
-                nil,
-                budget,
-                Timeout.InfiniteTimeSpan
-            )
+            let remaining = budget - timeProvider.GetElapsedTime(startTimestamp)
+            if remaining <= TimeSpan.Zero {
+                state.TriggerCancellation(true)
+            } else {
+                timer = timeProvider.CreateTimer(
+                    (_) -> state.TriggerCancellation(true),
+                    nil,
+                    remaining,
+                    Timeout.InfiniteTimeSpan
+                )
+            }
             var timedOut = false
             var startupRejected = false
             for i in 0 ... steps.Count {

@@ -143,7 +143,10 @@ to emit `SessionEventBuilders.g.gs` containing:
   unions: generation rejects them at the payload root or in nested payload
   schemas, including within collections. Payload schemas may reference other
   payload definitions, but not event record definitions. Generation also
-  rejects references to named contract types that were not emitted.
+  rejects references to named contract types that were not emitted. Required
+  assignments are checked through named collection values, inline lists and
+  maps, and nullable wrappers. Recursive schemas are supported; cyclic DTO
+  instances and unsupported assignment projections are rejected.
 
 [`EventEnvelopeWriter`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
 validates known event payloads on both raw `Create`/`Bridge` and typed

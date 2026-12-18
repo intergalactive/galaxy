@@ -7,38 +7,42 @@ import System.Globalization
 import System.Text.Json
 
 public partial class AccountingSnapshot {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if let nested0 = ModelMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0, visited) { return err }
             }
         }
         if let nested0 = AgentMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0, visited) { return err }
             }
         }
         if let nested0 = CodeChanges {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges", visited) { return err }
         }
         return nil
     }
 }
 
 public partial class AgentMetric {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if let nested0 = Requests {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests", visited) { return err }
         }
         if let nested0 = Usage {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage", visited) { return err }
         }
         if let nested0 = ModelMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0, visited) { return err }
             }
         }
         return nil
@@ -46,13 +50,17 @@ public partial class AgentMetric {
 }
 
 public partial class AssistantIdleData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         return nil
     }
 }
 
 public partial class ModelMetric {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasRequests {
             return "Missing required field '" + path + "." + "requests" + "'."
         }
@@ -60,7 +68,7 @@ public partial class ModelMetric {
             return "Missing required field '" + path + "." + "requests" + "'."
         }
         if let nested0 = Requests {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests", visited) { return err }
         }
         if !_hasUsage {
             return "Missing required field '" + path + "." + "usage" + "'."
@@ -69,14 +77,16 @@ public partial class ModelMetric {
             return "Missing required field '" + path + "." + "usage" + "'."
         }
         if let nested0 = Usage {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage", visited) { return err }
         }
         return nil
     }
 }
 
 public partial class ModelMetricRequests {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasCount {
             return "Missing required field '" + path + "." + "count" + "'."
         }
@@ -85,7 +95,9 @@ public partial class ModelMetricRequests {
 }
 
 public partial class ModelMetricUsage {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasInput {
             return "Missing required field '" + path + "." + "input" + "'."
         }
@@ -103,7 +115,9 @@ public partial class ModelMetricUsage {
 }
 
 public partial class ResponsesReasoning {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasModel {
             return "Missing required field '" + path + "." + "model" + "'."
         }
@@ -127,7 +141,9 @@ public partial class ResponsesReasoning {
 }
 
 public partial class SessionErrorData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasErrorType {
             return "Missing required field '" + path + "." + "errorType" + "'."
         }
@@ -145,7 +161,9 @@ public partial class SessionErrorData {
 }
 
 public partial class SessionHolderRegisteredData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasRuntimeInstanceId {
             return "Missing required field '" + path + "." + "runtimeInstanceId" + "'."
         }
@@ -160,13 +178,17 @@ public partial class SessionHolderRegisteredData {
 }
 
 public partial class SessionIdleData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         return nil
     }
 }
 
 public partial class SessionInfoData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasInfoType {
             return "Missing required field '" + path + "." + "infoType" + "'."
         }
@@ -180,14 +202,16 @@ public partial class SessionInfoData {
             return "Missing required field '" + path + "." + "message" + "'."
         }
         if let nested0 = ResponsesReasoning {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "responsesReasoning") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "responsesReasoning", visited) { return err }
         }
         return nil
     }
 }
 
 public partial class SessionResumeData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasResumeTime {
             return "Missing required field '" + path + "." + "resumeTime" + "'."
         }
@@ -198,20 +222,24 @@ public partial class SessionResumeData {
             return "Missing required field '" + path + "." + "eventCount" + "'."
         }
         if let nested0 = Context {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "context") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "context", visited) { return err }
         }
         return nil
     }
 }
 
 public partial class SessionRunSettledData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         return nil
     }
 }
 
 public partial class SessionShutdownCodeChanges {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasLinesAdded {
             return "Missing required field '" + path + "." + "linesAdded" + "'."
         }
@@ -229,7 +257,9 @@ public partial class SessionShutdownCodeChanges {
 }
 
 public partial class SessionShutdownData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasShutdownType {
             return "Missing required field '" + path + "." + "shutdownType" + "'."
         }
@@ -249,7 +279,7 @@ public partial class SessionShutdownData {
             return "Missing required field '" + path + "." + "codeChanges" + "'."
         }
         if let nested0 = CodeChanges {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges", visited) { return err }
         }
         if !_hasModelMetrics {
             return "Missing required field '" + path + "." + "modelMetrics" + "'."
@@ -260,22 +290,22 @@ public partial class SessionShutdownData {
         if let nested0 = ModelMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0, visited) { return err }
             }
         }
         if let nested0 = AgentMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0, visited) { return err }
             }
         }
         if let nested0 = AccountingSnapshot {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "accountingSnapshot") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "accountingSnapshot", visited) { return err }
         }
         if let nested0 = ProviderModelMetrics {
             for key0, item0 in nested0 {
                 if item0 == nil { return "Missing required object at '" + path + "." + "providerModelMetrics" + "." + key0 + "'." }
-                if let err = item0.ValidateRequiredAssigned(path + "." + "providerModelMetrics" + "." + key0) { return err }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "providerModelMetrics" + "." + key0, visited) { return err }
             }
         }
         return nil
@@ -283,7 +313,9 @@ public partial class SessionShutdownData {
 }
 
 public partial class SessionStartData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasSessionId {
             return "Missing required field '" + path + "." + "sessionId" + "'."
         }
@@ -312,14 +344,16 @@ public partial class SessionStartData {
             return "Missing required field '" + path + "." + "startTime" + "'."
         }
         if let nested0 = Context {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "context") { return err }
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "context", visited) { return err }
         }
         return nil
     }
 }
 
 public partial class SessionWarningData {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasWarningType {
             return "Missing required field '" + path + "." + "warningType" + "'."
         }
@@ -337,7 +371,9 @@ public partial class SessionWarningData {
 }
 
 public partial class WorkingDirectoryContext {
-    internal func ValidateRequiredAssigned(path string) string? {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         if !_hasCwd {
             return "Missing required field '" + path + "." + "cwd" + "'."
         }
@@ -383,7 +419,7 @@ public partial class AccountingSnapshotBuilder {
     }
 
     public func Build() AccountingSnapshot {
-        if let missing = data.ValidateRequiredAssigned("AccountingSnapshot") {
+        if let missing = data.ValidateRequiredAssigned("AccountingSnapshot", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AccountingSnapshot)
@@ -420,7 +456,7 @@ public partial class AgentMetricBuilder {
     }
 
     public func Build() AgentMetric {
-        if let missing = data.ValidateRequiredAssigned("AgentMetric") {
+        if let missing = data.ValidateRequiredAssigned("AgentMetric", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AgentMetric)
@@ -471,7 +507,7 @@ public partial class ModelMetricBuilder {
         if !hasUsage {
             throw InvalidOperationException("Missing required field '" + "usage" + "' on '" + "ModelMetric" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetric") {
+        if let missing = data.ValidateRequiredAssigned("ModelMetric", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetric)
@@ -504,7 +540,7 @@ public partial class ModelMetricRequestsBuilder {
         if !hasCount {
             throw InvalidOperationException("Missing required field '" + "count" + "' on '" + "ModelMetricRequests" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetricRequests") {
+        if let missing = data.ValidateRequiredAssigned("ModelMetricRequests", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetricRequests)
@@ -570,7 +606,7 @@ public partial class ModelMetricUsageBuilder {
         if !hasCacheWrite {
             throw InvalidOperationException("Missing required field '" + "cacheWrite" + "' on '" + "ModelMetricUsage" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetricUsage") {
+        if let missing = data.ValidateRequiredAssigned("ModelMetricUsage", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetricUsage)
@@ -623,7 +659,7 @@ public partial class ResponsesReasoningBuilder {
         if !hasEffort {
             throw InvalidOperationException("Missing required field '" + "effort" + "' on '" + "ResponsesReasoning" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ResponsesReasoning") {
+        if let missing = data.ValidateRequiredAssigned("ResponsesReasoning", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ResponsesReasoning)
@@ -674,7 +710,7 @@ public partial class SessionShutdownCodeChangesBuilder {
         if !hasFilesModified {
             throw InvalidOperationException("Missing required field '" + "filesModified" + "' on '" + "SessionShutdownCodeChanges" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SessionShutdownCodeChanges") {
+        if let missing = data.ValidateRequiredAssigned("SessionShutdownCodeChanges", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownCodeChanges)
@@ -743,7 +779,7 @@ public partial class WorkingDirectoryContextBuilder {
         if !hasCwd {
             throw InvalidOperationException("Missing required field '" + "cwd" + "' on '" + "WorkingDirectoryContext" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("WorkingDirectoryContext") {
+        if let missing = data.ValidateRequiredAssigned("WorkingDirectoryContext", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.WorkingDirectoryContext)
@@ -762,7 +798,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() AssistantIdleData {
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIdleData)
@@ -887,7 +923,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.error" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.error" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionErrorData)
@@ -949,7 +985,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
         if !hasShared {
             throw InvalidOperationException("Missing required field '" + "shared" + "' on event '" + "session.holder_registered" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.holder_registered" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
@@ -995,7 +1031,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() SessionIdleData {
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -1085,7 +1121,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.info" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.info" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionInfoData)
@@ -1231,7 +1267,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
         if !hasEventCount {
             throw InvalidOperationException("Missing required field '" + "eventCount" + "' on event '" + "session.resume" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.resume" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionResumeData)
@@ -1282,7 +1318,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() SessionRunSettledData {
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.run_settled" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionRunSettledData)
@@ -1453,7 +1489,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
         if !hasModelMetrics {
             throw InvalidOperationException("Missing required field '" + "modelMetrics" + "' on event '" + "session.shutdown" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.shutdown" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownData)
@@ -1625,7 +1661,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
         if !hasStartTime {
             throw InvalidOperationException("Missing required field '" + "startTime" + "' on event '" + "session.start" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionStartData)
@@ -1712,7 +1748,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.warning" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data") {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.warning" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionWarningData)

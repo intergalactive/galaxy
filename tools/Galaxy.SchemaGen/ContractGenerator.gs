@@ -71,14 +71,15 @@ public shared class ContractGenerator {
             }
             let validation = EventValidationEmitter(references).Emit(inputs.Events.AllCases)
             session.Events(events, inputs.Events)
-            let builders = EventBuilderEmitter().Emit(session)
+            let sessionTypes = session.Finish()
+            let builders = EventBuilderEmitter(session).Emit()
             let sdk = RpcEmitter(methods, types, references, rpc)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let sources = Dictionary[string, string](StringComparer.Ordinal) {
                 ["ContractSupport.g.gs"] = reader.ReadToEnd().ReplaceLineEndings("\n"),
                 ["RpcTypes.g.gs"] = rpc.Finish(),
-                ["SessionEvents.g.gs"] = session.Finish(),
+                ["SessionEvents.g.gs"] = sessionTypes,
                 ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
                 ["SessionEventValidation.g.gs"] = validation,
                 ["SessionEventBuilders.g.gs"] = builders,

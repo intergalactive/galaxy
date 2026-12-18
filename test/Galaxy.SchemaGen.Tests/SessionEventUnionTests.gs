@@ -641,7 +641,19 @@ public class SessionEventUnionTests {
                 "        \"range\":{\"type\":\"string\"},\"unmanaged\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"dataValue\":{\"type\":\"string\"}\n" +
                 "      }}\n" +
                 "    }},\n" +
-                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }, { \"$$ref\": \"#/definitions/KeywordRecord\" }] }\n" +
+                "    \"RecursiveList\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"amount\"],\"properties\":{\n" +
+                "      \"amount\":{\"type\":\"integer\"},\"children\":{\"$$ref\":\"#/definitions/RecursiveList\"}\n" +
+                "    }}},\n" +
+                "    \"RecursiveMap\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"required\":[\"amount\"],\"properties\":{\n" +
+                "      \"amount\":{\"type\":\"integer\"},\"children\":{\"$$ref\":\"#/definitions/RecursiveMap\"}\n" +
+                "    }}},\n" +
+                "    \"RecursiveListRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.recursive_list\"},\"data\":{\"$$ref\":\"#/definitions/RecursiveList\"}\n" +
+                "    }},\n" +
+                "    \"RecursiveMapRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.recursive_map\"},\"data\":{\"$$ref\":\"#/definitions/RecursiveMap\"}\n" +
+                "    }},\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }, { \"$$ref\": \"#/definitions/KeywordRecord\" }, { \"$$ref\": \"#/definitions/RecursiveListRecord\" }, { \"$$ref\": \"#/definitions/RecursiveMapRecord\" }] }\n" +
                 "  }\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
@@ -668,6 +680,14 @@ public class SessionEventUnionTests {
                 "import System.Collections.Generic\n" +
                 "import System.Text.Json\n\n" +
                 "func Check(ok bool, msg string) { if !ok { throw InvalidOperationException(msg) } }\n\n" +
+                "func CheckRejected(build Func[JsonElement], expected string) {\n" +
+                "    try {\n" +
+                "        let _ = build()\n" +
+                "        throw Exception(\"accepted invalid assignment: \" + expected)\n" +
+                "    } catch (e InvalidOperationException) {\n" +
+                "        Check(e.Message.Contains(expected, StringComparison.Ordinal), e.Message)\n" +
+                "    }\n" +
+                "}\n\n" +
                 "func Main() {\n" +
                 "    let keywords = TestKeywordEventBuilder(\"range\", \"unmanaged\", \"data\", \"dataValue\").BuildData()\n" +
                 "    Check(keywords.Range == \"range\" && keywords.Unmanaged == \"unmanaged\", \"keyword constructor parameters\")\n" +
@@ -730,6 +750,20 @@ public class SessionEventUnionTests {
                 "    }\n" +
                 "    entries[\"g\"].Amount = 0\n" +
                 "    Check(TestRootMapEventBuilder().WithValue(entries).BuildRawData().GetProperty(\"g\").GetProperty(\"amount\").GetInt64() == 0, \"explicit zero in root map\")\n" +
+                "    let listLeaf = RecursiveListItem()\n" +
+                "    let list = List[RecursiveListItem]{RecursiveListItem{Amount: 1, Children: RecursiveList(List[RecursiveListItem]{listLeaf})}}\n" +
+                "    let listBuilder = TestRecursiveListEventBuilder().WithValue(list)\n" +
+                "    CheckRejected(() -> listBuilder.BuildRawData(), \"data[0].children[0].amount\")\n" +
+                "    listLeaf.Amount = 0\n" +
+                "    Check(listBuilder.BuildRawData()[0].GetProperty(\"children\")[0].GetProperty(\"amount\").GetInt64() == 0, \"explicit zero in recursive list\")\n" +
+                "    listLeaf.Children = RecursiveList(list)\n" +
+                "    CheckRejected(() -> listBuilder.BuildRawData(), \"Cyclic payload at 'data[0].children[0].children[0]'\")\n" +
+                "    let mapLeaf = RecursiveMapItem()\n" +
+                "    let mapItems = Dictionary[string, RecursiveMapItem]{[\"parent\"] = RecursiveMapItem{Amount: 1, Children: RecursiveMap(Dictionary[string, RecursiveMapItem]{[\"leaf\"] = mapLeaf})}}\n" +
+                "    let mapBuilder = TestRecursiveMapEventBuilder().WithValue(mapItems)\n" +
+                "    CheckRejected(() -> mapBuilder.BuildRawData(), \"data.parent.children.leaf.amount\")\n" +
+                "    mapLeaf.Amount = 0\n" +
+                "    Check(mapBuilder.BuildRawData().GetProperty(\"parent\").GetProperty(\"children\").GetProperty(\"leaf\").GetProperty(\"amount\").GetInt64() == 0, \"explicit zero in recursive map\")\n" +
                 "    Console.WriteLine(\"authored-constraints-ok\")\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)

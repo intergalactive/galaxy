@@ -10,21 +10,19 @@ import System.Text.Json
 // per-event writer builders that enforce every required field at every depth.
 internal class EventBuilderEmitter {
     private let source Source = Source()
+    private let session WireEmitter
 
-    internal init() {
+    internal init(session WireEmitter) {
+        this.session = session
         source.Line("import System")
         source.Line("import System.Collections.Generic")
         source.Line("import System.Globalization")
         source.Line("import System.Text.Json\n")
     }
 
-    internal func Emit(session WireEmitter) string {
-        let knownObjects = SortedDictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
-        for name, info in session.EmittedObjects {
-            if name != "SessionEventEnvelope" {
-                knownObjects[name] = info
-            }
-        }
+    internal func Emit() string {
+        ValidateTraversal()
+        let knownObjects = AssignmentObjects()
         let eventPayloads = HashSet[string](StringComparer.Ordinal)
         for ev in session.EmittedEvents {
             let _ = eventPayloads.Add(ev.PayloadName)
@@ -39,7 +37,7 @@ internal class EventBuilderEmitter {
 
         // 1. Emit recursive required-field assignment checks on every emitted SessionEvents DTO.
         for name, info in knownObjects {
-            EmitValidateRequiredAssigned(name, info, knownObjects, session.OptionalReferenceKinds)
+            EmitValidateRequiredAssigned(name, info)
         }
 
         // 2. Emit fluent required-field builders for every nested object DTO.
@@ -56,10 +54,10 @@ internal class EventBuilderEmitter {
                 EmitObjectBuilder(ev, objInfo, nestedBuilders)
             } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
                 session.Reserve("${ev.VariantName}Builder")
-                EmitScalarBuilder(ev, scalarKind, knownObjects, session.OptionalReferenceKinds)
+                EmitScalarBuilder(ev, scalarKind)
             } else if ev.PayloadName == "JsonElement" {
                 session.Reserve("${ev.VariantName}Builder")
-                EmitScalarBuilder(ev, "JsonElement", knownObjects, session.OptionalReferenceKinds)
+                EmitScalarBuilder(ev, "JsonElement")
             } else {
                 throw InvalidDataException("Event '${ev.Tag}' payload '${ev.PayloadName}' has no writer-builder projection.")
             }
@@ -67,14 +65,27 @@ internal class EventBuilderEmitter {
         return source.Finish().TrimEnd('\n') + "\n"
     }
 
-    private func EmitValidateRequiredAssigned(
-        name string,
-        info EmittedObjectInfo,
-        knownObjects SortedDictionary[string, EmittedObjectInfo],
-        optionalReferences Dictionary[string, string]
-    ) {
+    private func AssignmentObjects() SortedDictionary[string, EmittedObjectInfo] {
+        let objects = SortedDictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
+        for name, info in session.EmittedObjects {
+            if name != "SessionEventEnvelope" { objects.Add(name, info) }
+        }
+        return objects
+    }
+
+    internal func ValidateTraversal() {
+        let scalars = SortedSet[string](session.EmittedScalars.Keys, StringComparer.Ordinal)
+        for _, info in AssignmentObjects() {
+            for prop in info.Properties { let _ = HasNestedDto(prop.BaseKind) }
+        }
+        for name in scalars { let _ = HasNestedDto(name) }
+    }
+
+    private func EmitValidateRequiredAssigned(name string, info EmittedObjectInfo) {
         source.Line("public partial class $name {")
-        source.Line("    internal func ValidateRequiredAssigned(path string) string? {")
+        source.Line("    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {")
+        source.Line("        if !visited.Add(this) { return \"Cyclic payload at '\" + path + \"'.\" }")
+        source.Line("        defer visited.Remove(this)")
         for prop in info.Properties {
             if prop.Required {
                 source.Line("        if !_has${prop.Member} {")
@@ -88,7 +99,7 @@ internal class EventBuilderEmitter {
             }
 
             EmitNestedAssignmentCheck(prop.BaseKind, prop.Member, "path + \".\" + ${Quote(prop.Wire)}",
-                "        ", 0, true, knownObjects, optionalReferences)
+                "        ", 0, true)
         }
         source.Line("        return nil")
         source.Line("    }")
@@ -100,23 +111,40 @@ internal class EventBuilderEmitter {
             kind.Substring(prefix.Length, kind.Length - prefix.Length - 1)
         } else { nil }
 
-    private func HasNestedDto(kind string, knownObjects SortedDictionary[string, EmittedObjectInfo],
-                              optionalReferences Dictionary[string, string]) bool {
-        let inner = optionalReferences.GetValueOrDefault(kind) ?? CollectionElement(kind, "List[") ??
-                    CollectionElement(kind, "Dictionary[string, ")
-        return if inner == nil { knownObjects.ContainsKey(kind) } else { HasNestedDto(inner, knownObjects, optionalReferences) }
+    private func NullableElement(kind string) string? ->
+        if kind.EndsWith("?", StringComparison.Ordinal) { kind.Substring(0, kind.Length - 1) } else { nil }
+
+    private func HasNestedDto(kind string) bool {
+        let visited = HashSet[string](StringComparer.Ordinal)
+        var current = kind
+        while visited.Add(current) {
+            if Primitive(current) || current is "JsonElement" or "OptionalMoney" { return false }
+            if session.EmittedObjects.ContainsKey(current) && current != "SessionEventEnvelope" { return true }
+            let inner = NullableElement(current) ?? session.OptionalReferenceKinds.GetValueOrDefault(current) ??
+                        session.EmittedScalars.GetValueOrDefault(current) ?? CollectionElement(current, "List[") ??
+                        CollectionElement(current, "Dictionary[string, ")
+            if inner == nil {
+                throw InvalidDataException("Required-assignment checks cannot traverse emitted type '$current'.")
+            }
+            current = inner
+        }
+        // A cycle of collection wrappers with no object DTO has no assignment flags.
+        return false
     }
 
     private func EmitNestedAssignmentCheck(
-        kind string, expr string, path string, indent string, depth int32, nullable bool,
-        knownObjects SortedDictionary[string, EmittedObjectInfo], optionalReferences Dictionary[string, string]
+        kind string, expr string, path string, indent string, depth int32, nullable bool
     ) {
-        if !HasNestedDto(kind, knownObjects, optionalReferences) { return }
+        if !HasNestedDto(kind) { return }
         let suffix = depth.ToString(CultureInfo.InvariantCulture)
         let value = if nullable { "nested$suffix" } else { expr }
         let body = if nullable { indent + "    " } else { indent }
-        if optionalReferences.TryGetValue(kind, out let wrapped) {
-            EmitNestedAssignmentCheck(wrapped, "$expr.Value", path, indent, depth, true, knownObjects, optionalReferences)
+        if let underlying = NullableElement(kind) {
+            EmitNestedAssignmentCheck(underlying, expr, path, indent, depth, true)
+            return
+        }
+        if session.OptionalReferenceKinds.TryGetValue(kind, out let wrapped) {
+            EmitNestedAssignmentCheck(wrapped, "$expr.Value", path, indent, depth, true)
             return
         }
         if nullable {
@@ -124,21 +152,23 @@ internal class EventBuilderEmitter {
         } else {
             source.Line("${indent}if $expr == nil { return \"Missing required object at '\" + $path + \"'.\" }")
         }
-        if let item = CollectionElement(kind, "List[") {
+        if session.EmittedScalars.TryGetValue(kind, out let scalar) {
+            EmitNestedAssignmentCheck(scalar, "$value.Value", path, body, depth + 1, false)
+        } else if let item = CollectionElement(kind, "List[") {
             let index = "index$suffix"
             source.Line("${body}var $index = 0")
             source.Line("${body}for item$suffix in $value {")
             EmitNestedAssignmentCheck(item, "item$suffix", "$path + \"[\" + $index.ToString(CultureInfo.InvariantCulture) + \"]\"",
-                body + "    ", depth + 1, false, knownObjects, optionalReferences)
+                body + "    ", depth + 1, false)
             source.Line("${body}    $index++")
             source.Line("${body}}")
         } else if let item = CollectionElement(kind, "Dictionary[string, ") {
             source.Line("${body}for key$suffix, item$suffix in $value {")
             EmitNestedAssignmentCheck(item, "item$suffix", "$path + \".\" + key$suffix",
-                body + "    ", depth + 1, false, knownObjects, optionalReferences)
+                body + "    ", depth + 1, false)
             source.Line("${body}}")
         } else {
-            source.Line("${body}if let err = $value.ValidateRequiredAssigned($path) { return err }")
+            source.Line("${body}if let err = $value.ValidateRequiredAssigned($path, visited) { return err }")
         }
         if nullable { source.Line("${indent}}") }
     }
@@ -175,7 +205,7 @@ internal class EventBuilderEmitter {
             source.Line("            throw InvalidOperationException(\"Missing required field '\" + ${Quote(req.Wire)} + \"' on '\" + ${Quote(dtoName)} + \"'.\")")
             source.Line("        }")
         }
-        source.Line("        if let missing = data.ValidateRequiredAssigned(${Quote(dtoName)}) {")
+        source.Line("        if let missing = data.ValidateRequiredAssigned(${Quote(dtoName)}, HashSet[Object](ReferenceEqualityComparer.Instance)) {")
         source.Line("            throw InvalidOperationException(missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.$dtoName)")
@@ -218,7 +248,7 @@ internal class EventBuilderEmitter {
             source.Line("            throw InvalidOperationException(\"Missing required field '\" + ${Quote(req.Wire)} + \"' on event '\" + ${Quote(ev.Tag)} + \"'.\")")
             source.Line("        }")
         }
-        source.Line("        if let missing = data.ValidateRequiredAssigned(\"data\") {")
+        source.Line("        if let missing = data.ValidateRequiredAssigned(\"data\", HashSet[Object](ReferenceEqualityComparer.Instance)) {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.${ev.PayloadName})")
@@ -299,14 +329,11 @@ internal class EventBuilderEmitter {
         }
     }
 
-    private func EmitScalarBuilder(
-        ev EmittedEventInfo, scalarKind string,
-        knownObjects SortedDictionary[string, EmittedObjectInfo], optionalReferences Dictionary[string, string]
-    ) {
+    private func EmitScalarBuilder(ev EmittedEventInfo, scalarKind string) {
         let builderName = "${ev.VariantName}Builder"
         let alwaysEph = if ev.AlwaysEphemeral { "true" } else { "false" }
         let defaultExpr = if scalarKind == "JsonElement" { "JsonElement.Parse(\"{}\")" } else { "default($scalarKind)" }
-        let checksNested = HasNestedDto(scalarKind, knownObjects, optionalReferences)
+        let checksNested = HasNestedDto(scalarKind)
         let symbols = EventBuilderNames(builderName)
         symbols.ReserveMembers([]string{"payload", "WithValue"})
         symbols.ReserveParameters("WithValue", []string{"value"})
@@ -341,7 +368,8 @@ internal class EventBuilderEmitter {
         source.Line("    }\n")
         if checksNested {
             source.Line("    private func ValidatePayloadAssigned() string? {")
-            EmitNestedAssignmentCheck(scalarKind, "payload", "\"data\"", "        ", 0, false, knownObjects, optionalReferences)
+            source.Line("        let visited = HashSet[Object](ReferenceEqualityComparer.Instance)")
+            EmitNestedAssignmentCheck(scalarKind, "payload", "\"data\"", "        ", 0, false)
             source.Line("        return nil\n    }\n")
         }
 

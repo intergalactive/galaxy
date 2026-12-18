@@ -723,6 +723,19 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
+    @Fact
+    public func EventBuilderRejectsTypesWithoutAssignmentTraversal() {
+        using let schema = SchemaFixture()
+        AddEventWriterProbe(schema,
+            "{\"type\":\"object\",\"properties\":{\"record\":{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}}}", "{}")
+        let output = Path.Combine(schema.Dir, "generated")
+        let expected = "SG024: Required-assignment checks cannot traverse emitted type 'SessionEventEnvelope'."
+        Assert.Equal(expected, Assert.Single(SchemaLint.Check(schema.Dir)))
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal(expected, error)
+        Assert.False(Directory.Exists(output))
+    }
+
     @Theory
     @InlineData("{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/ProbeFirst\"},{\"$$ref\":\"#/definitions/ProbeSecond\"}]}", "data")
     @InlineData("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/definitions/ProbeChoice\"}}}}}", "data.items[].*")

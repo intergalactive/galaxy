@@ -248,7 +248,7 @@ internal partial class WireEmitter {
             symbols.ReserveParameters("CopyWithPayload", []string{"tag", "data", "parameter"})
         } else if trackAssignments {
             symbols.ReserveMembers([]string{"ValidateRequiredAssigned"})
-            symbols.ReserveParameters("ValidateRequiredAssigned", []string{"path"})
+            symbols.ReserveParameters("ValidateRequiredAssigned", []string{"path", "visited"})
             for wire in shape.Fields.Keys {
                 if shape.Required.Contains(wire) {
                     let member = Identifier(wire)

@@ -76,7 +76,8 @@ internal class PollingLoopAnalyzer {
             if let target = targets[node.Index] {
                 if awaits.Continuations.ContainsKey(node.Index) ||
                    (!IsCancellationObservation(target) && !IsStrictPoll(node.Index, target) &&
-                    !IsAwaiterIsCompletedPoll(target) && !IsMemoryFenceOrAtomicRead(target)) {
+                    !IsAwaiterIsCompletedPoll(target) && !IsAwaitPreparation(target) &&
+                    !IsMemoryFenceOrAtomicRead(target)) {
                     withoutWork[i] = Array.Empty[int32]()
                 }
             }
@@ -364,13 +365,28 @@ internal class PollingLoopAnalyzer {
 
     private func IsCancellationPoll(target CallTarget) bool {
         return target.DeclaringType == "System.Threading.CancellationToken" &&
-               target.MethodName == "get_IsCancellationRequested"
+               (target.MethodName == "get_IsCancellationRequested" || target.MethodName == "ThrowIfCancellationRequested")
     }
 
     private func IsCancellationObservation(target CallTarget) bool ->
         (target.DeclaringType == "System.Threading.CancellationToken" ||
          target.DeclaringType == "System.Threading.CancellationTokenSource") &&
-        target.MethodName.StartsWith("get_", StringComparison.Ordinal)
+        (target.MethodName.StartsWith("get_", StringComparison.Ordinal) || IsCancellationPoll(target))
+
+    private func IsAwaitPreparation(target CallTarget) bool {
+        if target.MethodName != "GetAwaiter" && target.MethodName != "ConfigureAwait" {
+            return false
+        }
+        return switch target.DeclaringType {
+            case "System.Threading.Tasks.Task" or "System.Threading.Tasks.Task`1" or
+                 "System.Threading.Tasks.ValueTask" or "System.Threading.Tasks.ValueTask`1": true
+            case "System.Runtime.CompilerServices.ConfiguredTaskAwaitable" or
+                 "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1": target.MethodName == "GetAwaiter"
+            default: false
+        }
+    }
 
     private func IsMemoryFenceOrAtomicRead(target CallTarget) bool {
         if (target.DeclaringType == "System.Threading.Volatile" || target.DeclaringType == "System.Threading.Interlocked") &&

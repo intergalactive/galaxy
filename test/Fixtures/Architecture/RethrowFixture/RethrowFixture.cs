@@ -166,6 +166,36 @@ public static class RethrowFixture
             work();
     }
 
+    public static void PollsWhileGettingTaskAwaiter(CancellationToken token, Task pending)
+    {
+        while (!token.IsCancellationRequested)
+            _ = pending.GetAwaiter();
+    }
+
+    public static void PollsWhileConfiguringValueTask(CancellationToken token, ValueTask pending)
+    {
+        while (!token.IsCancellationRequested)
+            _ = pending.ConfigureAwait(false);
+    }
+
+    public static void PollsWhileGettingConfiguredAwaiter(CancellationToken token, ValueTask pending)
+    {
+        while (!token.IsCancellationRequested)
+            _ = pending.ConfigureAwait(false).GetAwaiter();
+    }
+
+    public static void PollsWhileThrowingOnCancellation(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+            token.ThrowIfCancellationRequested();
+    }
+
+    public static void PollsByThrowingOnCancellation(CancellationToken token)
+    {
+        while (true)
+            token.ThrowIfCancellationRequested();
+    }
+
     public static bool DropsTaskStoredInArgument(Task argument, bool replace)
     {
         if (replace)

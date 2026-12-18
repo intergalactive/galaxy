@@ -90,8 +90,10 @@ public class CallInfo {
         this.parameterTypes = parameterTypes
     }
 
-    public func ByRefParameterFromTop(operand int32) ResolvedType? ->
-        if operand < parameterTypes.Length { parameterTypes[parameterTypes.Length - 1 - operand].ByRefElement } else { nil }
+    public func ParameterFromTop(operand int32) ResolvedType? ->
+        if operand < parameterTypes.Length { parameterTypes[parameterTypes.Length - 1 - operand] } else { nil }
+
+    public func ByRefParameterFromTop(operand int32) ResolvedType? -> ParameterFromTop(operand)?.ByRefElement
 }
 
 // Resolves TypeDefinition, TypeReference, TypeSpecification, and MethodSpecification handles

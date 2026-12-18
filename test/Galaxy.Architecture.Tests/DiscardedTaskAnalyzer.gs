@@ -260,16 +260,14 @@ internal class DiscardedTaskAnalyzer {
             if explicitThrow {
                 continue
             }
-            let nullComparison = if IsBooleanBranch(op) && i >= 2 &&
-               ins[i - 1].OpCode == ILOpCode.Ceq && ins[i - 2].OpCode == ILOpCode.Ldnull {
+            let nullComparison = if IsBooleanBranch(op) && IsLinearNullComparison(ins, i - 1, flow.Entries) {
                 state.Peek()
             } else {
                 HashSet[int32]()
             }
-            if op == ILOpCode.Ceq && i > 0 && ins[i - 1].OpCode == ILOpCode.Ldnull &&
-               i + 1 < count && IsBooleanBranch(ins[i + 1].OpCode) {
+            if IsLinearNullComparison(ins, i, flow.Entries) {
                 let _ = state.Pop()
-                let compared = state.Pop()
+                let compared = state.PopValue().Prods
                 state.Push(compared)
             } else {
                 StepInstruction(i, inst, callInfo, awaiterHandoff, prodTargets, state, unconsumed, overwrittenProds)
@@ -382,6 +380,11 @@ internal class DiscardedTaskAnalyzer {
 
         if inst.IsCall || op == ILOpCode.Calli {
             if let info = callInfo {
+                if op == ILOpCode.Call && IsInPlaceValueTaskConstructor(info) {
+                    let incoming = state.PopValue()
+                    StoreIndirect(state.PopValue(), incoming, state, overwrittenProds)
+                    return
+                }
                 if op == ILOpCode.Calli {
                     let _ = state.Pop()
                 }
@@ -694,6 +697,12 @@ internal class DiscardedTaskAnalyzer {
     private func IsBooleanBranch(op ILOpCode) bool ->
         op == ILOpCode.Brfalse || op == ILOpCode.Brfalse_s || op == ILOpCode.Brtrue || op == ILOpCode.Brtrue_s
 
+    private func IsLinearNullComparison(ins []ILInstruction, compare int32, entries HashSet[int32]) bool ->
+        compare > 0 && compare + 1 < ins.Length &&
+        ins[compare - 1].OpCode == ILOpCode.Ldnull && ins[compare].OpCode == ILOpCode.Ceq &&
+        IsBooleanBranch(ins[compare + 1].OpCode) &&
+        !entries.Contains(ins[compare].Offset) && !entries.Contains(ins[compare + 1].Offset)
+
     private func IsCompilerStorage(inst ILInstruction) bool {
         // G# accesses fields of its inaccessible generated machine through MoveNext's non-null this.
         return isMoveNext && rawTypeName.Contains("+<", StringComparison.Ordinal) &&
@@ -784,6 +793,7 @@ internal class DiscardedTaskAnalyzer {
         if IsSpawnTarget(info.Target) {
             return true
         }
+
         if let produced = info.ProducedType {
             if IsTaskLikeType(produced.Name) {
                 if opCode == ILOpCode.Newobj {
@@ -793,6 +803,14 @@ internal class DiscardedTaskAnalyzer {
             }
         }
         return false
+    }
+
+    private func IsInPlaceValueTaskConstructor(info CallInfo) bool {
+        let target = info.Target
+        let argument = info.ParameterFromTop(0)?.Name
+        return info.HasReceiver && info.PopCount == 2 && !info.PushesResult && target.MethodName == ".ctor" &&
+               ((target.DeclaringType == "System.Threading.Tasks.ValueTask" && argument == "System.Threading.Tasks.Task") ||
+                (target.DeclaringType == "System.Threading.Tasks.ValueTask`1" && argument == "System.Threading.Tasks.Task`1"))
     }
 
     private func IsSpawnTarget(target CallTarget) bool {

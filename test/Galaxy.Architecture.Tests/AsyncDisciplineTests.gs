@@ -384,6 +384,104 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    public func AlternateComparisonEntryDoesNotProveTaskWasNull() {
+        using let directory = TestTempDirectory("task-null-comparison")
+        let builder = PersistedAssemblyBuilder(AssemblyName("NullComparison"), typeof(Object).Assembly)
+        let fixtureType = builder.DefineDynamicModule("NullComparison").DefineType("NullComparison", TypeAttributes.Public)
+        let method = fixtureType.DefineMethod("DropsTaskAfterAlternateComparison", MethodAttributes.Public | MethodAttributes.Static,
+            typeof(Task), []Type{typeof(Boolean), typeof(Task)})
+        let il = method.GetILGenerator()
+        let pending = il.DeclareLocal(typeof(Task))
+        let loadNull = il.DefineLabel()
+        let compare = il.DefineLabel()
+        let returnTask = il.DefineLabel()
+        il.Emit(OpCodes.Ldc_I4_1)
+        il.Emit(OpCodes.Call, typeof(Task).GetMethod("Delay", []Type{typeof(Int32)})!!)
+        il.Emit(OpCodes.Stloc, pending)
+        il.Emit(OpCodes.Ldloc, pending)
+        il.Emit(OpCodes.Ldarg_0)
+        il.Emit(OpCodes.Brfalse, loadNull)
+        il.Emit(OpCodes.Ldarg_1)
+        il.Emit(OpCodes.Br, compare)
+        il.MarkLabel(loadNull)
+        il.Emit(OpCodes.Ldnull)
+        il.MarkLabel(compare)
+        il.Emit(OpCodes.Ceq)
+        il.Emit(OpCodes.Brfalse, returnTask)
+        il.Emit(OpCodes.Ldnull)
+        il.Emit(OpCodes.Ret)
+        il.MarkLabel(returnTask)
+        il.Emit(OpCodes.Ldloc, pending)
+        il.Emit(OpCodes.Ret)
+        let _ = fixtureType.CreateType()
+        let path = Path.Combine(directory.Path, "NullComparison.dll")
+        builder.Save(path)
+        using let assembly = ManagedAssembly(path)
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        Assert.Contains("|DropsTaskAfterAlternateComparison(Boolean, System.Threading.Tasks.Task):System.Threading.Tasks.Task discards System.Threading.Tasks.Task::Delay", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func InPlaceValueTaskConstructorsPreserveAndOverwriteTaskOwnership() {
+        using let directory = TestTempDirectory("in-place-value-task")
+        let builder = PersistedAssemblyBuilder(AssemblyName("InPlaceValueTask"), typeof(Object).Assembly)
+        let fixtureType = builder.DefineDynamicModule("InPlaceValueTask").DefineType("InPlaceValueTask", TypeAttributes.Public)
+        let delay = typeof(Task).GetMethod("Delay", []Type{typeof(Int32)})!!
+        let result = typeof(Task).GetMethod("FromResult")!!.MakeGenericMethod([]Type{typeof(Int32)})
+        EmitInPlaceValueTask(fixtureType, "DropsInPlaceValueTask", typeof(ValueTask), typeof(Task), delay, false)
+        EmitInPlaceValueTask(fixtureType, "OverwritesInPlaceValueTask", typeof(ValueTask[int32]), typeof(Task[int32]), result, true)
+        let _ = fixtureType.CreateType()
+        let path = Path.Combine(directory.Path, "InPlaceValueTask.dll")
+        builder.Save(path)
+        using let assembly = ManagedAssembly(path)
+        let report = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+        let discarded = Assert.Single(report.Where(item -> item.Contains("|DropsInPlaceValueTask(", StringComparison.Ordinal)))
+        Assert.Contains("discards System.Threading.Tasks.Task::Delay", discarded, StringComparison.Ordinal)
+        let overwritten = Assert.Single(report.Where(item -> item.Contains("|OverwritesInPlaceValueTask(", StringComparison.Ordinal)))
+        Assert.Contains("overwrites unconsumed System.Threading.Tasks.Task::FromResult", overwritten, StringComparison.Ordinal)
+    }
+
+    private func EmitInPlaceValueTask(
+        fixtureType TypeBuilder, name string, valueType Type, taskType Type, createTask MethodInfo, overwrite bool
+    ) {
+        let result = if overwrite { taskType } else { typeof(Void) }
+        let method = fixtureType.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, result, Type.EmptyTypes)
+        let il = method.GetILGenerator()
+        let local = il.DeclareLocal(valueType)
+        let ctor = valueType.GetConstructor([]Type{taskType})!!
+        let count = if overwrite { 2 } else { 1 }
+        for _ in 0 ... count {
+            il.Emit(OpCodes.Ldloca, local)
+            il.Emit(OpCodes.Ldc_I4_1)
+            il.Emit(OpCodes.Call, createTask)
+            il.Emit(OpCodes.Call, ctor)
+        }
+        if overwrite {
+            il.Emit(OpCodes.Ldloca, local)
+            il.Emit(OpCodes.Call, valueType.GetMethod("AsTask")!!)
+        }
+        il.Emit(OpCodes.Ret)
+    }
+
+    @Fact
+    public func PreparingAnAwaitDoesNotCountAsPollingWork() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"PollsWhileGettingTaskAwaiter", "PollsWhileConfiguringValueTask", "PollsWhileGettingConfiguredAwaiter"} {
+            Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|$method(", report, StringComparison.Ordinal)
+        }
+    }
+
+    @Fact
+    public func ThrowIfCancellationRequestedIsNotPollingWork() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))
+        for method in []string{"PollsWhileThrowingOnCancellation", "PollsByThrowingOnCancellation"} {
+            Assert.Contains("PollingLoop: RethrowFixture|RethrowFixture|$method(", report, StringComparison.Ordinal)
+        }
+    }
+
+    @Fact
     public func MutatedOrEscapedLockScopeCannotProveRelease() {
         using let assembly = fixture.Open("RethrowFixture")
         let report = string.Join("\n", AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty()))

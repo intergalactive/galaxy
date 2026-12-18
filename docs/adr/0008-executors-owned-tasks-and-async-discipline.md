@@ -113,8 +113,9 @@ records both the analyzer limitation and the `GS0575` lock diagnostic.
         `SpinWait.SpinOnce`, or tight-spin on `CancellationToken.IsCancellationRequested`.
         To detect tight cancellation polling, the graph cuts paths at work
         or suspension instructions and checks whether any polling cycle remains.
-        `Volatile.Read`, `Interlocked.Read`, and cancellation token or source
-        property getters do not count as work.
+        `Volatile.Read`, `Interlocked.Read`, cancellation property getters and
+        `ThrowIfCancellationRequested`, and await preparation (`GetAwaiter` or
+        `ConfigureAwait` without a suspension) do not count as work.
         Leaves and exceptional routes traverse cleanup before their target.
         Awaiter readiness calls are exempt only at the matched compiler sites.
      4. **No sync lock held across `await`:** `gsc 0.6.85` rejects `await`
@@ -158,10 +159,14 @@ a callee only on normal completion; failed dispatch may not reach the callee.
 Indirect calls use their standalone signatures for arguments and returned
 tasks. An unreadable indirect signature is a finding. An `isinst` result of
 null is not proof that the original task was null.
+An explicit null comparison refines ownership only when it and its Boolean
+branch can be reached only by fallthrough from the `ldnull` sequence.
 Argument assignments and indirect writes through known local or argument
 addresses retain ownership in their slots. `initobj` overwrites the slot.
 `cpobj` copies tracked provenance through those same slots; raw block writes
 invalidate destination provenance without settling the prior obligation.
+An in-place `ValueTask` constructor that wraps a `Task` stores that obligation
+in the addressed slot without pushing a result.
 An indirect write only transfers ownership when its destination is proven to
 escape, such as a static field address; an unknown destination retains the
 obligation and invalidates slot provenance.

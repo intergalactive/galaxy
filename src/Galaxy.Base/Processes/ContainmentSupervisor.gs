@@ -25,6 +25,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
     private let writer StreamWriter
     private let pid int32
     private let windows bool
+    private var inFlight Task[string]?
     private var released bool
     private var rootExitCode int32?
     private var confirmedShutdown Task?
@@ -54,68 +55,79 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
     }
 
-    private func RequestAsync(command string) Task[string?] {
+    private func RequestAsync(command string, token CancellationToken) Task[string?] {
+        let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
+        deadline.CancelAfter(TimeSpan.FromSeconds(5))
         if let shutdown = confirmedShutdown {
-            return CompletedReplyAsync(shutdown)
+            return FinishRequestAsync(CompletedReplyAsync(shutdown, deadline.Token), deadline)
         }
-        let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
-        return FinishRequestAsync(CaptureReplyAsync(ExchangeAsync(command, deadline.Token), deadline))
+        return FinishRequestAsync(CollectReplyAsync(CaptureReplyAsync(QueueRequestAsync(command, deadline.Token)),
+                                                    deadline.Token), deadline)
     }
 
-    private async func ExchangeAsync(command string, token CancellationToken) Task[string] {
-        await writer.WriteLineAsync(command.AsMemory(), token)
-        return await reader.ReadLineAsync(token) ?? throw EndOfStreamException("The containment supervisor disconnected.")
+    private async func QueueRequestAsync(command string, token CancellationToken) Task[string] {
+        // A caller's deadline bounds its wait, not the wire exchange. A later
+        // retry must consume the earlier reply before writing another command.
+        if let prior = inFlight {
+            let _ = await prior.WaitAsync(token)
+        }
+        token.ThrowIfCancellationRequested()
+        let current = ExchangeAsync(command)
+        inFlight = current
+        let reply = await current.WaitAsync(token)
+        inFlight = nil
+        return reply
     }
 
-    private async func CaptureReplyAsync(request Task[string], timeout CancellationTokenSource) Task[string?] {
+    private async func ExchangeAsync(command string) Task[string] {
+        await writer.WriteLineAsync(command.AsMemory(), CancellationToken.None)
+        return await ReadLineAsync(reader, CancellationToken.None)
+    }
+
+    private async func FinishRequestAsync(request Task[string?], timeout CancellationTokenSource) Task[string?] {
         using let deadline = timeout
+        return await request
+    }
+
+    private async func CaptureReplyAsync(request Task[string]) Task[string?] {
         try {
             return await request
-        } catch (ex Exception) {
+        } catch (ex Exception) when ex is IOException || ex is ObjectDisposedException {
             // EOF tells the isolated supervisor to hard-kill and reap its tree.
             pipe.Dispose()
-            if !windows || rootExitCode == nil ||
-                !(ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException) {
+            if !windows || rootExitCode == nil {
                 rethrow
             }
         }
         return nil
     }
 
-    private async func FinishRequestAsync(request Task[string?]) Task[string?] {
+    private async func CollectReplyAsync(request Task[string?], token CancellationToken) Task[string?] {
         let reply = await request
         if let response = reply {
-            return ValidateControlReply(response)
-        }
-        await ConfirmShutdownAsync()
-        return nil
-    }
-
-    private func ValidateControlReply(response string) string {
-        try {
+            // A valid error reply does not break transport ownership; a retry
+            // can still confirm cleanup if the underlying observation recovers.
             return ValidateReply(response)
-        } catch (IOException) {
-            pipe.Dispose()
-            rethrow
         }
+        return await CompletedReplyAsync(ConfirmShutdownAsync(), token)
     }
 
     private func ConfirmShutdownAsync() Task {
         if let shutdown = confirmedShutdown {
             return shutdown
         }
-        let confirmation = ConfirmReleaseAsync(waitForSupervisor())
+        let confirmation = ConfirmReleaseAsync(waitForSupervisor(), inFlight)
         confirmedShutdown = confirmation
         return confirmation
     }
 
-    private async func CompletedReplyAsync(shutdown Task) Task[string?] {
-        await shutdown
+    private async func CompletedReplyAsync(shutdown Task, token CancellationToken) Task[string?] {
+        await shutdown.WaitAsync(token)
         return nil
     }
 
-    public async func SnapshotAsync() Task[ContainmentSnapshot] {
-        let reply = await RequestAsync("list")
+    public async func SnapshotAsync(token CancellationToken = default(CancellationToken)) Task[ContainmentSnapshot] {
+        let reply = await RequestAsync("list", token)
         if reply == nil {
             return ContainmentSnapshot(rootExitCode, Array.Empty[int32](), false)
         }
@@ -136,13 +148,13 @@ internal class ContainmentSupervisor : ContainmentBackend {
         return ContainmentSnapshot(exitCode, members, fields[fields.Length - 1] == "+", suspected)
     }
 
-    public async func SignalAsync(hard bool) Task {
+    public async func SignalAsync(hard bool, token CancellationToken = default(CancellationToken)) Task {
         if !hard && windows {
             // Windows provides no cooperative, job-scoped process-tree signal.
             input.Dispose()
             return
         }
-        let _ = await RequestAsync(if hard { "kill" } else { "term" })
+        let _ = await RequestAsync(if hard { "kill" } else { "term" }, token)
     }
 
     public func ReleaseAsync() Task {
@@ -173,6 +185,10 @@ internal class ContainmentSupervisor : ContainmentBackend {
             var host SupervisorHost
             try {
                 host = SupervisorHost.Start(launch)
+            } catch (ex Win32Exception) {
+                pipes.Dispose()
+                deadline.Dispose()
+                throw IOException("Could not start the containment supervisor '${launch.FileName}': ${ex.Message}", ex)
             } catch (Exception) {
                 pipes.Dispose()
                 deadline.Dispose()
@@ -190,7 +206,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
 
         private async func HandshakeAsync(driver ContainmentLaunch, host SupervisorHost, pipes SupervisorChannels,
                                           token CancellationToken) Task[ContainmentBackend] {
-            await pipes.Control.WaitForConnectionAsync(token)
+            await ConnectControlAsync(pipes.Control, host, token)
             let reader = StreamReader(pipes.Control, Encoding.UTF8, false, 4096, true)
             let writer = StreamWriter(pipes.Control, UTF8Encoding(false), 4096, true)
             writer.AutoFlush = true
@@ -208,6 +224,39 @@ internal class ContainmentSupervisor : ContainmentBackend {
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
             return ContainmentSupervisor(() -> WaitForSupervisorAsync(host), pipes.Control, pipes.Input, pipes.Output,
                                          pipes.Error, reader, writer, pid, OperatingSystem.IsWindows())
+        }
+
+        private func ConnectControlAsync(control NamedPipeServerStream, host SupervisorHost, token CancellationToken) Task {
+            let race = CancellationTokenSource.CreateLinkedTokenSource(token)
+            let connect = CancelExitWatchOnConnectAsync(control.WaitForConnectionAsync(race.Token), race)
+            let watch = CancelConnectionOnExitAsync(host.WaitForExitCodeAsync(race.Token), race)
+            // Both operations must settle before startup cleanup can close the pipe or the host handle.
+            return DisposeConnectionRaceAsync(Task.WhenAll(watch, connect), race)
+        }
+
+        private async func CancelExitWatchOnConnectAsync(connect Task, race CancellationTokenSource) Task {
+            try {
+                await connect
+            } finally {
+                race.Cancel()
+            }
+        }
+
+        private async func CancelConnectionOnExitAsync(exit Task[int32], race CancellationTokenSource) Task {
+            try {
+                let code = await exit
+                if !race.IsCancellationRequested {
+                    throw IOException("The containment supervisor exited before opening its control pipe (exit code $code).")
+                }
+            } catch (OperationCanceledException) when race.IsCancellationRequested {
+            } finally {
+                race.Cancel()
+            }
+        }
+
+        private async func DisposeConnectionRaceAsync(completion Task, race CancellationTokenSource) Task {
+            using let lifetime = race
+            await completion
         }
 
         private async func FinishStartAsync(start Task[ContainmentBackend], host SupervisorHost, pipes SupervisorChannels,
@@ -255,11 +304,22 @@ internal class ContainmentSupervisor : ContainmentBackend {
             return await exit
         }
 
-        private async func ConfirmReleaseAsync(exit Task[int32]) Task {
+        private async func ConfirmReleaseAsync(exit Task[int32], request Task[string]?) Task {
+            if request != nil {
+                await ObserveClosedRequestAsync(request)
+            }
             let code = await exit
             if code != 0 {
                 throw CleanupFailure(code)
             }
+        }
+
+        private async func ObserveClosedRequestAsync(request Task[string]) Task {
+            try {
+                let _ = await request
+            } catch (IOException) { }
+              catch (ObjectDisposedException) { }
+              catch (OperationCanceledException) { }
         }
 
         private func CleanupFailure(code int32) IOException ->
@@ -270,11 +330,15 @@ internal class ContainmentSupervisor : ContainmentBackend {
         }
 
         private async func ReadReplyAsync(reader StreamReader, token CancellationToken) Task[string] {
+            return ValidateReply(await ReadLineAsync(reader, token))
+        }
+
+        private async func ReadLineAsync(reader StreamReader, token CancellationToken) Task[string] {
             let reply = await reader.ReadLineAsync(token)
             if reply == nil {
-                throw IOException("The containment supervisor disconnected.")
+                throw EndOfStreamException("The containment supervisor disconnected.")
             }
-            return ValidateReply(reply)
+            return reply
         }
 
         private func ValidateReply(reply string) string {
@@ -412,7 +476,19 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 if command == nil {
                     return
                 }
-                writer.WriteLine(observation.Handle(command))
+                writer.WriteLine(HandleCommand(() -> observation.Handle(command)))
+            }
+        }
+
+        internal func HandleCommand(handle Func[string]) string {
+            try {
+                return handle()
+            } catch (ex IOException) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
+            } catch (ex Win32Exception) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
+            } catch (ex UnauthorizedAccessException) {
+                return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
             }
         }
     }
@@ -476,7 +552,6 @@ internal class UnixObservation : IDisposable {
     private let tree UnixTree
     private let timer Timer
     private var stopped bool
-    private var failure Exception?
 
     internal init(tree UnixTree) {
         this.tree = tree
@@ -485,14 +560,16 @@ internal class UnixObservation : IDisposable {
 
     internal func Handle(command string) string {
         lock gate {
-            if let error = failure {
-                throw IOException("Could not observe the containment tree.", error)
-            }
-            tree.Refresh()
             if command == "list" {
+                tree.Refresh()
                 return tree.FormatSnapshot()
             }
             if command == "term" || command == "kill" {
+                try {
+                    tree.Refresh()
+                } catch (IOException) { }
+                  catch (Win32Exception) { }
+                  catch (UnauthorizedAccessException) { }
                 tree.Signal(if command == "kill" { 9 } else { 15 })
                 return "ok"
             }
@@ -502,14 +579,14 @@ internal class UnixObservation : IDisposable {
 
     private func Observe() {
         lock gate {
-            if stopped || failure != nil {
+            if stopped {
                 return
             }
             try {
                 tree.ObserveIdle()
-            } catch (ex Exception) {
-                failure = ex
-            }
+            } catch (IOException) { }
+              catch (Win32Exception) { }
+              catch (UnauthorizedAccessException) { }
         }
     }
 

@@ -1081,16 +1081,20 @@ public class SpikeCheckTests {
     @InlineData("missing-file", "Expected exactly one S3 p00-exit.json, found 0")
     @InlineData("duplicate-file", "Expected exactly one S3 p00-exit.json, found 2")
     @InlineData("table-mismatch", "target 'osx-arm64' status 'pass' disagrees with")
-    @InlineData("commented-table", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("commented-table", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("raw-html-inline-code-closer", "raw HTML (including HTML comments) is not allowed")
+    @InlineData("raw-html-in-cell", "raw HTML (including HTML comments) is not allowed")
     @InlineData("fenced-table", "target 'osx-arm64' status 'pass' disagrees with")
     @InlineData("inline-code-comment", "")
     @InlineData("blockquote-fence", "")
     @InlineData("duplicate-table", "multiple visible target verdict tables")
-    @InlineData("hidden-only-table", "missing target verdicts table")
+    @InlineData("hidden-only-table", "raw HTML (including HTML comments) is not allowed")
     @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
     @InlineData("block-mismatch", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-continuation", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
+    @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-link-label", "")
     @InlineData("hidden-blocks", "")
     @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
@@ -1163,6 +1167,10 @@ public class SpikeCheckTests {
             verdict = ChangePassingRow(verdict, "linux-x64", "pass-with-workaround")
             if scenario == "commented-table" {
                 verdict = "<div><!--\n$verdict\n--></div>\n\n" + ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "raw-html-inline-code-closer" {
+                verdict = "<div><!--\n\nThe marker `-->` is literal.\n\n" + verdict
+            } else if scenario == "raw-html-in-cell" {
+                verdict = verdict.Replace("| OK. |", "| OK. <!-- inline comment --> |")
             } else if scenario == "fenced-table" {
                 verdict = "- ````markdown\n  ```markdown\n  " + verdict.Replace("\n", "\n  ") + "\n  ```\n  ````\n\n" +
                     ChangePassingRow(verdict, "osx-arm64", "not-run")
@@ -1186,7 +1194,7 @@ public class SpikeCheckTests {
             } else if scenario == "missing-file" {
                 verdict += "\n```p00-exit\n$json\n```\n"
             } else if scenario == "hidden-blocks" {
-                verdict += "\n<div><!--\n- **Blocked Phases:** P00.03\n--></div>\n\n```markdown\nBlocked Phases: P00.04\n```\n"
+                verdict += "\n```markdown\nBlocked Phases: P00.04\n```\n"
             } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
                 let blocked = switch scenario {
                     case "p00-slice": "P22.10, P00.06"
@@ -1194,8 +1202,10 @@ public class SpikeCheckTests {
                     case "later-only": "P03.100, P22.10"
                     case "p27": "P27, P27.122"
                     case "unknown-slice": "P99.99"
-                    case "block-mismatch": "<!-- P22.10 --> _P00.03_"
+                    case "block-mismatch": "_P00.03_"
                     case "block-continuation": "P22.10\nmacOS: _P00.03_"
+                    case "block-list-subtree": "P22.10\n  - P00.03\n\n  Follow-up: P00.04\n- Notes: P00.05 is not a blocker."
+                    case "block-autolink-label": "P22.10, <https://example.test/P00.03>"
                     case "block-link-label": "[P22.10](https://example.test/P00.03)"
                     default: "P22.10"
                 }
@@ -1244,7 +1254,8 @@ public class SpikeCheckTests {
             case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
             case "open": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
             case "unicode": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"\\uD800\"")
-            case "block-mismatch" or "block-continuation" or "block-subheading" or "block-link-label": failed.Replace("[]", "[\"P22.10\"]")
+            case "block-mismatch" or "block-continuation" or "block-subheading" or
+                 "block-link-label" or "block-list-subtree" or "block-autolink-label": failed.Replace("[]", "[\"P22.10\"]")
             case "in-scope-not-run": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
             case "excluded-pass": json.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
             case "unexplained-failure": failed

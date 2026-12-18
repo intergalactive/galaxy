@@ -14,12 +14,13 @@ failure blocks P00. Markdown prose has no unambiguous schema for that decision.
 Each S1–S11 directory must contain exactly one `p00-exit.json` beside its
 `VERDICT.md`, with the strict JSON shape in the [spike template](../../spikes/README.md).
 The preflight reads acceptance from JSON. It uses Markdig's CommonMark AST
-with the pipe-table extension to require one visible target table; HTML
-comments and code blocks do not contribute evidence. It cross-checks every
-target and the set of recorded blocked IDs against JSON. A blocker heading
-includes its subheadings, ending at the next heading of the same or higher
-level. Blocker IDs come from visible text, including link labels, not link
-destinations.
+with the pipe-table extension to require one visible target table. Raw HTML,
+including comments, is forbidden; code blocks do not contribute evidence.
+It cross-checks every target and the set of recorded blocked IDs against JSON.
+A blocker heading includes its subheadings, ending at the next heading of the
+same or higher level. A blocker field in a list includes the entire item, including nested
+lists and paragraphs, but not sibling items. Blocker IDs come from visible
+text, including link labels and autolinks, not hidden link destinations.
 It normalizes a documented workaround to `pass` and `not-run` to `excluded`
 only for targets excluded by the runner record or fixed spike OS scope.
 Neither verdict file can narrow that scope. Regular spike validation remains

@@ -11,38 +11,43 @@ import System.Text
 import System.Text.RegularExpressions
 
 internal shared class P00ExitMarkdown {
-    private let pipeline MarkdownPipeline = MarkdownPipelineBuilder().UsePipeTables().Build()
+    private let pipeline MarkdownPipeline = MarkdownPipelineBuilder().UsePipeTables().UsePreciseSourceLocation().Build()
     private let blockedId Regex = Regex("(?<![A-Za-z0-9])P[0-9]{2}(?:\\.[0-9]+)?(?![A-Za-z0-9]|\\.[0-9])", RegexOptions.IgnoreCase)
-    private let htmlTagOrComment Regex = Regex("<!--|</?[A-Za-z](?:[^<>\"']|\"[^\"]*\"|'[^']*')*>")
 
-    internal func Parse(markdown string, lineCount int32, blockedNames []string, ids HashSet[string]) ([]string, []MarkdownTable) {
+    internal func Parse(
+        markdown string, sourceName string, lineCount int32, blockedNames []string, ids HashSet[string],
+        errors List[string]
+    ) ([]string, []MarkdownTable) {
+        let document = Markdown.Parse(markdown, pipeline)
+        for node in document.Descendants() {
+            if node is HtmlBlock || node is HtmlInline {
+                errors.Add("$sourceName:${node.Line + 1}: raw HTML (including HTML comments) is not allowed in P00 exit verdicts.")
+                return (Array.Empty[string](), Array.Empty[MarkdownTable]())
+            }
+        }
         let lines = [lineCount]string
         Array.Fill(lines, "")
         let tables = List[MarkdownTable]()
-        let _ = VisitBlocks(Markdown.Parse(markdown, pipeline), markdown, -1, false, "", lines, tables, blockedNames, ids)
+        VisitBlocks(document, false, "", lines, tables, blockedNames, ids)
         return (lines, tables.ToArray())
     }
 
     private func VisitBlocks(
-        blocks ContainerBlock, markdown string, inheritedCommentEnd int32,
-        inheritedSection bool, inheritedHeading string, lines []string,
+        blocks ContainerBlock, inheritedScope bool, inheritedHeading string, lines []string,
         tables List[MarkdownTable], blockedNames []string, ids HashSet[string]
-    ) int32 {
+    ) {
         var sectionLevel = 0
         var headingText = inheritedHeading
-        var commentEnd = inheritedCommentEnd
+        let inBlockerItem = inheritedScope ||
+            (blocks is ListItemBlock && blocks.OfType[ParagraphBlock]().Any(p -> BlockedFieldValue(InlineText(p.Inline, false), blockedNames) != nil))
         for block in blocks {
-            if block.Span.Start <= commentEnd && (!(block is ContainerBlock) || block is Table) {
-                continue
-            }
             switch block {
-                case html is HtmlBlock: commentEnd = ExtendHtmlComment(html, markdown, commentEnd)
                 case heading is HeadingBlock: {
                     let text = InlineText(heading.Inline, false)
                     if sectionLevel != 0 && heading.Level <= sectionLevel {
                         sectionLevel = 0
                     }
-                    if inheritedSection || sectionLevel != 0 {
+                    if inBlockerItem || sectionLevel != 0 {
                         AddBlockedIds(text, ids)
                     }
                     if sectionLevel == 0 && IsBlockedName(text, blockedNames) {
@@ -53,20 +58,10 @@ internal shared class P00ExitMarkdown {
                 }
                 case paragraph is ParagraphBlock: {
                     let text = InlineText(paragraph.Inline, false)
-                    if inheritedSection || sectionLevel != 0 {
+                    if inBlockerItem || sectionLevel != 0 {
                         AddBlockedIds(text, ids)
-                    } else {
-                        let parts = text.Split('\n')
-                        for idx in 0 ... parts.Length {
-                            let colon = parts[idx].IndexOf(':')
-                            if colon >= 0 && IsBlockedName(parts[idx].Substring(0, colon), blockedNames) {
-                                AddBlockedIds(parts[idx].Substring(colon + 1), ids)
-                                for next in idx + 1 ... parts.Length {
-                                    AddBlockedIds(parts[next], ids)
-                                }
-                                break
-                            }
-                        }
+                    } else if let value = BlockedFieldValue(text, blockedNames) {
+                        AddBlockedIds(value, ids)
                     }
                     // The shared metadata and gap validators still consume line-oriented input.
                     let legacyLines = InlineText(paragraph.Inline, true).Split('\n')
@@ -78,39 +73,23 @@ internal shared class P00ExitMarkdown {
                     }
                 }
                 case table is Table:
-                    tables.Add(ReadTable(table, headingText, inheritedSection || sectionLevel != 0, ids))
+                    tables.Add(ReadTable(table, headingText, inBlockerItem || sectionLevel != 0, ids))
                 case container is ContainerBlock:
-                    commentEnd = VisitBlocks(container, markdown, commentEnd, inheritedSection || sectionLevel != 0, headingText, lines, tables, blockedNames, ids)
+                    VisitBlocks(container, inBlockerItem || sectionLevel != 0, headingText, lines, tables, blockedNames, ids)
             }
         }
-        return commentEnd
     }
 
-    private func ExtendHtmlComment(html HtmlBlock, markdown string, previousEnd int32) int32 {
-        // A raw HTML block such as <div><!-- can end at a blank Markdown line while
-        // its HTML comment is still open. Only inspect openers inside raw HTML nodes.
-        if html.Type != HtmlBlockType.InterruptingBlock && html.Type != HtmlBlockType.NonInterruptingBlock {
-            return previousEnd
-        }
-        var start = html.Span.Start
-        while start <= html.Span.End {
-            let token = htmlTagOrComment.Match(markdown, start, html.Span.End - start + 1)
-            if !token.Success {
-                break
+    private func BlockedFieldValue(text string, names []string) string? {
+        var start = 0
+        for line in text.Split('\n') {
+            let colon = line.IndexOf(':')
+            if colon >= 0 && IsBlockedName(line.Substring(0, colon), names) {
+                return text.Substring(start + colon + 1)
             }
-            start = token.Index + token.Length
-            if token.Value == "<!--" {
-                let end = markdown.IndexOf("-->", start, StringComparison.Ordinal)
-                if end < 0 {
-                    return markdown.Length
-                }
-                start = end + 3
-                if start > html.Span.End + 1 {
-                    return start - 1
-                }
-            }
+            start += line.Length + 1
         }
-        return previousEnd
+        return nil
     }
 
     private func ReadTable(table Table, heading string, inSection bool, ids HashSet[string]) MarkdownTable {
@@ -190,9 +169,7 @@ internal shared class P00ExitMarkdown {
                     }
                 }
                 case auto is AutolinkInline: {
-                    if includeUrls {
-                        let _ = text.Append(auto.Url)
-                    }
+                    let _ = text.Append(auto.Url)
                 }
                 case nested is ContainerInline:
                     AppendChildren(nested, includeUrls, text)

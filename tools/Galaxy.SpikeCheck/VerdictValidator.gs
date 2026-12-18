@@ -82,11 +82,14 @@ public shared class VerdictValidator {
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let sourceLines = normalized.Split('\n')
         let (lines, fencedMask, tables) = if let blockers = exitBlockedIds {
-            let (visibleLines, visibleTables) = P00ExitMarkdown.Parse(normalized, sourceLines.Length, blockedNames, blockers)
+            let (visibleLines, visibleTables) = P00ExitMarkdown.Parse(normalized, sourceName, sourceLines.Length, blockedNames, blockers, errors)
             (visibleLines, [visibleLines.Length]bool, visibleTables)
         } else {
             let mask = SpikeCheckConstants.BuildFencedLineMask(sourceLines)
             (sourceLines, mask, ExtractTables(sourceLines, mask))
+        }
+        if errors.Count > 0 {
+            return ParsedVerdict(Array.Empty[VerdictTargetRow](), errors.ToArray())
         }
 
         let (spikeId, dirSpikeId) = DetectAndValidateSpikeId(lines, fencedMask, parentDirName, sourceName, errors)

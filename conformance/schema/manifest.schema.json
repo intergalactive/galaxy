@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "title": "SDK conformance manifest",
+  "type": "object",
+  "required": ["skip"],
+  "additionalProperties": false,
+  "properties": {
+    "skip": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "feature", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z]+-[0-9]{3}$" },
+          "feature": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

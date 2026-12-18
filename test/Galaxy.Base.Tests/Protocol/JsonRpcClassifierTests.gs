@@ -140,6 +140,7 @@ public class JsonRpcClassifierTests {
     @InlineData("1152921504606846976")
     @InlineData("92233720368547758070e-1")
     @InlineData("1.20e1")
+    @InlineData("1e99999")
     public func ExactIntegerIdsKeepTheirWireSpelling(id string) {
         using let message = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":" + id + "}")).Message
         Assert.Equal(id, message.Id.GetRawText())
@@ -227,6 +228,27 @@ public class JsonRpcClassifierTests {
     }
 
     @Fact
+    public func ScientificNotationClaimsTheExactPendingIdWithoutClamping() {
+        let ids = RuntimeRequestIds()
+        for i in 1 ... 100_001 {
+            let id = ids.Allocate()
+            if id != 10_000L && id != 100_000L { let _ = ids.TryRemove(id) }
+        }
+        using let response = Assert.IsType[Response](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":1e5,\"result\":true}", ids.TryAcceptResponse)).Message
+        Assert.False(ids.TryRemove(100_000L))
+        Assert.True(ids.TryRemove(10_000L))
+    }
+
+    @Theory
+    @InlineData("1e20")
+    @InlineData("1e99999")
+    public func OutOfRangeExponentsNeverYieldAnInt64(id string) {
+        Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}",
+            token -> token.TryGetPositiveInt64(out _)))
+    }
+
+    @Fact
     public func CorrelationDoesNotRoundOrOverflowAndCanParseInt64Max() {
         let ids = RuntimeRequestIds()
         Assert.Equal(1L, ids.Allocate())
@@ -261,13 +283,13 @@ public class JsonRpcClassifierTests {
             "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":  \"" + id + "\"   }")).Message
         Assert.Equal(Limits.MaxRawRequestIdBytes, request.RawIdUtf8.Length)
         CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":\"" + id + "x\"}"),
-            "MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes)
+            "id", Limits.MaxRawRequestIdBytes)
 
         let ids = RuntimeRequestIds()
         Assert.Equal(1L, ids.Allocate())
         let oversized = "1" + "".PadLeft(Limits.MaxRawRequestIdBytes, '0') + "e-" + Limits.MaxRawRequestIdBytes.ToString()
         CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"result\":0,\"id\":" + oversized + "}", ids.TryAcceptResponse),
-            "MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes)
+            "id", Limits.MaxRawRequestIdBytes)
         Assert.True(ids.TryRemove(1L))
     }
 
@@ -279,13 +301,13 @@ public class JsonRpcClassifierTests {
         using let notification = Assert.IsType[Notification](Classify(
             "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"extra\":" + allowed + "}")).Message
         CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"extra\":" + rejected + "}"),
-            "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
-        CheckFatalLimit(Classify("[" + rejected + "]"), "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
+            "nesting", Limits.MaxJsonNestingDepth)
+        CheckFatalLimit(Classify("[" + rejected + "]"), "nesting", Limits.MaxJsonNestingDepth)
 
         let ids = RuntimeRequestIds()
         Assert.Equal(1L, ids.Allocate())
         CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,\"message\":\"m\",\"data\":" +
-            allowed + "}}", ids.TryAcceptResponse), "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
+            allowed + "}}", ids.TryAcceptResponse), "nesting", Limits.MaxJsonNestingDepth)
         Assert.True(ids.TryRemove(1L))
     }
 

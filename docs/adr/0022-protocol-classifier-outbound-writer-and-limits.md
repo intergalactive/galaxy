@@ -25,7 +25,8 @@ on the runtime core.
 - Reject batch arrays and malformed envelopes with a null-id invalid request;
   syntax errors produce a null-id parse error. A nesting depth above 1,000 or a
   raw `id` value token above 4,096 bytes produces a distinct fatal limit result
-  before dispatch or correlation. The transport sends null-ID `-32600`, flushes
+  before dispatch or correlation. `FatalLimit.LimitName` is the wire value
+  for `error.data.limit`: `nesting` or `id`. The transport sends null-ID `-32600`, flushes
   for up to 5 s, and closes; connection-close cleanup has a separate 5 s budget.
   The API schema defines `RequestId` for both directions; an incoming call uses a string or
   exact integer, while a response claims only a matching runtime-issued ID.

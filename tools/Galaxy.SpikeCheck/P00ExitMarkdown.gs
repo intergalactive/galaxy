@@ -18,33 +18,39 @@ internal shared class P00ExitMarkdown {
     internal func Parse(
         markdown string, sourceName string, lineCount int32, blockedNames []string, ids HashSet[string],
         errors List[string]
-    ) ([]string, []MarkdownTable) {
+    ) ([]string, []MarkdownTable, [](int32, string)) {
         let document = Markdown.Parse(markdown, pipeline)
         for node in document.Descendants() {
             if node is HtmlBlock || node is HtmlInline {
                 errors.Add("$sourceName:${node.Line + 1}: raw HTML (including HTML comments) is not allowed in P00 exit verdicts.")
-                return (Array.Empty[string](), Array.Empty[MarkdownTable]())
+                return (Array.Empty[string](), Array.Empty[MarkdownTable](), Array.Empty[(int32, string)]())
             }
         }
         let lines = [lineCount]string
         Array.Fill(lines, "")
         let tables = List[MarkdownTable]()
+        let gapItems = List[(int32, string)]()
         // Preserve line starts, but treat whitespace within the finite set of labels as a single space.
         let labels = string.Join("|", blockedNames.Select(name -> Regex.Escape(name).Replace("\\ ", "\\s+")))
         let field = Regex("^[^\\S\\n]*(?:$labels)\\s*:",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.NonBacktracking)
-        VisitBlocks(document, false, "", lines, tables, blockedNames, field, ids)
-        return (lines, tables.ToArray())
+        VisitBlocks(document, false, "", lines, tables, gapItems, blockedNames, field, ids)
+        return (lines, tables.ToArray(), gapItems.ToArray())
     }
 
     private func VisitBlocks(
         blocks ContainerBlock, inheritedScope bool, inheritedHeading string, lines []string,
-        tables List[MarkdownTable], blockedNames []string, blockedField Regex, ids HashSet[string]
+        tables List[MarkdownTable], gapItems List[(int32, string)], blockedNames []string, blockedField Regex, ids HashSet[string]
     ) {
         var sectionLevel = 0
         var headingText = inheritedHeading
         let inBlockerItem = inheritedScope ||
             (blocks is ListItemBlock && blocks.OfType[ParagraphBlock]().Any(p -> blockedField.IsMatch(InlineText(p.Inline, false, true))))
+        if blocks is ListItemBlock && VerdictValidator.IsGsharpGapHeading(inheritedHeading) {
+            let parts = List[string]()
+            CollectGapParagraphs(blocks, parts)
+            gapItems.Add((blocks.Line + 1, string.Join(" ", parts)))
+        }
         for block in blocks {
             switch block {
                 case heading is HeadingBlock: {
@@ -71,11 +77,8 @@ internal shared class P00ExitMarkdown {
                             AddBlockedIds(NormalizeWhitespace(text.Substring(field.Index + field.Length)), ids)
                         }
                     }
-                    // The shared metadata and gap validators still consume line-oriented input.
+                    // The shared metadata validators still consume line-oriented input.
                     let legacyLines = InlineText(paragraph.Inline, true, true).Split('\n')
-                    if blocks is ListItemBlock && blocks[0] == paragraph {
-                        legacyLines[0] = "- " + legacyLines[0]
-                    }
                     for idx in 0 ... Math.Min(legacyLines.Length, lines.Length - paragraph.Line) {
                         lines[paragraph.Line + idx] = legacyLines[idx]
                     }
@@ -83,7 +86,20 @@ internal shared class P00ExitMarkdown {
                 case table is Table:
                     tables.Add(ReadTable(table, headingText, inBlockerItem || sectionLevel != 0, ids))
                 case container is ContainerBlock:
-                    VisitBlocks(container, inBlockerItem || sectionLevel != 0, headingText, lines, tables, blockedNames, blockedField, ids)
+                    VisitBlocks(container, inBlockerItem || sectionLevel != 0, headingText, lines, tables, gapItems, blockedNames, blockedField, ids)
+            }
+        }
+    }
+
+    private func CollectGapParagraphs(blocks ContainerBlock, parts List[string]) {
+        for block in blocks {
+            if let paragraph = block as ParagraphBlock {
+                let text = InlineText(paragraph.Inline, true)
+                if text.Length > 0 {
+                    parts.Add(text)
+                }
+            } else if let quote = block as QuoteBlock {
+                CollectGapParagraphs(quote, parts)
             }
         }
     }

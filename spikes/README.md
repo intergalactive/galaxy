@@ -20,6 +20,8 @@ sample result:
 ```
 
 Use the spike ID from the directory name and include all eight target keys.
+In a `G# Gaps` list, put the issue and waiting slice in paragraph text.
+Continuation paragraphs count toward the same item; code blocks do not.
 Each verdict must have one visible Markdown pipe table for target results.
 Raw HTML, including comments, is not allowed; code blocks do not count.
 Every JSON status must match its table row. Use `pass` for `pass` or

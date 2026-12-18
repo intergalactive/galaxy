@@ -81,12 +81,12 @@ public shared class VerdictValidator {
         let parsedRows = List[VerdictTargetRow]()
         let normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n')
         let sourceLines = normalized.Split('\n')
-        let (lines, fencedMask, tables) = if let blockers = exitBlockedIds {
-            let (visibleLines, visibleTables) = P00ExitMarkdown.Parse(normalized, sourceName, sourceLines.Length, blockedNames, blockers, errors)
-            (visibleLines, [visibleLines.Length]bool, visibleTables)
+        let (lines, fencedMask, tables, gapItems) = if let blockers = exitBlockedIds {
+            let (visibleLines, visibleTables, visibleGapItems) = P00ExitMarkdown.Parse(normalized, sourceName, sourceLines.Length, blockedNames, blockers, errors)
+            (visibleLines, [visibleLines.Length]bool, visibleTables, visibleGapItems)
         } else {
             let mask = SpikeCheckConstants.BuildFencedLineMask(sourceLines)
-            (sourceLines, mask, ExtractTables(sourceLines, mask))
+            (sourceLines, mask, ExtractTables(sourceLines, mask), nil)
         }
         if errors.Count > 0 {
             return ParsedVerdict(Array.Empty[VerdictTargetRow](), errors.ToArray())
@@ -221,7 +221,7 @@ public shared class VerdictValidator {
         }
 
         // 2. Validate G# Gaps tables (and any bullet entries under a G# Gaps section).
-        ValidateGsharpGaps(lines, fencedMask, tables, sourceName, errors)
+        ValidateGsharpGaps(lines, fencedMask, tables, gapItems, sourceName, errors)
 
         if spikeId == "S7" || dirSpikeId == "S7" {
             let anyAotFail = ValidateBuildForm(lines, fencedMask, sourceName, errors)
@@ -336,6 +336,7 @@ public shared class VerdictValidator {
         lines []string,
         fencedMask []bool,
         tables []MarkdownTable,
+        gapItems []?(int32, string),
         sourceName string,
         errors List[string]
     ) {
@@ -377,6 +378,13 @@ public shared class VerdictValidator {
             }
         }
 
+        if gapItems != nil {
+            for (lineNumber, text) in gapItems {
+                ValidateGsharpGapItem(text, lineNumber, sourceName, errors)
+            }
+            return
+        }
+
         // Also validate non-table bullet items under a '## G# Gaps' section if present.
         let tableLineNumbers = HashSet[int32]()
         for table in tables {
@@ -402,26 +410,25 @@ public shared class VerdictValidator {
                 continue
             }
             if trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal) {
-                let itemText = trimmed.Substring(2).Trim()
-                if SpikeCheckConstants.IsPlaceholder(itemText) ||
-                   string.Equals(itemText.TrimEnd('.'), "none", StringComparison.OrdinalIgnoreCase) {
-                    continue
-                }
-                if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(itemText) {
-                    errors.Add(
-                        "$sourceName:$lineNum: G# gap item must reference an upstream DavidObando/gsharp issue."
-                    )
-                }
-                if !SpikeCheckConstants.ContainsWaitingSliceId(itemText) {
-                    errors.Add(
-                        "$sourceName:$lineNum: G# gap item must name a first waiting slice ID (format 'Pnn.mm')."
-                    )
-                }
+                ValidateGsharpGapItem(trimmed.Substring(2).Trim(), lineNum, sourceName, errors)
             }
         }
     }
 
-    private func IsGsharpGapHeading(heading string) bool {
+    private func ValidateGsharpGapItem(text string, lineNumber int32, sourceName string, errors List[string]) {
+        if text.Length > 0 && (SpikeCheckConstants.IsPlaceholder(text) ||
+            string.Equals(text.TrimEnd('.'), "none", StringComparison.OrdinalIgnoreCase)) {
+            return
+        }
+        if !SpikeCheckConstants.ContainsUpstreamGsharpIssue(text) {
+            errors.Add("$sourceName:$lineNumber: G# gap item must reference an upstream DavidObando/gsharp issue.")
+        }
+        if !SpikeCheckConstants.ContainsWaitingSliceId(text) {
+            errors.Add("$sourceName:$lineNumber: G# gap item must name a first waiting slice ID (format 'Pnn.mm').")
+        }
+    }
+
+    internal func IsGsharpGapHeading(heading string) bool {
         let lower = heading.TrimStart('#').Trim().ToLowerInvariant()
         return lower.Contains("g# gap", StringComparison.Ordinal) ||
                lower.Contains("gsharp gap", StringComparison.Ordinal)

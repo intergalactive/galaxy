@@ -1121,6 +1121,9 @@ public class SpikeCheckTests {
     @InlineData("block-link-label", "")
     @InlineData("hidden-blocks", "")
     @InlineData("gap-loose-list-item", "")
+    @InlineData("gap-code-only-item", "G# gap item must reference an upstream")
+    @InlineData("gap-code-first-missing-evidence", "G# gap item must reference an upstream")
+    @InlineData("gap-code-first-with-evidence", "")
     @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
     @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
     @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
@@ -1182,6 +1185,9 @@ public class SpikeCheckTests {
         } else {
             Assert.Equal(1, result.ExitCode)
             Assert.True(result.StderrUtf8.Contains(expectedError, StringComparison.Ordinal), result.StderrUtf8)
+            if scenario == "gap-code-only-item" || scenario == "gap-code-first-missing-evidence" {
+                Assert.Contains("G# gap item must name a first waiting slice ID", result.StderrUtf8, StringComparison.Ordinal)
+            }
             if scenario == "unicode" {
                 Assert.Contains("S3-fixture/p00-exit.json:".Replace('/', Path.DirectorySeparatorChar), result.StderrUtf8, StringComparison.Ordinal)
                 Assert.Contains("Unknown key 'extra'", result.StderrUtf8, StringComparison.Ordinal)
@@ -1219,6 +1225,14 @@ public class SpikeCheckTests {
             } else if scenario == "gap-loose-list-item" {
                 verdict += "\n## G# Gaps\n\n- Waiting on [the upstream fix](https://github.com/DavidObando/gsharp/issues/6592) for P22.10.\n\n" +
                     "  The workaround preserves the behavior tested by this spike.\n"
+            } else if scenario.StartsWith("gap-code-", StringComparison.Ordinal) {
+                verdict += "\n## G# Gaps\n\n- ```text\n  Example: DavidObando/gsharp#6592, P22.10\n  ```\n"
+                if scenario != "gap-code-only-item" {
+                    verdict += "\n  The workaround preserves the tested behavior.\n"
+                }
+                if scenario == "gap-code-first-with-evidence" {
+                    verdict += "\n  Tracked in [the upstream issue](https://github.com/DavidObando/gsharp/issues/6592).\n\n  First waiting slice: P22.10.\n"
+                }
             }
         } else if id == "S3" {
             verdict = ChangePassingRow(verdict, "win-x64", "not-run")

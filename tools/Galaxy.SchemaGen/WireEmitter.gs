@@ -70,6 +70,7 @@ internal partial class WireEmitter {
     private let names HashSet[string]
     private let references ApiReferences
     private let registered SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
+    private let referencedTypes SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
@@ -123,6 +124,11 @@ internal partial class WireEmitter {
             source.Line("@JsonSerializable(typeof($name))")
         }
         source.Line("public partial class $context : JsonSerializerContext { }")
+        for name in referencedTypes {
+            if !registered.Contains(name) {
+                throw InvalidDataException("'$context' references generated type '$name', but no declaration was emitted.")
+            }
+        }
         return source.Finish()
     }
 
@@ -135,6 +141,11 @@ internal partial class WireEmitter {
     private func Register(name string) {
         Reserve(name)
         let _ = registered.Add(name)
+    }
+
+    private func UseGeneratedType(name string) string {
+        let _ = referencedTypes.Add(name)
+        return name
     }
 
     internal func Definitions(root JsonElement, eventVariants HashSet[JsonElement]? = nil) {
@@ -382,14 +393,14 @@ internal partial class WireEmitter {
             }
             let key = (field, references.UpdateDynamicAnchor(field, anchor))
             if activeNames.TryGetValue(key, out let active) {
-                return active
+                return UseGeneratedType(active)
             }
             if inlineNames.TryGetValue(key, out let existing) {
-                return existing
+                return UseGeneratedType(existing)
             }
             Emit(root, suggested, field, false, anchor)
             inlineNames.Add(key, suggested)
-            return suggested
+            return UseGeneratedType(suggested)
         }
         if MixedAlternatives(references, branch, branchAnchor) {
             return "JsonElement"
@@ -412,21 +423,21 @@ internal partial class WireEmitter {
         let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
         let key = TypeKey(references, branch, branchAnchor)
         if activeNames.TryGetValue(key, out let active) {
-            return active
+            return UseGeneratedType(active)
         }
         if inlineNames.TryGetValue(key, out let existing) {
-            return existing
+            return UseGeneratedType(existing)
         }
         if array || (objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object) {
             // A recursive map/list needs its named wrapper at the recursive
             // edge, not an infinitely expanded generic type.
             if !expandingCollections.Add(key) {
                 if reference != "" {
-                    return reference
+                    return UseGeneratedType(reference)
                 }
                 Emit(root, suggested, branch, false, branchAnchor)
                 inlineNames.Add(key, suggested)
-                return suggested
+                return UseGeneratedType(suggested)
             }
             let collection = CollectionType(root, suggested, schema, schemaAnchor, shape, array)
             let _ = expandingCollections.Remove(key)
@@ -435,14 +446,14 @@ internal partial class WireEmitter {
         if (objectShape && (shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False)) ||
            Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
             if reference != "" {
-                return reference
+                return UseGeneratedType(reference)
             }
             if shape.ConflictingAlternatives.Count > 0 && FindKindUnion(branch, branchAnchor) == nil {
                 return "JsonElement"
             }
             Emit(root, suggested, branch, false, branchAnchor)
             inlineNames.Add(key, suggested)
-            return suggested
+            return UseGeneratedType(suggested)
         }
         return ComposedValueType(branch, schema, types)
     }

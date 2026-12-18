@@ -141,7 +141,9 @@ to emit `SessionEventBuilders.g.gs` containing:
   G# escaped identifiers; collision checks compare their unescaped names.
   Event builders do not support kind-discriminated
   unions: generation rejects them at the payload root or in nested payload
-  schemas, including within collections.
+  schemas, including within collections. Payload schemas may reference other
+  payload definitions, but not event record definitions. Generation also
+  rejects references to named contract types that were not emitted.
 
 [`EventEnvelopeWriter`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
 validates known event payloads on both raw `Create`/`Bridge` and typed

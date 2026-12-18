@@ -90,11 +90,12 @@ internal partial class WireEmitter {
     }
 
     internal func Events(root JsonElement, catalog EventCatalog) {
-        for tag, found in catalog.PublicCases {
-            RejectKindUnionPayload(tag, found.Payload, found.Anchor)
+        for tag, found in catalog.AllCases {
+            let publicEvent = catalog.PublicCases.ContainsKey(tag)
+            CheckEventPayloadTypes(catalog, tag, publicEvent, found.Payload, found.Anchor)
             if let declarations = found.Declarations {
                 for (schema, _, anchor) in declarations {
-                    RejectKindUnionPayload(tag, schema, anchor)
+                    CheckEventPayloadTypes(catalog, tag, publicEvent, schema, anchor)
                 }
             }
         }
@@ -154,7 +155,9 @@ internal partial class WireEmitter {
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads, catalog: catalog)
     }
 
-    private func RejectKindUnionPayload(tag string, payload JsonElement, inheritedAnchor JsonElement?) {
+    private func CheckEventPayloadTypes(
+        catalog EventCatalog, tag string, publicEvent bool, payload JsonElement, inheritedAnchor JsonElement?
+    ) {
         let visited = HashSet[(JsonElement, JsonElement?)]()
         let pending = Stack[(JsonElement, JsonElement?, string)]()
         pending.Push((payload, inheritedAnchor, "data"))
@@ -162,11 +165,18 @@ internal partial class WireEmitter {
             let (schema, inherited, path) = node
             let anchor = references.UpdateDynamicAnchor(schema, inherited)
             if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) { continue }
-            if FindKindUnion(schema, anchor) != nil {
+            let keyword = ReferenceKeyword(schema)
+            if keyword != "" {
+                let target = Target(references, schema, keyword, anchor)
+                if catalog.VariantDefinitions.Contains(target) {
+                    let reference = Text(schema, keyword)
+                    throw InvalidDataException("Event '$tag' payload at '$path' references event record '$reference', which is not a payload type.")
+                }
+                pending.Push((target, anchor, path))
+            }
+            if publicEvent && FindKindUnion(schema, anchor) != nil {
                 throw InvalidDataException("Event '$tag' payload at '$path' uses a kind-discriminated union, which event builders do not support.")
             }
-            let keyword = ReferenceKeyword(schema)
-            if keyword != "" { pending.Push((Target(references, schema, keyword, anchor), anchor, path)) }
             let properties = Field(schema, "properties")
             if properties.ValueKind == JsonValueKind.Object {
                 for member in properties.EnumerateObject() {
@@ -362,7 +372,7 @@ internal partial class WireEmitter {
                     if reference == "" {
                         Emit(root, payload, schema, false, anchor)
                     } else {
-                        payloads[tag] = reference
+                        payloads[tag] = UseGeneratedType(reference)
                     }
                 }
             }

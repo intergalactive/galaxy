@@ -694,6 +694,35 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
+    @Fact
+    public func EventPayloadCannotReferenceARecordDefinition() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        root["definitions"]!!["SessionInfoData"]!!["properties"]!!["previousStart"] =
+            JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionStartRecord\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Event 'session.info' payload at 'data.previousStart' references event record '#/definitions/SessionStartRecord', which is not a payload type.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func GenerationCannotReferenceAnUnemittedNamedType() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        root["definitions"]!!["Probe"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"record\":{\"$$ref\":\"#/definitions/SessionEventWriterEnvelope\"}}}"
+        )
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: 'SessionEventsJsonContext' references generated type 'SessionEventWriterEnvelope', but no declaration was emitted.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
     @Theory
     @InlineData("{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/ProbeFirst\"},{\"$$ref\":\"#/definitions/ProbeSecond\"}]}", "data")
     @InlineData("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/definitions/ProbeChoice\"}}}}}", "data.items[].*")

@@ -72,6 +72,12 @@ not attempt to validate instances or prove arbitrary schema equivalences.
 Syntax validation and lint are unchanged. Rejection avoids silent data
 loss; widening the generation profile is deferred to #43.
 
+Each slice that introduces a schema form outside the allowlist must widen
+the allowlist explicitly in that slice. Add positive coverage for the
+authored shape and generated wire behavior, and negative coverage for nearby
+unsupported combinations. Do not remove an existing generator path solely
+because the interim profile gates it off.
+
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a
 generated decoder handles an unknown tag received at runtime.

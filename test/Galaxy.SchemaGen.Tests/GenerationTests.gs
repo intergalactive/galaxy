@@ -125,6 +125,40 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func SpecialEventDefinitionsCanBeSplitAcrossContainers(envelopeFirst bool) {
+        using let schema = SchemaFixture()
+        let envelope = "\"SessionEventEnvelope\":{\"properties\":{\"sampleLabel\":{\"type\":\"string\"}}}"
+        let events = "\"SessionEvent\":{\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample.ready\"}," +
+                     "\"data\":{\"properties\":{\"count\":{\"type\":\"integer\"}}}}}]}"
+        let legacy = if envelopeFirst { envelope } else { events }
+        let current = if envelopeFirst { events } else { envelope }
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+                          "\"definitions\":{$legacy},\"$$defs\":{$current}}")
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let generated = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
+        Assert.Contains("public prop SampleLabel string?", generated, StringComparison.Ordinal)
+        Assert.Contains("case \"sample.ready\": SampleReadyEvent(", generated, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("SessionEvent")
+    @InlineData("SessionEventEnvelope")
+    public func DuplicateSpecialEventDefinitionsAreRejected(name string) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+                          "\"definitions\":{\"$name\":{}},\"$$defs\":{\"$name\":{}}}")
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Duplicate generated type '$name'.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
     @InlineData("#/$$defs/Local")
     @InlineData("#parameters")
     public func ReferencesInSessionParamsUseTheEnclosingResource(reference string) {

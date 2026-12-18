@@ -55,8 +55,8 @@ internal partial class WireEmitter {
 
     internal func Events(root JsonElement) {
         Definitions(root)
-        let definitions = if Field(root, "definitions").ValueKind == JsonValueKind.Object { Field(root, "definitions") } else { Field(root, "$$defs") }
-        let envelope = Field(definitions, "SessionEventEnvelope")
+        let envelope = SpecialEventDefinition(root, "SessionEventEnvelope")
+        let union = SpecialEventDefinition(root, "SessionEvent")
         Register("SessionEventEnvelope")
         let shape = ObjectShape(references, envelope)
         // Earlier schema versions declared only type/data. Supply the common
@@ -102,7 +102,6 @@ internal partial class WireEmitter {
                 }
             }
         }
-        let union = Field(definitions, "SessionEvent")
         let unionCommon = ObjectShape(references, union, unconditionalOnly: true)
         for candidate in []JsonElement{root, union, envelope} {
             let alternatives = Field(candidate, "oneOf")
@@ -126,6 +125,15 @@ internal partial class WireEmitter {
         }
         Register("SessionEvent")
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads)
+    }
+
+    private func SpecialEventDefinition(root JsonElement, name string) JsonElement {
+        let legacy = Field(Field(root, "definitions"), name)
+        let current = Field(Field(root, "$$defs"), name)
+        if legacy.ValueKind != JsonValueKind.Undefined && current.ValueKind != JsonValueKind.Undefined {
+            throw InvalidDataException("Duplicate generated type '$name'.")
+        }
+        return if legacy.ValueKind != JsonValueKind.Undefined { legacy } else { current }
     }
 
     private func LosesCommonEventData(common ObjectShape, data JsonElement, anchor JsonElement?) bool {

@@ -73,6 +73,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
 - Author session events as `oneOf` branches with `properties.type.const` and
   `properties.data`, or an `events` map keyed by type. Author a decision as
   `oneOf` objects with `properties.kind.const` or a single-string `enum`.
+  `SessionEvent` and `SessionEventEnvelope` can be split between `definitions`
+  and `$defs`; declaring either in both containers is a duplicate.
   Only required literals get constructor defaults. See the
   [fixture schemas](../../test/Fixtures/GeneratedContracts/schema/).
   A generated converter reads the ordinary envelope or raw decision before

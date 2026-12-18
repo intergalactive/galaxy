@@ -42,11 +42,26 @@ async func Main(args []string) Task[int32] {
            !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
             return Usage()
         }
-        let appHost = if OperatingSystem.IsWindows() { "Galaxy.Conformance.Runner.exe" } else { "Galaxy.Conformance.Runner" }
-        let supervisor = ContainmentLaunch(Path.Combine(AppContext.BaseDirectory, appHost))
+        let supervisor = ResolveSupervisor(Environment.ProcessPath)
+        if supervisor == nil {
+            Console.Error.WriteLine("Cannot start the containment supervisor: the current runner executable could not be resolved.")
+            return 1
+        }
         return await RunWithCancellationAsync(suite, driver, supervisor, sdk, report)
     }
     return 0
+}
+
+func ResolveSupervisor(executable string?) ContainmentLaunch? {
+    if executable == nil {
+        return nil
+    }
+    let hostName = if OperatingSystem.IsWindows() { "dotnet.exe" } else { "dotnet" }
+    let comparison = if OperatingSystem.IsWindows() { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+    if string.Equals(Path.GetFileName(executable), hostName, comparison) {
+        return ContainmentLaunch(executable, []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
+    }
+    return ContainmentLaunch(executable)
 }
 
 func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {

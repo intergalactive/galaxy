@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Conformance.Patterns
 import Json.Schema
 import System
 import System.Collections.Generic
@@ -31,6 +32,84 @@ public shared class SuiteJson {
     }
 
     public func Text(value JsonElement, field string) string -> value.GetProperty(field).GetString()!!
+
+    internal func ObservationMilliseconds(limit JsonElement) int32 {
+        if !ExactJsonNumber.TryGetNonNegativeInt32(limit, out let ms) {
+            throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
+        }
+        return ms
+    }
+
+    // JsonSchema.Net treats some exponent spellings as non-integer. Validate
+    // the exact range first and canonicalize only this protocol field for it.
+    internal func WithCanonicalObservationDeadlines(scenario JsonElement, file string) JsonElement {
+        if scenario.ValueKind != JsonValueKind.Object || !scenario.TryGetProperty("steps", out let steps) ||
+           steps.ValueKind != JsonValueKind.Array {
+            return scenario
+        }
+        let replacements = Dictionary[int32, int32]()
+        for i in 0 ... steps.GetArrayLength() {
+            let step = steps[i]
+            if step.ValueKind != JsonValueKind.Object || !step.TryGetProperty("op", out let op) ||
+               op.ValueKind != JsonValueKind.String || op.GetString() != "observe" ||
+               !step.TryGetProperty("args", out let args) || args.ValueKind != JsonValueKind.Object ||
+               !args.TryGetProperty("withinMs", out let limit) {
+                continue
+            }
+            try {
+                let ms = ObservationMilliseconds(limit)
+                if !limit.TryGetInt32(out _) {
+                    replacements.Add(i, ms)
+                }
+            } catch (e InvalidDataException) {
+                throw InvalidDataException("$file: schema validation failed: /steps/$i/args/withinMs: ${e.Message}", e)
+            }
+        }
+        if replacements.Count == 0 {
+            return scenario
+        }
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: 1100})
+        writer.WriteStartObject()
+        for field in scenario.EnumerateObject() {
+            if field.NameEquals("steps") {
+                writer.WriteStartArray("steps")
+                for i in 0 ... steps.GetArrayLength() {
+                    if replacements.TryGetValue(i, out let ms) {
+                        WriteObservationStep(writer, steps[i], ms)
+                    } else {
+                        steps[i].WriteTo(writer)
+                    }
+                }
+                writer.WriteEndArray()
+            } else {
+                field.WriteTo(writer)
+            }
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return Parse(Encoding.UTF8.GetString(buffer.ToArray()))
+    }
+
+    private func WriteObservationStep(writer Utf8JsonWriter, step JsonElement, ms int32) {
+        writer.WriteStartObject()
+        for field in step.EnumerateObject() {
+            if field.NameEquals("args") {
+                writer.WriteStartObject("args")
+                for argument in field.Value.EnumerateObject() {
+                    if argument.NameEquals("withinMs") {
+                        writer.WriteNumber("withinMs", ms)
+                    } else {
+                        argument.WriteTo(writer)
+                    }
+                }
+                writer.WriteEndObject()
+            } else {
+                field.WriteTo(writer)
+            }
+        }
+        writer.WriteEndObject()
+    }
 }
 
 public class ConformanceSuite {
@@ -64,7 +143,7 @@ public class ConformanceSuite {
         Array.Sort(files, StringComparer.Ordinal)
         let paths = Dictionary[string, string](StringComparer.Ordinal)
         for file in files {
-            let scenario = Validate(schema, file)
+            let scenario = Validate(schema, file, true)
             let id = SuiteJson.Text(scenario, "id")
             if !Scenarios.TryAdd(id, scenario) {
                 throw InvalidDataException("$file: duplicate scenario id '$id'")
@@ -98,9 +177,10 @@ public class ConformanceSuite {
         CheckManifests()
     }
 
-    private func Validate(schema JsonSchema, file string) JsonElement {
+    private func Validate(schema JsonSchema, file string, scenario bool = false) JsonElement {
         let value = SuiteJson.Read(file)
-        let result = schema.Evaluate(value, EvaluationOptions{OutputFormat: OutputFormat.List})
+        let input = if scenario { SuiteJson.WithCanonicalObservationDeadlines(value, file) } else { value }
+        let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
         if !result.IsValid {
             let messages = List[string]()
             for finding in result.Details ?? List[EvaluationResults]() {

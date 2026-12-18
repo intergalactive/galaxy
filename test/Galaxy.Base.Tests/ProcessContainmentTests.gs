@@ -12,6 +12,17 @@ import Xunit
 
 public class ProcessContainmentTests {
     @Fact
+    public async func SupervisorThatExitsWithoutConnectingFailsStartup() Task {
+        using let directory = TestTempDirectory("containment-missing-host")
+        using let deadline = Watchdog()
+        let supervisor = ContainmentLaunch(Fixture().FileName, []string{directory.ChildPath("missing.dll")})
+        let ex = await Assert.ThrowsAsync[IOException](
+            () -> ProcessContainment.StartAsync(Fixture(), supervisor, deadline.Token))
+        Assert.Contains("The containment supervisor exited before opening its control pipe (exit code ", ex.Message,
+                        StringComparison.Ordinal)
+    }
+
+    @Fact
     public async func NormalExitPreservesStatusAndBothOutputStreams() Task {
         using let watchdog = Watchdog()
         let run = await StartAsync("normal", watchdog.Token)

@@ -111,6 +111,29 @@ public class RunnerTests {
         }
     }
 
+    @Theory
+    @InlineData(299999, true)
+    @InlineData(300000, false)
+    @InlineData(300001, false)
+    public async func OperationDeadlineUsesEnqueueTimeDespiteDelayedConsumer(arrivalMs int32, passes bool) Task {
+        let clock = ManualTimeProvider()
+        let driver = ScriptDriver("")
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        driver.FirstReadGate = release
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"ping\",\"expect\":{\"result\":7}}")
+        let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
+        clock.Advance(TimeSpan.FromMilliseconds(arrivalMs))
+        driver.Lines.Enqueue((SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"ping\",\"value\":7}"), clock.GetTimestamp()))
+        clock.Advance(TimeSpan.FromMilliseconds(10))
+        release.SetResult()
+        let result = await run
+        if passes {
+            Assert.Null(result.Failure)
+        } else {
+            Assert.Contains("ping (client.ping): driver operation timed out", result.Failure!!, StringComparison.Ordinal)
+        }
+    }
+
     @Fact
     public async func ZeroDeadlineConsumesAlreadyBufferedNotifications() Task {
         let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"ready\"}," +
@@ -445,8 +468,10 @@ public class RunnerTests {
         using let directory = TestTempDirectory("conformance-supervisor")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
         let missing = ContainmentLaunch(directory.ChildPath("nonexistent-supervisor"))
-        let _ = await Assert.ThrowsAsync[Win32Exception](() ->
+        let ex = await Assert.ThrowsAsync[IOException](() ->
             DriverProcess.StartAsync(DriverPath(), missing, TimeProvider.System, watchdog.Token))
+        Assert.IsType[Win32Exception](ex.InnerException)
+        Assert.Contains("Could not start the containment supervisor", ex.Message, StringComparison.Ordinal)
         let launch = ContainmentLaunch(DotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
         let scenario = Scenario("{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}")
         let result = await ScenarioRunner("dotnet").RunDriverAsync(DriverPath(), launch, scenario, ".", watchdog.Token)

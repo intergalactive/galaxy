@@ -95,6 +95,20 @@ public class PatternMatcher {
 }
 
 public shared class ExactJsonNumber {
+    public func TryGetNonNegativeInt32(value JsonElement, out result int32) bool {
+        result = 0
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (coefficient, exponent) = Normalize(value)
+        if coefficient[0] == '-' || exponent.Sign < 0 || coefficient.Length > 10 ||
+           exponent > BigInteger(10 - coefficient.Length) {
+            return false
+        }
+        return Int32.TryParse(coefficient + String('0', int32(exponent)), NumberStyles.None,
+                              CultureInfo.InvariantCulture, out result)
+    }
+
     public func IsInteger(value JsonElement) bool {
         if value.ValueKind != JsonValueKind.Number {
             return false

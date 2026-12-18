@@ -87,6 +87,24 @@ public class SuiteTests {
     }
 
     @Fact
+    public func SuiteAcceptsExponentSpellingOfAnIntegralObservationDeadline() {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"observe\",\"args\":{\"expect\":[{}],\"withinMs\":50e-1}}", "")
+        let suite = ConformanceSuite(fixture.Root)
+        Assert.Single(suite.Scenarios)
+    }
+
+    @Theory
+    @InlineData("5.5")
+    @InlineData("5.00000000000000000000000000001")
+    @InlineData("21474836480e-1")
+    public func SuiteRejectsNonIntegralAndOutOfRangeObservationDeadlines(deadline string) {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"observe\",\"args\":{\"expect\":[{}],\"withinMs\":$deadline}}", "")
+        fixture.Reject("/steps/0/args/withinMs: withinMs must be an integer from 0 through 2147483647")
+    }
+
+    @Fact
     public func SynchronousControlsAcceptPendingCallAndExplicitErrorProblems() {
         using let fixture = SuiteFixture()
         fixture.Scenario("{\"op\":\"client.new\",\"id\":\"s\",\"async\":true}," +
@@ -216,6 +234,14 @@ public class SuiteTests {
     @Fact
     public async func CommandLineLaunchesFixtureAndPropagatesDriverFailure() Task {
         using let fixture = SuiteFixture()
+        using let runner = TestTempDirectory("conformance-dll-only")
+        for path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll") {
+            File.Copy(path, runner.ChildPath(Path.GetFileName(path)))
+        }
+        for extension in []string{"runtimeconfig.json", "deps.json"} {
+            let file = "Galaxy.Conformance.Runner.$extension"
+            File.Copy(Path.Combine(AppContext.BaseDirectory, file), runner.ChildPath(file))
+        }
         ConformanceSuite(fixture.Root).CheckCoverage(true, false)
         let driver = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
         let report = Path.Combine(fixture.Root, "report.xml")
@@ -223,7 +249,7 @@ public class SuiteTests {
         options.WorkingDirectory = fixture.Root
         options.Timeout = TimeSpan.FromSeconds(30)
         options.Arguments.AddRange([]string{
-            Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll"), "run",
+            runner.ChildPath("Galaxy.Conformance.Runner.dll"), "run",
             "--sdk", "dotnet", "--driver", Path.Combine(AppContext.BaseDirectory, driver),
             "--junit", report, "--root", fixture.Root
         })

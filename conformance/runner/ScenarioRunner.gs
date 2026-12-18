@@ -88,6 +88,7 @@ public class ScenarioRunner {
 }
 
 internal class Execution {
+    private let operationBudget TimeSpan = TimeSpan.FromMinutes(5)
     private let sdk string
     private let clock TimeProvider
     private let driver IDriver
@@ -154,18 +155,22 @@ internal class Execution {
         }
         pending.Add(id, step)
         let command = Command(scenario, step, op, id)
-        return WithDeadlineAsync(TimeSpan.FromMinutes(5), cancellation, token -> SendStepAsync(command, step, id, token))
+        let started = clock.GetTimestamp()
+        return WithDeadlineAsync(operationBudget, cancellation,
+                                 token -> SendStepAsync(command, step, id, started, token, cancellation))
     }
 
-    private async func SendStepAsync(command JsonElement, step JsonElement, id string, token CancellationToken) Task {
+    private async func SendStepAsync(command JsonElement, step JsonElement, id string, started int64,
+                                    token CancellationToken, cancellation CancellationToken) Task {
         await driver.SendAsync(command, token)
         if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
-            await FinishAsync(id, step, token)
+            await FinishAsync(id, step, started, token, cancellation)
         }
     }
 
     private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
-        return WithDeadlineAsync(TimeSpan.FromMinutes(5), cancellation, token -> FinishAsync(id, step, token))
+        let started = clock.GetTimestamp()
+        return WithDeadlineAsync(operationBudget, cancellation, token -> FinishAsync(id, step, started, token, cancellation))
     }
 
     private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
@@ -246,19 +251,12 @@ internal class Execution {
 
     private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        let ms = if args.TryGetProperty("withinMs", out let limit) { ObservationMilliseconds(limit) } else { 5000 }
+        let ms = if args.TryGetProperty("withinMs", out let limit) { SuiteJson.ObservationMilliseconds(limit) } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
         let expected = args.GetProperty("expect")
         return WithDeadlineAsync(duration, cancellation,
                                  token -> CheckObservationsAsync(ObserveSequenceAsync(expected, ms, started, token, cancellation), ms, cancellation))
-    }
-
-    private func ObservationMilliseconds(limit JsonElement) int32 {
-        if !ExactJsonNumber.IsInteger(limit) || !limit.TryGetDecimal(out let value) || value < 0 || value > Int32.MaxValue {
-            throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
-        }
-        return Decimal.ToInt32(value)
     }
 
     private async func CheckObservationsAsync(reads Task, ms int32, cancellation CancellationToken) Task {
@@ -274,6 +272,7 @@ internal class Execution {
 
     private async func ObserveSequenceAsync(expected JsonElement, ms int32, started int64,
                                           token CancellationToken, cancellation CancellationToken) Task {
+        let checkArrival Action[int64] = timestamp -> CheckObservationArrival(started, ms, timestamp)
         for i in 0 ... expected.GetArrayLength() {
             observationIndex = i + 1
             cancellation.ThrowIfCancellationRequested()
@@ -281,33 +280,43 @@ internal class Execution {
                 if ms == 0 {
                     throw TimeoutException("observation ${i + 1} not received within 0 ms")
                 }
-                if !await ReceiveAsync(token, started, ms) {
+                if !await ReceiveAsync(token, checkArrival) {
                     token.ThrowIfCancellationRequested()
                     throw EndOfStreamException("EOF waiting for observation ${i + 1}")
                 }
             }
             cancellation.ThrowIfCancellationRequested()
             let (item, timestamp) = notifications.Dequeue()
-            CheckArrival(started, ms, timestamp)
+            CheckObservationArrival(started, ms, timestamp)
             matcher.Match(expected[i], item)
         }
     }
 
-    private func CheckArrival(started int64, ms int32, timestamp int64) {
+    private func CheckObservationArrival(started int64, ms int32, timestamp int64) {
         if ms > 0 && clock.GetElapsedTime(started, timestamp) >= TimeSpan.FromMilliseconds(ms) {
             throw TimeoutException("observation $observationIndex not received within $ms ms")
         }
     }
 
-    private async func FinishAsync(id string, check JsonElement, token CancellationToken) Task {
+    private async func FinishAsync(id string, check JsonElement, started int64, token CancellationToken,
+                                  cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
         if !pending.TryGetValue(id, out let original) {
             throw InvalidDataException("no pending step '$id'")
         }
+        let checkArrival Action[int64] = timestamp -> {
+            cancellation.ThrowIfCancellationRequested()
+            if clock.GetElapsedTime(started, timestamp) >= operationBudget {
+                throw TimeoutException("driver operation timed out")
+            }
+        }
         while !outcomes.ContainsKey(id) {
-            if !await ReceiveAsync(token) {
+            if !await ReceiveAsync(token, checkArrival) {
+                token.ThrowIfCancellationRequested()
                 throw EndOfStreamException("EOF waiting for '$id'")
             }
         }
+        cancellation.ThrowIfCancellationRequested()
         let outcome = outcomes[id]
         let _ = outcomes.Remove(id)
         let _ = pending.Remove(id)
@@ -353,8 +362,8 @@ internal class Execution {
     }
 
     // Route the transport's ordered observations without searching past a mismatch.
-    private async func ReceiveAsync(token CancellationToken, started int64 = 0, withinMs int32 = 0) Task[bool] {
-        if withinMs == 0 {
+    private async func ReceiveAsync(token CancellationToken, checkArrival Action[int64]? = nil) Task[bool] {
+        if checkArrival == nil {
             token.ThrowIfCancellationRequested()
         }
         let observation = await driver.ReadAsync(token)
@@ -362,7 +371,7 @@ internal class Execution {
         if item.ValueKind == JsonValueKind.Undefined {
             return false
         }
-        CheckArrival(started, withinMs, timestamp)
+        checkArrival?.Invoke(timestamp)
         if item.ValueKind != JsonValueKind.Object {
             throw InvalidDataException("driver observation must be an object")
         }

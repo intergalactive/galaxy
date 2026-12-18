@@ -123,6 +123,10 @@ internal class ContainmentSupervisor : ContainmentBackend {
             var host SupervisorHost
             try {
                 host = SupervisorHost.Start(launch)
+            } catch (ex Win32Exception) {
+                pipes.Dispose()
+                deadline.Dispose()
+                throw IOException("Could not start the containment supervisor '${launch.FileName}': ${ex.Message}", ex)
             } catch (Exception) {
                 pipes.Dispose()
                 deadline.Dispose()
@@ -140,7 +144,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
 
         private async func HandshakeAsync(driver ContainmentLaunch, host SupervisorHost, pipes SupervisorChannels,
                                           token CancellationToken) Task[ContainmentBackend] {
-            await pipes.Control.WaitForConnectionAsync(token)
+            await ConnectControlAsync(pipes.Control, host, token)
             let reader = StreamReader(pipes.Control, Encoding.UTF8, false, 4096, true)
             let writer = StreamWriter(pipes.Control, UTF8Encoding(false), 4096, true)
             writer.AutoFlush = true
@@ -157,6 +161,39 @@ internal class ContainmentSupervisor : ContainmentBackend {
             await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
             return ContainmentSupervisor(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
+        }
+
+        private func ConnectControlAsync(control NamedPipeServerStream, host SupervisorHost, token CancellationToken) Task {
+            let race = CancellationTokenSource.CreateLinkedTokenSource(token)
+            let connect = CancelExitWatchOnConnectAsync(control.WaitForConnectionAsync(race.Token), race)
+            let watch = CancelConnectionOnExitAsync(host.WaitForExitCodeAsync(race.Token), race)
+            // Both operations must settle before startup cleanup can close the pipe or the host handle.
+            return DisposeConnectionRaceAsync(Task.WhenAll(watch, connect), race)
+        }
+
+        private async func CancelExitWatchOnConnectAsync(connect Task, race CancellationTokenSource) Task {
+            try {
+                await connect
+            } finally {
+                race.Cancel()
+            }
+        }
+
+        private async func CancelConnectionOnExitAsync(exit Task[int32], race CancellationTokenSource) Task {
+            try {
+                let code = await exit
+                if !race.IsCancellationRequested {
+                    throw IOException("The containment supervisor exited before opening its control pipe (exit code $code).")
+                }
+            } catch (OperationCanceledException) when race.IsCancellationRequested {
+            } finally {
+                race.Cancel()
+            }
+        }
+
+        private async func DisposeConnectionRaceAsync(completion Task, race CancellationTokenSource) Task {
+            using let lifetime = race
+            await completion
         }
 
         private async func FinishStartAsync(start Task[ContainmentBackend], host SupervisorHost, pipes SupervisorChannels,

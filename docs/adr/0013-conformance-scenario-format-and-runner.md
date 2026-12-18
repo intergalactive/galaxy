@@ -61,8 +61,10 @@ gate in P12; `--strict-coverage` enables that failure now.
 
 Launch a fresh `<driver> --conformance-protocol 1` per non-skipped scenario
 through [ADR-0040](0040-launch-time-process-containment.md). The caller supplies
-an immutable supervisor command, independent of the current process. The CLI
-uses the runner apphost or native binary beside the application. The
+an immutable supervisor command. The CLI reuses its current apphost or native
+executable, or the current `dotnet` executable with the runner DLL when
+invoked as `dotnet <runner.dll>`. An unstartable supervisor or one that exits
+before connecting its control pipe fails startup immediately. The
 supervisor owns driver descendants from launch, even if the driver exits
 before them or they hold its redirected pipes open. A Windows Job Object
 and a Linux per-launch subreaper provide retained ownership; macOS
@@ -89,11 +91,14 @@ in arrival order, never searching past a mismatch. One injected `TimeProvider`
 measures the whole sequence's `withinMs` (default 5,000). The stdout pump stamps
 each observation when it queues it; an observation queued before the deadline
 counts even if the consumer resumes later. Decimal and exponent spellings of
-integral milliseconds are accepted; zero checks only already-buffered
+integral milliseconds are accepted by both schema validation and execution
+using the same exact normalization; zero checks only already-buffered
 notifications. Tests advance the manual clock, while the
 CLI uses system time. Ordinary driver operations have
-a five-minute safety budget. On successful step completion the runner closes
-stdin and allows five seconds for cooperative shutdown and final observations.
+a five-minute safety budget. An outcome queued at or after the deadline fails
+even when it is available to a cancelled read. On successful step completion
+the runner closes stdin and allows five seconds for cooperative shutdown and
+final observations.
 Root exit is tracked independently of pipe EOF and triggers containment
 termination. On a step failure, timeout or run cancellation, the owner stops
 waiting for root exit and terminates the containment before releasing it.

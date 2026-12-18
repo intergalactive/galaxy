@@ -1,5 +1,6 @@
 <Project Sdk="Gsharp.NET.Sdk">
   <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\..\..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
   </ItemGroup>
 </Project>

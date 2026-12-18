@@ -15,10 +15,11 @@ providers at runtime. G# builds cannot rely on Roslyn analyzers for these gates.
 - **R1, R2, R7:** [Architecture tests](../../test/Galaxy.Architecture.Tests/LayeringRules.gs)
   read the emitted assembly references of each solution product with the
   [PE metadata reader](../../test/Galaxy.Architecture.Metadata/ManagedAssembly.gs).
-  Bases (`Galaxy.Base`, `Galaxy.Contracts`) may depend only on other bases within
-  the product. Core may depend on bases, not on `Galaxy.Runtime.*` leaves, the
-  `Galaxy.Runtime` composition root, clients, hosts or helpers. No runtime layer,
-  including `galaxy-runtime`, may reference `Galaxy.Cli` (`galaxy`) or `Galaxy.Tui`.
+  Bases (`Galaxy.Base`, `Galaxy.Base.Strings`, `Galaxy.Contracts`) may depend
+  only on other bases within the product. Core may depend on bases, not on
+  `Galaxy.Runtime.*` leaves, the `Galaxy.Runtime` composition root, clients,
+  hosts or helpers. No runtime layer, including `galaxy-runtime`, may
+  reference `Galaxy.Cli` (`galaxy`) or `Galaxy.Tui`.
   The SDK clients and `galaxy-index` / `galaxyd` helpers are distinct from leaves.
 - **R3:** In the [pull request checklist](../../.github/pull_request_template.md),
   explain why the first viable option is (1) moving shared code to Core or a base,

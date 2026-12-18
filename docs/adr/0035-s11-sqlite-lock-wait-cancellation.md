@@ -58,3 +58,8 @@ Timed SQL sees the temporary native timeout; SQL that changes `busy_timeout`
 can defeat slicing for the rest of that batch, and the host reinstates 5 s
 afterward. Provider upgrades must rerun the contention test and recheck the
 fail-fast value. This decision covers the spike only.
+
+## Open questions
+
+- #42 tracks the allowed cancellation overshoot and which phases the deadline
+  covers, including queueing, lock waits, cleanup, and reply delivery.

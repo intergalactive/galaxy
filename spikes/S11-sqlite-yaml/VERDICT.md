@@ -48,9 +48,11 @@ connection, with no row from the cancelled write. The full local Linux x64
 suite passed 65/65 tests, with no trim/AOT diagnostics.
 
 This is not a bound on native I/O, rollback, disposal, or RPC delivery in
-general. Untimed queries, `db.exec` and `db.open` retain their existing busy
-wait behavior; timed SQL that explicitly replaces the busy timeout can defeat
-slicing for that batch. The prior eight-RID CI evidence predates this change.
+general. #42 tracks the allowed deadline overshoot and which phases the
+deadline covers. Untimed queries, `db.exec` and `db.open` retain their existing
+busy wait behavior; timed SQL that explicitly replaces the busy timeout can
+defeat slicing for that batch. The prior eight-RID CI evidence predates this
+change.
 
 ## G# Gaps
 

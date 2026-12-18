@@ -46,7 +46,8 @@ public class GenerationRegistry[T] {
         }
     }
 
-    // Only the short, synchronous publication step runs under the fence.
+    // The short, synchronous publication step runs under the fence. Do not
+    // read injected clocks or run external work from the commit action.
     public func TryCommit(expected RegistryKey, commit Action[T]) bool {
         ArgumentNullException.ThrowIfNull(commit, "commit")
         lock gate {

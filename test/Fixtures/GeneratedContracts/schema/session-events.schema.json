@@ -4,6 +4,7 @@
     "SessionEventEnvelope": {
       "type": "object",
       "required": ["id", "timestamp", "parentId", "type", "data"],
+      "allOf": [{ "properties": { "data": { "properties": { "ambient": { "type": "string" } } } } }],
       "properties": {
         "id": { "type": "string" },
         "timestamp": { "type": "string" },
@@ -16,7 +17,12 @@
       },
       "oneOf": [
         { "properties": { "type": { "const": "user.message" }, "data": { "$ref": "#/definitions/MessageData" } } },
-        { "properties": { "type": { "const": "session.start" }, "data": { "properties": { "model": { "type": "string" } } } } }
+        { "properties": { "type": { "const": "session.start" }, "data": {
+          "properties": { "model": { "type": "string" }, "ambient": { "type": "string" } }
+        } } },
+        { "properties": { "type": { "const": "session.summary" }, "data": {
+          "properties": { "detail": { "type": "integer" } }
+        } } }
       ]
     },
     "MessageData": {
@@ -25,18 +31,21 @@
       "properties": {
         "text": { "type": "string" },
         "details": { "type": "object", "properties": { "n": { "type": "integer" } } },
-        "raw": {}
+        "raw": {},
+        "ambient": { "type": "string" }
       }
+    },
+    "SessionPairData": {
+      "type": "object",
+      "properties": { "left": { "type": "integer" } }
     }
   },
   "oneOf": [
     { "properties": { "type": { "const": "session.note" }, "data": {
-      "type": ["object", "null"], "properties": { "reason": { "type": "string" } }
+      "type": ["object", "null"], "properties": { "reason": { "type": "string" }, "ambient": { "type": "string" } }
     } } },
     {
-      "properties": { "type": { "const": "session.pair" }, "data": {
-        "type": "object", "properties": { "left": { "type": "integer" } }
-      } },
+      "properties": { "type": { "const": "session.pair" }, "data": { "$ref": "#/definitions/SessionPairData" } },
       "allOf": [{ "properties": { "data": {
         "type": "object", "properties": { "right": { "type": "string" } }
       } } }]

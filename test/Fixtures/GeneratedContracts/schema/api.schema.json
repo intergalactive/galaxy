@@ -330,6 +330,26 @@
         { "type": "object", "additionalProperties": { "type": "integer" } }
       ]
     },
+    "EnclosedMapOmitted": {
+      "$ref": "#/definitions/EquivalentMap",
+      "anyOf": [
+        { "type": "object", "additionalProperties": { "type": "integer" } },
+        { "type": "object" }
+      ]
+    },
+    "EnclosedMapTrue": {
+      "$ref": "#/definitions/EquivalentMap",
+      "anyOf": [
+        { "type": "object", "additionalProperties": true },
+        { "type": "object", "additionalProperties": { "type": "integer" } }
+      ]
+    },
+    "OpenMapTrue": {
+      "anyOf": [
+        { "type": "object", "additionalProperties": true },
+        { "$ref": "#/definitions/EquivalentMap" }
+      ]
+    },
     "OverlapContainer": {
       "properties": {
         "object": { "$ref": "#/definitions/OverlappingObject" },

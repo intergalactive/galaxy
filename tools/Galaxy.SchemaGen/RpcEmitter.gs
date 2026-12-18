@@ -80,7 +80,7 @@ internal class RpcEmitter {
         let shape = ObjectShape(references, parameters)
         let stability = ApiShape(references, List[string](), leaf.Method, nil)
         for wire, declarations in shape.Declarations {
-            for (field, enclosing) in declarations {
+            for (field, enclosing, _) in declarations {
                 if stability.HasExperimentalMember(field, enclosing) {
                     let _ = fields.Add(Quote(wire))
                 }

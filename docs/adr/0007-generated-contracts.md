@@ -60,7 +60,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   order. Structurally equivalent declarations keep their typed representation;
   equal reference text is not equivalent when resolved in different scopes.
   An unconstrained object alternative also keeps a competing typed map raw
-  unless an enclosing constraint restricts all alternatives.
+  unless an enclosing constraint restricts all alternatives. An omitted or
+  `true` value in an arm does not override an enclosing typed map.
   An explicit null arm can be projected out of a two-arm choice while
   retaining the enclosing and selected object fields. If the combined
   shape needs a non-object representation or another discriminator switch,
@@ -76,7 +77,8 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   A generated converter reads the ordinary envelope or raw decision before
   switching on the discriminator. Both paths copy every declared envelope
   field. Known variants use typed payloads unless conflicting `data`
-  declarations require a raw JSON payload. Unknown variants retain the
+  declarations or common envelope fields would be lost. In that case the
+  same known variant exposes `JsonElement` directly. Unknown variants retain the
   discriminator and clone the opaque `data` (events) or whole object (flat decisions).
   Envelope-local alternatives do not change the event envelope's string tag
   or its raw `data` slot.

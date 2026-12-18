@@ -221,6 +221,19 @@ func CheckOverlappingDeclarations() {
     Check(count == 2 && value.Open.GetProperty("count").GetInt32() == 1 &&
           JsonSerializer.Serialize(value, rpc.OverlapContainer) == nested,
           "open map falls back in a member while equivalent typed alternatives stay typed")
+    let explicitOpen = JsonSerializer.Deserialize(openMap, rpc.OpenMapTrue)
+    Check(explicitOpen.Value.GetProperty("label").GetString() == "sample" &&
+          JsonSerializer.Serialize(explicitOpen, rpc.OpenMapTrue) == openMap,
+          "explicitly open alternative also preserves noninteger values")
+    let typedMap = "{\"count\":3}"
+    let omitted = JsonSerializer.Deserialize(typedMap, rpc.EnclosedMapOmitted)
+    let explicitTrue = JsonSerializer.Deserialize(typedMap, rpc.EnclosedMapTrue)
+    let first int64 = omitted.Value["count"]
+    let second int64 = explicitTrue.Value["count"]
+    Check(first == 3 && second == 3 &&
+          JsonSerializer.Serialize(omitted, rpc.EnclosedMapOmitted) == typedMap &&
+          JsonSerializer.Serialize(explicitTrue, rpc.EnclosedMapTrue) == typedMap,
+          "enclosing typed map restricts both explicit and implicit open alternatives")
 }
 
 func CheckDecimalAliases() {
@@ -259,11 +272,18 @@ func CheckUnions() {
     let prefix = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,"
     let pairWire = prefix + "\"type\":\"session.pair\",\"data\":{\"left\":4,\"right\":\"sample\"}}"
     let pair = cast[SessionPairEvent](JsonSerializer.Deserialize(pairWire, context.SessionEvent))
+    let authored = JsonSerializer.Deserialize("{\"left\":5}", context.SessionPairData)
     Check(pair.Type == "session.pair" && pair.Envelope.Type == pair.Type &&
-          pair.Data.Value.GetProperty("left").GetInt32() == 4 &&
-          pair.Data.Value.GetProperty("right").GetString() == "sample" &&
+          pair.Data.GetProperty("left").GetInt32() == 4 &&
+          pair.Data.GetProperty("right").GetString() == "sample" && authored.Left == 5 &&
           JsonSerializer.Serialize(pair, context.SessionEvent) == pairWire,
-          "known tag retains both data declarations")
+          "known tag retains both data declarations without replacing the authored DTO")
+    let summaryWire = prefix + "\"type\":\"session.summary\",\"data\":{\"ambient\":\"common\",\"detail\":7}}"
+    let summary = cast[SessionSummaryEvent](JsonSerializer.Deserialize(summaryWire, context.SessionEvent))
+    Check(summary.Type == "session.summary" && summary.Envelope.Type == summary.Type &&
+          summary.Data.GetProperty("ambient").GetString() == "common" && summary.Data.GetProperty("detail").GetInt32() == 7 &&
+          JsonSerializer.Serialize(summary, context.SessionEvent) == summaryWire,
+          "known variant preserves common envelope data alongside its case fields")
     let raw = "{\"\\ud800\":[18446744073709551615, \"\\udc00\",null]}"
     let unknown = JsonSerializer.Deserialize(prefix + "\"ignored\":true,\"data\":$raw,\"type\":\"FuTure.V2\"}", context.SessionEvent)
     Check(unknown is UnknownSessionEvent && unknown.Type == "FuTure.V2" && unknown.Envelope.Type == unknown.Type, "unknown event discriminator")

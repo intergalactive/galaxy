@@ -27,7 +27,7 @@ func Main(args []string) int32 {
         }
         return 2
     }
-    let registry = FeatureRegistrationCatalog.CreateRegistry()
+    let registry = RuntimeHost.Process.FeatureHooks
     for registration in registry.Registrations() {
         Console.WriteLine(registration)
     }

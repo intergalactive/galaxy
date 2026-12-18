@@ -40,13 +40,17 @@ public class ContentLengthReader {
     public const MaxHeaderBytes int32 = 65536
     // Test-only body cap until P02.02 shared framing replaces this codec; prevents multi-GB allocations from bogus headers.
     public const MaxBodyBytes int32 = 16 * 1024 * 1024
-    private let stream Stream
+    private let read Func[[]uint8, int32, int32, CancellationToken, Task[int32]]
     private let buffer []uint8 = [8192]uint8
     private var offset int32 = 0
     private var count int32 = 0
 
     public init(stream Stream) {
-        this.stream = stream
+        this.read = (bytes, start, size, token) -> stream.ReadAsync(bytes, start, size, token)
+    }
+
+    internal init(read Func[[]uint8, int32, int32, CancellationToken, Task[int32]]) {
+        this.read = read
     }
 
     // Returns Undefined on clean EOF at a frame boundary; throws InvalidDataException on framing errors.
@@ -171,7 +175,7 @@ public class ContentLengthReader {
 
     private async func ReadByteAsync(token CancellationToken) Task[int32] {
         if offset >= count {
-            count = await stream.ReadAsync(buffer, 0, buffer.Length, token)
+            count = await read(buffer, 0, buffer.Length, token)
             offset = 0
             if count == 0 {
                 return -1
@@ -189,7 +193,7 @@ public class ContentLengthReader {
             offset += take
             return take
         }
-        return await stream.ReadAsync(dest, destOffset, needed, token)
+        return await read(dest, destOffset, needed, token)
     }
 }
 

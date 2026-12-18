@@ -29,6 +29,7 @@ public class PeerRunSession : IDisposable {
     private let ownedDirectory string?
     private let stateGate Object = Object()
     private var disposed int32 = 0
+    private var outcomesEnded bool = false
 
     shared {
         public func ScenarioRequiresPeer(scenario JsonElement) bool {
@@ -118,11 +119,45 @@ public class PeerRunSession : IDisposable {
         writer.WriteEndObject()
         writer.Flush()
         ms.WriteByte(10)
-        AppendStateLine(ms.ToArray())
+        lock stateGate {
+            if !outcomesEnded {
+                AppendStateLine(ms.ToArray())
+            }
+        }
     }
 
     public func SignalEndOfScenario() {
-        AppendStateLine(Encoding.UTF8.GetBytes("{\"eof\":true}\n"))
+        lock stateGate {
+            if !outcomesEnded {
+                AppendStateLine(Encoding.UTF8.GetBytes("{\"eof\":true}\n"))
+                outcomesEnded = true
+            }
+        }
+    }
+
+    internal async func AwaitVerdictsAsync(clock TimeProvider, token CancellationToken) Task {
+        let started = Dictionary[int32, bool]()
+        let completed = Dictionary[int32, bool]()
+        let failures = List[string]()
+        while !token.IsCancellationRequested {
+            started.Clear()
+            completed.Clear()
+            failures.Clear()
+            ReadVerdicts(started, completed, failures)
+            if completed.Count >= started.Count &&
+                (failures.Count > 0 || !RequiresLaunch || completed.Count >= ExpectedIncarnations) {
+                return
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(25), clock, token).ConfigureAwait(false)
+        }
+    }
+
+    internal func Verify(hadDriverError bool) string? {
+        let started = Dictionary[int32, bool]()
+        let completed = Dictionary[int32, bool]()
+        let failures = List[string]()
+        ReadVerdicts(started, completed, failures)
+        return VerifyVerdicts(hadDriverError, started, completed, failures)
     }
 
     public async func VerifyAsync(hadDriverError bool, clock TimeProvider) Task[string?] {
@@ -144,6 +179,11 @@ public class PeerRunSession : IDisposable {
             }
         }
 
+        return VerifyVerdicts(hadDriverError, started, completed, failures)
+    }
+
+    private func VerifyVerdicts(hadDriverError bool, started Dictionary[int32, bool],
+                                completed Dictionary[int32, bool], failures List[string]) string? {
         if failures.Count > 0 {
             return failures[0]
         }
@@ -220,11 +260,9 @@ public class PeerRunSession : IDisposable {
     }
 
     private func AppendStateLine(bytes []uint8) {
-        lock stateGate {
-            using let stream = FileStream(StateFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
-            stream.Write(bytes, 0, bytes.Length)
-            stream.Flush(true)
-        }
+        using let stream = FileStream(StateFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
+        stream.Write(bytes, 0, bytes.Length)
+        stream.Flush(true)
     }
 
     private func WriteIncarnationsScript(path string, incarnations List[JsonElement]) {

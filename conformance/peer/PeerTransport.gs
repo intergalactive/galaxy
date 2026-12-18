@@ -8,6 +8,8 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Conformance.Tests")
+
 public interface IPeerTransport : IAsyncDisposable {
     func IsClosed() bool;
     func GetDisconnectToken() CancellationToken;
@@ -29,6 +31,7 @@ public class StreamPeerTransport : IPeerTransport {
     private let channel Channel[InboundItem]
     private let pumpCts CancellationTokenSource = CancellationTokenSource()
     private let disconnectCts CancellationTokenSource = CancellationTokenSource()
+    private let inputCutoff InboundCutoff
     private let pump Task
     private var closed bool = false
 
@@ -36,12 +39,17 @@ public class StreamPeerTransport : IPeerTransport {
 
     public func GetDisconnectToken() CancellationToken -> disconnectCts.Token
 
-    public init(input Stream, output Stream, stderr TextWriter, onClose Action?) {
+    public convenience init(input Stream, output Stream, stderr TextWriter, onClose Action?) {
+        init(input, output, stderr, onClose, nil, TimeProvider.System)
+    }
+
+    internal init(input Stream, output Stream, stderr TextWriter, onClose Action?, available Func[int32]?, clock TimeProvider) {
         this.writer = ContentLengthWriter(output)
         this.stderr = stderr
         this.onClose = onClose
         this.channel = Channel.CreateUnbounded[InboundItem](UnboundedChannelOptions{SingleReader: true, SingleWriter: true})
-        let reader = ContentLengthReader(input)
+        this.inputCutoff = InboundCutoff(input, available, clock)
+        let reader = ContentLengthReader(inputCutoff.ReadAsync)
         this.pump = Task.Run(() -> PumpAsync(reader))
     }
 
@@ -61,13 +69,18 @@ public class StreamPeerTransport : IPeerTransport {
             let _ = channel.Writer.TryWrite(InboundItem(JsonElement(), e))
         } finally {
             let _ = channel.Writer.TryComplete()
-            if naturalEof && !closed {
+            if naturalEof && !closed && !inputCutoff.IsSealed() {
                 try {
                     disconnectCts.Cancel()
                 } catch (ObjectDisposedException) {
                 }
             }
         }
+    }
+
+    internal func SealInboundAsync(token CancellationToken) Task {
+        inputCutoff.Seal()
+        return pump.WaitAsync(token)
     }
 
     public func TryReadQueuedFrame(out frame JsonElement) bool {
@@ -139,6 +152,9 @@ public class StreamPeerTransport : IPeerTransport {
         if closed {
             throw InvalidOperationException("cannot write stdout after closeTransport")
         }
+        if text.Contains('\r') || text.Contains('\n') {
+            throw InvalidDataException("stdout must contain exactly one line without CR or LF")
+        }
         await writer.WriteRawLineAsync(text, token)
     }
 
@@ -170,10 +186,133 @@ public class StreamPeerTransport : IPeerTransport {
         }
         pumpCts.Dispose()
         disconnectCts.Dispose()
+        inputCutoff.Dispose()
     }
 }
 
+// The codec is the only reader. A cutoff takes a byte snapshot under the same gate
+// as physical reads, so buffered bytes and exactly those bytes already in the pipe
+// remain visible to the pump. The synthetic EOF also diagnoses a truncated frame.
+internal class InboundCutoff : IDisposable {
+    private let input Stream
+    private let available Func[int32]?
+    private let clock TimeProvider
+    private let gate Object = Object()
+    private let sealedInput CancellationTokenSource = CancellationTokenSource()
+    private var remaining int32 = 0
+    private var isSealed bool = false
+
+    internal init(input Stream, available Func[int32]?, clock TimeProvider) {
+        this.input = input
+        this.available = available
+        this.clock = clock
+    }
+
+    internal func IsSealed() bool {
+        lock gate {
+            return isSealed
+        }
+    }
+
+    internal func Seal() {
+        lock gate {
+            if isSealed {
+                return
+            }
+            if let probe = available {
+                remaining = Math.Max(0, probe())
+            }
+            isSealed = true
+        }
+        sealedInput.Cancel()
+    }
+
+    internal func ReadAsync(bytes []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
+        if let probe = available {
+            return ReadProbedAsync(bytes, offset, count, token, probe)
+        }
+        return ReadManagedAsync(bytes, offset, count, token)
+    }
+
+    private func TryRead(bytes []uint8, offset int32, count int32, probe Func[int32]) int32 {
+        lock gate {
+            let ready = if isSealed { remaining } else { probe() }
+            if ready <= 0 {
+                return if isSealed || ready < 0 { 0 } else { -1 }
+            }
+            let read = input.Read(bytes, offset, Math.Min(count, ready))
+            if isSealed {
+                remaining -= read
+            }
+            return read
+        }
+    }
+
+    private async func ReadProbedAsync(bytes []uint8, offset int32, count int32, token CancellationToken, probe Func[int32]) Task[int32] {
+        using let wake = CancellationTokenSource.CreateLinkedTokenSource(token, sealedInput.Token)
+        while true {
+            token.ThrowIfCancellationRequested()
+            let result = TryRead(bytes, offset, count, probe)
+            if result >= 0 {
+                return result
+            }
+            await WaitForInputAsync(wake.Token).ConfigureAwait(false)
+        }
+    }
+
+    private async func WaitForInputAsync(token CancellationToken) Task {
+        try {
+            await Task.Delay(TimeSpan.FromMilliseconds(5), clock, token).ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            // The read loop distinguishes a cutoff from cancellation and consumes its byte snapshot.
+        }
+    }
+
+    private async func ReadManagedAsync(bytes []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
+        if !IsSealed() {
+            using let wake = CancellationTokenSource.CreateLinkedTokenSource(token, sealedInput.Token)
+            try {
+                return await input.ReadAsync(bytes, offset, count, wake.Token).ConfigureAwait(false)
+            } catch (OperationCanceledException) {
+                token.ThrowIfCancellationRequested()
+                if !IsSealed() {
+                    rethrow
+                }
+            }
+        }
+        return await ReadImmediateAsync(bytes, offset, count, token).ConfigureAwait(false)
+    }
+
+    private async func ReadImmediateAsync(bytes []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
+        // The adapter for arbitrary managed streams has no OS availability probe.
+        // Cancel and join any asynchronous read before reporting the cutoff.
+        using let immediate = CancellationTokenSource.CreateLinkedTokenSource(token)
+        let read = input.ReadAsync(bytes, offset, count, immediate.Token)
+        if !read.IsCompleted {
+            immediate.Cancel()
+        }
+        try {
+            return await read.ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            token.ThrowIfCancellationRequested()
+            return 0
+        }
+    }
+
+    public func Dispose() {
+        sealedInput.Dispose()
+    }
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct StdinPollFd {
+    internal var Fd int32
+    internal var Events int16
+    internal var Returned int16
+}
+
 internal shared class NativeStdio {
+    private const StdInputHandle int32 = -10
     private const StdOutputHandle int32 = -11
 
     @DllImport("libc", EntryPoint: "close", SetLastError: true)
@@ -193,6 +332,73 @@ internal shared class NativeStdio {
 
     @DllImport("kernel32.dll", EntryPoint: "SetStdHandle", SetLastError: true)
     private func SetStdHandle(which int32, handle nint) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "PeekNamedPipe", SetLastError: true)
+    private func PeekNamedPipe(handle nint, buffer nint, size uint32, read nint, out available uint32, left nint) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "GetFileType", SetLastError: true)
+    private func GetFileType(handle nint) uint32;
+
+    @DllImport("kernel32.dll", EntryPoint: "SetFilePointerEx", SetLastError: true)
+    private func GetPosition(handle nint, distance int64, out position int64, origin uint32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "GetFileSizeEx", SetLastError: true)
+    private func GetFileSize(handle nint, out length int64) int32;
+
+    @DllImport("libc", EntryPoint: "ioctl", SetLastError: true)
+    private func BytesReady(fd int32, request nuint, out count int32) int32;
+
+    @DllImport("libc", EntryPoint: "poll", SetLastError: true)
+    private func PollStdin(ref descriptor StdinPollFd, count nuint, timeout int32) int32;
+
+    // Positive: immediately readable bytes. Zero: temporarily empty. Negative: EOF.
+    internal func AvailableStdin() int32 {
+        if OperatingSystem.IsWindows() {
+            let handle = GetStdHandle(StdInputHandle)
+            if PeekNamedPipe(handle, nint(0), 0, nint(0), out let available, nint(0)) != 0 {
+                return int32(Math.Min(available, uint32(int32.MaxValue)))
+            }
+            let error = Marshal.GetLastPInvokeError()
+            if error == 109 || error == 232 {
+                return -1
+            }
+            let fileType = GetFileType(handle)
+            if fileType == 1 && GetFileSize(handle, out let size) != 0 &&
+               GetPosition(handle, 0, out let position, 1) != 0 {
+                return if size > position { int32(Math.Min(size - position, int64(int32.MaxValue))) } else { -1 }
+            }
+            if error == 6 || (fileType == 2 && Console.IsInputRedirected) {
+                return -1
+            }
+            throw IOException("could not inspect peer stdin ($error)")
+        }
+        let request = if OperatingSystem.IsMacOS() { nuint(0x4004667F) } else { nuint(0x541B) }
+        if BytesReady(0, request, out let count) != 0 {
+            let error = Marshal.GetLastPInvokeError()
+            if error == 9 || error == 25 {
+                // Standalone launches can leave stdin closed or attached to the null device.
+                return -1
+            }
+            throw IOException("could not inspect peer stdin ($error)")
+        }
+        if count > 0 {
+            return count
+        }
+        var descriptor = default(StdinPollFd)
+        descriptor.Events = 1
+        let ready = PollStdin(ref descriptor, nuint(1), 0)
+        if ready < 0 && Marshal.GetLastPInvokeError() != 4 {
+            throw IOException("could not poll peer stdin (${Marshal.GetLastPInvokeError()})")
+        }
+        if ready > 0 {
+            // Readiness can change between ioctl and poll; do not turn newly arrived data into EOF.
+            if BytesReady(0, request, out let refreshed) != 0 {
+                throw IOException("could not inspect ready peer stdin (${Marshal.GetLastPInvokeError()})")
+            }
+            return if refreshed > 0 { refreshed } else { -1 }
+        }
+        return 0
+    }
 
     // Open stdout directly without touching Console.Out so closeTransport cleanly delivers EOF
     // to the peer's client while the peer process remains alive.

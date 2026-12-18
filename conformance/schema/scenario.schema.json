@@ -240,7 +240,10 @@
           "properties": { "ms": { "$ref": "#/$defs/ms" }, "step": { "$ref": "#/$defs/name" } }
         },
         "stderr": { "$ref": "#/$defs/line" },
-        "stdout": { "$ref": "#/$defs/line" },
+        "stdout": {
+          "$ref": "#/$defs/line",
+          "properties": { "text": { "not": { "pattern": "[\\r\\n]" } } }
+        },
         "closeTransport": { "type": "object", "maxProperties": 0 },
         "exit": {
           "type": "object", "required": ["code"], "additionalProperties": false,

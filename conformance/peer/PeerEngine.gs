@@ -105,13 +105,19 @@ public class PeerEngine {
                     await transport.WriteStderrLineAsync(payload.GetProperty("text").GetString()!!, token)
                 }
                 case "stdout" {
-                    await transport.WriteStdoutLineAsync(payload.GetProperty("text").GetString()!!, token)
+                    let line = payload.GetProperty("text").GetString()!!
+                    if line.Contains('\r') || line.Contains('\n') {
+                        throw InvalidDataException("stdout must contain exactly one line without CR or LF")
+                    }
+                    await transport.WriteStdoutLineAsync(line, token)
                 }
                 case "closeTransport" {
+                    await SealInboundAsync(token)
                     EnsureNoQueuedInboundFrames("closeTransport")
                     await transport.CloseTransportAsync(token)
                 }
                 case "exit" {
+                    await SealInboundAsync(token)
                     EnsureNoQueuedInboundFrames("exit")
                     let code = payload.GetProperty("code").GetInt32()
                     return PeerRunOutcome(code, true)
@@ -141,6 +147,13 @@ public class PeerEngine {
             }
         }
         return PeerRunOutcome(0, false)
+    }
+
+    private func SealInboundAsync(token CancellationToken) Task {
+        if let source = transport as StreamPeerTransport {
+            return source.SealInboundAsync(token)
+        }
+        return Task.CompletedTask
     }
 
     private func EnsureNoQueuedInboundFrames(context string) {
@@ -205,7 +218,7 @@ public class PeerEngine {
             }
         }
         if payload.TryGetProperty("params", out let expectedParams) {
-            let actualParams = ExtractFrameParams(frame, expectedParams)
+            let actualParams = ExtractFrameParams(frame)
             matcher.Match(expectedParams, actualParams)
         }
         if payload.TryGetProperty("as", out let aliasEl2) {
@@ -309,7 +322,7 @@ public class PeerEngine {
             var matched = true
             if candidate.TryGetProperty("params", out let expectedParams) {
                 try {
-                    branchMatcher.Match(expectedParams, ExtractFrameParams(frame, expectedParams))
+                    branchMatcher.Match(expectedParams, ExtractFrameParams(frame))
                 } catch (e InvalidDataException) {
                     matched = false
                     reasons.Add(e.Message)
@@ -472,15 +485,9 @@ public class PeerEngine {
         }
     }
 
-    private func ExtractFrameParams(frame JsonElement, expectedParams JsonElement) JsonElement {
+    private func ExtractFrameParams(frame JsonElement) JsonElement {
         if frame.TryGetProperty("params", out let actualParams) {
-            if actualParams.ValueKind == JsonValueKind.Null && expectedParams.ValueKind != JsonValueKind.Null {
-                return emptyObject
-            }
             return actualParams
-        }
-        if expectedParams.ValueKind == JsonValueKind.Null {
-            return PeerJson.Parse("null")
         }
         return emptyObject
     }

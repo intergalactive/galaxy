@@ -16,11 +16,25 @@ async func Main(args []string) Task[int32] {
     var resultsDir string? = nil
     var incarnationFile string? = nil
     var timeoutMs int32 = 300000
+    let coordinationOptions = HashSet[string](StringComparer.Ordinal)
 
     var i = 0
     while i < args.Length {
         let arg = args[i]
         i++
+        switch arg {
+            case "--script" or "--state-file" or "--schema-bundle" or "--results-dir" or
+                 "--results-file" or "--incarnation-file" or "--timeout-ms" {
+                let key = if arg == "--results-file" { "--results-dir" } else { arg }
+                if !coordinationOptions.Add(key) {
+                    Console.Error.WriteLine("Duplicate coordination option '$key'.")
+                    return Usage()
+                }
+                if i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal) {
+                    return Usage()
+                }
+            }
+        }
         switch arg {
             case "--script" {
                 if i >= args.Length { return Usage() }
@@ -59,7 +73,7 @@ async func Main(args []string) Task[int32] {
             case "--port" or "--socket" or "--framing" or "--data-dir" or "--config-source" or
                  "--secret-store" or "--secret-store-key" or "--proxy-mode" or "--log-level" or
                  "--session-idle-timeout" or "--replay" or "--replay-mode" or "--log-dir" {
-                if i >= args.Length { return Usage() }
+                if i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal) { return Usage() }
                 i++
             }
             default {
@@ -125,13 +139,18 @@ async func Main(args []string) Task[int32] {
 func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, stateFile string?, timeoutMs int32) Task[int32] {
     let waiter IStepWaiter? = if let sf = stateFile { StepStateTailer(sf) } else { nil }
     let (stdoutStream, closeStdout) = NativeStdio.OpenOwnedStdout()
-    let transport = StreamPeerTransport(Console.OpenStandardInput(), stdoutStream, Console.Error, closeStdout)
+    let transport = StreamPeerTransport(Console.OpenStandardInput(), stdoutStream, Console.Error, closeStdout,
+        NativeStdio.AvailableStdin, TimeProvider.System)
     let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
     return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs), transport, stdoutStream)
 }
 
 async func RunEngineAsync(engine PeerEngine, script JsonElement, timeoutMs int32) Task[int32] {
     using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
+    // Console pipe writes may block inside the OS after cancellation. Leave a short window
+    // for the normal timeout verdict, then terminate independently of the writer.
+    using let watchdog = TimeProvider.System.CreateTimer(_ -> Environment.Exit(124), nil,
+        TimeSpan.FromMilliseconds(int64(timeoutMs) + 250), Timeout.InfiniteTimeSpan)
     try {
         let outcome = await engine.RunAsync(script, lifetime.Token)
         return outcome.ExitCode

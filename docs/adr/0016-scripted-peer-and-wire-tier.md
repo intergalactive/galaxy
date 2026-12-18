@@ -32,9 +32,10 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Track in-flight client wire request IDs separately from script aliases,
   rejecting duplicate in-flight IDs until answered while permitting reuse after
   `reply`.
-- Before succeeding on `closeTransport` or `exit`, non-blockingly drain any
-  already-queued inbound frames or framing errors and fail if an unexpected or
-  schema-invalid frame arrived before the cutoff.
+- Before succeeding on `closeTransport` or `exit`, the reader drains both its
+  buffered bytes and a snapshot of bytes already readable on stdin. Unexpected
+  frames, including a partial frame at the cutoff, fail the script without waiting
+  for more input.
 - Extend [`PatternMatcher`](../../conformance/patterns/Patterns.gs) with
   `Materialize` to resolve `$ref:<name>` into outbound `reply` and `send`
   payloads literally while preserving lossless numbers and key order, and
@@ -47,6 +48,10 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   duplicate pipe descriptor inherited from the runtime PAL on `closeTransport`
   so clients observe immediate transport EOF while the peer process remains
   alive for subsequent `stderr`, `wait`, or `exit` entries.
+- Keep `stdout` to one unframed line without CR or LF. Only validated JSON-RPC
+  writes may emit frames. If a blocked pipe prevents the normal timeout from
+  completing, the peer watchdog terminates with exit code 124; the runner
+  reports a missing terminal verdict.
 - When a script completes without an explicit `exit` and the transport is still
   open, wait for clean stdin EOF and fail if any unexpected trailing frame
   arrives. Accept and ignore standard `galaxy-runtime` launch flags so real SDK
@@ -75,6 +80,8 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   prepares a private per-run coordination directory outside `dataDirectory`,
   writes the normalized `{"incarnations": [...]}` script, and injects the peer
   `path` and `args` into `client.new` (`connection`) for owned connections.
+  Scenario arguments cannot override the harness's coordination flags; the peer
+  also rejects duplicate coordination options.
 - Each launch of `galaxy-conformance-peer` atomically claims the next 0-based
   incarnation index from `<state-file>.incarnation` using cross-process
   exclusive file locking and runs that incarnation's script.
@@ -88,7 +95,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
   own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
   written atomically via temp file + flush + move so concurrent incarnations
-  cannot overwrite each other. After driver teardown, the runner verifies that
+  cannot overwrite each other. The runner signals end of outcomes before
+  requesting teardown, then gives the peer up to two seconds to record a terminal
+  verdict before forcing containment cleanup. After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures cleanly in JUnit XML without echoing raw payloads.
 - Running any selected, unskipped wire-tier scenario with a non-empty `peer`
@@ -101,6 +110,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   self-test scenarios (`conformance/selftest/scenarios/`) strictly under
   `conformance/selftest/`. Invoke them via `Galaxy.Conformance.Runner selftest`;
   never register them in `conformance/manifests/` or `conformance/coverage.json`.
+  The self-test driver settles pending calls on transport loss, but does not
+  spawn a replacement until it has observed the prior process exit. Once
+  recovery is exhausted, new calls report `recoveryFailed`.
 - Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
   [the wire conformance workflow](../../.github/workflows/conformance-wire.yml).
   It runs `validate` and `selftest` only on pushes to `main` and pull requests

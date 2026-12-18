@@ -73,10 +73,12 @@ public class SelfTestDriver {
     private var peerPath string? = nil
     private var peerArgs List[string] = List[string]()
     private var current PeerConnection? = nil
+    private var retiring PeerConnection? = nil
     private var inProgressRespawn TaskCompletionSource[bool]? = nil
     private var readySignal TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private var stopping bool = false
     private var started bool = false
+    private var terminal bool = false
     private var nextRpcId int64 = 0
     private var totalRespawns int32 = 0
     private var consecutiveZeroFrameExits int32 = 0
@@ -181,6 +183,7 @@ public class SelfTestDriver {
             lock stateGate {
                 stopping = false
                 started = true
+                terminal = false
                 totalRespawns = 0
                 consecutiveZeroFrameExits = 0
                 readySignal = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -188,6 +191,9 @@ public class SelfTestDriver {
             SpawnPeer()
             EmitResult(stepId, JsonElement.Parse("null"))
         } catch (e Exception) {
+            lock stateGate {
+                PublishTerminalLocked()
+            }
             EmitError(stepId, "startupFailed", nil, e.Message, nil)
         }
     }
@@ -202,8 +208,10 @@ public class SelfTestDriver {
         }
         let rpcId = Interlocked.Increment(ref nextRpcId)
         let pending = PendingCall(stepId, rpcId, conn)
-        let _ = pendingByRpcId.TryAdd(rpcId, pending)
-        let _ = pendingByStepId.TryAdd(stepId, pending)
+        if !RegisterPending(conn, pending) {
+            EmitError(stepId, "runtimeRestarted", nil, "peer connection was lost", nil)
+            return
+        }
 
         try {
             let request = BuildRequestFrame(rpcId, method, parameters)
@@ -226,6 +234,17 @@ public class SelfTestDriver {
         } finally {
             let _ = pendingByRpcId.TryRemove(rpcId, out _)
             let _ = pendingByStepId.TryRemove(stepId, out _)
+        }
+    }
+
+    private func RegisterPending(connection PeerConnection, call PendingCall) bool {
+        lock stateGate {
+            if stopping || current != connection {
+                return false
+            }
+            let _ = pendingByRpcId.TryAdd(call.RpcId, call)
+            let _ = pendingByStepId.TryAdd(call.StepId, call)
+            return true
         }
     }
 
@@ -297,11 +316,11 @@ public class SelfTestDriver {
             var conn PeerConnection? = nil
             var waitTask Task[bool]? = nil
             lock stateGate {
-                if stopping || !started {
+                if stopping || !started || terminal {
                     return nil
                 }
                 conn = current
-                if conn == nil {
+                if conn == nil && inProgressRespawn != nil {
                     waitTask = readySignal.Task
                 }
             }
@@ -334,17 +353,7 @@ public class SelfTestDriver {
         } catch (Exception) {
         }
 
-        // Wait briefly for process exit so we capture its exit code cleanly before respawning.
-        var exitCode int32 = -1
-        try {
-            await WaitForProcessAsync(connection.Process)
-            await connection.StderrDrain.WaitAsync(TimeSpan.FromSeconds(2))
-            exitCode = connection.Process.ExitCode
-        } catch (Exception) {
-        }
-
-        // Retire `current` and record any in-progress respawn BEFORE waking/faulting pending callers
-        // so a follow-up RPC never picks up the dead connection and client.stop awaits any respawn.
+        // Retire the transport before waking callers, independently of the process exit.
         var shouldRespawn = false
         var attempt int32 = 0
         var respawnGate TaskCompletionSource[bool]? = nil
@@ -352,6 +361,7 @@ public class SelfTestDriver {
             if current == connection {
                 current = nil
             }
+            retiring = connection
             if !stopping && started {
                 if connection.FramesReceived == 0 {
                     consecutiveZeroFrameExits++
@@ -366,21 +376,29 @@ public class SelfTestDriver {
                     inProgressRespawn = respawnGate
                     shouldRespawn = true
                 } else {
-                    let _ = readySignal.TrySetResult(false)
+                    PublishTerminalLocked()
                 }
             } else {
-                let _ = readySignal.TrySetResult(false)
+                PublishTerminalLocked()
             }
         }
 
         // Fail only in-flight RPC calls that belonged to this lost connection.
         for kv in pendingByRpcId.ToArray() {
             if kv.Value.Connection == connection && pendingByRpcId.TryRemove(kv.Key, out let call) {
-                let _ = call.Completion.TrySetException(IOException("peer exited with code $exitCode"))
+                let _ = call.Completion.TrySetException(IOException("peer transport closed"))
             }
         }
 
-        DisposeConnection(connection)
+        let exitCode = await ObserveExitAsync(connection).ConfigureAwait(false)
+        if exitCode.HasValue {
+            DisposeConnection(connection, false)
+        }
+        lock stateGate {
+            if exitCode.HasValue && retiring == connection {
+                retiring = nil
+            }
+        }
 
         if shouldRespawn {
             let gate = respawnGate!!
@@ -388,11 +406,11 @@ public class SelfTestDriver {
             try {
                 var abortedBeforeSpawn = false
                 lock stateGate {
-                    abortedBeforeSpawn = stopping
+                    abortedBeforeSpawn = stopping || !exitCode.HasValue
                 }
                 if abortedBeforeSpawn {
                     lock stateGate {
-                        let _ = readySignal.TrySetResult(false)
+                        PublishTerminalLocked()
                     }
                     return
                 }
@@ -406,7 +424,7 @@ public class SelfTestDriver {
                 var published = false
                 lock stateGate {
                     if stopping {
-                        let _ = readySignal.TrySetResult(false)
+                        PublishTerminalLocked()
                     } else {
                         peerPumps.Add(Task.Run(() -> PumpPeerAsync(spawned)))
                         current = spawned
@@ -418,13 +436,13 @@ public class SelfTestDriver {
                     DisposeConnection(spawned)
                     return
                 }
-                EmitRecovery("restarted", exitCode, attempt)
+                EmitRecovery("restarted", exitCode.Value, attempt)
             } catch (Exception) {
                 if let rep = replacement {
                     DisposeConnection(rep)
                 }
                 lock stateGate {
-                    let _ = readySignal.TrySetResult(false)
+                    PublishTerminalLocked()
                 }
             } finally {
                 lock stateGate {
@@ -434,6 +452,31 @@ public class SelfTestDriver {
                 }
                 let _ = gate.TrySetResult(true)
             }
+        }
+    }
+
+    private func PublishTerminalLocked() {
+        terminal = true
+        let _ = readySignal.TrySetResult(false)
+    }
+
+    private async func ObserveExitAsync(connection PeerConnection) Task[int32?] {
+        try {
+            await connection.Process.WaitForExitAsync().ConfigureAwait(false)
+            let code = connection.Process.ExitCode
+            await ObserveStderrAsync(connection.StderrDrain).ConfigureAwait(false)
+            return code
+        } catch (InvalidOperationException) {
+            return nil
+        } catch (Win32Exception) {
+            return nil
+        }
+    }
+
+    private async func ObserveStderrAsync(drain Task) Task {
+        try {
+            await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false)
+        } catch (Exception) {
         }
     }
 
@@ -479,10 +522,10 @@ public class SelfTestDriver {
         var pendingRespawn TaskCompletionSource[bool]? = nil
         lock stateGate {
             stopping = true
-            conn = current
+            conn = current ?? retiring
             current = nil
             pendingRespawn = inProgressRespawn
-            let _ = readySignal.TrySetResult(false)
+            PublishTerminalLocked()
         }
         for kv in pendingByRpcId.ToArray() {
             if pendingByRpcId.TryRemove(kv.Key, out let call) {
@@ -498,20 +541,15 @@ public class SelfTestDriver {
                 await WaitForProcessAsync(active.Process)
             } catch (Exception) {
             }
-            DisposeConnection(active)
+            RequestKill(active)
         }
         if let waitRespawn = pendingRespawn {
             await waitRespawn.Task
         }
-        var leftover PeerConnection? = nil
-        lock stateGate {
-            leftover = current
-            current = nil
-        }
-        if let active = leftover {
+        await Task.WhenAll(peerPumps)
+        if let active = conn {
             DisposeConnection(active)
         }
-        await Task.WhenAll(peerPumps)
     }
 
     private async func WaitForProcessAsync(process Process) Task {
@@ -519,14 +557,24 @@ public class SelfTestDriver {
         await process.WaitForExitAsync(deadline.Token)
     }
 
-    private func DisposeConnection(connection PeerConnection) {
+    private func RequestKill(connection PeerConnection) {
+        try {
+            if !connection.Process.HasExited {
+                connection.Process.Kill(true)
+            }
+        } catch (InvalidOperationException) {
+        } catch (Win32Exception) {
+        }
+    }
+
+    private func DisposeConnection(connection PeerConnection, force bool = true) {
         if !connection.TryMarkDisposed() {
             return
         }
         let process = connection.Process
         try {
-            if !process.HasExited {
-                process.Kill(true)
+            if force && !process.HasExited {
+                RequestKill(connection)
                 let _ = process.WaitForExit(1000)
             }
         } catch (InvalidOperationException) {

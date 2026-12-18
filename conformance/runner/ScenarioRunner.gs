@@ -108,8 +108,17 @@ public class ScenarioRunner {
     private async func StartDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
-        let child = await DriverProcess.StartAsync(path, supervisor, clock, token)
+        let beforeTerminate Func[Task]? = if let peerRun = session {
+            () -> AwaitPeerGraceAsync(peerRun, token)
+        } else { nil }
+        let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
+    }
+
+    internal async func AwaitPeerGraceAsync(session PeerRunSession, token CancellationToken) Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(2), clock)
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
+        await session.AwaitVerdictsAsync(clock, linked.Token).ConfigureAwait(false)
     }
 
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
@@ -118,14 +127,14 @@ public class ScenarioRunner {
         let id = SuiteJson.Text(scenario, "id")
         let title = SuiteJson.Text(scenario, "title")
         let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, start, token, peerSession), id, title)
+        let stateFailure = SignalPeerEnd(peerSession)
         let cleanup = await child.FinishCleanupAsync(retained)
         let error = if let failed = cleanup {
             ScenarioError(failed.Kind, DriverProcess.Combine(failed.Message, result.Error?.Message)!!)
         } else { result.Error }
         var failure = result.Failure
         if let session = peerSession {
-            session.SignalEndOfScenario()
-            let peerFailure = await session.VerifyAsync(error != nil || failure != nil, clock)
+            let peerFailure = DriverProcess.Combine(stateFailure, session.Verify(error != nil || failure != nil))
             if let detail = peerFailure {
                 if error == nil {
                     failure = DriverProcess.Combine(failure, detail)
@@ -137,6 +146,17 @@ public class ScenarioRunner {
             return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, combinedError)
         }
         return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error)
+    }
+
+    private func SignalPeerEnd(session PeerRunSession?) string? {
+        try {
+            session?.SignalEndOfScenario()
+            return nil
+        } catch (IOException) {
+            return "could not record the end of peer outcomes"
+        } catch (UnauthorizedAccessException) {
+            return "could not record the end of peer outcomes"
+        }
     }
 
     private async func RunContainedAsync(scenario JsonElement, child DriverProcess, dataDirectory string,
@@ -258,6 +278,7 @@ internal class Execution {
 
     private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
+        peerSession?.SignalEndOfScenario()
         driver.CloseInput()
         if driver is DriverProcess {
             return ReadUntilEofAsync(cancellation)
@@ -357,8 +378,21 @@ internal class Execution {
         for arg in session.PeerArgs {
             writer.WriteStringValue(arg)
         }
-        if hasConnection && existing.TryGetProperty("args", out let args) && args.ValueKind == JsonValueKind.Array {
+        if hasConnection && existing.TryGetProperty("args", out let args) {
+            if args.ValueKind != JsonValueKind.Array {
+                throw InvalidDataException("wire connection.args must be an array of strings")
+            }
             for arg in args.EnumerateArray() {
+                if arg.ValueKind != JsonValueKind.String {
+                    throw InvalidDataException("wire connection.args entries must be strings")
+                }
+                let option = arg.GetString()!!.Split('=', 2)[0]
+                switch option {
+                    case "--script" or "--state-file" or "--schema-bundle" or "--results-dir" or
+                         "--results-file" or "--incarnation-file" or "--timeout-ms" {
+                        throw InvalidDataException("wire connection.args cannot override harness option '$option'")
+                    }
+                }
                 arg.WriteTo(writer)
             }
         }

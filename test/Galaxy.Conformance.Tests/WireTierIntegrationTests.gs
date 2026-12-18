@@ -416,6 +416,70 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
+    public async func Teardown_RecordsEndOfOutcomesBeforeTerminatingPeer() Task {
+        using let dir = TestTempDirectory("peer-end-before-cleanup")
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-204\",\"title\":\"peer sees end of outcomes\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," +
+            "{\"id\":\"ping\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"error\":{\"kind\":\"runtimeRestarted\"}}}]," +
+            "\"peer\":[{\"expect\":{\"method\":\"ping\"}},{\"closeTransport\":{}},{\"wait\":{\"step\":\"unrecorded\"}}]}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
+        Assert.NotNull(result.Failure)
+        Assert.Contains("scenario ended before step 'unrecorded'", result.Failure!!, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func SelfTestDriver_TransportLossSettlesRpcBeforeExitAndResumesOnlyAfterExit() Task {
+        using let dir = TestTempDirectory("selftest-peer-keeps-running")
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-205\",\"title\":\"wait after transport loss\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," +
+            "{\"id\":\"release\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"error\":{\"kind\":\"runtimeRestarted\"}}}," +
+            "{\"op\":\"observe\",\"args\":{\"expect\":[{\"kind\":\"recovery\",\"type\":\"restarted\",\"payload\":{\"exitCode\":17}}]}}," +
+            "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"result\":{\"ok\":true,\"message\":\"back\"}}}," +
+            "{\"op\":\"client.stop\"}]," +
+            "\"peer\":{\"incarnations\":[" +
+            "[{\"expect\":{\"method\":\"ping\"}},{\"closeTransport\":{}},{\"wait\":{\"step\":\"release\"}},{\"exit\":{\"code\":17}}]," +
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}},{\"reply\":{\"to\":\"p\",\"result\":{\"ok\":true,\"message\":\"back\"}}}]]}}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
+    public async func SelfTestDriver_ExhaustedRecoveryFailsRpcInsteadOfSpinning() Task {
+        using let dir = TestTempDirectory("selftest-recovery-exhausted")
+        let dropped = "[{\"expect\":{\"method\":\"ping\"}},{\"exit\":{\"code\":0}}]"
+        let rpc = "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"error\":{\"kind\":\"runtimeRestarted\"}}},"
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-206\",\"title\":\"recovery exhaustion\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"},$rpc$rpc$rpc$rpc" +
+            "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"error\":{\"kind\":\"recoveryFailed\"}}}," +
+            "{\"op\":\"client.stop\"}],\"peer\":{\"incarnations\":[$dropped,$dropped,$dropped,$dropped]}}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData("--schema-bundle")
+    @InlineData("--script=fake.json")
+    public async func WireConnection_RejectsHarnessOwnedArgument(flag string) Task {
+        using let dir = TestTempDirectory("wire-reserved-args")
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-207\",\"title\":\"no overriding harness args\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\",\"args\":{\"connection\":{\"kind\":\"stdio\",\"args\":[\"$flag\",\"fake.json\"]}}}]," +
+            "\"peer\":[]}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Contains("cannot override harness option", result.Failure ?? result.Error?.Message ?? "", StringComparison.Ordinal)
+    }
+
+    @Fact
     public func CiWorkflow_WireTierJobTriggersOnSchemaPeerSdkAndConformancePathsOnly() {
         let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "conformance-wire.yml")
         let yaml = File.ReadAllText(ciPath).Replace("\r\n", "\n")

@@ -92,6 +92,148 @@ public class PeerEntryTests {
     }
 
     @Fact
+    public async func Expect_CapturesExplicitNullWithoutNormalizingIt() Task {
+        using let harness = InMemoryPeerHarness()
+        let run = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+            .RunAsync(PeerJson.Parse("[{\"expect\":{\"method\":\"ping\",\"params\":\"$$capture:p\"}},{\"expect\":{\"method\":\"ping\",\"params\":\"$$ref:p\"}}]"), CancellationToken.None)
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":null}")
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{}}")
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Contains("expected Null, got Object", failure.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("Content-Length: 2\r\n\r\n{}")
+    @InlineData("two\nlines")
+    public async func Stdout_RejectsMultipleLines(text string) Task {
+        using let harness = InMemoryPeerHarness()
+        let script = PeerJson.Parse("[{\"stdout\":{\"text\":${JsonSerializer.Serialize(text)}}}]")
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+                .RunAsync(script, CancellationToken.None))
+        Assert.Contains("one line", failure.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{\"exit\":{\"code\":0}}", false)
+    @InlineData("{\"closeTransport\":{}}", true)
+    public async func TerminalEntry_DrainsBytesNotYetDecoded(entry string, partial bool) Task {
+        using let stdin = MemoryStream()
+        using let output = MemoryStream()
+        using let stderr = StringWriter()
+        let probed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let transport = StreamPeerTransport(stdin, output, stderr, nil, () -> {
+            let _ = probed.TrySetResult()
+            return int32(stdin.Length - stdin.Position)
+        }, ManualTimeProvider())
+        try {
+            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            if partial {
+                let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
+                stdin.Write(bytes, 0, bytes.Length)
+            } else {
+                await ContentLengthWriter(stdin).WriteFrameAsync(
+                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
+            }
+            stdin.Position = 0
+            let run = PeerEngine(FixtureValidator(), transport, nil, TimeProvider.System, false)
+                .RunAsync(PeerJson.Parse("[$entry]"), CancellationToken.None)
+            let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
+            Assert.Contains(if partial { "EOF" } else { "unexpected" }, failure.Message, StringComparison.OrdinalIgnoreCase)
+        } finally {
+            await transport.DisposeAsync()
+        }
+    }
+
+    @Theory
+    @InlineData("{\"exit\":{\"code\":0}}", false)
+    @InlineData("{\"closeTransport\":{}}", true)
+    public async func TerminalEntry_DrainsBufferedNativeInputWithoutWaitingForEof(entry string, partial bool) Task {
+        using let dir = TestTempDirectory("peer-native-cutoff")
+        let script = dir.ChildPath("script.json")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[{\"wait\":{\"step\":\"release\"}},$entry]")
+        File.WriteAllText(state, "")
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--state-file")
+        start.ArgumentList.Add(state)
+        using let proc = Process.Start(start)!!
+        try {
+            if partial {
+                let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
+                await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length)
+                await proc.StandardInput.BaseStream.FlushAsync()
+            } else {
+                await ContentLengthWriter(proc.StandardInput.BaseStream).WriteFrameAsync(
+                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
+            }
+            File.AppendAllText(state, "{\"step\":\"release\",\"outcome\":null}\n")
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.Equal(1, proc.ExitCode)
+            let err = await proc.StandardError.ReadToEndAsync()
+            Assert.Contains(if partial { "EOF" } else { "unexpected" }, err, StringComparison.OrdinalIgnoreCase)
+        } finally {
+            if !proc.HasExited { proc.Kill(true) }
+        }
+    }
+
+    @Fact
+    public async func BlockedStdout_CannotOutlivePeerDeadline() Task {
+        using let dir = TestTempDirectory("peer-blocked-output")
+        let script = dir.ChildPath("script.json")
+        File.WriteAllText(script, "[{\"stdout\":{\"text\":\"${String('a', 2 * 1024 * 1024)}\"}}]")
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--timeout-ms")
+        start.ArgumentList.Add("500")
+        using let proc = Process.Start(start)!!
+        try {
+            // Deliberately leave stdout unread until the process exits.
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            if proc.ExitCode != 124 {
+                Assert.Equal(1, proc.ExitCode)
+                let err = await proc.StandardError.ReadToEndAsync()
+                Assert.Contains("timed out", err, StringComparison.Ordinal)
+            }
+        } finally {
+            if !proc.HasExited { proc.Kill(true) }
+        }
+    }
+
+    @Fact
+    public async func CommandLine_RejectsDuplicateCoordinationAliases() Task {
+        using let dir = TestTempDirectory("peer-duplicate-options")
+        let script = dir.ChildPath("script.json")
+        File.WriteAllText(script, "[{\"exit\":{\"code\":0}}]")
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--results-dir")
+        start.ArgumentList.Add(dir.ChildPath("first"))
+        start.ArgumentList.Add("--results-file")
+        start.ArgumentList.Add(dir.ChildPath("second"))
+        using let proc = Process.Start(start)!!
+        try {
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            Assert.NotEqual(0, proc.ExitCode)
+            let err = await proc.StandardError.ReadToEndAsync()
+            Assert.Contains("duplicate", err, StringComparison.OrdinalIgnoreCase)
+        } finally {
+            if !proc.HasExited { proc.Kill(true) }
+        }
+    }
+
+    private func PeerStart(script string) ProcessStartInfo {
+        let exe = if OperatingSystem.IsWindows() { "galaxy-conformance-peer.exe" } else { "galaxy-conformance-peer" }
+        let info = ProcessStartInfo{
+            FileName: Path.Combine(AppContext.BaseDirectory, exe), UseShellExecute: false, CreateNoWindow: true,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        info.ArgumentList.Add("--script")
+        info.ArgumentList.Add(script)
+        info.ArgumentList.Add("--schema-bundle")
+        info.ArgumentList.Add(Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json"))
+        return info
+    }
+
+    @Fact
     public async func ExpectAndReply_SupportCaptureRefAndBothIdKinds() Task {
         using let harness = InMemoryPeerHarness()
         let script = PeerJson.Parse(

@@ -3,8 +3,6 @@ package Spike.S11.Tests
 import Galaxy.Testing.Common
 import System
 import System.IO
-import System.Security.Cryptography
-import System.Text.Json
 import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
@@ -232,38 +230,8 @@ public class S11ArtifactsFixture : IAsyncLifetime {
         }
         Assert.False(string.IsNullOrWhiteSpace(commit), "Expected a commit for the S7 NativeAOT publish.")
         let pending = Path.Combine(evidenceDir, "aot-manifest.pending")
-        WriteAotManifest(pending, commit, executable)
+        S7AotManifest.Write(pending, commit, CurrentRid, executable)
         File.Move(pending, Path.Combine(evidenceDir, "aot-manifest.json"))
-    }
-
-    private func WriteAotManifest(path string, commit string, executable string) {
-        let publishDir = Path.GetDirectoryName(executable)!!
-        let files = Directory.GetFiles(publishDir, "*", SearchOption.AllDirectories)
-        Array.Sort(files, StringComparer.Ordinal)
-        var executableHash string? = nil
-        using let output = File.Create(path)
-        using let writer = Utf8JsonWriter(output)
-        writer.WriteStartObject()
-        writer.WriteString("commit", commit)
-        writer.WriteString("rid", CurrentRid)
-        writer.WriteString("form", "aot")
-        writer.WriteStartArray("files")
-        for file in files {
-            using let stream = File.OpenRead(file)
-            let hash = Convert.ToHexStringLower(SHA256.HashData(stream))
-            writer.WriteStartObject()
-            writer.WriteString("path", Path.GetRelativePath(publishDir, file).Replace(Path.DirectorySeparatorChar, '/'))
-            writer.WriteNumber("bytes", stream.Length)
-            writer.WriteString("sha256", hash)
-            writer.WriteEndObject()
-            if file == executable {
-                executableHash = hash
-            }
-        }
-        writer.WriteEndArray()
-        Assert.NotNull(executableHash)
-        writer.WriteString("executableSha256", executableHash)
-        writer.WriteEndObject()
     }
 
     private func AssertNoIlWarnings(buildOutput string, context string) {

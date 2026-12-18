@@ -1,7 +1,9 @@
 import shutil
+import stat
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 from package_assets import CHECKS, inventory, verify_layout
 
@@ -59,3 +61,30 @@ class PackageCompletionTests(unittest.TestCase):
         layout["publishBytesExcludingDebugSymbols"] -= 5
         with self.assertRaisesRegex(ValueError, "total does not equal"):
             verify_layout(self.publish, "linux-x64", "aot", layout)
+
+    def test_inventory_rejects_directory_and_file_symlinks_even_in_debug_paths(self):
+        for directory_link, link_name, target_name in (
+            (True, "linked.dSYM", "licenses"),
+            (False, "linked.pdb", "QuickJS-NOTICE.md"),
+        ):
+            with self.subTest(link=link_name):
+                link = self.publish / link_name
+                try:
+                    link.symlink_to((self.publish / target_name).resolve(), target_is_directory=directory_link)
+                except (OSError, NotImplementedError) as err:
+                    self.skipTest(f"Symlink creation unavailable: {err}")
+                try:
+                    with patch("package_assets.hashlib.file_digest", side_effect=AssertionError("Hashed before checking for links")):
+                        for include_debug in (False, True):
+                            with self.assertRaisesRegex(ValueError, f"Symlinks and reparse points.*{link_name}"):
+                                inventory(self.publish, include_debug=include_debug)
+                finally:
+                    link.unlink()
+
+    def test_inventory_rejects_windows_reparse_attribute_on_directory(self):
+        junction = self.publish / "licenses"
+        with patch("package_assets.os") as windows, patch("package_assets._get_file_attributes", create=True) as attributes:
+            windows.name = "nt"
+            attributes.side_effect = lambda path: stat.FILE_ATTRIBUTE_REPARSE_POINT if path == str(junction) else 0
+            with self.assertRaisesRegex(ValueError, "Symlinks and reparse points.*licenses"):
+                inventory(self.publish)

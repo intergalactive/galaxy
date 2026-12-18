@@ -2,11 +2,20 @@
 
 import hashlib
 import http.client
+import os
 import queue
 import re
 import ssl
+import stat
 import subprocess
 import threading
+
+if os.name == "nt":
+    import ctypes
+
+    _get_file_attributes = ctypes.WinDLL("kernel32", use_last_error=True).GetFileAttributesW
+    _get_file_attributes.argtypes = [ctypes.c_wchar_p]
+    _get_file_attributes.restype = ctypes.c_uint32
 
 
 CHECKS = ("S8:bash+powershell", "S9:quickjs+sandbox", "S10:tls+websocket")
@@ -30,17 +39,43 @@ def expected_assets(rid, form):
     return LICENSES | {"Spike.S7.Combined" + exe, *([sqlite] if form == "aot" else [s8, s9])}
 
 
+def _is_windows_reparse_point(path):
+    if os.name != "nt":
+        return False
+    # Windows lstat can resolve reparse tags that are not name surrogates.
+    attributes = _get_file_attributes(str(path))
+    if attributes == 0xFFFFFFFF:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _publish_files(directory):
+    pending = [directory]
+    files = []
+    while pending:
+        path = pending.pop()
+        info = None if _is_windows_reparse_point(path) else path.lstat()
+        if info is None or stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"Symlinks and reparse points are not allowed in an S7 publish: '{path}'.")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+        elif path == directory:
+            raise NotADirectoryError(directory)
+        elif stat.S_ISREG(info.st_mode):
+            files.append((path, info.st_size))
+    return sorted(files)
+
+
 def inventory(directory, *, include_debug=False):
     files = []
-    for path in sorted(directory.rglob("*")):
+    for path, size in _publish_files(directory):
         relative = path.relative_to(directory)
         if not include_debug and (path.suffix.lower() in {".pdb", ".dbg"}
                                   or any(part.endswith(".dSYM") for part in relative.parts)):
             continue
-        if path.is_file():
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            files.append({"path": relative.as_posix(), "bytes": path.stat().st_size, "sha256": digest})
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        files.append({"path": relative.as_posix(), "bytes": size, "sha256": digest})
     return files
 
 

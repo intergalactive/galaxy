@@ -25,6 +25,8 @@ source archives and QuickJS's native build, which produces both link forms.
 The S11 fixture records the commit, RID, form and the relative path, byte count
 and SHA-256 of every published file. S7 verifies the entire directory before
 reusing it, including debug files that do not count toward deployment size.
+Both inventory scans reject symlinks and reparse points (including junctions)
+before hashing, rather than following them out of the publish tree.
 
 [Galaxy.Bench](../../bench/README.md) supports `Content-Length` frames in
 addition to lines, so it can time the actual executable without a proxy or a

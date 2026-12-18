@@ -34,6 +34,7 @@ public class AdmissionGate {
     private var phase Phase = Phase.Admitting
     private var count int64 = 0L
     private var drained TaskCompletionSource? = nil
+    private var releaseSignal TaskCompletionSource? = nil
     private let registrations HashSet[AdmissionLease]?
 
     public init() {
@@ -59,6 +60,45 @@ public class AdmissionGate {
     public func RetireAsync(cancellationToken CancellationToken) Task {
         Close()
         return WaitForDrainAsync(cancellationToken)
+    }
+
+    // Session removal must leave admissions open if any lease is still held.
+    public func TryRetireIfIdle() bool {
+        lock gate {
+            return TryRetireIfIdleCore()
+        }
+    }
+
+    public async func RetireWhenIdleAsync(cancellationToken CancellationToken) Task {
+        while true {
+            let nextRelease = TryRetireOrSubscribe(cancellationToken)
+            if nextRelease == nil {
+                return
+            }
+            await nextRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
+        }
+    }
+
+    private func TryRetireOrSubscribe(cancellationToken CancellationToken) TaskCompletionSource? {
+        lock gate {
+            cancellationToken.ThrowIfCancellationRequested()
+            if TryRetireIfIdleCore() {
+                return nil
+            }
+            // Subscribe in the same critical section as the failed attempt.
+            if releaseSignal == nil {
+                releaseSignal = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            }
+            return releaseSignal
+        }
+    }
+
+    private func TryRetireIfIdleCore() bool {
+        if count != 0L {
+            return false
+        }
+        phase = Phase.Retiring
+        return true
     }
 
     internal func Close() {
@@ -112,11 +152,14 @@ public class AdmissionGate {
     internal func Release(lease AdmissionLease) {
         var toComplete TaskCompletionSource? = nil
         var registration TaskCompletionSource? = nil
+        var nextRelease TaskCompletionSource? = nil
         lock gate {
             let _ = registrations?.Remove(lease)
             registration = lease.SnapshotCompletion
             lease.SnapshotCompletion = nil
             count -= 1L
+            nextRelease = releaseSignal
+            releaseSignal = nil
             if count == 0L {
                 toComplete = drained
                 drained = nil
@@ -125,5 +168,6 @@ public class AdmissionGate {
         // Even asynchronous continuations can synchronously call a dispatcher's Post.
         let _ = registration?.TrySetResult()
         let _ = toComplete?.TrySetResult()
+        let _ = nextRelease?.TrySetResult()
     }
 }

@@ -36,6 +36,8 @@ public class IdentitySlot[T] {
         }
     }
 
+    // The commit action is the atomic publication step, not a place to sample
+    // injected clocks or run external work.
     public func TryCommit(expected IdentityToken[T], commit Action) bool {
         ArgumentNullException.ThrowIfNull(commit, "commit")
         lock gate {

@@ -58,6 +58,7 @@ public class BenchmarkTests {
         Assert.Equal("test-host", doc.RootElement.GetProperty("runnerLabel").GetString())
         Assert.Equal("abc123", doc.RootElement.GetProperty("commit").GetString())
         Assert.Equal(1, doc.RootElement.GetProperty("n").GetInt32())
+        Assert.False(doc.RootElement.TryGetProperty("hotPath", out _))
     }
 
     @Fact

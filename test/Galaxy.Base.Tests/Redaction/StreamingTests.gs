@@ -1,0 +1,156 @@
+package Galaxy.Base.Tests.Redaction
+
+import Galaxy.Base.Redaction
+import Galaxy.Base.Time
+import System
+import System.IO
+import System.Text
+import System.Text.Json
+import Xunit
+
+public class StreamingTests {
+    @Fact
+    public func EveryTwoAndThreeChunkSplitAndSingleCharactersProduceOneMarker() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let raw = "unique-\"\\\n🌠"
+        using let lease = filter.Register(raw)
+        for token in []string{raw, Convert.ToBase64String(Encoding.UTF8.GetBytes(raw)),
+                JsonEncodedText.Encode(raw).ToString(), "ghp_" + String('Z', 36), "Bearer opaque.value"} {
+            for a in 0 ... token.Length + 1 {
+                for b in a ... token.Length + 1 {
+                    using let dest = StringWriter()
+                    using let stream = filter.CreateStream(dest)
+                    stream.Write("<" + token.Substring(0, a))
+                    stream.Write(token.Substring(a, b - a))
+                    stream.Write(token.Substring(b) + ">")
+                    stream.Complete()
+                    Assert.Equal("<******>", dest.ToString())
+                }
+            }
+            using let output = StringWriter()
+            using let writer = filter.CreateStream(output)
+            for c in token {
+                writer.Write(c.ToString())
+            }
+            writer.Flush()
+            writer.Dispose()
+            Assert.Equal("******", output.ToString())
+        }
+    }
+
+    @Fact
+    public func InternalDrainBoundariesPreserveBothLookbehindAndOverlaps() {
+        let filter = RedactionFilter(TimeProvider.System)
+        using let one = filter.Register("abcdef")
+        using let two = filter.Register("defghi")
+        using let three = filter.Register("efg")
+        for token in []string{"abcdefghi", String('Q', 76) + "APIM12345Q==", "galaxyrd_" + String('a', 43)} {
+            for i in 0 ... token.Length + 1 {
+                let prefix = String('-', 8000 - i)
+                let suffix = String('!', 512)
+                using let dest = StringWriter()
+                let writer = filter.CreateStream(dest)
+                writer.Write(prefix + token + suffix)
+                Assert.True(dest.ToString().Length > 0)
+                writer.Dispose()
+                Assert.Equal(prefix + "******" + suffix, dest.ToString())
+                Assert.Equal("******", filter.Redact(token))
+            }
+        }
+    }
+
+    @Fact
+    public func AdjacentTokensAreValidatedBeyondTheDrainBoundary() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let token = "github_pat_" + String('n', 82)
+        let prefix = String('.', 7999)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix + token + token + token + " end")
+        stream.Complete()
+        Assert.Equal(prefix + "****************** end", output.ToString())
+    }
+
+    @Fact
+    public func AcceptedSecretsSurviveDisposalExpiryAndRotationButLaterOccurrencesDoNot() {
+        for mode in 0 ... 3 {
+            let clock = ManualTimeProvider()
+            let filter = RedactionFilter(clock)
+            using let lease = filter.RegisterProviderKey("host", "buffered-secret", clock.GetUtcNow().AddSeconds(1))
+            using let output = StringWriter()
+            using let writer = filter.CreateStream(output)
+            writer.Write("buffered-secret buffered-")
+            switch mode {
+                case 0 { lease.Dispose() }
+                case 1 { clock.Advance(TimeSpan.FromSeconds(2)) }
+                case 2 {
+                    for i in 0 ... 16 {
+                        let _ = filter.RegisterProviderKey("host", "new-key-$i")
+                    }
+                }
+            }
+            writer.Write("secret buffered-secret")
+            writer.Flush()
+            Assert.Equal("****** ****** buffered-secret", output.ToString())
+        }
+    }
+
+    @Fact
+    public func OlderSnapshotsProtectLongPartialValuesAcrossMultipleDrains() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let body = String('x', 10000)
+        using let lease = filter.Register("old-$body-end")
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        let prefix = String('.', 32760)
+        stream.Write(prefix + "old-")
+        lease.Dispose()
+        using let next = filter.Register("other-value")
+        stream.Write("$body-end other-")
+        next.Dispose()
+        stream.Write("value other-value")
+        stream.Complete()
+        Assert.Equal(prefix + "****** ****** other-value", output.ToString())
+    }
+
+    @Fact
+    public func DoubledPasswordQuotesCanStraddleBothInputAndDrainBoundaries() {
+        let filter = RedactionFilter(TimeProvider.System)
+        for quote in []string{"\"", "'"} {
+            let shortValue = "Password=${quote}before${quote}${quote}after$quote;next"
+            Assert.Equal("******;next", filter.Redact(shortValue))
+            let first = "Pwd=" + quote + String('a', 8186) + quote
+            using let output = StringWriter()
+            using let stream = filter.CreateStream(output)
+            stream.Write(first)
+            stream.Write(quote + "after" + quote + ";next")
+            stream.Complete()
+            Assert.Equal("******;next", output.ToString())
+        }
+    }
+
+    @Fact
+    public func LongOpenRunsAndLongRegisteredValuesDoNotLeakAtWindowEdges() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let longValue = "head" + String('x', 18000) + "tail"
+        using let lease = filter.Register(longValue)
+        let input = String('.', 50001) + longValue + "!"
+        using let dest = StringWriter()
+        let stream = filter.CreateStream(dest)
+        for c in input {
+            stream.Write(c.ToString())
+        }
+        stream.Complete()
+        Assert.Equal(String('.', 50001) + "******!", dest.ToString())
+        lease.Dispose()
+        let body = String('a', 50000)
+        for value in []string{"Bearer $body", "-Password \"a $body b\"", "x-ghcr-signature=$body",
+                "eyJhbGciOiA.$body.end"} {
+            using let output = StringWriter()
+            let writer = filter.CreateStream(output)
+            writer.Write("safe $value ok")
+            writer.Complete()
+            Assert.Equal("safe ****** ok", output.ToString())
+        }
+    }
+}

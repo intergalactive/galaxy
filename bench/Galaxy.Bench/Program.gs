@@ -18,7 +18,7 @@ func Main(args []string) int32 {
             return 0
         }
         if args.Length >= 3 && args[0] == "run" {
-            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n"})
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction"})
             let options = RunOptions(
                 flags.GetValueOrDefault("--commit", Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "unknown"),
                 flags.GetValueOrDefault("--rid", RuntimeInformation.RuntimeIdentifier),
@@ -27,13 +27,19 @@ func Main(args []string) int32 {
                 int32.Parse(flags.GetValueOrDefault("--warmup", "1"), CultureInfo.InvariantCulture),
                 int32.Parse(flags.GetValueOrDefault("--n", "10"), CultureInfo.InvariantCulture)
             )
-            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, nil)
+            var hotPaths HotPathSuite? = nil
+            if bool.Parse(flags.GetValueOrDefault("--redaction", "false")) {
+                let suite = HotPathSuite()
+                suite.RegisterRedaction()
+                hotPaths = suite
+            }
+            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, hotPaths)
             File.WriteAllText(args[2], report.ToJson())
             Console.WriteLine("Wrote ${args[2]}.")
             return 0
         }
         Console.Error.WriteLine(
-            "Usage: galaxy-bench run TARGET.json REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N]\n" +
+            "Usage: galaxy-bench run TARGET.json REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true]\n" +
             "       galaxy-bench compare BASELINE.json CANDIDATE.json [--ms 200] [--percent 10]"
         )
     } catch (ex Exception) {

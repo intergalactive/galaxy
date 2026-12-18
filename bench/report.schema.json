@@ -37,6 +37,7 @@
       "type": "object",
       "propertyNames": {
         "enum": [
+          "redaction_1mib_100", "redaction_1mib_shared_prefix_1024",
           "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
           "resume_hydrate", "resume_orphan_scan", "diff", "image_stage",
           "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
@@ -60,6 +61,7 @@
             "status": { "const": "ok" },
             "unit": { "enum": ["ms", "bytes", "count"] },
             "median": { "$ref": "#/$defs/value" },
+            "medianMiBPerSecond": { "$ref": "#/$defs/value" },
             "p95": { "$ref": "#/$defs/value" },
             "min": { "$ref": "#/$defs/value" },
             "samples": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/value" } }

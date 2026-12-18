@@ -36,6 +36,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0014](0014-event-envelope-persistence-and-stability.md) | Event Envelope, Persistence and Stability | Accepted | 2026-12-17 |
 | [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
+| [0021](0021-redaction-filter-and-sink-canary.md) | Redaction Filter and Sink Canary | Accepted | 2026-12-18 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |
 | [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |

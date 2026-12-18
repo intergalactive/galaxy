@@ -1,0 +1,56 @@
+{
+  "areas": {
+    "options": ["16 §4.2"],
+    "launch": ["16 §4.3", "16 §4.4", "16 §4.5", "16 §4.6"],
+    "framing": ["16 §5.1"],
+    "handshake": ["16 §6"],
+    "lifecycle": ["16 §7.1", "16 §7.2", "16 §7.3"],
+    "recovery": ["16 §7.4"],
+    "sessions": ["16 §8.3", "16 §8.4", "16 §8.5"],
+    "messaging": ["16 §9.1", "16 §9.2"],
+    "events": ["16 §10.1", "16 §10.2", "16 §10.3"],
+    "resync": ["16 §10.4"],
+    "callbacks": [
+      "16 §11.1", "16 §11.2", "16 §11.3", "16 §11.4", "16 §11.5", "16 §11.6",
+      "16 §11.7", "16 §11.8", "16 §11.9", "16 §11.11", "16 §11.12", "16 §11.13", "16 §11.14"
+    ],
+    "archive": ["16 §8.1"],
+    "sessionfs": ["16 §11.10"],
+    "inference": ["16 §11.16"],
+    "replay": ["16 §12.5"]
+  },
+  "requiredSections": [
+    "16 §4", "16 §5.1", "16 §5.2", "16 §5.3", "16 §5.4", "16 §5.5", "16 §5.6",
+    "16 §6", "16 §7", "16 §7.4", "16 §8", "16 §9", "16 §10", "16 §10.4",
+    "16 §11.2", "16 §11.3", "16 §11.4", "16 §11.5", "16 §11.8", "16 §11.10",
+    "16 §11.11", "16 §11.12"
+  ],
+  "otherSections": [
+    "16 §1", "16 §2", "16 §3", "16 §3.1", "16 §4.1", "16 §4.7", "16 §5", "16 §5.7",
+    "16 §8.2", "16 §8.6", "16 §8.7", "16 §8.8", "16 §9.3", "16 §11", "16 §11.15",
+    "16 §12", "16 §12.1", "16 §12.2", "16 §12.3", "16 §12.4", "16 §12.5.1", "16 §12.5.2",
+    "16 §12.5.3", "16 §12.5.4", "16 §12.5.5", "16 §12.5.6", "16 §12.5.7", "16 §12.5.8",
+    "16 §12.5.9", "16 §12.6", "16 §13", "16 §14", "16 §15", "16 §15.1", "16 §15.2",
+    "16 §16", "16 §16.1", "16 §16.2", "16 §16.3", "16 §16.4", "16 §16.5", "16 §16.6",
+    "16 §16.7", "16 §17", "16 §18", "16 §19"
+  ],
+  "features": {
+    "uri over wss:// (§4.7)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "daemon kind (§4.1)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "inprocess (§5.5)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "parent-process and joinSession, for extensions (§5.4)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "MessagePack (§5.7)": { "dotnet": "later", "python": "later", "typescript": "later" },
+    "Network callbacks (§11.13)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "Canvases (§11.15)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "Workflows and the extension launch provider (§11.16)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "AHP host, startAhpHost (§15.2)": { "dotnet": "yes", "python": "later", "typescript": "later" },
+    "Runtime registry watcher (§15.1)": { "dotnet": "yes", "python": "later", "typescript": "later" }
+  },
+  "divergences": {
+    "Cancelling a call (§5.1)": {
+      "declaredFor": ["python"],
+      "python": "Task cancellation is the token. When the awaiting task is cancelled, the SDK sends `$/cancelRequest` and re-raises `asyncio.CancelledError` at once, as asyncio requires. A result that arrives later is discarded, so a result the runtime committed first is not returned. This is a declared divergence from §5.1; conformance scenarios state Python's expectation with `expectFor` (§12.6).",
+      "typescript": "Every call takes `{signal?: AbortSignal}`. On abort the SDK sends `$/cancelRequest` and keeps waiting. `-32800` rejects with a `DOMException` named `AbortError`, and a normal result resolves as usual."
+    }
+  }
+}

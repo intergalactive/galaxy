@@ -71,7 +71,8 @@ public class RepositoryTests {
         try {
             for project in solution.Descendants("Project") {
                 let path = project.Attribute("Path")!!.Value.Replace('\\', '/')
-                if !path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) {
+                if !path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) &&
+                   !path.StartsWith("conformance/", StringComparison.OrdinalIgnoreCase) {
                     continue
                 }
                 let doc = XDocument.Load(Path.Combine(root, path))
@@ -83,7 +84,8 @@ public class RepositoryTests {
                 assemblies.Add(assembly)
                 Assert.True(products.Add(name), "Duplicate product: $name")
             }
-            for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {
+            for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy",
+                                     "Galaxy.Conformance.Runner", "Galaxy.Conformance.Patterns"} {
                 Assert.Contains(required, products)
             }
             let suppressionPath = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "async-discipline-suppressions.txt")

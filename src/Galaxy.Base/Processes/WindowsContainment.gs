@@ -161,10 +161,12 @@ internal shared class WindowsContainment {
                 return
             }
             if command == "list" {
-                writer.WriteLine(Snapshot(job, process))
+                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> Snapshot(job, process)))
             } else if command == "kill" {
-                Check(WindowsNative.TerminateJob(job, 1))
-                writer.WriteLine("ok")
+                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> {
+                    Check(WindowsNative.TerminateJob(job, 1))
+                    return "ok"
+                }))
             } else {
                 throw IOException("Unknown containment supervisor request.")
             }

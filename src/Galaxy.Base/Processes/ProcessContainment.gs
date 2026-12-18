@@ -3,7 +3,6 @@ package Galaxy.Base.Processes
 import Galaxy.Base
 import System
 import System.Collections.Generic
-import System.Diagnostics
 import System.IO
 import System.Runtime.ExceptionServices
 import System.Threading
@@ -19,6 +18,7 @@ public class ProcessContainment : IAsyncDisposable {
     public prop Limitation string? -> backend.Limitation
     private let backend ContainmentBackend
     private var disposed bool
+    private var drainConfirmed bool
 
     private init(backend ContainmentBackend) {
         this.backend = backend
@@ -26,6 +26,11 @@ public class ProcessContainment : IAsyncDisposable {
 
     public async func GetLiveMembersAsync() Task[IReadOnlyList[int32]] {
         return (await backend.SnapshotAsync()).Members
+    }
+
+    // Snapshot once; null means the root has not been observed exiting.
+    public async func TryGetExitCodeAsync() Task[int32?] {
+        return (await backend.SnapshotAsync()).ExitCode
     }
 
     public async func WaitForExitAsync(cancellationToken CancellationToken) Task[int32] {
@@ -42,37 +47,74 @@ public class ProcessContainment : IAsyncDisposable {
     public async func TerminateAsync(gracePeriod TimeSpan) Task {
         ArgumentOutOfRangeException.ThrowIfLessThan(gracePeriod, TimeSpan.Zero)
         ArgumentOutOfRangeException.ThrowIfGreaterThan(gracePeriod, TimeSpan.FromSeconds(5))
-        if !(await backend.SnapshotAsync()).HasLiveMembers {
+        if drainConfirmed {
             return
         }
-        await backend.SignalAsync(false)
-        let graceful = Stopwatch.StartNew()
-        for graceful.Elapsed < gracePeriod {
-            if !(await backend.SnapshotAsync()).HasLiveMembers {
+        if gracePeriod > TimeSpan.Zero && !OperatingSystem.IsWindows() {
+            if await DrainPhaseAsync(false, gracePeriod) == nil {
+                drainConfirmed = true
                 return
             }
+        }
+        if let unresolved = await DrainPhaseAsync(true, TimeSpan.FromSeconds(5)) {
+            throw TimeoutException("Could not confirm process containment cleanup. $unresolved")
+        }
+        drainConfirmed = true
+    }
+
+    private func DrainPhaseAsync(hard bool, duration TimeSpan) Task[string?] {
+        let deadline = CancellationTokenSource(duration)
+        return EndDrainPhaseAsync(DrainTreeAsync(hard, deadline.Token), deadline)
+    }
+
+    private async func EndDrainPhaseAsync(drain Task[string?], deadline CancellationTokenSource) Task[string?] {
+        using let timer = deadline
+        return await drain
+    }
+
+    private async func DrainTreeAsync(hard bool, token CancellationToken) Task[string?] {
+        var unresolved string? = "In-scope processes (root PID $RootPid) not observable."
+        var signal = true
+        for !token.IsCancellationRequested {
+            if signal {
+                await TrySignalAsync(backend.SignalAsync(hard, token))
+            }
+            unresolved = await UnconfirmedAsync(backend.SnapshotAsync(token))
+            if unresolved == nil {
+                return nil
+            }
+            signal = hard
             await Task.Delay(10)
         }
+        return unresolved
+    }
 
-        let hard = Stopwatch.StartNew()
-        for {
-            await backend.SignalAsync(true)
-            let snapshot = await backend.SnapshotAsync()
-            if !snapshot.HasLiveMembers {
-                return
-            }
-            if hard.Elapsed >= TimeSpan.FromSeconds(5) {
-                throw TimeoutException("Could not confirm process containment cleanup. ${snapshot.DescribeSurvivors()}")
-            }
-            await Task.Delay(10)
+    private async func TrySignalAsync(signal Task) Task {
+        try {
+            await signal
+        } catch (IOException) { }
+          catch (OperationCanceledException) { }
+          catch (ObjectDisposedException) { }
+    }
+
+    private async func UnconfirmedAsync(read Task[ContainmentSnapshot]) Task[string?] {
+        try {
+            let snapshot = await read
+            return if snapshot.HasLiveMembers { snapshot.DescribeSurvivors() } else { nil }
+        } catch (ex IOException) {
+            return "In-scope processes (root PID $RootPid) not observable: ${ex.Message}"
+        } catch (OperationCanceledException) {
+            return "In-scope processes (root PID $RootPid) not observable: supervisor did not respond."
+        } catch (ObjectDisposedException) {
+            return "In-scope processes (root PID $RootPid) not observable: supervisor connection closed."
         }
     }
 
     // The caller owns the pumps and their cancellation source. This method never
     // starts a competing read, nor waits for a pipe writer beyond the deadline.
-    public func DrainOutputAsync(stdoutPump Task, stderrPump Task, timeout TimeSpan) Task[bool] {
+    public func DrainOutputAsync(stdoutPump Task, stderrPump Task, timeout TimeSpan, clock TimeProvider? = nil) Task[bool] {
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero)
-        let deadline = CancellationTokenSource(timeout)
+        let deadline = CancellationTokenSource(timeout, clock ?? TimeProvider.System)
         return DrainResultAsync(WaitForPumpsAsync(stdoutPump, stderrPump, deadline.Token), deadline)
     }
 
@@ -163,8 +205,8 @@ internal interface ContainmentBackend {
     prop StandardOutput Stream { get; }
     prop StandardError Stream { get; }
     prop Limitation string? { get; }
-    func SnapshotAsync() Task[ContainmentSnapshot];
-    func SignalAsync(hard bool) Task;
+    func SnapshotAsync(token CancellationToken = default(CancellationToken)) Task[ContainmentSnapshot];
+    func SignalAsync(hard bool, token CancellationToken = default(CancellationToken)) Task;
     func ReleaseAsync() Task;
 }
 
@@ -173,17 +215,20 @@ internal class ContainmentSnapshot {
     internal let Members IReadOnlyList[int32]
     internal let HasLiveMembers bool
     internal let Suspected IReadOnlyList[int32]
+    private let possiblyMore bool
 
     internal init(exitCode int32?, members IReadOnlyList[int32], possiblyMore bool, suspected IReadOnlyList[int32]? = nil) {
         ExitCode = exitCode
         Members = members
         Suspected = suspected ?? Array.Empty[int32]()
+        this.possiblyMore = possiblyMore
         HasLiveMembers = possiblyMore || members.Count != 0 || Suspected.Count != 0
     }
 
     internal func DescribeSurvivors() string {
         let members = String.Join(", ", Members)
         let suspected = String.Join(", ", Suspected)
-        return "Observed survivors: [$members]; unresolved PIDs: [$suspected]."
+        let visibility = if possiblyMore { " Other in-scope processes could not be ruled out." } else { "" }
+        return "Observed survivors: [$members]; unresolved PIDs: [$suspected].$visibility"
     }
 }

@@ -8,6 +8,8 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class AuthoringProfileTests {
+    private const EventRequired string = "\"id\",\"timestamp\",\"parentId\",\"type\",\"data\""
+
     @Fact
     public func SharedRootEventDataCannotBypassTheNamedDispatch() {
         using let fixture = SchemaFixture()
@@ -15,7 +17,7 @@ public class AuthoringProfileTests {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\",\"properties\":{\"notice\":{\"type\":\"string\"}}}}}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
@@ -67,7 +69,7 @@ public class AuthoringProfileTests {
             let _ = definitions.Remove("SessionEventEnvelope")
         }
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"agentId\":{\"type\":\"integer\"}}}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/agentId:",
@@ -78,8 +80,10 @@ public class AuthoringProfileTests {
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
-    @Fact
-    public func EventVariantCannotMakeARequiredOpaqueFieldOptional() {
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func EventVariantMustRequireSharedOpaqueFieldsEvenWithoutRedeclaringThem(redeclared bool) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(path))!!
@@ -88,13 +92,23 @@ public class AuthoringProfileTests {
         envelope["required"]!!.AsArray().Add("metadata")
         envelope["properties"]!!["metadata"] = JsonNode.Parse("{\"x-raw-json\":true}")
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
-            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"metadata\":{\"x-raw-json\":true}}}")
+        let variant = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}}}")!!
+        definitions["Case"] = variant
+        if redeclared {
+            variant["properties"]!!["metadata"] = JsonNode.Parse("{\"x-raw-json\":true}")
+        }
         File.WriteAllText(path, root.ToJsonString())
-        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/metadata:",
-            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+        let error = Assert.Single(SchemaLint.Check(fixture.Dir))
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/required:", error, StringComparison.Ordinal)
+        Assert.Contains("metadata", error, StringComparison.Ordinal)
 
-        definitions["Case"]!!["required"]!!.AsArray().Add("metadata")
+        if redeclared {
+            variant["required"]!!.AsArray().Add("metadata")
+        } else {
+            definitions["RequiresMetadata"] = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"metadata\"]}")
+            variant["allOf"] = JsonNode.Parse("[{\"$$ref\":\"#/definitions/RequiresMetadata\"}]")
+        }
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
@@ -109,7 +123,7 @@ public class AuthoringProfileTests {
         definitions["SessionEventEnvelope"]!!["properties"]!!["metrics"] =
             JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"label\":{\"type\":\"string\"}}}")
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}," +
             "\"metrics\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"x-raw-json\":true}}}}}")
         File.WriteAllText(path, root.ToJsonString())
@@ -164,11 +178,12 @@ public class AuthoringProfileTests {
         let owner = if key == "kind" { "Decision" } else { "SessionEvent" }
         let first = if literal == "const" { "\"const\":\"first\"" } else { "\"enum\":[\"first\"]" }
         let marker = if key == "kind" { "" } else { "\"stability\":\"experimental\"," }
+        let required = if key == "type" { EventRequired } else { "\"$key\"" }
         definitions["BaseCase"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"object\"}}}")
-        definitions["FirstCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[\"$key\"],\"allOf\":[" +
+        definitions["FirstCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[$required],\"allOf\":[" +
             "{\"type\":\"object\",\"properties\":{\"$key\":{$first,\"maxLength\":20}}}," +
             "{\"$$ref\":\"#/definitions/BaseCase\"}]}")
-        definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[\"$key\"]," +
+        definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[$required]," +
             "\"properties\":{\"$key\":{\"const\":\"second\"},\"data\":{\"type\":\"object\"}}}")
         definitions[owner] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/FirstCase\"},{\"$$ref\":\"#/definitions/SecondCase\"}]}")
         File.WriteAllText(path, root.ToJsonString())

@@ -8,7 +8,7 @@
       "type": "object",
       "stability": "experimental",
       "additionalProperties": true,
-      "required": ["type", "origin", "data"],
+      "required": ["id", "timestamp", "parentId", "type", "data", "origin"],
       "properties": {
         "type": { "const": "fixture.notice" },
         "origin": { "type": "string" },

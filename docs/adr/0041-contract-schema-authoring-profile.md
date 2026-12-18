@@ -47,8 +47,10 @@ on the variants themselves.
 
 Known union branches are emitted from their declared shapes, including
 typed fields and explicitly allowed extra keys that appear only on a particular
-event envelope. Except for the `type` discriminator, variant-specific `data`,
-and boolean `ephemeral` pins, a variant may repeat a shared envelope field
+event envelope. Every dispatch branch must require all fields required by the
+shared envelope, directly or through its base, even when the branch does not
+redeclare their schemas. Except for the `type` discriminator, variant-specific
+`data`, and boolean `ephemeral` pins, a variant may repeat a shared envelope field
 only with the same resolved generated representation and requiredness.
 Nested members are compared by wire name, not declaration order, including
 their nullability, opacity and requiredness. Incompatible redeclarations fail

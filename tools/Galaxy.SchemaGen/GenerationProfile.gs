@@ -150,6 +150,13 @@ internal shared class GenerationProfile {
             let anchor = references.UpdateDynamicAnchor(container, nil)
             for arm in arms.EnumerateArray() {
                 let variant = ObjectShape(references, arm, anchor, unconditionalOnly: true, opaqueRaw: true)
+                let missing = common.Required.Where(wire -> !variant.Required.Contains(wire)).Order(StringComparer.Ordinal).ToArray()
+                if missing.Length > 0 {
+                    let declaration = ResolveSchema(references, arm, anchor)
+                    let path = references.PathOf(declaration)
+                    let suffix = if Field(declaration, "required").ValueKind == JsonValueKind.Array { "/required" } else { "" }
+                    Error(errors, "$path$suffix", "variant must require shared envelope fields: ${string.Join(", ", missing)}")
+                }
                 for wire, field in variant.Fields {
                     if wire is "type" or "data" { continue }
                     let sharedField = common.Fields.GetValueOrDefault(wire, Field(defaults, wire))
@@ -161,7 +168,8 @@ internal shared class GenerationProfile {
                               IsBooleanPin(references, field, variantAnchor)
                     let sharedRequired = common.Required.Contains(wire)
                     let variantRequired = variant.Required.Contains(wire)
-                    if (sharedRequired != variantRequired && !(pin && variantRequired)) ||
+                    if sharedRequired && !variantRequired { continue }
+                    if (!sharedRequired && variantRequired && !pin) ||
                        (!pin && !emitter.SameMemberRepresentation(document, wire, sharedField, sharedAnchor, field, variantAnchor)) {
                         if reported.Add(field) {
                             Error(errors, references.PathOf(field), "variant field must match the shared envelope's generated representation and requiredness")

@@ -174,8 +174,8 @@ public class GenerationTests {
     @InlineData("\"patternProperties\":{\"^type$\":false},", "unsupported discriminator 'type'")
     @InlineData("\"patternProperties\":{\"^type$\":{\"not\":{}}},", "unsupported discriminator 'type'")
     @InlineData("\"patternProperties\":{\"^type$\":{\"type\":\"string\"}},", "unsupported discriminator 'type'")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"$$ref\":\"#/$$defs/Missing\"}},", "unsupported discriminator 'type'")
-    @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},", "")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"$$ref\":\"#/$$defs/Missing\"}},", "SG026 session-events.schema.json#/patternProperties/^type$/$$ref:")
+    @InlineData("\"if\":{\"$$ref\":\"#/oneOf/0/properties/type\"},", "")
     @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "SG025 session-events.schema.json#/if:")
     public func EventDispatchIgnoresInertTagScopes(enclosing string, errorText string) {
         using let schema = SchemaFixture()
@@ -194,12 +194,13 @@ public class GenerationTests {
     }
 
     @Fact
-    public func KindInferenceDoesNotFollowAStandaloneIfReference() {
+    public func KindInferenceDoesNotApplyAStandaloneIfReference() {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
-                          "\"definitions\":{\"Choice\":{\"type\":\"object\",\"required\":[\"kind\"]," +
-                          "\"if\":{\"$$ref\":\"#/definitions/Missing\"},\"oneOf\":[" +
+                          "\"definitions\":{\"Block\":{\"patternProperties\":{\"^kind$\":false}}," +
+                          "\"Choice\":{\"type\":\"object\",\"required\":[\"kind\"]," +
+                          "\"if\":{\"$$ref\":\"#/definitions/Block\"},\"oneOf\":[" +
                           "{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}," +
                           "\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{\"$$ref\":\"#/definitions/Choice\"}}}]}")
         let output = Path.Combine(schema.Dir, "generated")
@@ -236,7 +237,10 @@ public class GenerationTests {
     @InlineData("{\"then\":ACTIVE,\"$$ref\":\"#/definitions/ProfileCase/then\"}", "/then")
     @InlineData("{\"then\":{\"shapes\":[ACTIVE]},\"$$dynamicRef\":\"#/definitions/ProfileCase/then/shapes/0\"}", "/then/shapes/0")
     @InlineData("{\"then\":{\"a/b\":ACTIVE},\"$$ref\":\"#%2Fdefinitions%2FProfileCase%2Fthen%2Fa~1b\"}", "/then/a~1b")
-    public func GenerationProfileRejectsReachableConditionals(shape string, path string) {
+    @InlineData("{\"if\":ACTIVE}", "/if")
+    @InlineData("{\"then\":ACTIVE}", "/then")
+    @InlineData("{\"else\":ACTIVE}", "/else")
+    public func GenerationProfileRejectsConditionalsAcrossTheDocument(shape string, path string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
             shape.Replace("ACTIVE", "{\"if\":{\"required\":[\"marker\"]},\"then\":{\"required\":[\"receipt\"]}}"))
@@ -270,6 +274,57 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
+    @Fact
+    public func GenerationProfileRejectsResourceAboveAReferencedSchemaInAnOrphanBranch() {
+        using let schema = SchemaFixture()
+        let definitions = schema.Api["definitions"]!!.AsObject()
+        definitions["ProfileCase"] = JsonNode.Parse(
+            "{\"$$ref\":\"#/definitions/ProfileHolder/then/$$defs/Body\"}")
+        definitions["ProfileHolder"] = JsonNode.Parse(
+            "{\"then\":{\"$$id\":\"local\",\"$$defs\":{" +
+            "\"Body\":{\"type\":\"object\",\"properties\":{\"note\":{\"type\":\"string\"}},\"$$ref\":\"#/$$defs/Rule\"}," +
+            "\"Rule\":{\"if\":true,\"then\":{\"required\":[\"receipt\"]}}}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG026 api.schema.json#/definitions/ProfileHolder/then/$$id:", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
+    @InlineData("lifecycle-diagnostics.schema.json", "not", "$$ref", "#/missing")
+    @InlineData("lifecycle-diagnostics.schema.json", "not", "$$ref", "#/title")
+    @InlineData("session-events.schema.json", "not", "$$ref", "#/missing")
+    @InlineData("session-events.schema.json", "not", "$$ref", "#/title")
+    @InlineData("session-events.schema.json", "not", "$$ref", "#/examples/0")
+    @InlineData("session-events.schema.json", "not", "$$ref", "#/definitions")
+    @InlineData("session-events.schema.json", "not", "$$ref", "#/prefixItems/0/not/0")
+    @InlineData("session-events.schema.json", "then", "$$recursiveRef", "#/missing")
+    @InlineData("session-events.schema.json", "if", "$$dynamicRef", "#/missing")
+    public func GenerationProfileRejectsUnresolvedOrNonSchemaFragments(file string, applicator string, key string, reference string) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, file),
+            "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",\"title\":\"Label\"," +
+            "\"examples\":[{}],\"definitions\":{},\"prefixItems\":[{\"not\":[{}]}],\"$applicator\":{\"$key\":\"$reference\"}}")
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG026 $file#/$applicator/$key:", error, StringComparison.Ordinal)
+        Assert.Contains("target '$reference' must resolve to an object or boolean schema position", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func GenerationProfileAcceptsBooleanRpcSchemaTargets() {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf["result"] = JsonNode.Parse("true")
+        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
+            "{\"$$ref\":\"#/server/preview/result\"}")
+        schema.Save()
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated")))
+    }
+
     @Theory
     @InlineData("\"definitions\":{\"SessionEventEnvelope\":{\"if\":true,\"then\":{\"properties\":{\"receipt\":true}}}}",
                 "/definitions/SessionEventEnvelope")
@@ -297,11 +352,11 @@ public class GenerationTests {
     }
 
     @Fact
-    public func GenerationProfileIgnoresInertBranchesAndInstanceData() {
+    public func GenerationProfileAllowsInertConditionalsAndIgnoresInstanceData() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
-            "{\"allOf\":[{\"if\":{\"if\":true,\"then\":true}},{\"then\":{\"if\":true,\"then\":true}}]," +
-            "\"else\":{\"if\":true,\"then\":true}," +
+            "{\"allOf\":[{\"if\":{\"type\":\"integer\"}},{\"then\":{\"type\":\"integer\"}}]," +
+            "\"else\":{\"type\":\"integer\"}," +
             "\"examples\":[{\"if\":true,\"then\":true,\"$$ref\":\"urn:example\"}],\"properties\":{\"value\":{\"type\":\"string\"}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")

@@ -101,9 +101,9 @@ internal class ApiReferences {
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
 
-    internal func AddContractRoot(node JsonElement) {
-        if schemas.TryGetValue(node, out let position) {
-            ContractRoots.Add((node, position.Path))
+    internal func AddContractRoot(path string) {
+        if positions.TryGetValue(path, out let node) {
+            ContractRoots.Add((node, path))
         }
     }
 

@@ -6,31 +6,29 @@ import System.Globalization
 import System.Linq
 import System.Text.Json
 
-internal enum ProfileKeyword { Map, Ignored, Nested }
+internal enum ProfileKeyword { Map, Ignored, Single, List, Either, Unknown }
 
 internal shared class GenerationProfile {
     internal func Check(inputs SchemaInputs) string? {
-        let pending = Stack[(JsonElement, string, string)]()
+        let pending = Stack[(JsonElement, string, string, bool)]()
         for file in []string{"lifecycle-diagnostics.schema.json", "session-events.schema.json", "api.schema.json"} {
             if inputs.Documents.TryGetValue(file, out let root) {
-                pending.Push((root, file, ""))
+                pending.Push((root, file, "", true))
             }
         }
         for (root, path) in inputs.References.ContractRoots.AsEnumerable().Reverse() {
             let separator = path.IndexOf('#')
-            pending.Push((root, path.Substring(0, separator), path.Substring(separator + 1)))
+            pending.Push((root, path.Substring(0, separator), path.Substring(separator + 1), true))
         }
-        let seen = HashSet[(string, string)]()
+        let positions = HashSet[(string, string)]()
+        let references = List[(string, string, string, string)]()
         while pending.TryPop(out let entry) {
-            let (node, file, path) = entry
-            if !seen.Add((file, path)) {
-                continue
+            let (node, file, path, schemaSlot) = entry
+            if schemaSlot && (node.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(node)) {
+                let _ = positions.Add((file, path))
             }
             if node.ValueKind == JsonValueKind.Array {
-                for offset in 0 ... node.GetArrayLength() {
-                    let index = node.GetArrayLength() - offset - 1
-                    pending.Push((node[index], file, "$path/${index.ToString(CultureInfo.InvariantCulture)}"))
-                }
+                PushArray(pending, node, file, path, false)
                 continue
             }
             if node.ValueKind != JsonValueKind.Object {
@@ -45,9 +43,7 @@ internal shared class GenerationProfile {
                 let here = "$path/${SchemaRules.Escape(key)}"
                 if key is "$$ref" or "$$dynamicRef" or "$$recursiveRef" {
                     if let pointer = Pointer(value) {
-                        if let target = ResolvePointer(inputs.Documents[file], pointer) {
-                            pending.Push((target, file, pointer))
-                        }
+                        references.Add((file, here, key, pointer))
                     } else {
                         return "SG026 $file#$here: '$key' must be a same-document JSON Pointer fragment in the interim contract generation profile (#43)."
                     }
@@ -67,20 +63,33 @@ internal shared class GenerationProfile {
                 let kind = if key == "events" && path == "" && file == "session-events.schema.json" {
                     ProfileKeyword.Map
                 } else { Classify(key) }
-                if kind == ProfileKeyword.Map {
-                    if value.ValueKind == JsonValueKind.Object {
-                        for item in value.EnumerateObject().Reverse() {
-                            pending.Push((item.Value, file, "$here/${SchemaRules.Escape(item.Name)}"))
-                        }
+                if kind == ProfileKeyword.Map && value.ValueKind == JsonValueKind.Object {
+                    for item in value.EnumerateObject().Reverse() {
+                        pending.Push((item.Value, file, "$here/${SchemaRules.Escape(item.Name)}", schemaSlot))
                     }
-                } else if kind == ProfileKeyword.Nested {
-                    // This covers single-schema and schema-array keywords across drafts,
-                    // as well as schema-shaped values under unrecognized keywords.
-                    pending.Push((value, file, here))
+                } else if (kind is ProfileKeyword.List or ProfileKeyword.Either) && value.ValueKind == JsonValueKind.Array {
+                    PushArray(pending, value, file, here, schemaSlot)
+                } else if kind != ProfileKeyword.Ignored {
+                    // Inspect unknown values conservatively without making them reference targets.
+                    pending.Push((value, file, here, schemaSlot && (kind is ProfileKeyword.Single or ProfileKeyword.Either)))
                 }
             }
         }
+        // Check the completed document index, not the contents of a reference target in isolation.
+        for (file, path, key, pointer) in references {
+            if !positions.Contains((file, pointer)) {
+                return "SG026 $file#$path: '$key' target '#$pointer' must resolve to an object or boolean schema position in the interim contract generation profile (#43)."
+            }
+        }
         return nil
+    }
+
+    private func PushArray(pending Stack[(JsonElement, string, string, bool)], node JsonElement,
+                           file string, path string, schemaSlot bool) {
+        for offset in 0 ... node.GetArrayLength() {
+            let index = node.GetArrayLength() - offset - 1
+            pending.Push((node[index], file, "$path/${index.ToString(CultureInfo.InvariantCulture)}", schemaSlot))
+        }
     }
 
     private func Classify(name string) ProfileKeyword {
@@ -88,10 +97,14 @@ internal shared class GenerationProfile {
             // Schema maps have names, not schema keywords, at their first level.
             case "properties" or "patternProperties" or "$$defs" or "definitions" or
                  "dependentSchemas" or "dependencies" or "callbacks": ProfileKeyword.Map
-            // At this point any conditional is inert. Other entries carry instance data or names.
-            case "if" or "then" or "else" or "const" or "enum" or "default" or "examples" or
+            case "allOf" or "anyOf" or "oneOf" or "prefixItems": ProfileKeyword.List
+            case "not" or "if" or "then" or "else" or "additionalItems" or "contains" or "unevaluatedItems" or
+                 "additionalProperties" or "unevaluatedProperties" or "propertyNames" or "contentSchema": ProfileKeyword.Single
+            case "items" or "extends" or "disallow" or "type": ProfileKeyword.Either
+            // These keywords carry instance data or names, not schemas.
+            case "const" or "enum" or "default" or "examples" or
                  "example" or "required" or "dependentRequired" or "$$vocabulary": ProfileKeyword.Ignored
-            default: ProfileKeyword.Nested
+            default: ProfileKeyword.Unknown
         }
     }
 
@@ -113,25 +126,5 @@ internal shared class GenerationProfile {
             }
         }
         return pointer
-    }
-
-    private func ResolvePointer(root JsonElement, pointer string) JsonElement? {
-        if pointer == "" {
-            return root
-        }
-        var target = root
-        for token in pointer.Substring(1).Split('/') {
-            let name = token.Replace("~1", "/").Replace("~0", "~")
-            if target.ValueKind == JsonValueKind.Object && target.TryGetProperty(name, out let value) {
-                target = value
-            } else if target.ValueKind == JsonValueKind.Array &&
-                      int32.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out let index) &&
-                      index.ToString(CultureInfo.InvariantCulture) == name && index < target.GetArrayLength() {
-                target = target[index]
-            } else {
-                return nil
-            }
-        }
-        return target
     }
 }

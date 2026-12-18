@@ -30,25 +30,22 @@ constraining `additionalProperties` rule at a schema site that does not
 name `kind`, prevents dispatch. A named field at another site does not
 exempt it from that rule. Allow-all rules (`true`, empty schemas, and
 schemas containing only annotations or inactive conditionals) do not
-restrict the tag. Unproved choices, including references unresolved only by
-the inference scan, use the existing DTO or raw JSON representation instead
-of failing generation.
+restrict the tag. After profile validation, unproved choices use the
+existing DTO or raw JSON representation instead of failing generation.
 
-Contract generation rejects a reachable `if` with `then`, `else`, or both
-before emitting any code. SG025 reports the authored JSON pointer, including
-when the conditional is reached through references, negation, nested value
-schemas, or event envelopes and data. A standalone `if` and orphan `then` or
-`else` are inert, so generation does not descend into them unless a reference
-explicitly targets a schema there. The generation profile walks all
-subschema-bearing keywords, including `prefixItems` and unreferenced
-definitions, regardless of draft. It also checks objects and arrays under
-unknown keywords conservatively. Instance-data keywords such as `examples`
-do not participate unless explicitly referenced.
+Contract generation rejects any `if` with `then`, `else`, or both before
+emitting code. SG025 reports the authored JSON pointer. The profile scans
+every schema position across each consumed document, including the contents
+of standalone `if` and orphan `then` or `else`, `prefixItems`, and
+unreferenced definitions. Standalone and orphan keywords remain inert for
+schema evaluation. The scan inspects unknown objects and arrays conservatively;
+instance-data keywords such as `examples` do not participate.
 
 SG026 restricts `$ref`, `$dynamicRef`, and `$recursiveRef` to same-document
-JSON Pointer fragments, and rejects nested `$id`, `$anchor`, and
-`$dynamicAnchor` at their authored pointers. This keeps reachability
-independent of embedded resource or anchor resolution. Syntax validation
+JSON Pointer fragments that resolve to an object or boolean schema position.
+Missing targets, metadata, and container objects are not schemas. The
+profile rejects nested `$id`, `$anchor`, and `$dynamicAnchor` at their
+authored pointers even when no reference reaches them. Syntax validation
 and lint are unchanged. Rejection avoids silent data loss; widening the
 generation profile is deferred to #43.
 

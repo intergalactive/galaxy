@@ -1,9 +1,15 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
+import System.Threading
+import System.Threading.Tasks
 
-func Main(args []string) int32 {
+async func Main(args []string) Task[int32] {
+    if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        return await ProcessContainment.RunSupervisorAsync(args[1])
+    }
     if args.Length == 0 || (args[0] != "validate" && args[0] != "run") {
         return Usage()
     }
@@ -26,23 +32,61 @@ func Main(args []string) int32 {
             return Usage()
         }
     }
+    let suite ConformanceSuite? = LoadSuite(options)
+    if suite == nil {
+        return 1
+    }
+    if run {
+        if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--sdk", out let sdk) ||
+           !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
+            return Usage()
+        }
+        return await RunWithCancellationAsync(suite, driver, sdk, report)
+    }
+    return 0
+}
+
+func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {
     try {
-        let root = options.GetValueOrDefault("--root", "conformance")
-        let suite = ConformanceSuite(root)
+        let suite = ConformanceSuite(options.GetValueOrDefault("--root", "conformance"))
         let strict = options.ContainsKey("--strict-coverage")
         suite.CheckCoverage(options.ContainsKey("--write-coverage"), strict)
         Console.WriteLine("Validated ${suite.Scenarios.Count} scenario(s); coverage.json verified.")
         if suite.Missing.Count > 0 {
             Console.WriteLine("Uncovered required sections (report only): " + string.Join(", ", suite.Missing))
         }
-        if run {
-            if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--sdk", out let sdk) ||
-               !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
-                return Usage()
+        return suite
+    } catch (e Exception) {
+        Console.Error.WriteLine(e.Message)
+        return nil
+    }
+}
+
+async func RunWithCancellationAsync(suite ConformanceSuite, driver string, sdk string, report string) Task[int32] {
+    let stop = CancellationTokenSource()
+    let gate = Object()
+    var finished = false
+    let cancel = ConsoleCancelEventHandler((sender, e) -> {
+        e.Cancel = true
+        lock gate {
+            if !finished {
+                stop.Cancel()
             }
-            return RunSuite(suite, driver, sdk, report).GetAwaiter().GetResult()
         }
-        return 0
+    })
+    Console.CancelKeyPress += cancel
+    let result = await ReportExitAsync(RunSuite(suite, driver, sdk, report, stop.Token))
+    Console.CancelKeyPress -= cancel
+    lock gate {
+        finished = true
+        stop.Dispose()
+    }
+    return result
+}
+
+async func ReportExitAsync(run Task[int32]) Task[int32] {
+    try {
+        return await run
     } catch (e Exception) {
         Console.Error.WriteLine(e.Message)
         return 1

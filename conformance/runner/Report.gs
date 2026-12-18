@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.Text
+import System.Threading
 import System.Threading.Tasks
 import System.Xml
 
@@ -82,40 +83,55 @@ public shared class JUnit {
     }
 }
 
-async func RunSuite(suite ConformanceSuite, driver string, sdk string, report string) Task[int32] {
+async func RunSuite(suite ConformanceSuite, driver string, sdk string, report string, token CancellationToken) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
     let runner = ScenarioRunner(sdk, clock)
-    for id, scenario in suite.Scenarios {
+    let scenarios = List[KeyValuePair[string, System.Text.Json.JsonElement]](suite.Scenarios)
+    for i in 0 ... scenarios.Count {
+        let id = scenarios[i].Key
+        let scenario = scenarios[i].Value
+        if token.IsCancellationRequested {
+            break
+        }
         let title = SuiteJson.Text(scenario, "title")
         if suite.Skips[sdk].TryGetValue(id, out let reason) {
             cases.Add(ScenarioResult(id, title, TimeSpan.Zero, nil, reason))
             continue
         }
         let directory = Path.GetFullPath(Path.Combine("artifacts", "conformance", Guid.NewGuid().ToString("N")))
-        let start = clock.GetTimestamp()
-        try {
-            cases.Add(await RunDriver(runner, driver, scenario, directory))
-        } catch (e Exception) {
-            cases.Add(ScenarioResult(id, title, clock.GetElapsedTime(start), e.Message, nil))
-        }
+        let result = await ReportDriverAsync(RunDriver(runner, driver, scenario, directory, token), scenario, clock.GetTimestamp())
+        cases.Add(result)
     }
 
     let failures = JUnit.Write(report, sdk, cases)
     Console.WriteLine("$sdk: ${cases.Count} scenario(s), $failures failure(s); $report")
-    return if failures == 0 { 0 } else { 1 }
+    return if failures == 0 && !token.IsCancellationRequested { 0 } else { 1 }
 }
 
-async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.Json.JsonElement, directory string) Task[ScenarioResult] {
+async func RunDriver(runner ScenarioRunner, driver string, scenario System.Text.Json.JsonElement, directory string,
+                     token CancellationToken) Task[ScenarioResult] {
     if OperatingSystem.IsWindows() {
         let _ = Directory.CreateDirectory(directory)
     } else {
         let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
     }
+    let start = TimeProvider.System.GetTimestamp()
+    let result = await ReportDriverAsync(runner.RunDriverAsync(driver, scenario, directory, token), scenario, start)
+    var cleanup string? = nil
     try {
-        using let child = DriverProcess(driver)
-        return await runner.RunAsync(scenario, child, directory)
-    } finally {
         Directory.Delete(directory, true)
+    } catch (Exception) {
+        cleanup = "could not remove the scenario data directory"
+    }
+    return ScenarioResult(result.Id, result.Title, result.Duration, DriverProcess.Combine(result.Failure, cleanup), result.Skip)
+}
+
+async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json.JsonElement, start int64) Task[ScenarioResult] {
+    try {
+        return await run
+    } catch (e Exception) {
+        return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
+                              TimeProvider.System.GetElapsedTime(start), e.Message, nil)
     }
 }

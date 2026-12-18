@@ -59,7 +59,13 @@ gate in P12; `--strict-coverage` enables that failure now.
 
 ### Execution
 
-Launch a fresh `<driver> --conformance-protocol 1` per non-skipped scenario.
+Launch a fresh `<driver> --conformance-protocol 1` per non-skipped scenario
+through [ADR-0040](0040-launch-time-process-containment.md). The runner re-enters
+itself in supervisor mode with an immutable launch configuration. The
+supervisor owns driver descendants from launch, even if the driver exits
+before them or they hold its redirected pipes open. A Windows Job Object
+and a Linux per-launch subreaper provide retained ownership; macOS
+best-effort tracking is reported as an advisory, not a scenario failure.
 The runner merges `client` with `client.new` arguments, fills the private
 data directory for owned connections, and sends compact UTF-8 NDJSON commands
 with IDs. The duplex transport drains stdout into an ordered queue while
@@ -80,12 +86,27 @@ in arrival order, never searching past a mismatch. One injected `TimeProvider`
 measures the whole sequence's `withinMs` (default 5,000); zero checks only
 already-buffered notifications. Tests advance the manual clock, while the
 CLI uses system time. Ordinary driver operations have
-a five-minute safety budget, and the final drain has five seconds. Unknown
-observations, duplicate outcomes and `other` errors fail. Never retry.
+a five-minute safety budget. On successful step completion the runner closes
+stdin and allows five seconds for cooperative shutdown and final observations.
+Root exit is tracked independently of pipe EOF and triggers containment
+termination. On a step failure, timeout or run cancellation, the owner stops
+waiting for root exit and terminates the containment before releasing it.
+Cleanup does not use the cancelled scenario token. The output pumps get a
+separate bounded drain; a drain timeout cancels them and reports incomplete
+output, not EOF. Cleanup failures are reported alongside scenario failures.
+Unknown observations, duplicate outcomes and `other` errors fail. Never retry.
 Write one JUnit case per scenario, including skips, failure details and
 invariant elapsed seconds. Malformed driver diagnostics identify the protocol
 problem without echoing driver values. Do not echo payloads or driver stderr
 into reports.
+
+The compiled async-discipline gate covers the runner and matcher. The
+runner's only suppression is the `BlockingWait` at `body:IL_0046:1` in
+`Galaxy.Conformance.<Program>::<Main>$[00;required=1](String[]):Int32`.
+This compiler-generated CLR entry point joins the single `Main` task on
+the process entry thread, not a pool thread, so it can return the status
+only after containment cleanup has finished. The runner does not block on
+tasks inside the scenario or containment lifecycles.
 
 The [shared matcher](../../conformance/patterns/Patterns.gs) compares objects
 as subsets unless marked `"$exact": true`. Arrays have exact length and order.

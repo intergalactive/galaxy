@@ -5,6 +5,8 @@ import Galaxy.Conformance
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
+import System.Globalization
 import System.IO
 import System.Text.Json
 import System.Threading
@@ -260,18 +262,18 @@ public class RunnerTests {
     @Fact
     public async func EarlyDriverFailureSurvivesRepeatedDisposal() Task {
         let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
-        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        await using let driver = await DriverProcess.StartAsync(Path.Combine(AppContext.BaseDirectory, name))
         let scenario = Scenario("{\"op\":\"client.stop\",\"id\":\"stop\"}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
-        driver.Dispose()
-        driver.Dispose()
+        await driver.DisposeAsync()
+        await driver.DisposeAsync()
         Assert.Contains("unmatchable errorKind 'other'", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Fact
     public async func DriverDrainsEarlierAsyncResultWhileSendingNextCommand() Task {
         let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
-        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        await using let driver = await DriverProcess.StartAsync(Path.Combine(AppContext.BaseDirectory, name))
         let text = String('a', 512 * 1024)
         let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"first\",\"async\":true," +
                                 "\"args\":{\"echo\":\"$text\"},\"expect\":{\"result\":\"$text\"}}," +
@@ -286,7 +288,7 @@ public class RunnerTests {
     public async func MalformedDriverLineHasValueFreeJUnitDiagnostic() Task {
         using let directory = TestTempDirectory("conformance-report")
         let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
-        using let driver = DriverProcess(Path.Combine(AppContext.BaseDirectory, name))
+        await using let driver = await DriverProcess.StartAsync(Path.Combine(AppContext.BaseDirectory, name))
         let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"args\":{\"plainText\":true}}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TimeSpan.FromSeconds(10))
         let file = directory.ChildPath("report.xml")
@@ -307,13 +309,13 @@ public class RunnerTests {
                                 "{\"op\":\"client.ping\",\"expect\":{\"result\":2}}," +
                                 "{\"op\":\"observe\",\"args\":{\"expect\":[{\"kind\":\"callback\",\"name\":\"π\"}]}}")
         {
-            using let driver = DriverProcess(path)
+            await using let driver = await DriverProcess.StartAsync(path)
             let result = await runner.RunAsync(scenario, driver, directory.Path)
             Assert.True(result.Failure == nil, result.Failure)
             cases.Add(result)
         }
         {
-            using let driver = DriverProcess(path)
+            await using let driver = await DriverProcess.StartAsync(path)
             let bad = Scenario("{\"op\":\"client.stop\",\"id\":\"<&>\\\"\"}")
             let result = await runner.RunAsync(bad, driver, directory.Path)
             Assert.Contains("other", result.Failure!!, StringComparison.Ordinal)
@@ -332,5 +334,73 @@ public class RunnerTests {
         Assert.Contains("<&>\"", doc.SelectSingleNode("//failure")!!.InnerText, StringComparison.Ordinal)
         Assert.Contains("A < B & C", doc.SelectSingleNode("//testcase/@name")!!.Value!!, StringComparison.Ordinal)
         Assert.True(XmlConvert.ToDouble(doc.DocumentElement!!.GetAttribute("time")) >= 0)
+    }
+
+    @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee early-exit cleanup.")
+    public async func EarlyExitCleansUpLingeringGrandchild() Task {
+        using let directory = TestTempDirectory("conformance-tree-exit")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
+        let ready = directory.ChildPath("ready")
+        let scenario = TreeScenario(ready, true)
+        let result = await ScenarioRunner("dotnet").RunDriverAsync(DriverPath(), scenario, directory.Path, watchdog.Token)
+        Assert.Equal("tree (client.ping): driver exited with code 42", result.Failure)
+        AssertTreeExited(ready)
+    }
+
+    @Theory
+    @InlineData(false, "tree (client.ping): driver operation timed out")
+    @InlineData(true, "tree (client.ping): run cancelled")
+    public async func DeadlineAndCancellationCleanUpLiveDriverTree(cancel bool, diagnostic string) Task {
+        using let directory = TestTempDirectory("conformance-tree-stop")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))
+        using let stop = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
+        let ready = directory.ChildPath("ready")
+        let clock = ManualTimeProvider()
+        let run = ScenarioRunner("dotnet", clock).RunDriverAsync(DriverPath(), TreeScenario(ready, false),
+                                                                directory.Path, stop.Token)
+        try {
+            using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
+            while !File.Exists(ready) {
+                let _ = await timer.WaitForNextTickAsync(watchdog.Token)
+            }
+            // The grandchild can publish only after the driver receives the
+            // command, so the step's manual-clock budget is already armed.
+            if cancel {
+                stop.Cancel()
+            } else {
+                clock.Advance(TimeSpan.FromMinutes(5))
+            }
+            let result = await run
+            Assert.Equal(diagnostic, result.Failure)
+            AssertTreeExited(ready)
+        } finally {
+            stop.Cancel()
+            let _ = await run
+        }
+    }
+
+    private func TreeScenario(ready string, earlyExit bool) JsonElement {
+        let args = JsonSerializer.Serialize(ready)
+        let exit = if earlyExit { "true" } else { "false" }
+        return Scenario("{\"op\":\"client.ping\",\"id\":\"tree\",\"args\":{\"treeReadyFile\":$args,\"earlyExit\":$exit}}")
+    }
+
+    private func DriverPath() string {
+        let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
+        return Path.Combine(AppContext.BaseDirectory, name)
+    }
+
+    private func AssertTreeExited(ready string) {
+        let pids = File.ReadAllLines(ready)
+        Assert.Equal(3, pids.Length)
+        for value in pids {
+            let pid = Int32.Parse(value, CultureInfo.InvariantCulture)
+            try {
+                using let process = Process.GetProcessById(pid)
+                Assert.True(process.HasExited, "Fixture process $pid survived containment teardown.")
+            } catch (ArgumentException) {
+                // The OS has already removed this process.
+            }
+        }
     }
 }

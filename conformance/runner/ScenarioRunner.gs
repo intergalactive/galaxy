@@ -22,17 +22,67 @@ public class ScenarioRunner {
         this.clock = clock
     }
 
-    public async func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string) Task[ScenarioResult] {
+    public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
+                        token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
         let start = clock.GetTimestamp()
         let execution = Execution(sdk, clock, driver, dataDirectory)
+        return ScenarioResultAsync(execution.RunAsync(scenario, token), execution, scenario, start, token)
+    }
+
+    private async func ScenarioResultAsync(run Task, execution Execution, scenario JsonElement, start int64,
+                                          token CancellationToken) Task[ScenarioResult] {
         var error string? = nil
         try {
-            await execution.RunAsync(scenario)
+            await run
+        } catch (OperationCanceledException) {
+            let reason = if token.IsCancellationRequested { "run cancelled" } else { "driver operation timed out" }
+            error = "${execution.Current}: $reason"
         } catch (e Exception) {
             error = "${execution.Current}: ${e.Message}"
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
                               clock.GetElapsedTime(start), error, nil)
+    }
+
+    public async func RunDriverAsync(path string, scenario JsonElement, dataDirectory string,
+                                    token CancellationToken = default(CancellationToken)) Task[ScenarioResult] {
+        let id = SuiteJson.Text(scenario, "id")
+        let title = SuiteJson.Text(scenario, "title")
+        let start = clock.GetTimestamp()
+        let child = await DriverProcess.StartAsync(path, token)
+        let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, token), id, title)
+        let cleanup = await DisposeDriverAsync(child)
+        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start),
+                              DriverProcess.Combine(result.Failure, cleanup), result.Skip)
+    }
+
+    private async func RunContainedAsync(scenario JsonElement, child DriverProcess, dataDirectory string,
+                                        token CancellationToken) Task[ScenarioResult] {
+        if let limitation = child.Limitation {
+            try {
+                Console.Error.WriteLine("Driver containment advisory: $limitation")
+            } catch (IOException) { }
+        }
+        return await RunAsync(scenario, child, dataDirectory, token)
+    }
+
+    private async func ContainedResultAsync(run Task[ScenarioResult], id string, title string) Task[ScenarioResult] {
+        try {
+            return await run
+        } catch (e Exception) {
+            return ScenarioResult(id, title, TimeSpan.Zero, e.Message, nil)
+        }
+    }
+
+    private func DisposeDriverAsync(child DriverProcess) Task[string?] -> DisposalResultAsync(child.DisposeAsync())
+
+    private async func DisposalResultAsync(release ValueTask) Task[string?] {
+        try {
+            await release
+            return nil
+        } catch (e Exception) {
+            return e.Message
+        }
     }
 }
 
@@ -54,7 +104,8 @@ internal class Execution {
         this.dataDirectory = dataDirectory
     }
 
-    internal async func RunAsync(scenario JsonElement) Task {
+    internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -73,37 +124,86 @@ internal class Execution {
                     id = "#" + id
                 }
             }
-            Current = "$id ($op)"
-            if op == "observe" {
-                await ObserveAsync(step.GetProperty("args"))
-                continue
-            }
-            using let budget = CancellationTokenSource(TimeSpan.FromMinutes(5), clock)
-            let token = budget.Token
-            if op == "await" {
-                let target = SuiteJson.Text(step.GetProperty("args"), "step")
-                await FinishAsync(target, step, token)
-            } else {
-                if op == "cancel" && !pending.ContainsKey(SuiteJson.Text(step.GetProperty("args"), "step")) {
-                    throw InvalidDataException("cancel requires a pending step")
-                }
-                pending.Add(id, step)
-                await driver.SendAsync(Command(scenario, step, op, id), token)
-                if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
-                    await FinishAsync(id, step, token)
-                }
-            }
+            await StepAsync(scenario, step, id, op, cancellation)
         }
         // An unawaited operation still has to meet its own expectation.
-        for id in List[string](pending.Keys) {
+        let unfinished = List[string](pending.Keys)
+        for i in 0 ... unfinished.Count {
+            let id = unfinished[i]
             Current = id
-            using let budget = CancellationTokenSource(TimeSpan.FromMinutes(5), clock)
-            await FinishAsync(id, pending[id], budget.Token)
+            await FinishWithBudgetAsync(id, pending[id], cancellation)
         }
+        await ShutdownAsync(cancellation)
+    }
+
+    private async func StepAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
+        Current = "$id ($op)"
+        if op == "observe" {
+            await ObserveAsync(step.GetProperty("args"), cancellation)
+        } else if op == "await" {
+            await FinishWithBudgetAsync(SuiteJson.Text(step.GetProperty("args"), "step"), step, cancellation)
+        } else {
+            await SendWithBudgetAsync(scenario, step, id, op, cancellation)
+        }
+    }
+
+    private func SendWithBudgetAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
+        if op == "cancel" && !pending.ContainsKey(SuiteJson.Text(step.GetProperty("args"), "step")) {
+            throw InvalidDataException("cancel requires a pending step")
+        }
+        pending.Add(id, step)
+        let command = Command(scenario, step, op, id)
+        return WithDeadlineAsync(TimeSpan.FromMinutes(5), cancellation, token -> SendStepAsync(command, step, id, token))
+    }
+
+    private async func SendStepAsync(command JsonElement, step JsonElement, id string, token CancellationToken) Task {
+        await driver.SendAsync(command, token)
+        if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
+            await FinishAsync(id, step, token)
+        }
+    }
+
+    private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
+        return WithDeadlineAsync(TimeSpan.FromMinutes(5), cancellation, token -> FinishAsync(id, step, token))
+    }
+
+    private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
+                                   operation Func[CancellationToken, Task]) Task {
+        let budget = if duration == TimeSpan.Zero { CancellationTokenSource() } else { CancellationTokenSource(duration, clock) }
+        let linked = CancellationTokenSource.CreateLinkedTokenSource(budget.Token, cancellation)
+        return AwaitDeadlineAsync(operation(linked.Token), budget, linked)
+    }
+
+    private async func AwaitDeadlineAsync(operation Task, budget CancellationTokenSource, linked CancellationTokenSource) Task {
+        using let deadline = budget
+        using let linkedDeadline = linked
+        await operation
+    }
+
+    private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
         driver.CloseInput()
-        using let drain = CancellationTokenSource(TimeSpan.FromSeconds(5), clock)
-        while await ReceiveAsync(drain.Token) { }
+        let drain = CancellationTokenSource(TimeSpan.FromSeconds(5), clock)
+        let linkedDrain = CancellationTokenSource.CreateLinkedTokenSource(drain.Token, cancellation)
+        return CheckShutdownAsync(ReadUntilEofAsync(linkedDrain.Token), drain, linkedDrain, cancellation)
+    }
+
+    private async func CheckShutdownAsync(drainOutput Task, drain CancellationTokenSource, linked CancellationTokenSource,
+                                         cancellation CancellationToken) Task {
+        using let deadline = drain
+        using let linkedDeadline = linked
+        try {
+            await drainOutput
+        } catch (OperationCanceledException) {
+            if drain.IsCancellationRequested && !cancellation.IsCancellationRequested {
+                throw TimeoutException("driver shutdown timed out; output is incomplete")
+            }
+            rethrow
+        }
+    }
+
+    private async func ReadUntilEofAsync(token CancellationToken) Task {
+        while await ReceiveAsync(token) { }
     }
 
     private func Command(scenario JsonElement, step JsonElement, op string, id string) JsonElement {
@@ -143,28 +243,42 @@ internal class Execution {
         return SuiteJson.Parse(System.Text.Encoding.UTF8.GetString(stream.ToArray()))
     }
 
-    private async func ObserveAsync(args JsonElement) Task {
+    private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
+        cancellation.ThrowIfCancellationRequested()
         let ms = if args.TryGetProperty("withinMs", out let limit) { limit.GetInt32() } else { 5000 }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
-        using let deadline = if ms == 0 { CancellationTokenSource() } else { CancellationTokenSource(duration, clock) }
         let expected = args.GetProperty("expect")
+        return WithDeadlineAsync(duration, cancellation,
+                                 token -> CheckObservationsAsync(ObserveSequenceAsync(expected, ms, started, token), ms, cancellation))
+    }
+
+    private async func CheckObservationsAsync(reads Task, ms int32, cancellation CancellationToken) Task {
+        try {
+            await reads
+        } catch (e OperationCanceledException) {
+            cancellation.ThrowIfCancellationRequested()
+            throw TimeoutException("observation $observationIndex not received within $ms ms", e)
+        }
+    }
+
+    private var observationIndex int32
+
+    private async func ObserveSequenceAsync(expected JsonElement, ms int32, started int64, token CancellationToken) Task {
+        let duration = TimeSpan.FromMilliseconds(ms)
         for i in 0 ... expected.GetArrayLength() {
-            try {
-                while notifications.Count == 0 {
-                    if ms == 0 {
-                        throw TimeoutException("observation ${i + 1} not received within 0 ms")
-                    }
-                    deadline.Token.ThrowIfCancellationRequested()
-                    if !await ReceiveAsync(deadline.Token) {
-                        throw EndOfStreamException("EOF waiting for observation ${i + 1}")
-                    }
-                    if clock.GetElapsedTime(started) >= duration {
-                        throw OperationCanceledException()
-                    }
+            observationIndex = i + 1
+            while notifications.Count == 0 {
+                if ms == 0 {
+                    throw TimeoutException("observation ${i + 1} not received within 0 ms")
                 }
-            } catch (e OperationCanceledException) {
-                throw TimeoutException("observation ${i + 1} not received within $ms ms", e)
+                token.ThrowIfCancellationRequested()
+                if !await ReceiveAsync(token) {
+                    throw EndOfStreamException("EOF waiting for observation ${i + 1}")
+                }
+                if clock.GetElapsedTime(started) >= duration {
+                    throw OperationCanceledException()
+                }
             }
             matcher.Match(expected[i], notifications.Dequeue())
         }

@@ -81,18 +81,11 @@ reflection-dependent marshalling.
 
 ## Integration with the conformance runner
 
-In the follow-up to [PR #21](https://github.com/intergalactive/galaxy/pull/21)
-(ADR-0013), route `SupervisorArgument` to `RunSupervisorAsync` before
-normal runner initialization, and pass immutable invocations for the driver
-and for the runner's supervisor mode to `StartAsync`.
-Replace the driver `Process` with the containment and start independent,
-continuously running stdout and stderr pumps **before** sending commands.
-On normal exit, timeout, or cancellation, terminate the owned containment
-even if the driver already exited, drain the pumps with a deadline, then
-dispose. A drain timeout is not EOF: cancel the pumps and report incomplete
-output. Keep scenario cancellation separate from cleanup. Report the
-macOS limitation from `Limitation` as an advisory, without making it a
-scenario failure. No runner behavior changes in this slice.
+The [conformance runner](0013-conformance-scenario-format-and-runner.md)
+routes `SupervisorArgument` to `RunSupervisorAsync` before normal startup
+and supplies both immutable invocations to `StartAsync`. It starts the
+stdout and stderr pumps before sending any command and keeps scenario
+cancellation separate from containment termination and output draining.
 
 ## Alternatives and consequences
 

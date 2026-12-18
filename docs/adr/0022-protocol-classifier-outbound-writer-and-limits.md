@@ -19,15 +19,21 @@ on the runtime core.
   message when finished. Unpaired surrogate escapes alone require a
   repaired copy for typed reads. The tree keeps property order, exact numeric
   text, and missing versus explicit null values. Only the dispatch view of
-  `params` treats null as missing.
+  `params` treats null as missing. For wire echoes, write the original ID
+  token with `JsonRpcMessage.WriteIdValue`; the typed `Id` may contain repaired
+  surrogate escapes.
 - Reject batch arrays and malformed envelopes with a null-id invalid request;
-  syntax errors produce a null-id parse error. An envelope with both a method
-  and a reply member is ambiguous and is not dispatched. The API schema
-  defines `RequestId` for both directions; an incoming call uses a string or
+  syntax errors produce a null-id parse error. A nesting depth above 1,000 or a
+  raw `id` value token above 4,096 bytes produces a distinct fatal limit result
+  before dispatch or correlation. The transport sends null-ID `-32600`, flushes
+  for up to 5 s, and closes; connection-close cleanup has a separate 5 s budget.
+  The API schema defines `RequestId` for both directions; an incoming call uses a string or
   exact integer, while a response claims only a matching runtime-issued ID.
-  `RuntimeRequestIds` allocates increasing positive IDs on each connection. Only a response with
-  exactly one result or well-formed error can claim an ID, and only once.
-  A stray response is `Unknown`, not a reply.
+  `RuntimeRequestIds` allocates increasing positive IDs on each connection.
+  Only a response with exactly one result or well-formed error can claim an ID,
+  and only once. Numeric aliases such as `1`, `1.0`, and `1e0` are compared as
+  exact integers; string IDs remain distinct. The claim uses the borrowed raw
+  ID token before body materialization. A stray response is `Unknown`.
 - A connection starts one `OutboundFrameWriter` in its owner's
   `OwnedTaskScope`. Producers transfer immutable bodies through `TryEnqueue`;
   the writer alone encodes, writes, and flushes once per batch of at most
@@ -40,7 +46,11 @@ on the runtime core.
   [ADR-0015](0015-concurrency-patterns-p6-to-p10.md). Completion is judged at
   observation: exactly at the deadline is on time, and late completion cannot
   succeed just because a timer has not fired. Completed chunks and positive
-  partial writes refresh the deadline; zero-byte writes do not. A stalled
+  partial writes refresh the deadline and resume without a retry delay.
+  A socket adapter uses `WouldBlock` or `TimedOut` only when no bytes were
+  committed; these statuses wait 5 ms without refreshing the deadline.
+  A `Stream` exception does not report a committed prefix, so it remains
+  fatal. A completed zero-byte write is a transport error, not a retry. A stalled
   write or flush stops only its writer and calls the connection owner's fatal
   callback. That owner is responsible for closing the transport. Cancellation of
   abandoned I/O is requested without waiting for the peer or its callbacks.
@@ -50,6 +60,15 @@ on the runtime core.
   until the owning transport or host contract wires them up. Readers will
   use its read poll interval; session-event backpressure and
   transport-specific framing are separate work.
+
+## Pending specification questions
+
+- Mixed `method` and `result`/`error` envelopes are rejected by this ADR as
+  ambiguous, not by an explicit specification rule. Classification precedence
+  is pending in [intergalactive/galaxy#82](https://github.com/intergalactive/galaxy/issues/82).
+- In-process outbound draining follows §10.7 (the writer drains queued frames),
+  despite the conflicting §4.5 language. Reconciliation is pending in
+  [intergalactive/galaxy#83](https://github.com/intergalactive/galaxy/issues/83).
 
 ## Alternatives Considered
 

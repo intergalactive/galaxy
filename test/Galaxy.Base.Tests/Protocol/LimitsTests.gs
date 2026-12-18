@@ -49,6 +49,8 @@ public class LimitsTests {
     public func JsonRpcLimits() {
         Assert.Equal(ContractInfo.ProtocolVersion, Limits.ProtocolVersion)
         Assert.Equal(1, Limits.MinimumProtocolVersion)
+        Assert.Equal(1_000, Limits.MaxJsonNestingDepth)
+        Assert.Equal(4_096, Limits.MaxRawRequestIdBytes)
         Assert.Equal(64 * 1024, Limits.MaxHeaderBlockBytes)
         Assert.Equal(256 * 1024 * 1024, Limits.MaxRetainedRequestBytesPerConnection)
         Assert.Equal(4 * 1024, Limits.RetainedRequestOverheadBytes)
@@ -61,7 +63,9 @@ public class LimitsTests {
         Assert.Equal(TimeSpan.FromMilliseconds(250), Limits.StdioSupervisionInterval)
         Assert.Equal(TimeSpan.FromSeconds(1), Limits.ConnectionCloseAttemptTimeout)
         Assert.Equal(TimeSpan.FromSeconds(30), Limits.ConnectionCloseTotalTimeout)
+        Assert.Equal(TimeSpan.FromSeconds(5), Limits.ConnectionCloseCleanupTimeout)
         Assert.Equal(TimeSpan.FromSeconds(5), Limits.ParseErrorAndPostShutdownFlushTimeout)
+        Assert.Equal(TimeSpan.FromSeconds(5), Limits.FatalLimitFlushTimeout)
         Assert.Equal(TimeSpan.FromMilliseconds(25), Limits.RequestCloseGrace)
         Assert.Equal(TimeSpan.FromSeconds(5), Limits.RequestDrainTimeout)
         Assert.Equal(TimeSpan.FromSeconds(5), Limits.NotificationDrainTimeout)

@@ -14,6 +14,8 @@ public shared class Limits {
     public const MaxWebSocketUpgradeHeaderBytes int32 = 64 * 1024
     public const MaxNdjsonLineBytes int32 = 256 * 1024 * 1024
     public const MaxWebSocketMessageBytes int32 = 256 * 1024 * 1024
+    public const MaxJsonNestingDepth int32 = 1_000
+    public const MaxRawRequestIdBytes int32 = 4_096
     public const MaxRetainedRequestBytesPerConnection int32 = 256 * 1024 * 1024
     public const RetainedRequestOverheadBytes int32 = 4 * 1024
     public const MaxFramesPerWriteWake int32 = 64
@@ -32,10 +34,12 @@ public shared class Limits {
     public const ConnectionCloseAttempts int32 = 30
     public prop ConnectionCloseAttemptTimeout TimeSpan -> TimeSpan.FromSeconds(1)
     public prop ConnectionCloseTotalTimeout TimeSpan -> ConnectionCloseAttemptTimeout * ConnectionCloseAttempts
+    public prop ConnectionCloseCleanupTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop CAbiCloseQuiesceTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop ServerShutdownTimeout TimeSpan -> TimeSpan.FromSeconds(30)
     public prop AbortedShutdownDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop ParseErrorAndPostShutdownFlushTimeout TimeSpan -> TimeSpan.FromSeconds(5)
+    public prop FatalLimitFlushTimeout TimeSpan -> ParseErrorAndPostShutdownFlushTimeout
     public prop RequestCloseGrace TimeSpan -> TimeSpan.FromMilliseconds(25)
     public prop RequestDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop NotificationDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)

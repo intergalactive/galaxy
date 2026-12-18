@@ -6,10 +6,22 @@ import System.IO
 import System.Threading
 import System.Threading.Tasks
 
+public enum ByteWriteStatus { Written, WouldBlock, TimedOut }
+
+public struct ByteWriteResult {
+    public prop Status ByteWriteStatus
+    public prop Count int32
+
+    public init(status ByteWriteStatus, count int32 = 0) {
+        Status = status
+        Count = count
+    }
+}
+
 public interface IByteWriteSink {
-    // Return the committed prefix length (possibly zero). Like Stream.WriteAsync,
-    // the call must return promptly even when the underlying write cannot complete.
-    func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[int32];
+    // Report the committed prefix length, or an explicit retryable status only
+    // when no bytes were committed. The call itself must return promptly.
+    func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[ByteWriteResult];
     func FlushAsync(cancellationToken CancellationToken) ValueTask;
 }
 
@@ -22,9 +34,9 @@ public class StreamFrameSink : IOutboundFrameSink {
             this.stream = stream
         }
 
-        public async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
+        public async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[ByteWriteResult] {
             await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false)
-            return bytes.Length
+            return ByteWriteResult(ByteWriteStatus.Written, bytes.Length)
         }
 
         public func FlushAsync(cancellationToken CancellationToken) ValueTask ->
@@ -88,7 +100,7 @@ public class StreamFrameSink : IOutboundFrameSink {
             var written = 0
             while written < chunk.Length {
                 let (count, observed) = await WriteUntilProgressAsync(
-                    chunk.Slice(written), written > 0, progressAt, ioToken, cancellationToken).ConfigureAwait(false)
+                    chunk.Slice(written), progressAt, ioToken, cancellationToken).ConfigureAwait(false)
                 written += count
                 progressAt = observed
             }
@@ -120,28 +132,29 @@ public class StreamFrameSink : IOutboundFrameSink {
 
     private async func WriteUntilProgressAsync(
         bytes ReadOnlyMemory[uint8],
-        delayBeforeFirstAttempt bool,
         progressAt int64,
         ioToken CancellationToken,
         cancellationToken CancellationToken
     ) Task[(int32, int64)] {
         let stall = StallWindow(timeProvider, progressAt, "The outbound stream write stalled.")
-        var retry = delayBeforeFirstAttempt
-        var retryAt = progressAt
         for {
-            if retry {
-                await WaitToRetryAsync(retryAt, stall, cancellationToken).ConfigureAwait(false)
-            }
             let _ = stall.Observe(cancellationToken)
             let pending = sink.WriteAsync(bytes, ioToken).AsTask()
             let observed = await WaitForIoAsync(pending, stall, cancellationToken).ConfigureAwait(false)
-            let count = await pending.ConfigureAwait(false)
-            if count < 0 || count > bytes.Length {
-                throw IOException("The byte sink returned an invalid write count.")
+            let result = await pending.ConfigureAwait(false)
+            if result.Status == ByteWriteStatus.Written {
+                if result.Count == 0 {
+                    throw IOException("The byte sink completed a zero-byte write.")
+                }
+                if result.Count < 0 || result.Count > bytes.Length {
+                    throw IOException("The byte sink returned an invalid write count.")
+                }
+                return (result.Count, observed)
             }
-            if count > 0 { return (count, observed) }
-            retryAt = observed
-            retry = true
+            if result.Count != 0 || (result.Status != ByteWriteStatus.WouldBlock && result.Status != ByteWriteStatus.TimedOut) {
+                throw IOException("The byte sink returned an invalid retry result.")
+            }
+            await WaitToRetryAsync(observed, stall, cancellationToken).ConfigureAwait(false)
         }
     }
 

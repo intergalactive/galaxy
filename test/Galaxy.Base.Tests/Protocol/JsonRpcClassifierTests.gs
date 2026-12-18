@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Protocol
 import System
+import System.Buffers
 import System.Linq
 import System.Text
 import System.Text.Json
@@ -110,6 +111,7 @@ public class JsonRpcClassifierTests {
         Assert.Equal("😀", parameters.GetProperty("pair").GetString())
         Assert.Equal("\\uD800", parameters.GetProperty("literal").GetString())
         Assert.Equal(body, Encoding.UTF8.GetString(message.RawUtf8.Span))
+        EchoesOriginalId(message, "\"id\\uDfff\"")
     }
 
     @Fact
@@ -141,6 +143,7 @@ public class JsonRpcClassifierTests {
     public func ExactIntegerIdsKeepTheirWireSpelling(id string) {
         using let message = Assert.IsType[Request](Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":" + id + "}")).Message
         Assert.Equal(id, message.Id.GetRawText())
+        EchoesOriginalId(message, id)
     }
 
     @Fact
@@ -209,6 +212,102 @@ public class JsonRpcClassifierTests {
         Assert.False(ids.TryRemove(1L))
     }
 
-    private func Classify(body string, accept Func[JsonElement, bool]? = nil) JsonRpcClassification ->
+    @Theory
+    @InlineData("1.0")
+    @InlineData("1e0")
+    @InlineData("0.001e3")
+    @InlineData("1000e-3")
+    public func ExactIntegerNumericSpellingClaimsRuntimeIdOnce(id string) {
+        let ids = RuntimeRequestIds()
+        Assert.Equal(1L, ids.Allocate())
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}"
+        using let response = Assert.IsType[Response](Classify(body, ids.TryAcceptResponse)).Message
+        EchoesOriginalId(response, id)
+        Assert.IsType[Unknown](Classify(body, ids.TryAcceptResponse))
+    }
+
+    @Fact
+    public func CorrelationDoesNotRoundOrOverflowAndCanParseInt64Max() {
+        let ids = RuntimeRequestIds()
+        Assert.Equal(1L, ids.Allocate())
+        for id in []string{"1.00000000000000000000000001", "18446744073709551617", "1e99999", "1e-99999", "\"1\""} {
+            Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":1}", ids.TryAcceptResponse))
+        }
+        Assert.True(ids.TryRemove(1L))
+        using let response = Assert.IsType[Response](Classify(
+            "{\"jsonrpc\":\"2.0\",\"id\":92233720368547758070e-1,\"result\":1}",
+            token -> token.TryGetPositiveInt64(out let value) && value == int64.MaxValue)).Message
+        Assert.Equal("92233720368547758070e-1", Encoding.UTF8.GetString(response.RawIdUtf8.Span))
+    }
+
+    @Fact
+    public func AnUnmatchedLargeReplyDoesNotAllocateAnOwnedBodyOrDocument() {
+        let ids = RuntimeRequestIds()
+        let accept Func[JsonRpcIdToken, bool] = ids.TryAcceptResponse
+        Assert.IsType[Unknown](Classify("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}", accept))
+        let bytes = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"result\":\"" +
+            "".PadLeft(8 * 1024 * 1024, 'x') + "\",\"id\":1}")
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let result = JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](bytes), accept)
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+        Assert.IsType[Unknown](result)
+        Assert.InRange(allocated, 0L, 128L * 1024L)
+    }
+
+    @Fact
+    public func EnforcesRawIdByteLimitBeforeCorrelation() {
+        let id = "".PadLeft((Limits.MaxRawRequestIdBytes - 2) / 2, 'é')
+        using let request = Assert.IsType[Request](Classify(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":  \"" + id + "\"   }")).Message
+        Assert.Equal(Limits.MaxRawRequestIdBytes, request.RawIdUtf8.Length)
+        CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":\"" + id + "x\"}"),
+            "MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes)
+
+        let ids = RuntimeRequestIds()
+        Assert.Equal(1L, ids.Allocate())
+        let oversized = "1" + "".PadLeft(Limits.MaxRawRequestIdBytes, '0') + "e-" + Limits.MaxRawRequestIdBytes.ToString()
+        CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"result\":0,\"id\":" + oversized + "}", ids.TryAcceptResponse),
+            "MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes)
+        Assert.True(ids.TryRemove(1L))
+    }
+
+    @Fact
+    public func DepthIncludesTheRootAndIsCheckedInIgnoredAndErrorMembersBeforeCorrelation() {
+        let atLimit = Limits.MaxJsonNestingDepth - 1
+        let allowed = "".PadLeft(atLimit, '[') + "0" + "".PadLeft(atLimit, ']')
+        let rejected = "[" + allowed + "]"
+        using let notification = Assert.IsType[Notification](Classify(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"extra\":" + allowed + "}")).Message
+        CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"extra\":" + rejected + "}"),
+            "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
+        CheckFatalLimit(Classify("[" + rejected + "]"), "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
+
+        let ids = RuntimeRequestIds()
+        Assert.Equal(1L, ids.Allocate())
+        CheckFatalLimit(Classify("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,\"message\":\"m\",\"data\":" +
+            allowed + "}}", ids.TryAcceptResponse), "MaxJsonNestingDepth", Limits.MaxJsonNestingDepth)
+        Assert.True(ids.TryRemove(1L))
+    }
+
+    private func CheckFatalLimit(result JsonRpcClassification, name string, maximum int32) {
+        let fatal = Assert.IsType[FatalLimit](result)
+        Assert.Equal(name, fatal.LimitName)
+        Assert.Equal(maximum, fatal.Maximum)
+        Assert.Equal(-32600, fatal.Failure.Code)
+        Assert.Equal(JsonValueKind.Null, fatal.Failure.Id.ValueKind)
+    }
+
+    private func EchoesOriginalId(message JsonRpcMessage, expected string) {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WritePropertyName("id")
+        message.WriteIdValue(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        Assert.Equal("{\"id\":" + expected + "}", Encoding.UTF8.GetString(buffer.WrittenSpan))
+    }
+
+    private func Classify(body string, accept Func[JsonRpcIdToken, bool]? = nil) JsonRpcClassification ->
         JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body)), accept)
 }

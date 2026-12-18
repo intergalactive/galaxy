@@ -12,25 +12,52 @@ public enum JsonRpcClassification {
     ErrorResponse(Message JsonRpcMessage);
     InvalidRequest(Failure JsonRpcFailure);
     ParseError(Failure JsonRpcFailure);
+    FatalLimit(LimitName string, Maximum int32, Failure JsonRpcFailure);
     Unknown
 }
 
 public data class JsonRpcFailure(Code int32, Id JsonElement)
+
+public struct JsonRpcIdToken {
+    public prop TokenType JsonTokenType
+    public prop RawUtf8 ReadOnlyMemory[uint8]
+
+    internal init(tokenType JsonTokenType, rawUtf8 ReadOnlyMemory[uint8]) {
+        TokenType = tokenType
+        RawUtf8 = rawUtf8
+    }
+
+    public func TryGetPositiveInt64(out value int64) bool {
+        value = 0L
+        return TokenType == JsonTokenType.Number && JsonRpcClassifier.TryParsePositiveInt64(RawUtf8.Span, out value)
+    }
+}
 
 public class JsonRpcMessage : IDisposable {
     private let document JsonDocument
     public prop Body JsonElement
     public prop RawUtf8 ReadOnlyMemory[uint8]
     public prop Id JsonElement
+    public prop RawIdUtf8 ReadOnlyMemory[uint8]
     public prop Parameters JsonElement?
 
-    internal init(document JsonDocument, rawUtf8 []uint8, id JsonElement) {
+    internal init(document JsonDocument, rawUtf8 []uint8, idStart int32, idLength int32) {
         this.document = document
         Body = document.RootElement
         RawUtf8 = ReadOnlyMemory[uint8](rawUtf8)
+        let _ = Body.TryGetProperty("id", out let id)
         Id = id
+        RawIdUtf8 = RawUtf8.Slice(idStart, idLength)
         if Body.TryGetProperty("params", out let parameters) && parameters.ValueKind != JsonValueKind.Null {
             Parameters = parameters
+        }
+    }
+
+    public func WriteIdValue(writer Utf8JsonWriter) {
+        if RawIdUtf8.IsEmpty {
+            writer.WriteNullValue()
+        } else {
+            writer.WriteRawValue(RawIdUtf8.Span, skipInputValidation: true)
         }
     }
 
@@ -38,47 +65,58 @@ public class JsonRpcMessage : IDisposable {
 }
 
 public shared class JsonRpcClassifier {
-    private enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse }
+    private enum EnvelopeKind { Invalid, Unknown, Request, Notification, Response, ErrorResponse, DepthLimit, IdLimit }
     private enum Member { Other, Version, Id, Method, Result, Error }
 
     public const InvalidRequestCode int32 = -32600
     public const ParseErrorCode int32 = -32700
     private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
     private let nullId JsonElement = JsonElement.Parse("null")
-    private let invalidRequest JsonRpcClassification = InvalidRequest(JsonRpcFailure(InvalidRequestCode, nullId))
+    private let invalidRequestFailure JsonRpcFailure = JsonRpcFailure(InvalidRequestCode, nullId)
+    private let invalidRequest JsonRpcClassification = InvalidRequest(invalidRequestFailure)
+    private let depthLimit JsonRpcClassification =
+        FatalLimit("MaxJsonNestingDepth", Limits.MaxJsonNestingDepth, invalidRequestFailure)
+    private let idLimit JsonRpcClassification =
+        FatalLimit("MaxRawRequestIdBytes", Limits.MaxRawRequestIdBytes, invalidRequestFailure)
     private let parseError JsonRpcClassification = ParseError(JsonRpcFailure(ParseErrorCode, nullId))
 
     // Keep the input stable until classification returns. Accepted outcomes own a
     // message that the caller disposes after dispatch. The response hook only borrows its id.
-    public func Classify(utf8 ReadOnlyMemory[uint8], tryAcceptResponse Func[JsonElement, bool]? = nil) JsonRpcClassification {
+    public func Classify(utf8 ReadOnlyMemory[uint8], tryAcceptResponse Func[JsonRpcIdToken, bool]? = nil) JsonRpcClassification {
         var kind EnvelopeKind
+        var id JsonTokenType
+        var idStart int32
+        var idLength int32
         try {
             let _ = strictUtf8.GetCharCount(utf8.Span)
-            kind = ScanEnvelope(utf8.Span)
+            kind = ScanEnvelope(utf8.Span, out id, out idStart, out idLength)
         } catch (JsonException) {
             return parseError
         } catch (DecoderFallbackException) {
             return parseError
         }
 
+        if kind == EnvelopeKind.DepthLimit { return depthLimit }
+        if kind == EnvelopeKind.IdLimit { return idLimit }
         if kind == EnvelopeKind.Invalid { return invalidRequest }
         let isReply = kind == EnvelopeKind.Response || kind == EnvelopeKind.ErrorResponse
-        if kind == EnvelopeKind.Unknown || (isReply && tryAcceptResponse == nil) { return Unknown{} }
+        if kind == EnvelopeKind.Unknown || (isReply &&
+            (tryAcceptResponse == nil || !tryAcceptResponse(JsonRpcIdToken(id, utf8.Slice(idStart, idLength))))) {
+            return Unknown{}
+        }
 
         let raw = utf8.ToArray()
         var document JsonDocument
         try {
             let parserInput = ReadOnlyMemory[uint8](SanitizeSurrogates(raw))
-            document = JsonDocument.Parse(parserInput, JsonDocumentOptions{MaxDepth: int32.MaxValue})
+            document = JsonDocument.Parse(parserInput, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         } catch (JsonException) {
             return parseError
         }
         var transferred = false
         try {
             let body = document.RootElement
-            let _ = body.TryGetProperty("id", out let id)
-            if isReply && !tryAcceptResponse!!(id) { return Unknown{} }
-            let message = JsonRpcMessage(document, raw, id)
+            let message = JsonRpcMessage(document, raw, idStart, idLength)
             let classified = switch kind {
                 case EnvelopeKind.Request: Request(message, body.GetProperty("method").GetString()!!)
                 case EnvelopeKind.Notification: Notification(message, body.GetProperty("method").GetString()!!)
@@ -93,19 +131,23 @@ public shared class JsonRpcClassifier {
         }
     }
 
-    private func ScanEnvelope(utf8 ReadOnlySpan[uint8]) EnvelopeKind {
-        var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: int32.MaxValue})
+    private func ScanEnvelope(
+        utf8 ReadOnlySpan[uint8], out id JsonTokenType, out idStart int32, out idLength int32
+    ) EnvelopeKind {
+        id = JsonTokenType.None
+        idStart = 0
+        idLength = 0
+        // Read one extra opener so the fatal violation is not confused with invalid JSON.
+        var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth + 1})
         if !reader.Read() { throw JsonException("Expected a JSON body.") }
         if reader.TokenType != JsonTokenType.StartObject {
-            reader.Skip()
+            if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
             let _ = reader.Read()
             return EnvelopeKind.Invalid
         }
 
         var versionSeen = false
         var method = JsonTokenType.None
-        var id = JsonTokenType.None
-        var integerId = false
         var hasResult = false
         var hasError = false
         var validError = false
@@ -126,7 +168,11 @@ public shared class JsonRpcClassifier {
                 case Member.Id {
                     valid = valid && id == JsonTokenType.None
                     id = token
-                    integerId = token == JsonTokenType.Number && IsInteger(reader.ValueSpan)
+                    idStart = int32(reader.TokenStartIndex)
+                    if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
+                    idLength = int32(reader.BytesConsumed) - idStart
+                    if idLength > Limits.MaxRawRequestIdBytes { return EnvelopeKind.IdLimit }
+                    continue
                 }
                 case Member.Result {
                     valid = valid && !hasResult
@@ -135,19 +181,21 @@ public shared class JsonRpcClassifier {
                 case Member.Error {
                     valid = valid && !hasError
                     hasError = true
-                    validError = ReadErrorObject(ref reader)
+                    if !ReadErrorObject(ref reader, out validError) { return EnvelopeKind.DepthLimit }
                     continue
                 }
                 case Member.Other { }
             }
-            reader.Skip()
+            if !SkipValue(ref reader) { return EnvelopeKind.DepthLimit }
         }
         let _ = reader.Read()
         if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
         if method != JsonTokenType.None {
             if method != JsonTokenType.String || hasResult || hasError { return EnvelopeKind.Invalid }
             if id == JsonTokenType.None { return EnvelopeKind.Notification }
-            return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
+            return id == JsonTokenType.String ||
+                (id == JsonTokenType.Number && IsInteger(utf8.Slice(idStart, idLength)))
+                ? EnvelopeKind.Request : EnvelopeKind.Invalid
         }
 
         if !hasResult && !hasError {
@@ -160,10 +208,23 @@ public shared class JsonRpcClassifier {
         return validError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
     }
 
-    private func ReadErrorObject(ref reader Utf8JsonReader) bool {
+    private func SkipValue(ref reader Utf8JsonReader) bool {
+        let depth = reader.CurrentDepth
+        if reader.TokenType != JsonTokenType.StartObject && reader.TokenType != JsonTokenType.StartArray { return true }
+        if depth >= Limits.MaxJsonNestingDepth { return false }
+        while reader.Read() && reader.CurrentDepth > depth {
+            if reader.CurrentDepth >= Limits.MaxJsonNestingDepth &&
+                (reader.TokenType == JsonTokenType.StartObject || reader.TokenType == JsonTokenType.StartArray) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func ReadErrorObject(ref reader Utf8JsonReader, out validError bool) bool {
+        validError = false
         if reader.TokenType != JsonTokenType.StartObject {
-            reader.Skip()
-            return false
+            return SkipValue(ref reader)
         }
         var hasCode = false
         var hasMessage = false
@@ -180,9 +241,10 @@ public shared class JsonRpcClassifier {
                 valid = valid && !hasMessage && reader.TokenType == JsonTokenType.String
                 hasMessage = true
             }
-            reader.Skip()
+            if !SkipValue(ref reader) { return false }
         }
-        return valid && hasCode && hasMessage
+        validError = valid && hasCode && hasMessage
+        return true
     }
 
     private func GetMember(name ReadOnlySpan[uint8]) Member {
@@ -213,14 +275,40 @@ public shared class JsonRpcClassifier {
         return offset == escaped.Length
     }
 
-    // For d × 10^(exponent - fractionDigits), each trailing zero of d cancels
-    // one negative power. Compare those counts without rounding or bounding d.
     private func IsInteger(number ReadOnlySpan[uint8]) bool {
+        let (_, digits, power) = DecimalLayout(number)
+        return digits == 0 || power >= 0L
+    }
+
+    internal func TryParsePositiveInt64(number ReadOnlySpan[uint8], out value int64) bool {
+        value = 0L
+        if number[0] == uint8('-') { return false }
+        let (end, digits, power) = DecimalLayout(number)
+        if digits == 0 || power < 0L || digits + power > 19L { return false }
+        var parsed = 0L
+        for i in 0 ... end {
+            if number[i] == uint8('.') { continue }
+            let digit = int64(number[i]) - int64('0')
+            if parsed > (int64.MaxValue - digit) / 10L { return false }
+            parsed = parsed * 10L + digit
+        }
+        for i in 0 ... int32(power) {
+            if parsed > int64.MaxValue / 10L { return false }
+            parsed *= 10L
+        }
+        value = parsed
+        return true
+    }
+
+    // Drop trailing zeros from the significand, then fold those zeros and the
+    // decimal point into the exponent. The token has already passed JSON syntax validation.
+    private func DecimalLayout(number ReadOnlySpan[uint8]) (int32, int32, int64) {
         var index = number[0] == uint8('-') ? 1 : 0
         var fractionDigits = 0
         var trailingZeroes = 0
+        var significantDigits = 0
+        var significantEnd = 0
         var fraction = false
-        var nonZero = false
         while index < number.Length {
             let c = number[index]
             if c == uint8('e') || c == uint8('E') { break }
@@ -231,15 +319,15 @@ public shared class JsonRpcClassifier {
                 if c == uint8('0') {
                     trailingZeroes += 1
                 } else {
-                    nonZero = true
+                    significantDigits += significantDigits == 0 ? 1 : trailingZeroes + 1
+                    significantEnd = index + 1
                     trailingZeroes = 0
                 }
             }
             index += 1
         }
-        if !nonZero { return true }
-        let requiredExponent = int64(fractionDigits - trailingZeroes)
-        if index == number.Length { return requiredExponent <= 0L }
+        let shift = int64(trailingZeroes - fractionDigits)
+        if significantDigits == 0 || index == number.Length { return (significantEnd, significantDigits, shift) }
         index += 1
         let negative = number[index] == uint8('-')
         if negative || number[index] == uint8('+') { index += 1 }
@@ -249,7 +337,7 @@ public shared class JsonRpcClassifier {
             magnitude = Math.Min(cap, 10L * magnitude + int64(number[i]) - int64('0'))
         }
         let exponent = negative ? -magnitude : magnitude
-        return exponent >= requiredExponent
+        return (significantEnd, significantDigits, exponent + shift)
     }
 
     // JSON syntax has already been checked. Only touch unpaired escapes, not literal
@@ -315,6 +403,6 @@ public class RuntimeRequestIds {
         }
     }
 
-    public func TryAcceptResponse(id JsonElement) bool ->
-        id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out let number) && TryRemove(number)
+    public func TryAcceptResponse(id JsonRpcIdToken) bool ->
+        id.TryGetPositiveInt64(out let number) && TryRemove(number)
 }

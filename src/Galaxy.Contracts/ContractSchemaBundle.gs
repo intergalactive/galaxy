@@ -22,7 +22,7 @@ public shared class ContractSchemaBundle {
 
     private func Read(name string) []uint8 {
         using let stream = typeof(ContractSchemaBundle).Assembly.GetManifestResourceStream(name) ??
-            throw InvalidOperationException("Missing contract resource '$name'.")
+            throw System.InvalidOperationException("Missing contract resource '$name'.")
         using let bytes = MemoryStream()
         stream.CopyTo(bytes)
         return bytes.ToArray()

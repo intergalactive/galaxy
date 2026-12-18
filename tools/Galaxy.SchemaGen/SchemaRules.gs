@@ -9,11 +9,14 @@ import System.Text.RegularExpressions
 internal class SchemaRules {
     private let errors List[string]
     private let features List[(string, string)] = List[(string, string)]()
-    internal let Api ApiReferences = ApiReferences()
+    private let indexContracts bool
+    internal let Api ApiReferences
     internal let KnownFeatures HashSet[string] = HashSet[string](ProtocolV1.FeatureCatalog, StringComparer.Ordinal)
 
-    internal init(errors List[string]) {
+    internal init(errors List[string], references ApiReferences, indexContracts bool) {
         this.errors = errors
+        this.indexContracts = indexContracts
+        Api = references
     }
 
     shared {
@@ -51,6 +54,16 @@ internal class SchemaRules {
                 case "properties" or "patternProperties" or "definitions" or "$$defs" or "dependentSchemas" or
                      "dependencies" or "dependentRequired" or "$$vocabulary" {
                     valid = CheckMap(key, value, here, position)
+                }
+                case "callbacks" {
+                    if indexContracts && position != nil && kind == JsonValueKind.Object {
+                        // Codegen also reads the legacy params callback metadata map.
+                        for item in value.EnumerateObject() {
+                            if item.Value.ValueKind == JsonValueKind.Object {
+                                Check(item.Value, "$here/${Escape(item.Name)}", position)
+                            }
+                        }
+                    }
                 }
                 case "allOf" or "anyOf" or "oneOf" {
                     valid = CheckSchemaArray(value, here, position)

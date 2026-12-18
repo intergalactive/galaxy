@@ -15,9 +15,10 @@ public shared class SchemaLint {
 internal class SchemaInputs {
     internal let Errors List[string] = List[string]()
     internal let Documents Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    internal let References ApiReferences = ApiReferences()
     internal var Version int32 = 0
 
-    internal init(schemaDir string, includeRemote bool) {
+    internal init(schemaDir string, includeRemote bool, indexContracts bool = false) {
         let versionFile = "protocol-version.json"
         Read(schemaDir, versionFile)
         if Documents.TryGetValue(versionFile, out let root) {
@@ -33,7 +34,7 @@ internal class SchemaInputs {
             }
         }
 
-        let rules = SchemaRules(Errors)
+        let rules = SchemaRules(Errors, References, indexContracts)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if name == "remote.schema.json" && (!includeRemote || !File.Exists(Path.Combine(schemaDir, name))) {
                 continue
@@ -53,7 +54,14 @@ internal class SchemaInputs {
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules, path).Check()
             } else {
-                rules.Check(schema, path, nil)
+                let position = if indexContracts { ApiPosition(path, path) } else { nil }
+                rules.Check(schema, path, position)
+                if indexContracts && name == "session-events.schema.json" &&
+                   schema.TryGetProperty("events", out let events) && events.ValueKind == JsonValueKind.Object {
+                    for entry in events.EnumerateObject() {
+                        rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
+                    }
+                }
             }
         }
         rules.CheckFeatures()

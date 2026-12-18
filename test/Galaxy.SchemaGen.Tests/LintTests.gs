@@ -444,7 +444,7 @@ public class LintTests {
     @InlineData("{\"allOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}")
     @InlineData("{\"anyOf\":[{\"type\":\"string\"},{\"x-stability\":\"experimental\"}]}")
     @InlineData("{\"oneOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}")
-    @InlineData("{\"then\":{\"$$ref\":\"#/definitions/Exp\"}}")
+    @InlineData("{\"if\":{\"type\":\"string\"},\"then\":{\"$$ref\":\"#/definitions/Exp\"}}")
     @InlineData("{\"$$recursiveRef\":\"#/definitions/Exp\"}")
     public func StableMemberCannotBeExperimentalViaRefOrComposition(memberSchema string) {
         using let fixture = SchemaFixture()
@@ -452,6 +452,25 @@ public class LintTests {
         fixture.Api["definitions"]!!.AsObject()["Exp"] = JsonNode.Parse("{\"type\":\"string\",\"x-stability\":\"experimental\"}")
         leaf["params"] = JsonNode.Parse("{\"properties\":{\"token\":$memberSchema}}")
         fixture.Reject("SG023", "connect/params/properties/token")
+    }
+
+    @Theory
+    @InlineData("then")
+    @InlineData("else")
+    public func OrphanBranchesDoNotParticipateInRpcShapeOrMemberStability(branchKeyword string) {
+        using let fixture = SchemaFixture()
+        let abort = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
+        let parameters = abort["params"]!!.AsObject()
+        parameters[branchKeyword] = JsonNode.Parse("{\"$$ref\":\"#/session/abort/params\"}")
+        let connect = fixture.Leaf("server", "connect", "connect", "stable", "core")
+        connect["params"] = JsonNode.Parse("{\"properties\":{\"token\":{\"$branchKeyword\":{\"x-stability\":\"experimental\"}}}}")
+        let preview = fixture.Leaf("server", "preview", "preview", "experimental", "server")
+        preview["result"] = JsonNode.Parse("{\"$branchKeyword\":{\"x-stability\":\"stable\"}}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        parameters[branchKeyword] = JsonNode.Parse("17")
+        fixture.Reject("SG003", "/session/abort/params/$branchKeyword")
     }
 
     @Fact

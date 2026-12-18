@@ -177,7 +177,7 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
                 return canonical
             }
             return text
-        })
+        }, soleText: true)
     }
 }
 
@@ -402,11 +402,15 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     public prop Name string -> "read-agent-canonical-status"
     public prop Order int32 -> 47
 
-    private let idleStatus Regex = Regex("\\bstatus:\\s*idle\\b", RegexOptions.CultureInvariant)
-    private let modelSegment Regex = Regex(",\\s*model:\\s*[^,\\r\\n]+|\\bmodel:\\s*[^,\\r\\n]+(?:,\\s*)?", RegexOptions.CultureInvariant)
-    private let totalTurns Regex = Regex("\\btotal_turns:\\s*[0-9]+", RegexOptions.CultureInvariant)
-    private let elapsed Regex = Regex("\\belapsed:\\s*[0-9]+(?:\\.[0-9]+)?s", RegexOptions.CultureInvariant)
-    private let duration Regex = Regex("\\bduration:\\s*[0-9]+(?:\\.[0-9]+)?s", RegexOptions.CultureInvariant)
+    // The free-text description precedes the final ordered counter fields and may itself contain field-like text.
+    private let statusFields Regex = Regex(
+        "\\A(?<identity>agent_id: [^,]+, agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
+        "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
+        "(?:, model: [^,\\s]+)?(?<running>(?:, current_intent: \".*\")?(?:, tool_calls_completed: [0-9]+)?)" +
+        "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
+        "(?<suffix>(?:[ .(].*)?)\\z",
+        RegexOptions.CultureInvariant
+    )
     private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\]\\r?\\n?", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
@@ -420,15 +424,24 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
         let hadCr = headerRaw.EndsWith('\r')
         var header = if hadCr { headerRaw.Substring(0, headerRaw.Length - 1) } else { headerRaw }
 
-        // Only rewrite status metadata fields on the structured status header line; never alter agent response bodies.
-        if header.Contains("agent_id:", StringComparison.Ordinal) || header.Contains("status:", StringComparison.Ordinal) {
-            header = CatalogRecognizers.NormalizeReadAgentStatusHeading(header)
-            header = idleStatus.Replace(header, "status: completed")
-            header = modelSegment.Replace(header, "")
-            header = totalTurns.Replace(header, "total_turns: 0")
-            header = elapsed.Replace(header, "elapsed: 0s")
-            header = duration.Replace(header, "duration: 0s")
+        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header)
+        let fieldsStart = if heading.Success { heading.Length } else if header.StartsWith("agent_id: ", StringComparison.Ordinal) { 0 } else {
+            let boundary = header.IndexOf(" agent_id: ", StringComparison.Ordinal)
+            if boundary < 0 { -1 } else { boundary + 1 }
         }
+        if fieldsStart < 0 {
+            return text
+        }
+        let fields = statusFields.Match(header.Substring(fieldsStart))
+        if !fields.Success {
+            return text
+        }
+        let status = fields.Groups["status"].Value
+        header = CatalogRecognizers.NormalizeReadAgentStatusHeading(header.Substring(0, fieldsStart)) +
+            fields.Groups["identity"].Value + (if status == "idle" { "completed" } else { status }) +
+            fields.Groups["description"].Value + ", elapsed: 0s, total_turns: 0" +
+            fields.Groups["running"].Value + (if fields.Groups["duration"].Success { ", duration: 0s" } else { "" }) +
+            CatalogRecognizers.NormalizeReadAgentStatusSuffix(fields.Groups["suffix"].Value)
         let restoredHeader = if hadCr { header + "\r" } else { header }
         let normalizedBody = if bodyRaw.Length > 0 { turnSeparator.Replace(bodyRaw, "") } else { "" }
         return (restoredHeader + normalizedBody).Trim()
@@ -459,7 +472,7 @@ internal class TestFixtureToolOutputRule : IReplayNormalizationRule {
                     state.TransformMessageTextParts(msg, text ->
                         if CatalogRecognizers.IsLargeOutputSpill(text) { ReplayPlaceholders.LargeOutputConfigResult } else { text })
                 } else if invalidMcpImageToolName.IsMatch(tool) {
-                    state.TransformMessageTextParts(msg, text -> ReplayPlaceholders.InvalidMcpImageResult)
+                    state.TransformMessageTextParts(msg, text -> ReplayPlaceholders.InvalidMcpImageResult, decodeJson: false)
                 }
             }
         }

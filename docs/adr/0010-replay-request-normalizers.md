@@ -65,16 +65,23 @@ reflection.
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
      “case-insensitive” in 19 §3 needs clarification.
+   - Message text rewrites operate on decoded JSON string values, not JSON
+     keys, escapes, or structural syntax. Text in complete `<memories>` blocks
+     is preserved. Whole tool interruption forms require a scalar or one text
+     part; handler errors require a complete JSON argument and a matching full
+     cause.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
-   - MCP skill aliases only change identity attributes and the authority
-     and skill directory of MCP URIs for that server, not other resources
-     or instructions. Compaction payloads already represented
+   - MCP skill aliases only change identity attributes and MCP URIs under the
+     declared skill root on that server, not other resources or instructions.
+     Compaction recognition checks the start of the joined user message, and
+     compaction payloads already represented
      by a canonical SHA-256 digest are not hashed again.
    - `ReplayRequestComparer` compares normalized requests by deep JSON equality
      without rounding JSON numbers. It reports exact JSON paths, difference
-     kinds, and expected/actual previews on divergence.
+     kinds, and expected/actual previews on divergence. Property names that
+     are not identifiers use JSON-quoted bracket notation.
 5. **NativeAOT and trim safety.** All JSON parsing, cloning, canonicalization,
    and compact serialization use `JsonDocument`, `System.Text.Json.Nodes`,
    and `Utf8JsonWriter` with reflection JSON disabled. The full-trim probe

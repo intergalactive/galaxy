@@ -4,6 +4,7 @@ import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.Text
+import System.Text.Json
 import System.Text.RegularExpressions
 
 internal shared class CatalogRecognizers {
@@ -16,13 +17,14 @@ internal shared class CatalogRecognizers {
     private let shellNotFound Regex = BuildExactSlotMatcher(StringKeys.S08_031, 0, "id", "[^\\s\\r\\n]+")
     private let abortMessagePattern string = BuildAbortMessagePattern()
     private let requestAborted Regex = Regex("\\A" + abortMessagePattern + "\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
-    private let handlerAborted Regex = BuildHandlerAbortedMatcher()
+    private let handlerAborted (Regex, Regex) = BuildHandlerAbortedMatchers()
     private let backgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S18_029)
     private let subagentBackgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S11_006)
     private let largeOutputHeader Regex = BuildLargeOutputHeaderMatcher()
     private let readAgentIdlePrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 4, "<status_text>")
     private let readAgentCompletedPrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 6, "<status_text>")
     private let readAgentQueuedNote Regex = BuildInlineSlotMatcher(StringKeys.SX_045, 5, "n", "[0-9]+")
+    private let readAgentHeading Regex = BuildReadAgentHeadingMatcher()
 
     internal func InterruptedToolText() string {
         // S03-001 is an alias of S18-019; reading through the catalog avoids embedding literal text.
@@ -33,7 +35,32 @@ internal shared class CatalogRecognizers {
 
     internal func IsShellNotFound(text string) bool -> shellNotFound.IsMatch(text)
 
-    internal func IsAbort(text string) bool -> requestAborted.IsMatch(text) || handlerAborted.IsMatch(text)
+    internal func IsAbort(text string) bool {
+        if requestAborted.IsMatch(text) {
+            return true
+        }
+        let body = if text.StartsWith("<error>", StringComparison.OrdinalIgnoreCase) &&
+                      text.EndsWith("</error>", StringComparison.OrdinalIgnoreCase) {
+            text.Substring(7, text.Length - 15)
+        } else { text }
+        let (prefix, cause) = handlerAborted
+        let match = prefix.Match(body)
+        if !match.Success {
+            return false
+        }
+        let bytes = Encoding.UTF8.GetBytes(body.Substring(match.Length))
+        try {
+            var reader = Utf8JsonReader(bytes.AsSpan())
+            if !reader.Read() {
+                return false
+            }
+            reader.Skip()
+            let end = Convert.ToInt32(reader.BytesConsumed)
+            return cause.IsMatch(Encoding.UTF8.GetString(bytes, end, bytes.Length - end))
+        } catch (JsonException) {
+            return false
+        }
+    }
 
     internal func TryExtractBackgroundStartAgentId(text string, out agentId string) bool {
         let match = MatchBackgroundStart(text)
@@ -59,13 +86,23 @@ internal shared class CatalogRecognizers {
         return true
     }
 
-    internal func NormalizeReadAgentStatusHeading(headerLine string) string {
-        var result = headerLine
-        if result.StartsWith(readAgentIdlePrefix, StringComparison.Ordinal) {
-            result = readAgentCompletedPrefix + result.Substring(readAgentIdlePrefix.Length)
+    internal func MatchReadAgentStatusHeading(line string) Match -> readAgentHeading.Match(line)
+
+    internal func NormalizeReadAgentStatusHeading(heading string) string ->
+        if heading == readAgentIdlePrefix { readAgentCompletedPrefix } else { heading }
+
+    internal func NormalizeReadAgentStatusSuffix(suffix string) string ->
+        readAgentQueuedNote.Replace(suffix, "")
+
+    private func BuildReadAgentHeadingMatcher() Regex {
+        let headings = List[string]()
+        for variant in []int32{2, 3, 4, 6, 8} {
+            let prefix = ExtractPrefixBeforeSlot(StringKeys.SX_045, variant, "<status_text>")
+            headings.Add(Regex.Escape(prefix)
+                .Replace("<timeout>", "[0-9]+", StringComparison.Ordinal)
+                .Replace("<label>", "(?:failed|cancelled)", StringComparison.Ordinal))
         }
-        result = readAgentQueuedNote.Replace(result, "")
-        return result
+        return Regex("\\A(?:" + string.Join("|", headings) + ")", RegexOptions.CultureInvariant)
     }
 
     internal func NormalizeUnknownToolError(content string) string {
@@ -98,16 +135,18 @@ internal shared class CatalogRecognizers {
         return "(?:" + string.Join("|", variants) + ")\\.?"
     }
 
-    private func BuildHandlerAbortedMatcher() Regex {
+    private func BuildHandlerAbortedMatchers() (Regex, Regex) {
         let template = InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
             StringSlot("tool", "{TOOL}"), StringSlot("json", "{JSON}"), StringSlot("message value", "{MESSAGE}")
         })
-        let pattern = Regex.Escape(template)
+        let marker = template.IndexOf("{JSON}", StringComparison.Ordinal)
+        let prefix = Regex.Escape(template.Substring(0, marker))
             .Replace(Regex.Escape("Error: "), "(?:Error:\\s*)?", StringComparison.Ordinal)
-            .Replace(Regex.Escape("{MESSAGE}"), abortMessagePattern, StringComparison.Ordinal)
             .Replace(Regex.Escape("{TOOL}"), "[^`\\r\\n]+", StringComparison.Ordinal)
-            .Replace(Regex.Escape("{JSON}"), "[\\s\\S]*?", StringComparison.Ordinal)
-        return Regex("\\A(?:<error>)?" + pattern + "(?:</error>)?\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+        let cause = Regex.Escape(template.Substring(marker + "{JSON}".Length))
+            .Replace(Regex.Escape("{MESSAGE}"), abortMessagePattern, StringComparison.Ordinal)
+        let options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+        return (Regex("\\A" + prefix, options), Regex("\\A" + cause + "\\z", options))
     }
 
     private func MatchBackgroundStart(text string) Match {
@@ -179,7 +218,7 @@ internal shared class CatalogRecognizers {
 
     private func BuildUnknownToolWithListMatcher() Regex {
         let pattern = InterfaceStrings.Resolve(StringKeys.S08_001).Pattern
-        let builder = StringBuilder()
+        let builder = StringBuilder("\\A")
         var cursor = 0
         for match in slotToken.Matches(pattern) {
             let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
@@ -191,7 +230,7 @@ internal shared class CatalogRecognizers {
             }
             cursor = match.Index + match.Length
         }
-        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor)))
+        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor))).Append("\\z")
         return Regex(builder.ToString(), RegexOptions.CultureInvariant)
     }
 

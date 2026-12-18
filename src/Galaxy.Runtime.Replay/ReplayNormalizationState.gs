@@ -9,7 +9,6 @@ import System.Text.RegularExpressions
 internal class UserPartState {
     internal var Text string
     internal let IsImage bool
-    internal var HadRemoval bool = false
 
     internal init(text string, isImage bool) {
         Text = text
@@ -63,43 +62,51 @@ public class ReplayNormalizationState {
 
     internal func TransformUserTexts(transform Func[string, string], markRemovalOnChange bool) {
         for item in Messages {
-            if item is JsonObject msg {
-                if ReplayJson.GetStringOrEmpty(msg, "role") != "user" {
-                    continue
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
+                TransformUserMessageTexts(msg, transform, markRemovalOnChange)
+            }
+        }
+    }
+
+    internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool) {
+        if UserParts.TryGetValue(msg, out let parts) {
+            var changed = false
+            let ranges = MessageBlockHelper.MemoryRanges(ReplayJson.GetStringOrEmpty(msg, "content"))
+            var offset = 0
+            var rangeIndex = 0
+            for part in parts {
+                let (updated, nextRange) = if part.IsImage { (part.Text, rangeIndex) } else {
+                    MessageBlockHelper.OutsideMemories(part.Text, text ->
+                        TransformDecodedText(text, transform), ranges, offset, rangeIndex)
                 }
-                if UserParts.TryGetValue(msg, out let parts) {
-                    var changed = false
-                    for part in parts {
-                        if part.IsImage {
-                            continue
-                        }
-                        let updated = transform(part.Text)
-                        if updated != part.Text {
-                            part.Text = updated
-                            if markRemovalOnChange {
-                                part.HadRemoval = true
-                                let _ = UserMessageHadRemovals.Add(msg)
-                            }
-                            changed = true
-                        }
+                rangeIndex = nextRange
+                offset += part.Text.Length + 1
+                if updated != part.Text {
+                    part.Text = updated
+                    if markRemovalOnChange {
+                        let _ = UserMessageHadRemovals.Add(msg)
                     }
-                    if changed {
-                        msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
-                    }
-                    continue
+                    changed = true
                 }
-                if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
-                    let updated = transform(text)
-                    if updated != text {
-                        msg["content"] = JsonValue.Create(updated)
-                        if markRemovalOnChange {
-                            let _ = UserMessageHadRemovals.Add(msg)
-                        }
-                    }
+            }
+            if changed {
+                msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+            }
+            return
+        }
+        if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
+            let updated = TransformDecodedText(text, transform)
+            if updated != text {
+                msg["content"] = JsonValue.Create(updated)
+                if markRemovalOnChange {
+                    let _ = UserMessageHadRemovals.Add(msg)
                 }
             }
         }
     }
+
+    private func TransformDecodedText(text string, transform Func[string, string]) string ->
+        ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform))
 
     internal func ResolveToolNames(toolMsg JsonObject) (string?, string?) {
         let callId = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
@@ -133,42 +140,56 @@ public class ReplayNormalizationState {
         return name
     }
 
-    internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string]) {
+    internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true, soleText bool = false) {
         if !msg.TryGetPropertyValue("content", out let content) || content == nil {
             return
         }
+        let apply Func[string, string] = text -> {
+            if soleText && ReplayJson.TryParseJsonContainer(text, out _) {
+                return text
+            }
+            return if decodeJson && !soleText { TransformDecodedText(text, transform) } else { transform(text) }
+        }
         if ReplayJson.TryGetString(content, out let text) {
-            let updated = transform(text)
+            let updated = apply(text)
             if updated != text {
                 msg["content"] = JsonValue.Create(updated)
             }
             return
         }
         if content is JsonArray parts {
+            if soleText && parts.Count != 1 {
+                return
+            }
             for idx in 0 ... parts.Count {
                 let element = parts[idx]
                 if element is JsonObject partObj {
                     let kind = ReplayJson.GetStringOrEmpty(partObj, "type")
-                    if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
+                    if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" ||
+                       (soleText && kind != "text") {
                         continue
                     }
                     if partObj.TryGetPropertyValue("text", out let textNode) && ReplayJson.TryGetString(textNode, out let partText) {
-                        let updated = transform(partText)
+                        let updated = apply(partText)
                         if updated != partText {
                             partObj["text"] = JsonValue.Create(updated)
                         }
                     }
                 } else if ReplayJson.TryGetString(element, out let rawPart) {
-                    let updated = transform(rawPart)
+                    let updated = apply(rawPart)
                     if updated != rawPart {
                         parts[idx] = JsonValue.Create(updated)
                     }
+                } else if decodeJson && !soleText {
+                    let _ = ReplayJson.TransformNodeStringValues(element, value -> MessageBlockHelper.OutsideMemories(value, transform))
                 }
             }
+        } else if decodeJson && !soleText {
+            let _ = ReplayJson.TransformNodeStringValues(content, value -> MessageBlockHelper.OutsideMemories(value, transform))
         }
     }
 
-    internal func TransformToolTexts(toolFilter string?, transform Func[string, string]) {
+    internal func TransformToolTexts(toolFilter string?, transform Func[string, string], decodeJson bool = true, soleText bool = false) {
         for item in Messages {
             if item is JsonObject msg {
                 if ReplayJson.GetStringOrEmpty(msg, "role") != "tool" {
@@ -181,7 +202,7 @@ public class ReplayNormalizationState {
                         continue
                     }
                 }
-                TransformMessageTextParts(msg, transform)
+                TransformMessageTextParts(msg, transform, decodeJson, soleText)
             }
         }
     }
@@ -271,14 +292,13 @@ public class ReplayNormalizationState {
         if AgentIdMap.Count == 0 || string.IsNullOrEmpty(text) {
             return text
         }
-        let ordered = AgentIdMap.OrderByDescending(p -> p.Key.Length).ToList()
-        var result = text
-        for pair in ordered {
-            if pair.Key != pair.Value && result.Contains(pair.Key, StringComparison.Ordinal) {
-                result = result.Replace(pair.Key, pair.Value, StringComparison.Ordinal)
-            }
+        let aliases = AgentIdMap.Where(p -> p.Key.Length > 0 && p.Key != p.Value)
+            .OrderByDescending(p -> p.Key.Length).Select(p -> Regex.Escape(p.Key)).ToArray()
+        if aliases.Length == 0 {
+            return text
         }
-        return result
+        let tokens = Regex("(?<![\\w-])(?:" + string.Join("|", aliases) + ")(?![\\w-])", RegexOptions.CultureInvariant)
+        return tokens.Replace(text, match -> AgentIdMap[match.Value])
     }
 
     internal func MapMcpServerId(rawId string) string {

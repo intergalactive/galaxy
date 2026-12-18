@@ -100,19 +100,6 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Name string -> "relative-windows-paths"
     public prop Order int32 -> 32
 
-    // Match relative Windows path tokens in plain text and JSON-escaped strings without reformatting JSON.
-    private let escapedMultiSegmentPath Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\\\\\[A-Za-z0-9_.-]+){2,}",
-        RegexOptions.CultureInvariant
-    )
-    private let escapedDotRelativePath Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])\\.{1,2}\\\\\\\\[A-Za-z0-9_.-]+(?:\\\\\\\\[A-Za-z0-9_.-]+)*",
-        RegexOptions.CultureInvariant
-    )
-    private let escapedSingleSlashWithExtension Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])[A-Za-z0-9_.-]+\\\\\\\\[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+",
-        RegexOptions.CultureInvariant
-    )
     private let multiSegmentPath Regex = Regex(
         "(?<![A-Za-z0-9_:\\\\])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\[A-Za-z0-9_.-]+){2,}",
         RegexOptions.CultureInvariant
@@ -142,10 +129,7 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         if !text.Contains('\\') {
             return text
         }
-        var result = escapedMultiSegmentPath.Replace(text, m -> m.Value.Replace("\\\\", "/"))
-        result = escapedDotRelativePath.Replace(result, m -> m.Value.Replace("\\\\", "/"))
-        result = escapedSingleSlashWithExtension.Replace(result, m -> m.Value.Replace("\\\\", "/"))
-        result = multiSegmentPath.Replace(result, m -> m.Value.Replace('\\', '/'))
+        var result = multiSegmentPath.Replace(text, m -> m.Value.Replace('\\', '/'))
         result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
         result = singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
         return result
@@ -289,20 +273,47 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                 } else if role == "tool" {
                     let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
                     let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
+                    let isTask = normalizedTool == "task" || rawTool == "task"
+                    let isAgentApi = normalizedTool == "read_agent" || rawTool == "read_agent" ||
+                        normalizedTool == "write_agent" || rawTool == "write_agent"
+                    let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
+                    let register Action[string] = rawId -> {
+                        if isTask {
+                            let _ = state.MapBackgroundAgentId(rawId, configuredName)
+                        } else {
+                            let _ = state.MapApiAgentId(rawId)
+                        }
+                    }
+                    if isTask || isAgentApi {
+                        RegisterStructuredResultIds(msg["content"], register)
+                    }
                     state.TransformMessageTextParts(msg, text -> {
-                        if normalizedTool == "task" || rawTool == "task" {
-                            let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
-                            RegisterIdsFromText(text, rawId -> {
-                                let _ = state.MapBackgroundAgentId(rawId, configuredName)
-                            })
-                        } else if normalizedTool == "read_agent" || rawTool == "read_agent" ||
-                                  normalizedTool == "write_agent" || rawTool == "write_agent" {
-                            RegisterIdsFromText(text, rawId -> {
-                                let _ = state.MapApiAgentId(rawId)
-                            })
+                        if isTask || isAgentApi {
+                            RegisterIdsFromText(text, register)
                         }
                         return state.ApplyAgentIdReplacements(text)
                     })
+                }
+            }
+        }
+    }
+
+    private func RegisterStructuredResultIds(content JsonNode?, register Action[string]) {
+        if ReplayJson.TryGetString(content, out let text) {
+            if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
+                RegisterStructuredResultIds(obj, register)
+            }
+        } else if content is JsonObject obj {
+            let id = ReplayJson.GetStringOrEmpty(obj, "agent_id")
+            if id.Length > 0 {
+                register(id)
+            }
+        } else if content is JsonArray parts {
+            for part in parts {
+                if part is JsonObject obj && ReplayJson.GetStringOrEmpty(obj, "type") == "text" {
+                    RegisterStructuredResultIds(obj["text"], register)
+                } else if ReplayJson.TryGetString(part, out _) {
+                    RegisterStructuredResultIds(part, register)
                 }
             }
         }
@@ -318,12 +329,6 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
         }
         for m in quotedAgentId.Matches(text) {
             register(m.Groups[1].Value)
-        }
-        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
-            let jsonId = ReplayJson.GetStringOrEmpty(obj, "agent_id")
-            if jsonId.Length > 0 {
-                register(jsonId)
-            }
         }
     }
 

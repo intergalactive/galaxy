@@ -99,7 +99,6 @@ public class RuleCoverageAndGoldenTests {
         let wrongAuthority = " uri=\"mcp://other-server/work/guide-9f8e7d6c5b4a/SKILL.md\""
         let wrongScheme = " uri=\"https://srv-uuid-1234/work/guide-9f8e7d6c5b4a/SKILL.md\""
         let outsideRoot = " uri=\"mcp://srv-uuid-1234/other/guide-9f8e7d6c5b4a/SKILL.md\""
-        let expectedOutsideRoot = " uri=\"mcp://mcp-server-0/other/guide-9f8e7d6c5b4a/SKILL.md\""
         let innerJson = "{\"z\":1,\"a\":{\"b\":2,\"a\":3}}"
         let sortedInnerJson = "{\"a\":{\"a\":3,\"b\":2},\"z\":1}"
         let successJson = "{\"resultType\":\"success\",\"textResultForLlm\":${JsonString(innerJson)}}"
@@ -257,7 +256,7 @@ public class RuleCoverageAndGoldenTests {
                    "{\"role\":\"user\",\"content\":${JsonString(mcpIdentity + outsideRoot + skillRoot + mcpBody)}}]}",
                 "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + wrongAuthority + expectedSkillRoot + mcpBody.TrimEnd())}}," +
                    "{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + wrongScheme + expectedSkillRoot + mcpBody.TrimEnd())}}," +
-                   "{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + expectedOutsideRoot + expectedSkillRoot + mcpBody.TrimEnd())}}]}"
+                   "{\"role\":\"user\",\"content\":${JsonString(mcpExpectedIdentity + outsideRoot + expectedSkillRoot + mcpBody.TrimEnd())}}]}"
             ),
             RuleGoldenCase(
                 "S2.17",
@@ -435,6 +434,13 @@ public class RuleCoverageAndGoldenTests {
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"Open /home/dev/project/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"/home/dev/project/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"Open ${ReplayPlaceholders.Workdir}/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"${ReplayPlaceholders.Workdir}/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
                 unixWorkdirOpts
+            ),
+            RuleGoldenCase(
+                "S3.01",
+                "Unix root workdir aliases absolute paths but leaves existing placeholders unchanged",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read /src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read ${ReplayPlaceholders.Workdir}/src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}]}",
+                ReplayNormalizationOptions(workingDirectory: "/")
             ),
             RuleGoldenCase(
                 "S3.01",

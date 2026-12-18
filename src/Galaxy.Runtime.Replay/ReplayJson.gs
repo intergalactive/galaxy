@@ -56,6 +56,68 @@ internal shared class ReplayJson {
 
     internal func WriteSortedCompact(node JsonNode?) string -> WriteCompact(CanonicalizeSorted(node))
 
+    internal func TransformStringValues(text string, transform Func[string, string]) string {
+        let trimmed = text.TrimStart()
+        if trimmed.Length == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+            return transform(text)
+        }
+        let bytes = Encoding.UTF8.GetBytes(text)
+        // Validate before invoking transforms, which may register aliases as a side effect.
+        try {
+            using let _ = JsonDocument.Parse(text)
+        } catch (JsonException) {
+            return transform(text)
+        }
+        var reader = Utf8JsonReader(bytes.AsSpan())
+        using let output = MemoryStream()
+        var cursor = 0
+        while reader.Read() {
+            if reader.TokenType != JsonTokenType.String {
+                continue
+            }
+            let value = reader.GetString() ?? ""
+            let updated = transform(value)
+            if updated != value {
+                let start = Convert.ToInt32(reader.TokenStartIndex)
+                output.Write(bytes, cursor, start - cursor)
+                let encoded = Encoding.UTF8.GetBytes(WriteCompact(JsonValue.Create(updated)))
+                output.Write(encoded, 0, encoded.Length)
+                cursor = Convert.ToInt32(reader.BytesConsumed)
+            }
+        }
+        if cursor == 0 {
+            return text
+        }
+        output.Write(bytes, cursor, bytes.Length - cursor)
+        return Encoding.UTF8.GetString(output.ToArray())
+    }
+
+    internal func TransformNodeStringValues(node JsonNode?, transform Func[string, string]) JsonNode? {
+        if node is JsonObject obj {
+            for key in obj.Select(pair -> pair.Key).ToArray() {
+                let prior = obj[key]
+                let updated = TransformNodeStringValues(prior, transform)
+                if !object.ReferenceEquals(updated, prior) {
+                    obj[key] = updated
+                }
+            }
+        } else if node is JsonArray arr {
+            for idx in 0 ... arr.Count {
+                let prior = arr[idx]
+                let updated = TransformNodeStringValues(prior, transform)
+                if !object.ReferenceEquals(updated, prior) {
+                    arr[idx] = updated
+                }
+            }
+        } else if TryGetString(node, out let text) {
+            let updated = transform(text)
+            if updated != text {
+                return JsonValue.Create(updated)
+            }
+        }
+        return node
+    }
+
     internal func TryParseJsonContainer(text string, out node JsonNode?) bool {
         let trimmed = text.Trim()
         if trimmed.Length < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
@@ -234,11 +296,12 @@ internal shared class ReplayJson {
         }
         if canonical == "/" {
             // Root Unix workdir: match absolute path starts without touching URLs (://) or math spaces.
-            return Regex("(?<![A-Za-z0-9_./\\\\:-])/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
+            return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
+                ")(?<![A-Za-z0-9_./\\\\:-])/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
             let drive = Regex.Escape(canonical.Substring(0, 2))
-            return Regex("(?<![A-Za-z0-9_\\\\/:])" + drive + "(?:\\\\\\\\|[\\\\/])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            return Regex("(?<![A-Za-z0-9_\\\\/:])" + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         }
         let segments = canonical.Split('/')
         let builder = StringBuilder()
@@ -251,7 +314,7 @@ internal shared class ReplayJson {
         }
         for i in 0 ... segments.Length {
             if i > 0 {
-                let _ = builder.Append("(?:\\\\\\\\|[\\\\/])")
+                let _ = builder.Append("[\\\\/]")
             }
             if segments[i].Length > 0 {
                 let _ = builder.Append(Regex.Escape(segments[i]))
@@ -284,7 +347,7 @@ internal shared class ReplayJson {
             let _ = output.Append(text, cursor, match.Index - cursor)
             let tailEnd = ScanPathTail(text, dirEnd, isRoot)
             let rawTail = text.Substring(dirEnd, tailEnd - dirEnd)
-            let normalizedTail = rawTail.Replace("\\\\", "/").Replace('\\', '/')
+            let normalizedTail = rawTail.Replace('\\', '/')
             if isRoot {
                 if normalizedTail.Length == 0 {
                     let _ = output.Append(placeholder)

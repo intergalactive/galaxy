@@ -10,6 +10,62 @@ import System.Text.RegularExpressions
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Runtime.Replay.Tests")
 
 internal shared class MessageBlockHelper {
+    private let memoryOpening Regex = Regex("<memories(?:\\s[^<>]*)?>", RegexOptions.CultureInvariant)
+    private let memoryClosing string = "</memories>"
+
+    internal func MemoryRanges(text string) List[(int32, int32)] {
+        let ranges = List[(int32, int32)]()
+        var cursor = 0
+        while cursor < text.Length {
+            let opening = memoryOpening.Match(text, cursor)
+            if !opening.Success {
+                break
+            }
+            let closing = text.IndexOf(memoryClosing, opening.Index + opening.Length, StringComparison.Ordinal)
+            if closing < 0 {
+                break
+            }
+            cursor = closing + memoryClosing.Length
+            ranges.Add((opening.Index, cursor))
+        }
+        return ranges
+    }
+
+    internal func OutsideMemories(text string, transform Func[string, string]) string {
+        let (updated, _) = OutsideMemories(text, transform, MemoryRanges(text), 0, 0)
+        return updated
+    }
+
+    internal func OutsideMemories(text string, transform Func[string, string], ranges List[(int32, int32)], offset int32, first int32) (string, int32) {
+        let limit = offset + text.Length
+        var index = first
+        while index < ranges.Count && ranges[index].Item2 <= offset {
+            index += 1
+        }
+        if index == ranges.Count || ranges[index].Item1 >= limit {
+            return (transform(text), index)
+        }
+        let output = StringBuilder(text.Length)
+        var cursor = offset
+        while index < ranges.Count && ranges[index].Item1 < limit {
+            let (start, end) = ranges[index]
+            if start > cursor {
+                let _ = output.Append(transform(text.Substring(cursor - offset, start - cursor)))
+            }
+            let protectedStart = Math.Max(cursor, start)
+            cursor = Math.Min(end, limit)
+            let _ = output.Append(text, protectedStart - offset, cursor - protectedStart)
+            if end > limit {
+                break
+            }
+            index += 1
+        }
+        if cursor < limit {
+            let _ = output.Append(transform(text.Substring(cursor - offset)))
+        }
+        return (output.ToString(), index)
+    }
+
     internal func StripXmlBlock(text string, tagName string) string -> StripXmlBlock(text, tagName, out _)
 
     internal func StripXmlBlock(text string, tagName string, out scannedPositions int32) string {
@@ -207,7 +263,6 @@ internal class StripLeadingPlanMarkerRule : IReplayNormalizationRule {
                         let updated = planPrefix.Replace(part.Text, "")
                         if updated != part.Text {
                             part.Text = updated
-                            part.HadRemoval = true
                             let _ = state.UserMessageHadRemovals.Add(msg)
                             changed = true
                         }
@@ -277,13 +332,13 @@ internal class CompactionPromptRule : IReplayNormalizationRule {
 
     public func Apply(state ReplayNormalizationState) {
         let opening = CatalogRecognizers.CompactionOpeningPrefix()
-        state.TransformUserTexts(text -> {
-            let trimmedStart = text.TrimStart()
-            if !trimmedStart.StartsWith(opening, StringComparison.Ordinal) {
-                return text
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" &&
+               ReplayJson.GetStringOrEmpty(msg, "content").TrimStart().StartsWith(opening, StringComparison.Ordinal) {
+                msg["content"] = JsonValue.Create(ReplayPlaceholders.CompactionPrompt)
+                let _ = state.UserParts.Remove(msg)
             }
-            return ReplayPlaceholders.CompactionPrompt
-        }, false)
+        }
     }
 }
 
@@ -421,49 +476,35 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     }
 
     private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
-        if state.UserParts.TryGetValue(msg, out let parts) {
-            var changed = false
-            for part in parts {
-                if part.IsImage {
-                    continue
-                }
-                let updated = NormalizeMcpBlocks(state, part.Text)
-                if updated != part.Text {
-                    part.Text = updated
-                    changed = true
-                }
-            }
-            if changed {
-                msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
-            }
-            return
-        }
-        state.TransformMessageTextParts(msg, text -> NormalizeMcpBlocks(state, text))
+        state.TransformUserMessageTexts(msg, text -> NormalizeMcpBlocks(state, text), false)
     }
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
         if msg.TryGetPropertyValue("content", out let content) && content is JsonObject envelopeObj {
-            if NormalizeSuccessEnvelopeObject(state, envelopeObj) {
-                return
+            if !NormalizeSuccessEnvelopeObject(state, envelopeObj) {
+                state.TransformMessageTextParts(msg, text -> NormalizeMcpBlocks(state, text))
             }
+            return
         }
-        state.TransformMessageTextParts(msg, text -> NormalizeToolTextOrEnvelope(state, text))
-    }
-
-    private func NormalizeToolTextOrEnvelope(state ReplayNormalizationState, text string) string {
-        if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
-            if NormalizeSuccessEnvelopeObject(state, obj) {
+        state.TransformMessageTextParts(msg, text -> {
+            if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj &&
+               NormalizeSuccessEnvelopeObject(state, obj) {
                 return ReplayJson.WriteCompact(obj)
             }
-        }
-        return NormalizeMcpBlocks(state, text)
+            return NormalizeMcpText(state, text)
+        }, decodeJson: false)
+    }
+
+    private func NormalizeMcpText(state ReplayNormalizationState, text string) string {
+        return ReplayJson.TransformStringValues(text, value ->
+            MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)))
     }
 
     private func NormalizeSuccessEnvelopeObject(state ReplayNormalizationState, obj JsonObject) bool {
         if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
            obj.TryGetPropertyValue("textResultForLlm", out let inner) &&
            ReplayJson.TryGetString(inner, out let innerText) {
-            let updated = NormalizeMcpBlocks(state, innerText)
+            let updated = NormalizeMcpText(state, innerText)
             if updated != innerText {
                 obj["textResultForLlm"] = JsonValue.Create(updated)
             }
@@ -560,12 +601,12 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         if !IsServerUri(uri, server) {
             return value
         }
-        var path = uri.Groups["path"].Value
         // The declared root identifies the skill directory; matching descendants are resource names.
-        if rootPath.Length > 0 && path.StartsWith(rootPath, StringComparison.Ordinal) {
-            path = aliasedRootPath + path.Substring(rootPath.Length)
+        let path = uri.Groups["path"].Value
+        if rootPath.Length == 0 || !path.StartsWith(rootPath, StringComparison.Ordinal) {
+            return value
         }
-        return uri.Groups["scheme"].Value + alias + path + uri.Groups["tail"].Value
+        return uri.Groups["scheme"].Value + alias + aliasedRootPath + path.Substring(rootPath.Length) + uri.Groups["tail"].Value
     }
 }
 
@@ -582,18 +623,30 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
                 let hadRemoval = state.UserMessageHadRemovals.Contains(msg)
                 if state.UserParts.TryGetValue(msg, out let parts) {
                     let rendered = List[string]()
+                    let ranges = MessageBlockHelper.MemoryRanges(ReplayJson.GetStringOrEmpty(msg, "content"))
+                    var offset = 0
+                    var rangeIndex = 0
                     for part in parts {
-                        if part.IsImage {
-                            rendered.Add(part.Text)
-                        } else {
-                            let trimmedPart = part.Text.Trim()
-                            if trimmedPart.Length == 0 && part.HadRemoval {
-                                continue
-                            }
-                            if trimmedPart.Length > 0 {
-                                rendered.Add(trimmedPart)
-                            }
+                        let end = offset + part.Text.Length
+                        while rangeIndex < ranges.Count && ranges[rangeIndex].Item2 <= offset {
+                            rangeIndex += 1
                         }
+                        let keepStart = rangeIndex < ranges.Count && ranges[rangeIndex].Item1 <= offset
+                        while rangeIndex < ranges.Count && ranges[rangeIndex].Item2 < end {
+                            rangeIndex += 1
+                        }
+                        let keepEnd = rangeIndex < ranges.Count && ranges[rangeIndex].Item1 < end
+                        var trimmedPart = part.Text
+                        if !part.IsImage && !keepStart {
+                            trimmedPart = trimmedPart.TrimStart()
+                        }
+                        if !part.IsImage && !keepEnd {
+                            trimmedPart = trimmedPart.TrimEnd()
+                        }
+                        if trimmedPart.Length > 0 || keepStart {
+                            rendered.Add(trimmedPart)
+                        }
+                        offset = end + 1
                     }
                     let _ = state.UserParts.Remove(msg)
                     let joined = string.Join("\n", rendered).Trim()
@@ -697,7 +750,7 @@ internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
                 return text
             }
             return text.Trim()
-        })
+        }, decodeJson: false)
     }
 }
 

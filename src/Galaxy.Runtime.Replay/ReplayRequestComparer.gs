@@ -6,6 +6,7 @@ import System.Numerics
 import System.Text
 import System.Text.Json
 import System.Text.Json.Nodes
+import System.Text.RegularExpressions
 
 public enum ReplayDifferenceKind {
     ValueMismatch,
@@ -153,7 +154,11 @@ public shared class ReplayRequestComparer {
             let _ = allKeys.Add(pair.Key)
         }
         for key in allKeys {
-            let childPath = "$path.$key"
+            let childPath = if Regex.IsMatch(key, "\\A[A-Za-z_][A-Za-z0-9_]*\\z", RegexOptions.CultureInvariant) {
+                "$path.$key"
+            } else {
+                path + "[" + ReplayJson.WriteCompact(JsonValue.Create(key)) + "]"
+            }
             let hasExp = expected.TryGetPropertyValue(key, out let expNode)
             let hasAct = actual.TryGetPropertyValue(key, out let actNode)
             if hasExp && !hasAct {

@@ -8,6 +8,60 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class ReplayNormalizationBehaviorTests {
+    @Fact
+    public func EnvironmentRulesWalkDecodedJsonValuesWithoutRewritingKeysOrEscapes() {
+        let payload = JsonObject()
+        payload["src\\util\\Main.gs"] = JsonArray(JsonValue.Create("C:\\repo\\src\\Main.gs\n\"quoted\"; src\\util\\Other.gs"))
+        let tool = JsonObject()
+        tool["role"] = JsonValue.Create("tool")
+        tool["content"] = JsonValue.Create(payload.ToJsonString())
+        let request = JsonObject()
+        request["messages"] = JsonArray(tool)
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request.ToJsonString(), ReplayNormalizationOptions(workingDirectory: "C:\\repo"))
+        let result = JsonNode.Parse(normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("${ReplayPlaceholders.Workdir}/src/Main.gs\n\"quoted\"; src/util/Other.gs", result!!["src\\util\\Main.gs"]!![0]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func MemoryBlocksProtectNoticesAndShellNamesAcrossTextParts() {
+        let parts = JsonArray(
+            JsonValue.Create("<memories>"),
+            JsonValue.Create("  <reminder>remember the `bash` tool and read_bash</reminder>  "),
+            JsonValue.Create("</memories>\n\n<reminder>strip me</reminder>\n\nUse the `bash` tool and read_bash")
+        )
+        let user = JsonObject()
+        user["role"] = JsonValue.Create("user")
+        user["content"] = parts
+        let request = JsonObject()
+        request["messages"] = JsonArray(user)
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request.ToJsonString())
+        Assert.Equal("<memories>\n  <reminder>remember the `bash` tool and read_bash</reminder>  \n</memories>\n\nUse the `${ReplayPlaceholders.Shell}` tool and ${ReplayPlaceholders.ReadShell}",
+            normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func AgentIdAliasesReplaceOriginalTokensWithoutPrefixMatchesOrCascades() {
+        let input = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[" +
+            "{\"id\":\"one\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"reviewer\\\"}\"}}," +
+            "{\"id\":\"two\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"scanner\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"one\",\"content\":\"agent_id: scanner\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"two\",\"content\":\"agent_id: ag-1\"}," +
+            "{\"role\":\"tool\",\"content\":\"sent to ag-1, ag-10, scanner, and other-ag-1.\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("sent to scanner, ag-10, reviewer, and other-ag-1.", normalized.Messages[3]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ComparisonQuotesNonIdentifierPropertyNamesInDiagnosticPaths() {
+        let expected = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"assistant\",\"content\":{\"a.b\":1,\"a\":{\"b\":2},\"a\\\"b\":3}}]}")
+        let actual = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"assistant\",\"content\":{\"a.b\":0,\"a\":{\"b\":0}}}]}")
+        let diff = ReplayRequestComparer.Compare(expected, actual)
+        Assert.Equal(3, diff.Differences.Count)
+        Assert.Equal("$" + ".messages[0].content.a.b", diff.Differences[0].Path)
+        Assert.Equal("$" + ".messages[0].content[\"a\\\"b\"]", diff.Differences[1].Path)
+        Assert.Equal("$" + ".messages[0].content[\"a.b\"]", diff.Differences[2].Path)
+    }
+
     private func BuildParallelTurn(
         ids []string,
         resultOrder []int32

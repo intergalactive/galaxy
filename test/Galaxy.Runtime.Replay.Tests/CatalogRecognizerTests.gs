@@ -31,6 +31,10 @@ public class CatalogRecognizerTests {
                 StringSlot("message value", "Session aborted")
             }),
             InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+                StringSlot("tool", "view"), StringSlot("json", "{\n  \"note\": \"é due to error: Session aborted\"\n}"),
+                StringSlot("message value", "Session aborted")
+            }),
+            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
                 StringSlot("tool", "view"), StringSlot("json", "{}"),
                 StringSlot("message value", InterfaceStrings.Format(StringKeys.S05_006, 0))
             }),
@@ -50,12 +54,29 @@ public class CatalogRecognizerTests {
             Assert.True(diff.IsEqual, "Expected interruption form '$form' to match canonical text.\n${diff.FormatReport()}")
         }
         let unrelatedError = InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-            StringSlot("tool", "view"), StringSlot("json", "{}"), StringSlot("message value", "Permission denied")
+            StringSlot("tool", "view"), StringSlot("json", "{}"),
+            StringSlot("message value", "Permission denied due to error: Session aborted")
         })
         let unrelated = ReplayRequestNormalizer.NormalizeJson(
             "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(unrelatedError)}}]}"
         )
         Assert.Equal(unrelatedError, unrelated.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func InterruptionRequiresTheEntireToolResult() {
+        let part = "{\"type\":\"text\",\"text\":\"Session aborted\"}"
+        let second = "{\"type\":\"text\",\"text\":\"Useful output\"}"
+        let mixed = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
+        let structured = "{\"error\":\"Session aborted\"}"
+        let input = "{\"messages\":[{\"role\":\"tool\",\"content\":[$part]}," +
+            "{\"role\":\"tool\",\"content\":[$part,$second]},{\"role\":\"tool\",\"content\":[$part,$mixed]}," +
+            "{\"role\":\"tool\",\"content\":${JsonString(structured)}}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), normalized.Messages[0]!!["content"]!![0]!!["text"]!!.GetValue[string]())
+        Assert.Equal("Session aborted", normalized.Messages[1]!!["content"]!![0]!!["text"]!!.GetValue[string]())
+        Assert.Equal("Session aborted", normalized.Messages[2]!!["content"]!![0]!!["text"]!!.GetValue[string]())
+        Assert.Equal(structured, normalized.Messages[3]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -89,6 +110,16 @@ public class CatalogRecognizerTests {
         )
         let mismatch = ReplayRequestComparer.Compare(recorded, differentTool)
         Assert.False(mismatch.IsEqual)
+
+        let dotted = InterfaceStrings.Format(StringKeys.S08_001, []StringSlot{
+            StringSlot("name value", "ghost_tool"), StringSlot("joined names", "server.v2.build, view")
+        })
+        let quoted = "Log entry: " + dotted
+        let normalized = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(dotted)}},{\"role\":\"tool\",\"content\":${JsonString(quoted)}}]}"
+        )
+        Assert.Equal(withoutList, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal(quoted, normalized.Messages[1]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -124,6 +155,13 @@ public class CatalogRecognizerTests {
         )
         Assert.False(ReplayRequestComparer.Compare(expected, quotedNormalized).IsEqual)
         Assert.Equal(quotedMidPrompt, quotedNormalized.Messages[0]!!["content"]!!.GetValue[string]())
+
+        let joined = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":[\"Translate:\",${JsonString(formatted)}]}," +
+            "{\"role\":\"user\",\"content\":[${JsonString(formatted)},\"Remaining instructions\"]}]}"
+        )
+        Assert.Equal("Translate:\n" + formatted.Trim(), joined.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal(ReplayPlaceholders.CompactionPrompt, joined.Messages[1]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -267,13 +305,14 @@ public class CatalogRecognizerTests {
         Assert.Equal(" <n> message(s) queued.", entry.Patterns[5])
         Assert.Equal("Agent completed. <status_text>", entry.Patterns[6])
 
+        let description = "Scan status: idle, model: original, elapsed: 99s, total_turns: 99, duration: 99s; preserve this"
         let idleHeader = InterfaceStrings.Format(StringKeys.SX_045, 4, []StringSlot{
-            StringSlot("status_text", "agent_id: ext-1, agent_type: explore, status: idle, description: Scan, elapsed: 14s, total_turns: 2, model: claude-sonnet-4.6, duration: 14s")
+            StringSlot("status_text", "agent_id: ext-1, agent_type: explore, status: idle, description: $description, elapsed: 14s, total_turns: 2, model: claude-sonnet-4.6, duration: 14s")
         }) + InterfaceStrings.Format(StringKeys.SX_045, 5, []StringSlot{
             StringSlot("n", "1")
         })
         let completedHeader = InterfaceStrings.Format(StringKeys.SX_045, 6, []StringSlot{
-            StringSlot("status_text", "agent_id: ext-2, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1, model: gpt-5.3-codex, duration: 3s")
+            StringSlot("status_text", "agent_id: ext-2, agent_type: explore, status: completed, description: $description, elapsed: 3s, total_turns: 1, model: gpt-5.3-codex, duration: 3s")
         })
 
         let idleAlpha = "{\"messages\":[" +
@@ -294,6 +333,7 @@ public class CatalogRecognizerTests {
         let nCompletedBeta = ReplayRequestNormalizer.NormalizeJson(completedBeta)
 
         Assert.True(ReplayRequestComparer.Compare(nIdleAlpha, nCompletedAlpha).IsEqual)
+        Assert.Contains("description: $description, elapsed: 0s, total_turns: 0, duration: 0s", nIdleAlpha.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
         Assert.Contains("Use model: alpha", nIdleAlpha.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
         Assert.Contains("Use model: beta", nCompletedBeta.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
         Assert.False(ReplayRequestComparer.Compare(nCompletedAlpha, nCompletedBeta).IsEqual)

@@ -593,7 +593,7 @@ public shared class SpikeS3AcceptanceChecks {
             "echo ESCAPED_PID=$!; " +
             "while [ ! -s escaped-ready ]; do sleep 0.02; done; " +
             "trap '' TERM; echo ROOT_READY; " +
-            "while [ ! -f stop ]; do sleep 0.05; done"
+            "while [ ! -f stop ] && [ ! -f exit-root ]; do sleep 0.05; done; exit 37"
         )
         let stopFile = Path.Combine(workingDir, "stop")
         var escapedEntry DescendantEntry? = nil
@@ -611,6 +611,15 @@ public shared class SpikeS3AcceptanceChecks {
             let entry = DescendantEntry(pid, 1, token)
             escapedEntry = entry
 
+            if OperatingSystem.IsMacOS() {
+                // With no initial root ancestry, only the session lookup can find
+                // this surviving job: it shares the SID, but not the original PGID.
+                File.WriteAllText(Path.Combine(workingDir, "exit-root"), "")
+                let exited = await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+                if exited.ExitCode != 37 || !ProcessTreeScanner.IsMatchingProcessLive(entry) {
+                    throw InvalidOperationException("Expected the Darwin root to exit while its other-group job stayed alive.")
+                }
+            }
             let teardown = session.TeardownAsync(TimeSpan.FromSeconds(5))
             clock.Advance(TimeSpan.FromSeconds(5))
 
@@ -631,7 +640,11 @@ public shared class SpikeS3AcceptanceChecks {
                     "Expected surviving descendant $pid ($token) in PtyCleanupException, got: ${caught.Message}"
                 )
             }
-            if !caught.ExitStatus.TerminatedBySignal || caught.ExitStatus.Signal != UnixPtyNative.SigKill {
+            if OperatingSystem.IsMacOS() {
+                if caught.ExitStatus.ExitCode != 37 {
+                    throw InvalidOperationException("Cleanup failure changed the Darwin root's observed status.")
+                }
+            } else if !caught.ExitStatus.TerminatedBySignal || caught.ExitStatus.Signal != UnixPtyNative.SigKill {
                 throw InvalidOperationException(
                     "Expected root to terminate via SIGKILL before cleanup failure was surfaced, got ${caught.ExitStatus}."
                 )
@@ -655,7 +668,7 @@ public shared class SpikeS3AcceptanceChecks {
                 throw TimeoutException("Escaped test job $pid did not exit after stop file was written.")
             }
 
-            let retry = await session.TeardownAsync(TimeSpan.FromMilliseconds(100)).WaitAsync(TimeSpan.FromSeconds(10))
+            let retry = await session.TeardownAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(10))
             if ProcessTreeScanner.IsProcessPresent(session.ProcessId) || ProcessTreeScanner.MatchesCapturedIdentity(entry) {
                 throw InvalidOperationException(
                     "Expected retry teardown to reap root ${session.ProcessId} and escaped job $pid after survivor exited, got $retry."
@@ -740,9 +753,14 @@ public shared class SpikeS3AcceptanceChecks {
             throw InvalidOperationException("Unconfirmed cleanup changed the observed status or released the root.")
         }
         incomplete = false
-        let retry = await session.TeardownAsync(TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5))
+        let retry = await session.TeardownAsync(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(5))
+        let expectedScope = if OperatingSystem.IsMacOS() {
+            PtyCleanupScope.DarwinReservedGroupAndObservedDescendants
+        } else {
+            PtyCleanupScope.LinuxSupervisedTree
+        }
         if !retry.GracefulExit || !Object.ReferenceEquals(status, retry.ExitStatus) ||
-            ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
+            retry.CleanupScope != expectedScope || ProcessTreeScanner.IsProcessPresent(session.ProcessId) {
             throw InvalidOperationException("Confirmed cleanup did not release the reserved root and preserve its exit status.")
         }
 

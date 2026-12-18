@@ -484,7 +484,7 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     struct proc_bsdinfo bsd;
     memset(&bsd, 0, sizeof(bsd));
     errno = 0;
-    int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, include_sid ? 0 : 1, &bsd, (int)sizeof(bsd));
+    int bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd));
     if (bytes < (int)sizeof(bsd)) {
         return bytes <= 0 && errno != 0 ? errno : EIO;
     }
@@ -535,9 +535,10 @@ S3_EXPORT int32_t s3_pty_darwin_list_pids(
         return -1;
     }
     if (out_pids == NULL || capacity <= 0) {
+        errno = 0;
         int needed_bytes = proc_listpids(type, typeinfo, NULL, 0);
-        if (needed_bytes <= 0) {
-            return 0;
+        if (needed_bytes < 0 || (needed_bytes == 0 && errno != 0)) {
+            return -1;
         }
         return (int32_t)(needed_bytes / (int)sizeof(int));
     }

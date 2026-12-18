@@ -341,7 +341,12 @@ public shared class UnixPtyNative {
         return true
     }
 
-    public const DarwinPgrpOnly int32 = 2
+    internal const DarwinAllPids int32 = 0
+    internal const DarwinPpidOnly int32 = 1
+    internal const DarwinPgrpOnly int32 = 2
+
+    @LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getsid", SetLastError: true)
+    internal func DarwinGetSessionId(pid int32) int32;
 
     internal func TryListDarwinPids(mode int32, filterId int32, out pids []int32) bool {
         pids = Array.Empty[int32]()
@@ -349,6 +354,9 @@ public shared class UnixPtyNative {
             return false
         }
         let estimated = S3PtyShimNative.DarwinListPids(mode, filterId, IntPtr.Zero, 0)
+        if estimated < 0 {
+            return false
+        }
         var capacity = Math.Max(64, estimated + 64)
         let maxCapacity = 131072
         while capacity <= maxCapacity {

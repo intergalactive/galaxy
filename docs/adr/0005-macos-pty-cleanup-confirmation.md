@@ -1,0 +1,64 @@
+# ADR-0005: macOS PTY cleanup confirmation
+
+- **Status:** Proposed
+- **Date:** 2026-12-17
+
+## Context
+
+S3 must confirm macOS PTY cleanup without elevated privileges. Both native
+macOS jobs in [run 50183066114](https://github.com/intergalactive/galaxy/actions/runs/50183066114)
+failed cleanup confirmation. A system-wide read of full BSD process records
+cannot distinguish an unreadable unrelated process from an unreadable
+candidate. A root exit status is not a cleanup result.
+
+## Decision
+
+- S3 macOS success is `DarwinReservedGroupAndObservedDescendants`:
+  the launch PGID has no member other than the reserved root, the root's
+  actual exit status was observed and its direct child was reaped with
+  `waitpid`, and no observed descendant is live or of unknown state.
+- Keep the root PID reserved with `waitid(WEXITED | WNOWAIT)` through
+  confirmation. Check the original group with `proc_listpids(PROC_PGRP_ONLY)`
+  independently of per-PID identity reads. Use `PROC_PPID_ONLY` for root and
+  known subtree discovery. When the launch owns a private session, use
+  `getsid` on the PID list to find candidates in other groups in that session.
+  Stdio-only mode does not own its shared session and does not expand into it.
+  Read full identity metadata only for these candidates and tracked PIDs.
+- Require complete, stable observations of this scope; do not treat listing
+  errors, inconclusive candidate metadata, or permission failures as
+  absence. If cleanup cannot be confirmed by the deadline, throw
+  `PtyCleanupException` with the actual root status if it was observed.
+  Keep the reservation for retry if still held. If root exit itself cannot
+  be observed, fail without synthesizing a status. Explicit `Dispose` is
+  best-effort abandonment, not confirmation.
+- This result does **not** certify an arbitrary tree drain. `setpgid` can
+  put a job outside the signal scope, and `setsid` can put it outside the
+  session observation scope. A known or observable live descendant still
+  blocks success; S3 does not signal an unreserved numeric PID. A detached
+  and reparented descendant that was never observed may not be discoverable.
+  A caller that requires a full tree drain, such as stop or abort, must not
+  accept the macOS scoped result as proof. Linux's supervised tree contract
+  is unchanged.
+
+## Alternatives Considered
+
+- A signal-zero probe alone does not distinguish the reserved root from
+  other group members and is subject to
+  [XNU signal-permission and zombie handling](https://github.com/apple-oss-distributions/xnu/blob/d4514f0bc1d3f944c22d92e68b646ac3fb40d452/bsd/kern/kern_sig.c#L1627-L1710).
+  It cannot check other groups.
+- `KERN_PROC_SESSION` is defined in a header but is not implemented by the
+  [XNU sysctl handler](https://github.com/apple-oss-distributions/xnu/blob/d4514f0bc1d3f944c22d92e68b646ac3fb40d452/bsd/kern/kern_sysctl.c#L872-L899).
+  The public libproc PID list supports
+  [group and parent filters](https://github.com/apple-oss-distributions/xnu/blob/d4514f0bc1d3f944c22d92e68b646ac3fb40d452/bsd/kern/proc_info.c#L405-L425),
+  not a session filter. [`getsid`](https://github.com/apple-oss-distributions/xnu/blob/d4514f0bc1d3f944c22d92e68b646ac3fb40d452/bsd/kern/kern_prot.c#L245-L272)
+  supplies session membership without the same-user check of full BSD info.
+  These lookups are not an atomic tree or session snapshot.
+
+## Consequences
+
+The attached PTY group can be checked without requiring details from
+unrelated processes. A live job in another group in the same private session
+can block cleanup even after the root exits; the owner may retry once that
+job stops. Native macOS x64 and Arm64 evidence is still required: exercise
+ordinary owned processes, including reparenting, a job in another group,
+and an injected incomplete observation with reservation retention.

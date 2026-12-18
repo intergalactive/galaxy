@@ -56,12 +56,18 @@ public data class PtyExitStatus(
     Signal int32
 )
 
+public enum PtyCleanupScope {
+    LinuxSupervisedTree,
+    DarwinReservedGroupAndObservedDescendants
+}
+
 public data class PtyTeardownResult(
     ExitStatus PtyExitStatus,
     GracefulExit bool,
     ForcedKillSent bool,
     SupervisorKillRequestQueued bool,
-    CapturedDescendants []DescendantEntry
+    CapturedDescendants []DescendantEntry,
+    CleanupScope PtyCleanupScope
 )
 
 public class PtyCleanupException : InvalidOperationException {
@@ -120,6 +126,7 @@ public class UnixPtySession : IDisposable {
     private var rootExitObserved bool = false
     private var releaseRequested bool = false
     private var reaped bool = false
+    private var directRootReapFailed bool = false
     private var cleanupPreviouslyConfirmed bool = false
     private var supervisorLost bool = false
     private var exitReported int32 = 0
@@ -135,6 +142,12 @@ public class UnixPtySession : IDisposable {
     public prop TargetChildOomScoreAdj int32?
     public prop ExitReportCount int32 -> Volatile.Read(in exitReportCount)
     public prop HasExited bool -> exitTcs.Task.IsCompletedSuccessfully
+
+    private prop CleanupScope PtyCleanupScope -> if OperatingSystem.IsMacOS() {
+        PtyCleanupScope.DarwinReservedGroupAndObservedDescendants
+    } else {
+        PtyCleanupScope.LinuxSupervisedTree
+    }
 
     private init(
         pid int32,
@@ -354,7 +367,7 @@ public class UnixPtySession : IDisposable {
         if let captured = graceful {
             let status = await exitTcs.Task
             WaitForProcessesGoneBestEffort(captured)
-            return PtyTeardownResult(status, true, false, false, captured)
+            return PtyTeardownResult(status, true, false, false, captured, CleanupScope)
         }
 
         let exitWithinBudget = exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(2), timeProvider)
@@ -405,7 +418,8 @@ public class UnixPtySession : IDisposable {
             !force && !forcedAfterExit,
             sent || sentAfterExit,
             queued || queuedAfterExit,
-            finalDescendants
+            finalDescendants,
+            CleanupScope
         )
     }
 
@@ -439,6 +453,9 @@ public class UnixPtySession : IDisposable {
                             ProcessTreeScanner.CanConfirmNoLiveDescendants(confirmed) &&
                             CanConfirmReservedGroupEmptyLocked() {
                             ReleaseRootReservation()
+                            if directRootReapFailed {
+                                throw BuildCleanupException(exitTcs.Task.Result, Array.Empty[DescendantEntry](), confirmed)
+                            }
                             if !supervisorLost {
                                 cleanupPreviouslyConfirmed = true
                                 return confirmed
@@ -693,6 +710,7 @@ public class UnixPtySession : IDisposable {
             cleanupConfirmed = confirmed && allObserved && surviving.Length == 0
             if cleanupConfirmed || releaseReservationOnSurviving {
                 ReleaseRootReservation()
+                cleanupConfirmed = cleanupConfirmed && !directRootReapFailed
                 cleanupPreviouslyConfirmed = cleanupConfirmed && !supervisorLost
             }
             return descendants
@@ -703,12 +721,16 @@ public class UnixPtySession : IDisposable {
         if !OperatingSystem.IsMacOS() || reaped {
             return true
         }
-        // Check the group independently; doing per-PID reads here would reopen the handoff gap.
+        // Check membership independently of PID metadata. A signal-zero probe cannot
+        // distinguish the reserved root and depends on signal permissions.
+        if !rootExitObserved || !HasReservationLocked() || reservedPgid <= 1 {
+            return false
+        }
         if !UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, reservedPgid, out let members) {
             return false
         }
         for pid in members {
-            if pid > 1 && pid != rootPid {
+            if pid != rootPid {
                 return false
             }
         }
@@ -720,6 +742,9 @@ public class UnixPtySession : IDisposable {
         surviving []DescendantEntry,
         captured []DescendantEntry
     ) PtyCleanupException {
+        if directRootReapFailed {
+            return PtyCleanupException("PTY teardown could not reap the reserved root.", exitStatus, surviving, captured)
+        }
         if surviving.Length == 0 {
             return PtyCleanupException(
                 "PTY teardown could not confirm descendant cleanup before the deadline.",
@@ -885,7 +910,9 @@ public class UnixPtySession : IDisposable {
 
     private func ReapDirectChildLocked(out rawStatus int32) bool {
         reaped = true
-        return WaitForChild(ProcessId, out rawStatus)
+        let waited = WaitForChild(ProcessId, out rawStatus)
+        directRootReapFailed = !waited
+        return waited
     }
 
     private func WaitForChild(pid int32, out rawStatus int32) bool {

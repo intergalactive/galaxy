@@ -39,7 +39,7 @@ internal data class ProcessSnapshot(Entries []ProcessSnapshotEntry, Complete boo
 public shared class ProcessTreeScanner {
     // Captures descendants of rootPid ordered deepest-first (bottom-up), excluding rootPid.
     // On Linux: reads ONLY /proc/<pid>/stat (never /proc/<pid>/cmdline).
-    // On macOS: queries XNU libproc (proc_listpids + PROC_PIDTBSDINFO) with microsecond start-time identity.
+    // On macOS: use kernel membership queries before reading a candidate's start-time identity.
     public func CaptureDescendantsDeepestFirst(rootPid int32) []DescendantEntry {
         return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, nil, Array.Empty[DescendantEntry](), out _)
     }
@@ -57,7 +57,13 @@ public shared class ProcessTreeScanner {
         adoptionRootPid int32 = -1,
         isRootStillBound Func[bool]? = nil
     ) []DescendantEntry {
-        let snapshot = ReadProcessSnapshot()
+        let snapshot = if OperatingSystem.IsMacOS() {
+            ReadProcessSnapshotMacOS(rootPid, processGroupId, sessionId, sessionStart, tracked)
+        } else if OperatingSystem.IsLinux() {
+            ReadProcessSnapshotLinux()
+        } else {
+            ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
+        }
         var verified = true
         let descendants = CaptureVerifiedDescendants(
             rootPid, processGroupId, sessionId, sessionStart, tracked,
@@ -75,16 +81,6 @@ public shared class ProcessTreeScanner {
         complete = snapshot.Complete && verified &&
             (!expectedLinuxRoot || snapshot.Entries.Any(e -> e.Pid == rootPid))
         return descendants
-    }
-
-    private func ReadProcessSnapshot() ProcessSnapshot {
-        if OperatingSystem.IsLinux() {
-            return ReadProcessSnapshotLinux()
-        }
-        if OperatingSystem.IsMacOS() {
-            return ReadProcessSnapshotMacOS()
-        }
-        return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
     }
 
     public func FormatDarwinStartTimeToken(startSec uint64, startUsec uint64) string {
@@ -302,11 +298,90 @@ public shared class ProcessTreeScanner {
         }
     }
 
-    private func ReadProcessSnapshotMacOS() ProcessSnapshot {
-        if !UnixPtyNative.TryListDarwinPids(0, 0, out let pids) || !pids.Contains(Environment.ProcessId) {
-            return ProcessSnapshot(Array.Empty[ProcessSnapshotEntry](), false)
+    private func ReadProcessSnapshotMacOS(
+        rootPid int32, pgid int32, sid int32?, sessionStart string?, tracked []DescendantEntry
+    ) ProcessSnapshot {
+        let entries = Dictionary[int32, ProcessSnapshotEntry]()
+        let expanded = HashSet[int32]()
+        let candidates = HashSet[int32]()
+        let queue = Queue[int32]()
+        let enqueue = (pid int32) -> {
+            if pid > 1 && candidates.Add(pid) {
+                queue.Enqueue(pid)
+            }
         }
-        return CollectSnapshot(pids, (pid int32) -> ReadSnapshotEntry(pid, out _, true))
+        var complete = true
+        enqueue(rootPid)
+        if pgid > 1 {
+            if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, pgid, out let members) {
+                for pid in members {
+                    enqueue(pid)
+                }
+            } else {
+                complete = false
+            }
+        }
+        if let ownedSid = sid {
+            // Darwin has no supported session filter. getsid does not require the full,
+            // same-user BSD info needed for identity; only read that info for candidates.
+            if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinAllPids, 0, out let pids) &&
+                pids.Contains(Environment.ProcessId) {
+                for pid in pids {
+                    if pid <= 1 {
+                        continue
+                    }
+                    let observedSid = UnixPtyNative.DarwinGetSessionId(pid)
+                    if observedSid == ownedSid {
+                        enqueue(pid)
+                    } else if observedSid < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
+                        complete = false
+                    }
+                }
+            } else {
+                complete = false
+            }
+        }
+        for entry in tracked {
+            enqueue(entry.Pid)
+        }
+
+        while queue.Count > 0 {
+            let pid = queue.Dequeue()
+            let (state, entry) = ReadSnapshotEntry(pid, out let zombie, sid != nil)
+            if state == ProcessReadState.Disappeared {
+                continue
+            }
+            if entry == nil {
+                complete = false
+                continue
+            }
+            entries.Add(pid, entry)
+            if zombie {
+                continue
+            }
+            let inGroupOrSession = (pgid > 1 && entry.ProcessGroupId == pgid) ||
+                (sid != nil && entry.SessionId == sid.Value)
+            if pid != rootPid && inGroupOrSession &&
+                (sessionStart == nil || !StartedNoEarlierThan(entry.StartTimeToken, sessionStart)) {
+                // Membership without a consistent start token is not safe to discard.
+                complete = false
+            }
+            if pid != rootPid && !inGroupOrSession && !expanded.Contains(entry.ParentPid) &&
+                !tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken) {
+                continue
+            }
+            let _ = expanded.Add(pid)
+            if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPpidOnly, pid, out let children) {
+                for child in children {
+                    enqueue(child)
+                }
+            } else {
+                complete = false
+            }
+        }
+        // CaptureVerifiedDescendants checks parent identities around each set of edges
+        // and only follows a tracked PID if its original start token still matches.
+        return ProcessSnapshot(entries.Values.ToArray(), complete)
     }
 
     private func ReadSnapshotEntry(pid int32, out zombie bool, includeSession bool = false) (ProcessReadState, ProcessSnapshotEntry?) {

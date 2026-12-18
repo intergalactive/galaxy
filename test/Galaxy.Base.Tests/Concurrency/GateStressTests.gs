@@ -159,7 +159,12 @@ public class GateStressTests {
     private async func RaceRefusingRetirement(tasks OwnedTaskScope, random Random, budget CancellationToken) Task {
         let gate = AdmissionGate()
         using let held = gate.TryAdmit()!!
+        // The helper makes its first attempt synchronously, while held is live.
         let retirement = gate.RetireWhenIdleAsync(budget)
+        Assert.False(retirement.IsCompleted, "The busy attempt must wait for a release.")
+        let probe = gate.TryAdmit()
+        Assert.True(probe != nil, "A busy retirement attempt must leave admissions open.")
+        probe!!.Dispose()
         let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let workers = List[Task]()
         for i in 0 ... random.Next(4, 13) {
@@ -182,6 +187,9 @@ public class GateStressTests {
         start.SetResult()
         await Pause(random.Next(8))
         held.Dispose()
+        await retirement.WaitAsync(budget)
+        using let afterRetirement = gate.TryAdmit()
+        Assert.Null(afterRetirement)
         await Task.WhenAll(workers).WaitAsync(budget)
     }
 

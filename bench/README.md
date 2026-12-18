@@ -111,8 +111,8 @@ The S7 decision remains pending S11 measurements.
 The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
 `galaxy-spikecheck --p00-exit` before the full CI and smoke benchmark matrices
 on the same `main` commit. It uses the
-[structured verdict blocks](../spikes/README.md) to check acceptance, target
-coverage, and blockers without reading prose.
+[JSON verdict files](../spikes/README.md) to check acceptance and blockers
+and cross-checks target coverage against the verdict tables.
 
 The draft is manual-only and is not configured as a required check. It does
 not collect S7 measurements or verify that linked upstream issues are fixed;

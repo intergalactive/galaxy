@@ -1073,17 +1073,15 @@ public class SpikeCheckTests {
 
     @Theory
     @InlineData("valid", "")
-    @InlineData("prose-ignored", "")
     @InlineData("malformed", "malformed p00-exit JSON")
-    @InlineData("unclosed", "Unclosed fenced 'p00-exit' block")
-    @InlineData("duplicate-block", "Found multiple fenced 'p00-exit' blocks")
     @InlineData("duplicate-key", "Duplicate key 'p00Acceptance'")
     @InlineData("duplicate-target", "Duplicate key 'osx-arm64'")
     @InlineData("unknown-key", "Unknown key 'extra'")
     @InlineData("missing-key", "Missing key 'blocks'")
-    @InlineData("missing-block", "Missing fenced 'p00-exit' block")
-    @InlineData("nested-example", "Missing fenced 'p00-exit' block")
-    @InlineData("commented", "Missing fenced 'p00-exit' block")
+    @InlineData("missing-file", "Expected exactly one S3 p00-exit.json, found 0")
+    @InlineData("duplicate-file", "Expected exactly one S3 p00-exit.json, found 2")
+    @InlineData("table-mismatch", "target 'osx-arm64' status 'pass' disagrees with")
+    @InlineData("missing-row", "missing target verdict row for RID 'osx-arm64'")
     @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
     @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
     @InlineData("later-only", "")
@@ -1093,7 +1091,7 @@ public class SpikeCheckTests {
     @InlineData("in-scope-not-run", "in-scope native target 'osx-arm64'")
     @InlineData("excluded-pass", "excluded target 'win-x64'")
     @InlineData("unexplained-failure", "a failed target requires 'blocks'")
-    public async func P00Exit_OnlyUsesStrictStructuredEvidence(scenario string, expectedError string) Task {
+    public async func P00Exit_ValidatesStandaloneJsonAgainstVerdict(scenario string, expectedError string) Task {
         using let temp = TestTempDirectory("p00-exit")
         let _ = Directory.CreateDirectory(temp.ChildPath("ci"))
         File.WriteAllText(temp.ChildPath("ci/runners.md"), FixtureRunnersMarkdown)
@@ -1103,9 +1101,23 @@ public class SpikeCheckTests {
             let id = "S$n"
             let dir = temp.ChildPath("spikes/$id-fixture")
             let _ = Directory.CreateDirectory(dir)
-            let block = BuildP00ExitBlock(id)
-            let verdict = if id == "S3" { ChangeP00ExitBlock(block, scenario) } else { block }
-            File.WriteAllText(Path.Combine(dir, "VERDICT.md"), "# $id fixture\n\n$verdict")
+            let json = BuildP00ExitJson(id)
+            let verdict = BuildP00ExitVerdict(id, scenario, json)
+            let verdictPath = Path.Combine(dir, "VERDICT.md")
+            File.WriteAllText(verdictPath, verdict)
+            if id == "S1" && scenario == "table-mismatch" {
+                let record = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+                Assert.Empty(VerdictValidator.ValidateFile(verdictPath, record))
+            }
+            if id == "S3" && scenario == "missing-file" {
+                continue
+            }
+            File.WriteAllText(Path.Combine(dir, "p00-exit.json"), if id == "S3" { ChangeP00ExitJson(json, scenario) } else { json })
+            if id == "S3" && scenario == "duplicate-file" {
+                let extraDir = temp.ChildPath("spikes/S3-extra")
+                let _ = Directory.CreateDirectory(extraDir)
+                File.WriteAllText(Path.Combine(extraDir, "p00-exit.json"), json)
+            }
         }
 
         let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -1122,40 +1134,65 @@ public class SpikeCheckTests {
         }
     }
 
-    private func BuildP00ExitBlock(id string) string {
-        let unix = if id == "S4" { "excluded" } else { "pass" }
-        let windows = if id == "S3" { "excluded" } else { "pass" }
-        return "```p00-exit\n{\"spike\":\"$id\",\"p00Acceptance\":\"pass\",\"targets\":{" +
-            "\"linux-x64\":\"$unix\",\"linux-arm64\":\"not-run\",\"linux-musl-x64\":\"$unix\"," +
-            "\"linux-musl-arm64\":\"not-run\",\"osx-x64\":\"$unix\",\"osx-arm64\":\"$unix\"," +
-            "\"win-x64\":\"$windows\",\"win-arm64\":\"not-run\"},\"blocks\":[]}\n```\n"
+    private func BuildP00ExitVerdict(id string, scenario string, json string) string {
+        var verdict = if id == "S7" { BuildS7Verdict() } else { BuildBaseVerdict(id, "not-run") }
+        if id == "S1" {
+            verdict = ChangePassingRow(verdict, "linux-x64", "pass-with-workaround")
+            if scenario == "table-mismatch" {
+                verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "missing-row" {
+                verdict = verdict.Replace("| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n", "")
+            }
+        } else if id == "S3" {
+            verdict = ChangePassingRow(verdict, "win-x64", "not-run")
+            if scenario == "in-scope-not-run" {
+                verdict = ChangePassingRow(verdict, "osx-arm64", "not-run")
+            } else if scenario == "missing-file" {
+                verdict += "\n```p00-exit\n$json\n```\n"
+            } else if ChangeP00ExitJson(json, scenario).Contains("\"osx-arm64\":\"fail\"", StringComparison.Ordinal) {
+                verdict = ChangePassingRow(verdict, "osx-arm64", "fail") +
+                    "\n- **Owner Decision:** Retain the current workaround for later work.\n- **Blocked Phases:** P22.10\n"
+            }
+        } else if id == "S4" {
+            for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
+                verdict = ChangePassingRow(verdict, rid, "not-run")
+            }
+        }
+        return verdict
     }
 
-    private func ChangeP00ExitBlock(block string, scenario string) string {
-        let failed = block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"fail\"")
+    private func ChangePassingRow(verdict string, rid string, status string) string {
+        let run = if status == "not-run" { "—" } else { SampleCiRun }
+        return verdict.Replace("| `$rid` | `pass` | $SampleCiRun |", "| `$rid` | `$status` | $run |")
+    }
+
+    private func BuildP00ExitJson(id string) string {
+        let unix = if id == "S4" { "excluded" } else { "pass" }
+        let windows = if id == "S3" { "excluded" } else { "pass" }
+        return "{\"spike\":\"$id\",\"p00Acceptance\":\"pass\",\"targets\":{" +
+            "\"linux-x64\":\"$unix\",\"linux-arm64\":\"not-run\",\"linux-musl-x64\":\"$unix\"," +
+            "\"linux-musl-arm64\":\"not-run\",\"osx-x64\":\"$unix\",\"osx-arm64\":\"$unix\"," +
+            "\"win-x64\":\"$windows\",\"win-arm64\":\"not-run\"},\"blocks\":[]}\n"
+    }
+
+    private func ChangeP00ExitJson(json string, scenario string) string {
+        let failed = json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"fail\"")
         return switch scenario {
-            case "valid": block
-            case "prose-ignored": "## **P00 Acceptance:**\nopen\n\n- Blocked Phases: __P00__\nmacOS: _P00.06_\n\n$block"
-            case "malformed": block.Replace("\"blocks\":[]", "\"blocks\":[],")
-            case "unclosed": block.Replace("\n```\n", "\n")
-            case "duplicate-block": "${block}\n$block"
-            case "duplicate-key": block.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"pass\",\"p00Acceptance\":\"open\"")
-            case "duplicate-target": block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"pass\",\"osx-arm64\":\"fail\"")
-            case "unknown-key": block.Replace("\"blocks\":[]", "\"blocks\":[],\"extra\":true")
-            case "missing-key": block.Replace(",\"blocks\":[]", "")
-            case "missing-block": "No structured evidence."
-            case "nested-example": "````markdown\n${block}````\n"
-            case "commented": "<!--\n${block}-->\n"
+            case "malformed": json.Replace("\"blocks\":[]", "\"blocks\":[],")
+            case "duplicate-key": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"pass\",\"p00Acceptance\":\"open\"")
+            case "duplicate-target": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"pass\",\"osx-arm64\":\"fail\"")
+            case "unknown-key": json.Replace("\"blocks\":[]", "\"blocks\":[],\"extra\":true")
+            case "missing-key": json.Replace(",\"blocks\":[]", "")
             case "p00-slice": failed.Replace("[]", "[\"P22.10\",\"P00.06\"]")
             case "p00-phase": failed.Replace("[]", "[\"P00\"]")
             case "later-only": failed.Replace("[]", "[\"P22.10\",\"P03.100\"]")
             case "p27": failed.Replace("[]", "[\"P27\",\"P27.122\"]")
             case "unknown-slice": failed.Replace("[]", "[\"P99.99\"]")
-            case "open": block.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
-            case "in-scope-not-run": block.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
-            case "excluded-pass": block.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
+            case "open": json.Replace("\"p00Acceptance\":\"pass\"", "\"p00Acceptance\":\"open\"")
+            case "in-scope-not-run": json.Replace("\"osx-arm64\":\"pass\"", "\"osx-arm64\":\"not-run\"")
+            case "excluded-pass": json.Replace("\"win-x64\":\"excluded\"", "\"win-x64\":\"pass\"")
             case "unexplained-failure": failed
-            default: throw ArgumentException("Unknown test scenario '$scenario'.")
+            default: json
         }
     }
 

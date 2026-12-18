@@ -6,20 +6,6 @@
 - **Initial matrix (table below):** https://github.com/intergalactive/galaxy/actions/runs/50111287117
 - **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50116766982
 
-```p00-exit
-{
-  "spike": "S2",
-  "p00Acceptance": "pass",
-  "targets": {
-    "linux-x64": "pass", "linux-arm64": "pass",
-    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
-    "osx-x64": "pass", "osx-arm64": "pass",
-    "win-x64": "pass", "win-arm64": "pass"
-  },
-  "blocks": []
-}
-```
-
 ## Summary
 
 Select the **fallback** design for P01's code generator: a `gsgen`-generated `SessionEventEnvelope` DTO (`id`, `timestamp`, `parentId`, `type: string`, `data: JsonElement`, optional `ephemeral`, optional `agentId`), `gsgen`-generated strongly-typed payload DTOs, and a generated `switch` dispatcher into a closed G# `sealed class SessionEvent` hierarchy with `UnknownSessionEvent(envelope, rawData)`. Empirical probing confirmed that native `System.Text.Json` `@JsonPolymorphic` cannot meet P01's contracts because it drops unrecognized `"type"` discriminators, throws on base-class `"type"` properties, and opts polymorphic base types out of fast-path serialization.

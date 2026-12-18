@@ -9,20 +9,6 @@ Use the native keychain on all eight targets. If the OS store is unavailable,
 report that condition instead of writing a fallback file. Windows callers must
 account for the credential size limit.
 
-```p00-exit
-{
-  "spike": "S5",
-  "p00Acceptance": "pass",
-  "targets": {
-    "linux-x64": "pass", "linux-arm64": "pass",
-    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
-    "osx-x64": "pass", "osx-arm64": "pass",
-    "win-x64": "pass", "win-arm64": "pass"
-  },
-  "blocks": []
-}
-```
-
 ## Target Verdicts
 
 All eight [workflow](../../.github/workflows/spike-s5.yml) artifacts reported

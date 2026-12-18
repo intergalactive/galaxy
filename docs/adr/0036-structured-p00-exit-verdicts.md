@@ -11,12 +11,14 @@ failure blocks P00. Markdown prose has no unambiguous schema for that decision.
 
 ## Decision
 
-Each S1–S11 verdict must contain exactly one standalone `p00-exit` fenced
-block with the strict JSON shape in the [spike template](../../spikes/README.md).
-The preflight reads only that block for spike acceptance, target status, and
-deferred blockers. It rejects missing, duplicate, malformed, or ambiguous
-declarations. The runner record and fixed spike OS scopes determine exclusions.
-Regular spike validation remains unchanged.
+Each S1–S11 directory must contain exactly one `p00-exit.json` beside its
+`VERDICT.md`, with the strict JSON shape in the [spike template](../../spikes/README.md).
+The preflight reads acceptance and deferred blockers only from JSON. It uses
+the existing verdict table parser to cross-check every target against JSON.
+It normalizes a documented workaround to `pass` and `not-run` to `excluded`
+only for targets excluded by the runner record or fixed spike OS scope.
+Neither verdict file can narrow that scope. Regular spike validation remains
+unchanged.
 
 Phase and slice IDs are checked against the embedded
 [`plan-ids.txt`](../../tools/Galaxy.SpikeCheck/plan-ids.txt). It is a static
@@ -25,12 +27,13 @@ freshness. Update it explicitly when phase or slice IDs change.
 
 ## Alternatives considered
 
-Parsing labeled Markdown prose made exit depend on formatting and could hide
-blockers. A separate sidecar would separate the machine decision from the
-verdict it describes.
+Parsing labeled Markdown prose could hide blockers. Fenced JSON examples in
+Markdown can be mistaken for live evidence. The standalone JSON file avoids
+both ambiguities; cross-checking it prevents a stale copy of the target table
+from satisfying the gate.
 
 ## Consequences
 
-The exit decision is independent of prose formatting. Owners must keep the
-structured block and the human evidence in sync. A passing preflight is not
-itself a recorded checkpoint.
+Owners must update the JSON and human table together. A missing row or status
+mismatch fails the preflight. A passing preflight is not itself a recorded
+checkpoint.

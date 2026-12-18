@@ -5,20 +5,6 @@
 - **Toolchain:** `.NET SDK 11.0.101`, `Gsharp.NET.Sdk 0.6.85`, QuickJS-NG `v0.18.0`
 - **CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50093494171
 
-```p00-exit
-{
-  "spike": "S9",
-  "p00Acceptance": "pass",
-  "targets": {
-    "linux-x64": "pass", "linux-arm64": "pass",
-    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
-    "osx-x64": "pass", "osx-arm64": "pass",
-    "win-x64": "pass", "win-arm64": "pass"
-  },
-  "blocks": []
-}
-```
-
 ## Summary
 
 Use QuickJS-NG with a shared library for JIT and static engine linkage for

@@ -3,21 +3,22 @@ package Galaxy.Tools.SpikeCheck
 import System
 import System.Collections.Generic
 import System.IO
-import System.Text
+import System.Linq
 import System.Text.Json
 
-internal shared class P00ExitBlock {
+internal shared class P00ExitJson {
     public func ValidateFile(
         path string,
         spikeId string,
         osScope string,
         runners RunnerRecord,
         planIds HashSet[string],
+        verdictRows []VerdictTargetRow,
         errors List[string]
     ) {
         try {
-            let json = ReadBlock(File.ReadAllLines(path))
-            using let doc = JsonDocument.Parse(json)
+            using let stream = File.OpenRead(path)
+            using let doc = JsonDocument.Parse(stream)
             let root = ReadObject(doc.RootElement, []string{"spike", "p00Acceptance", "targets", "blocks"}, "p00-exit")
             if ReadString(root["spike"], "spike") != spikeId {
                 throw FormatException("'spike' must match the verdict directory's spike ID '$spikeId'.")
@@ -27,6 +28,7 @@ internal shared class P00ExitBlock {
             }
 
             let targets = ReadObject(root["targets"], SpikeCheckConstants.RequiredRids, "targets")
+            let rowsByRid = verdictRows.ToDictionary(row -> row.Rid, StringComparer.Ordinal)
             var anyFail = false
             for rid in SpikeCheckConstants.RequiredRids {
                 let status = ReadString(targets[rid], "targets.$rid")
@@ -40,6 +42,13 @@ internal shared class P00ExitBlock {
                     anyFail = true
                 } else if status != "pass" {
                     errors.Add("$path: in-scope native target '$rid' must be 'pass' or 'fail'.")
+                }
+                if rowsByRid.TryGetValue(rid, out let row) {
+                    if Normalize(row.Verdict, excluded) != Normalize(status, excluded) {
+                        errors.Add("$path: target '$rid' status '$status' disagrees with ${row.SourceName}:${row.LineNumber} ('${row.Verdict}').")
+                    }
+                } else {
+                    errors.Add("$path: target '$rid' has no VERDICT.md table row.")
                 }
             }
 
@@ -68,44 +77,11 @@ internal shared class P00ExitBlock {
         }
     }
 
-    private func ReadBlock(lines []string) string {
-        var fenceChar char = '`'
-        var fenceLen = 0
-        var reading = false
-        var seen = false
-        var inComment = false
-        let json = StringBuilder()
-        for line in lines {
-            let trimmed = line.TrimStart(' ')
-            let standalone = line.Length - trimmed.Length <= 3
-            if fenceLen != 0 {
-                if standalone && SpikeCheckConstants.IsClosingFence(trimmed, fenceChar, fenceLen) {
-                    fenceLen = 0
-                    reading = false
-                } else if reading {
-                    let _ = json.AppendLine(line)
-                }
-            } else if inComment || (standalone && trimmed.StartsWith("<!--", StringComparison.Ordinal)) {
-                inComment = !trimmed.Contains("-->", StringComparison.Ordinal)
-            } else if standalone && SpikeCheckConstants.TryParseOpeningFence(trimmed, out let ch, out let len) {
-                fenceChar = ch
-                fenceLen = len
-                reading = trimmed.Substring(len).Trim() == "p00-exit"
-                if reading {
-                    if seen {
-                        throw FormatException("Found multiple fenced 'p00-exit' blocks; expected exactly one.")
-                    }
-                    seen = true
-                }
-            }
+    private func Normalize(status string, excluded bool) string {
+        if status == "pass-with-workaround" {
+            return "pass"
         }
-        if !seen {
-            throw FormatException("Missing fenced 'p00-exit' block.")
-        }
-        if reading {
-            throw FormatException("Unclosed fenced 'p00-exit' block.")
-        }
-        return json.ToString()
+        return if excluded && status == "not-run" { "excluded" } else { status }
     }
 
     private func ReadObject(value JsonElement, names []string, label string) Dictionary[string, JsonElement] {

@@ -32,7 +32,8 @@ internal shared class P00ExitValidator {
         var count = 0
         for n in 1 ... 12 {
             let id = "S$n"
-            let verdictFiles = Directory.GetDirectories(spikesDir, "$id-*")
+            let spikeDirs = Directory.GetDirectories(spikesDir, "$id-*")
+            let verdictFiles = spikeDirs
                 .Select(dir -> Path.Combine(dir, "VERDICT.md"))
                 .Where(path -> File.Exists(path))
                 .ToArray()
@@ -41,9 +42,25 @@ internal shared class P00ExitValidator {
                 continue
             }
             count += 1
+            let exitFiles = spikeDirs.Select(dir -> Path.Combine(dir, "p00-exit.json"))
+                .Where(path -> File.Exists(path))
+                .ToArray()
+            if exitFiles.Length != 1 {
+                errors.Add("Expected exactly one $id p00-exit.json, found ${exitFiles.Length}.")
+                continue
+            }
+            if Path.GetDirectoryName(exitFiles[0]) != Path.GetDirectoryName(verdictFiles[0]) {
+                errors.Add("$id p00-exit.json must be next to its VERDICT.md.")
+                continue
+            }
+            let verdict = VerdictValidator.ParseAndValidateFile(verdictFiles[0], runners)
+            if verdict.Errors.Length > 0 {
+                errors.AddRange(verdict.Errors)
+                continue
+            }
             // P00 requires S3 on Unix, S4 on Windows, and every other spike on all targets.
             let osScope = if id == "S3" { "unix" } else if id == "S4" { "windows" } else { "all" }
-            P00ExitBlock.ValidateFile(verdictFiles[0], id, osScope, runners, planIds, errors)
+            P00ExitJson.ValidateFile(exitFiles[0], id, osScope, runners, planIds, verdict.Rows, errors)
         }
 
         return SpikeCheckReport(runnersFile, count, 0, errors.ToArray())

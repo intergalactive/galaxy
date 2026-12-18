@@ -6,20 +6,6 @@
 - **Target Branch / Commit:** `p00-03-spike-s1` (`1a6f1f1d6f12bf00f67e77907039a4c95573e9f5`)
 - **Primary CI Run:** https://github.com/intergalactive/galaxy/actions/runs/50101841274/attempts/1
 
-```p00-exit
-{
-  "spike": "S1",
-  "p00Acceptance": "pass",
-  "targets": {
-    "linux-x64": "pass", "linux-arm64": "pass",
-    "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
-    "osx-x64": "pass", "osx-arm64": "pass",
-    "win-x64": "pass", "win-arm64": "pass"
-  },
-  "blocks": []
-}
-```
-
 ## Target Verdicts
 
 All eight native targets passed the 24 cases in `Spike.S1.Tests` at `1a6f1f1`. Each total includes JIT and NativeAOT (`PublishAot=true`) subprocess cases, async surface tests and compiler/analyzer probes. No transport publish emitted `IL2xxx`/`IL3xxx` warnings.

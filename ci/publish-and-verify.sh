@@ -52,6 +52,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
   dotnet test Galaxy.slnx -c Release --no-build -m:1 \
+    --blame-hang-timeout 10m --blame-hang-dump-type none \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
   test_rc=$?
@@ -66,15 +67,22 @@ if [ "$RUNNER_MODE" = "native" ]; then
       trx_count=$((trx_count + 1))
     fi
   done
+  if [ "$test_rc" -ne 0 ]; then
+    for results in test/*/TestResults; do
+      [ -d "$results" ] || continue
+      proj_name="$(basename "$(dirname "$results")")"
+      while IFS= read -r -d '' sequence; do
+        cp "$sequence" "artifacts/trx/${TARGET_RID}/${proj_name}-$(basename "$sequence")"
+      done < <(find "$results" -type f -name 'Sequence_*.xml' -print0)
+    done
+    echo "ERROR: dotnet test failed with exit code $test_rc (available diagnostics staged)." >&2
+    exit "$test_rc"
+  fi
   if [ "$trx_count" -eq 0 ]; then
     echo "ERROR: No TRX files were produced on native leg $TARGET_RID." >&2
     exit 1
   fi
   echo "==> Collected $trx_count TRX file(s) into artifacts/trx/${TARGET_RID}"
-  if [ "$test_rc" -ne 0 ]; then
-    echo "ERROR: dotnet test failed with exit code $test_rc (TRX reports staged)." >&2
-    exit "$test_rc"
-  fi
 fi
 
 if [ "${RUN_PUBLISH:-true}" = "false" ]; then

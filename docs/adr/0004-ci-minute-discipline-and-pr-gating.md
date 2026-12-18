@@ -49,7 +49,14 @@ checkout or classification failure, and empty diffs default to full CI.
   does not run `ILLink.RoslynAnalyzer` during `dotnet build`.
 
 The Unix, Alpine and Windows scripts stage native TRX before the optional
-publish phase. `os-coverage` runs after a successful or failed matrix unless
+publish phase. Product and spike tests use VSTest's 10-minute hang watchdog
+without memory dumps. On a hang, use the blame sequence XML in the existing
+result artifact to identify tests that started but did not finish; TRX is
+included when available. Native product jobs have a 30-minute overall limit
+(40 minutes on macOS Intel); jobs called via reusable workflows are bounded
+in the workflows that actually allocate runners.
+
+`os-coverage` runs after a successful or failed matrix unless
 cancelled. Full runs retain both unsigned `aot` and `r2r` builds of all three
 executables, `IdentityProbe` and entry-point identity checks, `codesign` and
 Authenticode checks, smoke tests and executable uploads. Independent

@@ -39,6 +39,7 @@ jobs:
   execute:
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
+    timeout-minutes: ${{ inputs.benchmark_s11 && 25 || 20 }}
     env:
       TARGET_RID: ${{ fromJSON(inputs.target).rid }}
       RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
@@ -104,11 +105,13 @@ jobs:
               rm -f "$trx_file"
               if [ -n "$TEST_FILTER" ]; then
                 dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
+                  --blame-hang-timeout 10m --blame-hang-dump-type none \
                   --results-directory artifacts/spike-trx \
                   --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
                   --nologo
               else
                 dotnet test "$PROJECT_PATH" -c Release \
+                  --blame-hang-timeout 10m --blame-hang-dump-type none \
                   --results-directory artifacts/spike-trx \
                   --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
                   --nologo
@@ -226,11 +229,13 @@ jobs:
               rm -f "$trx_file"
               if [ -n "$TEST_FILTER" ]; then
                 dotnet test "$PROJECT_PATH" -c Release --filter "$TEST_FILTER" \
+                  --blame-hang-timeout 10m --blame-hang-dump-type none \
                   --results-directory artifacts/spike-trx \
                   --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
                   --nologo
               else
                 dotnet test "$PROJECT_PATH" -c Release \
+                  --blame-hang-timeout 10m --blame-hang-dump-type none \
                   --results-directory artifacts/spike-trx \
                   --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
                   --nologo
@@ -319,11 +324,13 @@ jobs:
                   if (Test-Path $trxFile) { Remove-Item -Force $trxFile }
                   if (-not [string]::IsNullOrWhiteSpace($env:TEST_FILTER)) {
                       dotnet test $env:PROJECT_PATH -c Release --filter $env:TEST_FILTER `
+                          --blame-hang-timeout 10m --blame-hang-dump-type none `
                           --results-directory "artifacts\spike-trx" `
                           --logger "trx;LogFileName=$trxName" `
                           --nologo
                   } else {
                       dotnet test $env:PROJECT_PATH -c Release `
+                          --blame-hang-timeout 10m --blame-hang-dump-type none `
                           --results-directory "artifacts\spike-trx" `
                           --logger "trx;LogFileName=$trxName" `
                           --nologo
@@ -404,7 +411,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spike-${{ inputs.spike_id }}-${{ env.TARGET_RID }}
-          path: artifacts/spike-results/spike-${{ inputs.spike_id }}-${{ env.TARGET_RID }}.json
+          path: |
+            artifacts/spike-results/spike-${{ inputs.spike_id }}-${{ env.TARGET_RID }}.json
+            artifacts/spike-trx/*.trx
+            artifacts/spike-trx/**/Sequence_*.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14

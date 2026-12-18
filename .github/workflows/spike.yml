@@ -48,6 +48,7 @@ jobs:
   preflight:
     name: Validate spike workflow inputs
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Validate run_mode, spike_id, and os_scope inputs
         shell: bash
@@ -158,6 +159,7 @@ jobs:
     needs: [preflight, spike]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -14,7 +14,8 @@ public data class TargetAdapter(
     ReplyPredicate Func[string, bool],
     ShutdownTrigger string?,
     WorkingDirectory string?,
-    Env Dictionary[string, string]
+    Env Dictionary[string, string],
+    ContentLength bool = false
 ) {
     shared {
         public func FromFile(path string) TargetAdapter {
@@ -36,8 +37,12 @@ public data class TargetAdapter(
             let reply = if root.TryGetProperty("replyPredicate", out let predicate) { predicate.GetString()!! } else { frame }
             let trigger = if root.TryGetProperty("shutdownTrigger", out let shutdown) { shutdown.GetString() } else { nil }
             let cwd = if root.TryGetProperty("workingDirectory", out let dir) { dir.GetString() } else { nil }
+            let framing = if root.TryGetProperty("framing", out let mode) { mode.GetString() } else { "line" }
+            if framing != "line" && framing != "content-length" {
+                throw ArgumentException("Expected framing 'line' or 'content-length'.")
+            }
             return TargetAdapter(root.GetProperty("path").GetString()!!, args.ToArray(), frame,
-                (line string) -> line == reply, trigger, cwd, env)
+                (line string) -> line == reply, trigger, cwd, env, framing == "content-length")
         }
     }
 

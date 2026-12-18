@@ -36,44 +36,50 @@ internal shared class WindowsAtomicFile {
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
             }
-            WriteStage(target, exists, temporary, durable, access, write, flush, delay, validate)
+            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate)
         } finally {
             for pin in directoryPins { pin.Dispose() }
         }
     }
 
-    private func WriteStage(target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
+    private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action) {
         let rights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
             (if access != nil { FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions } else { FileSystemRights(0) })
-        using let stream = FileSystemAclExtensions.Create(FileInfo(temporary), FileMode.CreateNew,
-            rights, FileShare.Delete, 4096, FileOptions.None, nil)
-        let handle = stream.SafeFileHandle
+        using let handle = CreateStage(parent, temporary, uint32(rights), if durable { 4u } else { 0u })
         var published = false
         var stage SafeFileHandle? = nil
         try {
             let identity = Identity(handle, temporary)
-            let control = OpenFile(temporary, access != nil, true)
-            stage = control
-            if control == nil || Identity(control, temporary) != identity {
-                throw IOException("The staged file changed before writing: '$temporary'.")
+            if durable {
+                stage = OpenFile(temporary, access != nil, true)
+                if stage == nil || Identity(stage, temporary) != identity {
+                    throw IOException("The staged file changed before writing: '$temporary'.")
+                }
             }
-            if access != nil { PreserveDacl(handle, temporary, access) }
-            write(stream)
-            flush(stream, durable)
-            // Release data access before MoveFileEx; the separate handle still owns cleanup rights.
-            stream.Dispose()
+            {
+                using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
+                using let stream = FileStream(borrowed, FileAccess.Write)
+                if access != nil { PreserveDacl(handle, temporary, access) }
+                write(stream)
+                flush(stream, durable)
+            }
+            // MoveFileEx needs the data handle closed; the separate handle still owns cleanup rights.
+            if durable { handle.Dispose() }
+            let control = stage ?? handle
             AtomicFileWriter.ReplaceWithRetry(true, () -> {
                 if access != nil && !SameDacl(GetDacl(control, temporary), access) {
                     throw IOException("The staged DACL changed before commit: '$temporary'.")
                 }
-                using let entry = OpenFile(temporary, false)
-                if entry == nil || Identity(entry, temporary) != identity {
-                    throw IOException("The staged file changed before commit: '$temporary'.")
+                if durable {
+                    using let entry = OpenFile(temporary, false)
+                    if entry == nil || Identity(entry, temporary) != identity {
+                        throw IOException("The staged file changed before commit: '$temporary'.")
+                    }
                 }
                 validate()
-                let flags = (if exists { 1u } else { 0u }) | (if durable { 8u } else { 0u })
-                let error = Move(temporary, target, flags)
+                let error = if durable { Move(temporary, target, if exists { 9u } else { 8u }) }
+                    else { RenameHandle(control, target, exists) }
                 if error != 0 {
                     let moveError = Win32Failure("Cannot commit the atomic write", target, error)
                     if durable {
@@ -108,6 +114,61 @@ internal shared class WindowsAtomicFile {
             rethrow
         } finally {
             stage?.Dispose()
+        }
+    }
+
+    private func CreateStage(parent SafeFileHandle, path string, access uint32, share uint32) SafeFileHandle {
+        let name = Path.GetFileName(path)
+        let characters = Marshal.StringToHGlobalUni(name)
+        let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
+        try {
+            let length = uint16(name.Length * 2)
+            Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
+            let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
+                Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40}
+            let status = NtCreateFile(out let handle, access, in attributes, out _, IntPtr.Zero,
+                                      0x80, share, 2, OpenReparsePoint | 0x60, IntPtr.Zero, 0)
+            if status < 0 {
+                let error = NtError(status)
+                // Some redirectors cannot open relative to a directory handle.
+                if error == 1 || error == 50 || error == 87 {
+                    let absolute = Marshal.StringToHGlobalUni(path)
+                    try {
+                        let fallback = CreateFile(absolute, access, share, IntPtr.Zero, 1, OpenReparsePoint | 0x80, IntPtr.Zero)
+                        if !fallback.IsInvalid { return fallback }
+                        let fallbackError = Marshal.GetLastPInvokeError()
+                        fallback.Dispose()
+                        throw Win32Failure("Cannot create the staging file", path, fallbackError)
+                    } finally {
+                        Marshal.FreeHGlobal(absolute)
+                    }
+                }
+                throw Win32Failure("Cannot create the staging file", path, error)
+            }
+            return SafeFileHandle(handle, true)
+        } finally {
+            GC.KeepAlive(parent)
+            Marshal.FreeHGlobal(text)
+            Marshal.FreeHGlobal(characters)
+        }
+    }
+
+    private func RenameHandle(stage SafeFileHandle, target string, replace bool) int32 {
+        // FILE_RENAME_INFO: BOOLEAN, aligned RootDirectory, DWORD, inline UTF-16.
+        let characters = target.ToCharArray()
+        let lengthOffset = 2 * IntPtr.Size
+        let nameOffset = lengthOffset + 4
+        let size = nameOffset + characters.Length * 2 + 2
+        let buffer = Marshal.AllocHGlobal(size)
+        try {
+            Marshal.WriteIntPtr(buffer, if replace { IntPtr(1) } else { IntPtr.Zero })
+            Marshal.WriteIntPtr(buffer, IntPtr.Size, IntPtr.Zero)
+            Marshal.WriteInt32(buffer, lengthOffset, characters.Length * 2)
+            Marshal.Copy(characters, 0, IntPtr.Add(buffer, nameOffset), characters.Length)
+            Marshal.WriteInt16(buffer, nameOffset + characters.Length * 2, 0)
+            return if SetRename(stage, 3, buffer, uint32(size)) != 0 { 0 } else { Marshal.GetLastPInvokeError() }
+        } finally {
+            Marshal.FreeHGlobal(buffer)
         }
     }
 
@@ -152,8 +213,9 @@ internal shared class WindowsAtomicFile {
         let buffer = Marshal.AllocHGlobal(65536)
         try {
             // A volume GUID gives the move a local, canonical namespace independent of drive aliases.
-            let length = GetFinalPath(handle, buffer, 32768, 1)
-            if length == 0 { throw Win32Failure("Cannot pin the destination's local volume", path, Marshal.GetLastPInvokeError()) }
+            var length = GetFinalPath(handle, buffer, 32768, 1)
+            if length == 0 { length = GetFinalPath(handle, buffer, 32768, 0) }
+            if length == 0 { throw Win32Failure("Cannot obtain a normalized destination path", path, Marshal.GetLastPInvokeError()) }
             if length >= 32768 { throw IOException("Destination directory path is too long: '$path'.") }
             return Marshal.PtrToStringUni(buffer, int32(length))
         } finally {
@@ -189,7 +251,8 @@ internal shared class WindowsAtomicFile {
         let name = Marshal.StringToHGlobalUni(path)
         try {
             let flags = DirectoryFlags | (if noFollow { OpenReparsePoint } else { 0u })
-            let handle = CreateFile(name, 0x80, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
+            // FILE_LIST_DIRECTORY is data access and enforces the share mode; READ_ATTRIBUTES alone does not.
+            let handle = CreateFile(name, 0x81, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
@@ -309,6 +372,13 @@ internal shared class WindowsAtomicFile {
     private const DirectoryFlags uint32 = 0x02000000
     private const OpenReparsePoint uint32 = 0x00200000
 
+    @DllImport("ntdll.dll")
+    private func NtCreateFile(out handle nint, access uint32, in attributes WindowsObjectAttributes,
+                              out io WindowsIoStatus, allocation nint, fileAttributes uint32, sharing uint32,
+                              disposition uint32, options uint32, extendedAttributes nint, extendedSize uint32) int32;
+    @DllImport("ntdll.dll", EntryPoint: "RtlNtStatusToDosError")
+    private func NtError(status int32) int32;
+
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,
                             flags uint32, template nint) SafeFileHandle;
@@ -341,4 +411,30 @@ internal shared class WindowsAtomicFile {
 
     @DllImport("kernel32.dll", EntryPoint: "SetFileInformationByHandle", SetLastError: true)
     private func SetDisposition(handle SafeFileHandle, kind int32, ref remove uint8, size uint32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "SetFileInformationByHandle", SetLastError: true)
+    private func SetRename(handle SafeFileHandle, kind int32, buffer nint, size uint32) int32;
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsUnicodeName {
+    public var Length uint16
+    public var Capacity uint16
+    public var Buffer nint
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsObjectAttributes {
+    public var Length uint32
+    public var Root nint
+    public var Name nint
+    public var Flags uint32
+    public var Security nint
+    public var QualityOfService nint
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsIoStatus {
+    public var Status nint
+    public var Information nuint
 }

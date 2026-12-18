@@ -2,6 +2,7 @@ package Galaxy.Base.IO
 
 import Microsoft.Win32.SafeHandles
 import System
+import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
 import System.Text
@@ -16,15 +17,16 @@ public shared class AtomicFileWriter {
     internal func WriteCore(path string, durable bool, write Action[FileStream],
                             flush Action[FileStream, bool], delay Action[TimeSpan],
                             setUnixGroup Action[SafeFileHandle, uint32]? = nil,
-                            syncUnixDirectory Action[SafeFileHandle]? = nil) {
+                            syncUnixDirectory Action[SafeFileHandle]? = nil,
+                            setUnixMode Action[SafeFileHandle, UnixFileMode]? = nil) {
         ArgumentException.ThrowIfNullOrEmpty(path)
         if path.Contains('\0') { throw ArgumentException("File paths cannot contain NUL.", "path") }
         let temporary = ".galaxy-${Guid.NewGuid():N}"
         if OperatingSystem.IsWindows() {
-            WindowsAtomicFile.Write(Path.GetFullPath(path), temporary, durable, write, flush, delay)
+            WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay)
         } else if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
             let absolute = if Path.IsPathRooted(path) { path } else { Path.Combine(Directory.GetCurrentDirectory(), path) }
-            UnixAtomicFile.Write(absolute, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory)
+            UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode)
         } else {
             throw PlatformNotSupportedException("The platform does not provide the required atomic file operations.")
         }
@@ -37,9 +39,13 @@ public shared class AtomicFileWriter {
             try {
                 RequireFile(destination.FullName)
                 return (destination.FullName, true)
-            } catch (FileNotFoundException) {
+            } catch (e FileNotFoundException) {
+                let failing = FindFailingLinkTarget(destination.FullName, true)
+                if failing != nil { throw MissingLinkTarget(path, failing, e) }
                 return (destination.FullName, false)
-            } catch (DirectoryNotFoundException) {
+            } catch (e DirectoryNotFoundException) {
+                let failing = FindFailingLinkTarget(destination.FullName, true)
+                if failing != nil { throw MissingLinkTarget(path, failing, e) }
                 return (destination.FullName, false)
             }
         }
@@ -51,34 +57,99 @@ public shared class AtomicFileWriter {
             RequireFile(resolved.FullName)
             return (resolved.FullName, true)
         } catch (e FileNotFoundException) {
-            throw MissingLinkTarget(path, linkTarget, e)
+            throw MissingLinkTarget(path, FindFailingLinkTarget(destination.FullName, true) ?? linkTarget, e)
         } catch (e DirectoryNotFoundException) {
-            throw MissingLinkTarget(path, linkTarget, e)
+            throw MissingLinkTarget(path, FindFailingLinkTarget(destination.FullName, true) ?? linkTarget, e)
         }
     }
 
-    internal func ResolveUnixTarget(path string) (string, bool) {
+    internal func ResolveUnixTarget(path string, callerPath string? = nil) (string, bool) {
         // Resolve in filesystem order, before a managed path can fold symlink/.. components.
         let (resolved, error) = RealPath(path)
         if resolved != nil {
             RequireFile(resolved)
             return (resolved, true)
         }
-        if error != 2 { throw RealPathError(path, error) }
-
+        if error != 2 {
+            if error == 20 { // ENOTDIR can also mean a link's stored path cannot resolve.
+                let failing = FindFailingLinkTarget(path, false)
+                if failing != nil { throw MissingLinkTarget(callerPath ?? path, failing, RealPathError(path, error)) }
+            }
+            throw RealPathError(path, error)
+        }
         let parentPath = Path.GetDirectoryName(path)
         let parent = if string.IsNullOrEmpty(parentPath) { "." } else { parentPath }
         let (resolvedParent, parentError) = RealPath(parent)
-        if resolvedParent == nil { throw RealPathError(parent, parentError) }
+        if resolvedParent == nil {
+            let failing = FindFailingLinkTarget(path, false)
+            if failing != nil { throw MissingLinkTarget(callerPath ?? path, failing, RealPathError(path, error)) }
+            throw RealPathError(parent, parentError)
+        }
         let name = Path.GetFileName(path)
         if name == "" { throw IOException("Atomic write requires a file destination: '$path'.") }
         let destination = Path.Combine(resolvedParent, name)
         let link = FileInfo(destination)
         let linkTarget = link.LinkTarget
         if linkTarget != nil {
-            throw MissingLinkTarget(path, linkTarget, RealPathError(path, error))
+            throw MissingLinkTarget(callerPath ?? path, FindFailingLinkTarget(path, false) ?? linkTarget, RealPathError(path, error))
         }
         return (destination, false)
+    }
+
+    private func FindFailingLinkTarget(path string, windows bool) string? {
+        // Diagnostic traversal only. Each component keeps its originating readlink text;
+        // a missing suffix outside that text is not a dangling symlink.
+        let pending = Stack[(string, string?)]()
+        var current = Path.GetPathRoot(path)!!
+        PushComponents(pending, path.Substring(current.Length), nil, windows)
+        var hops = 0
+        while pending.Count != 0 {
+            let (part, literal) = pending.Pop()
+            if part == "." { continue }
+            if part == ".." {
+                current = Path.GetDirectoryName(current) ?? current
+                continue
+            }
+            let candidate = Path.Combine(current, part)
+            try {
+                let target = FileInfo(candidate).LinkTarget ??
+                    (if windows { DirectoryInfo(candidate).LinkTarget } else { nil })
+                if target != nil {
+                    hops++
+                    if hops > 63 { return nil }
+                    let root = Path.GetPathRoot(target)
+                    if !string.IsNullOrEmpty(root) {
+                        if !Path.IsPathFullyQualified(target) { return target }
+                        current = root
+                        PushComponents(pending, target.Substring(root.Length), target, windows)
+                    } else {
+                        PushComponents(pending, target, target, windows)
+                    }
+                } else {
+                    let attributes = File.GetAttributes(candidate)
+                    if pending.Count != 0 && (attributes & FileAttributes.Directory) == FileAttributes.None {
+                        let (_, nextLiteral) = pending.Peek()
+                        return nextLiteral
+                    }
+                    current = candidate
+                }
+            } catch (FileNotFoundException) {
+                return literal
+            } catch (DirectoryNotFoundException) {
+                return literal
+            }
+        }
+        return nil
+    }
+
+    private func PushComponents(pending Stack[(string, string?)], path string, literal string?, windows bool) {
+        let separators = if windows { []char{'\\', '/'} } else { []char{'/'} }
+        let parts = path.Split(separators, StringSplitOptions.RemoveEmptyEntries)
+        var i = parts.Length
+        while i > 0 {
+            i--
+            pending.Push((parts[i], literal))
+        }
     }
 
     private func RequireFile(path string) {

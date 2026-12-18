@@ -25,6 +25,43 @@ internal shared class UnixFilePermissions {
         return status
     }
 
+    internal func ReadAt(directory SafeFileHandle, name string) UnixFileStatus? {
+        let input = Marshal.StringToCoTaskMemUTF8(name)
+        let buffer = Marshal.AllocHGlobal(256)
+        try {
+            let arch = RuntimeInformation.ProcessArchitecture
+            let darwin = OperatingSystem.IsMacOS()
+            let result = if darwin {
+                if arch == Architecture.X64 { DarwinStatAtInode64(directory, input, buffer, 0x20) }
+                else { DarwinStatAt(directory, input, buffer, 0x20) }
+            } else {
+                if arch != Architecture.X64 && arch != Architecture.Arm64 {
+                    throw PlatformNotSupportedException("Unsupported Linux fstatat ABI.")
+                }
+                LinuxStatAt(directory, input, buffer, 0x100)
+            }
+            if result != 0 {
+                let error = Marshal.GetLastPInvokeError()
+                if error == 2 { return nil }
+                throw IOException("Cannot inspect the directory entry '$name' (fstatat errno $error).")
+            }
+            // These are the leading fields of the 64-bit Darwin and Linux libc stat records.
+            if darwin {
+                return UnixFileStatus{Device: int64(Marshal.ReadInt32(buffer)), Inode: Marshal.ReadInt64(buffer, 8),
+                    Mode: int32(uint16(Marshal.ReadInt16(buffer, 4))), User: uint32(Marshal.ReadInt32(buffer, 16)),
+                    Group: uint32(Marshal.ReadInt32(buffer, 20))}
+            }
+            let modeOffset = if arch == Architecture.X64 { 24 } else { 16 }
+            let userOffset = if arch == Architecture.X64 { 28 } else { 24 }
+            return UnixFileStatus{Device: Marshal.ReadInt64(buffer), Inode: Marshal.ReadInt64(buffer, 8),
+                Mode: Marshal.ReadInt32(buffer, modeOffset), User: uint32(Marshal.ReadInt32(buffer, userOffset)),
+                Group: uint32(Marshal.ReadInt32(buffer, userOffset + 4))}
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
     internal func EffectiveUser() uint32 ->
         if OperatingSystem.IsMacOS() { DarwinGetEuid() } else { LinuxGetEuid() }
 
@@ -73,6 +110,31 @@ internal shared class UnixFilePermissions {
         }
     }
 
+    internal func RejectTargetAcl(directory SafeFileHandle, name string, path string) {
+        if OperatingSystem.IsMacOS() {
+            let input = Marshal.StringToCoTaskMemUTF8(path)
+            try {
+                if DarwinHasAcl(DarwinGetLinkAcl(input, 0x100), false) { throw ExtendedAcl(path) }
+            } finally {
+                Marshal.FreeCoTaskMem(input)
+            }
+        } else {
+            let entry = Marshal.StringToCoTaskMemUTF8("/proc/self/fd/${directory.DangerousGetHandle()}/$name")
+            let attribute = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
+            try {
+                if LinuxGetLinkXattr(entry, attribute, IntPtr.Zero, UIntPtr.Zero) != IntPtr(-1) {
+                    throw ExtendedAcl(path)
+                }
+                let error = Marshal.GetLastPInvokeError()
+                if error != 61 && error != 95 { throw AclError("Cannot inspect the extended ACL", error) }
+            } finally {
+                GC.KeepAlive(directory)
+                Marshal.FreeCoTaskMem(attribute)
+                Marshal.FreeCoTaskMem(entry)
+            }
+        }
+    }
+
     internal func PrepareStageAcl(handle SafeFileHandle, path string) {
         if OperatingSystem.IsMacOS() {
             // If an ACL was inherited despite the parent check, an open may already exist.
@@ -91,8 +153,10 @@ internal shared class UnixFilePermissions {
         }
     }
 
-    private func DarwinHasAcl(handle SafeFileHandle, inheritableOnly bool) bool {
-        let acl = DarwinGetAcl(handle)
+    private func DarwinHasAcl(handle SafeFileHandle, inheritableOnly bool) bool ->
+        DarwinHasAcl(DarwinGetAcl(handle), inheritableOnly)
+
+    private func DarwinHasAcl(acl nint, inheritableOnly bool) bool {
         if acl == IntPtr.Zero {
             let error = Marshal.GetLastPInvokeError()
             if error == 2 || error == 45 || error == 93 { return false } // ENOENT, ENOTSUP, ENOATTR
@@ -137,6 +201,15 @@ internal shared class UnixFilePermissions {
     @DllImport("System.Native", EntryPoint: "SystemNative_FStat", SetLastError: true)
     private func FStat(fd SafeFileHandle, out status UnixFileStatus) int32;
 
+    @DllImport("libc", EntryPoint: "fstatat", SetLastError: true)
+    private func LinuxStatAt(fd SafeFileHandle, name nint, status nint, flags int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fstatat", SetLastError: true)
+    private func DarwinStatAt(fd SafeFileHandle, name nint, status nint, flags int32) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fstatat\u0024INODE64", SetLastError: true)
+    private func DarwinStatAtInode64(fd SafeFileHandle, name nint, status nint, flags int32) int32;
+
     @DllImport("libc", EntryPoint: "fstatfs", SetLastError: true)
     private func LinuxFStatFs(fd SafeFileHandle, status nint) int32;
 
@@ -164,8 +237,14 @@ internal shared class UnixFilePermissions {
     @DllImport("libc", EntryPoint: "fgetxattr", SetLastError: true)
     private func LinuxGetXattr(fd SafeFileHandle, name nint, value nint, size nuint) nint;
 
+    @DllImport("libc", EntryPoint: "lgetxattr", SetLastError: true)
+    private func LinuxGetLinkXattr(path nint, name nint, value nint, size nuint) nint;
+
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd", SetLastError: true)
     private func DarwinGetAcl(fd SafeFileHandle) nint;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_link_np", SetLastError: true)
+    private func DarwinGetLinkAcl(path nint, kind int32) nint;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_entry", SetLastError: true)
     private func DarwinGetEntry(acl nint, selector int32, out entry nint) int32;

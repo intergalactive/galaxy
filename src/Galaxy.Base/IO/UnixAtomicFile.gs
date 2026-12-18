@@ -8,24 +8,34 @@ import System.Runtime.Versioning
 
 @UnsupportedOSPlatform("windows")
 internal shared class UnixAtomicFile {
-    internal func Write(path string, temporary string, durable bool, write Action[FileStream],
+    internal func Write(path string, callerPath string, temporary string, durable bool, write Action[FileStream],
                         flush Action[FileStream, bool], setGroup Action[SafeFileHandle, uint32]?,
-                        syncDirectory Action[SafeFileHandle]?) {
-        let (target, exists) = AtomicFileWriter.ResolveUnixTarget(path)
+                        syncDirectory Action[SafeFileHandle]?, setMode Action[SafeFileHandle, UnixFileMode]?) {
+        let (target, exists) = AtomicFileWriter.ResolveUnixTarget(path, callerPath)
         let parent = Path.GetDirectoryName(target)!!
         let name = Path.GetFileName(target)
         using let directory = OpenDirectory(parent)
         let directoryStatus = UnixFilePermissions.Read(directory)
         let hasPermissions = UnixFilePermissions.SupportsPermissions(directory)
-        using let original = if exists { OpenExisting(directory, name) } else { nil }
-        let metadata UnixFileStatus? = if original != nil { UnixFilePermissions.Read(original) } else { nil }
+        let metadata = UnixFilePermissions.ReadAt(directory, name)
+        if exists != (metadata != nil) { throw AtomicFileWriter.DestinationChanged(path) }
         let user = if hasPermissions { UnixFilePermissions.EffectiveUser() } else { uint32(0) }
         if hasPermissions && metadata != nil && metadata.Value.User != user {
             throw IOException("Cannot atomically replace '$target': its owner differs from the effective user.")
         }
         // Check the path selected by resolution against the open directory and file before staging.
         ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
-        if hasPermissions { UnixFilePermissions.RequirePrivateParent(directory, parent) }
+        if hasPermissions {
+            let mode = UnixFileMode(directoryStatus.Mode)
+            let groupAccess = UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+            let otherAccess = UnixFileMode.OtherWrite | UnixFileMode.OtherExecute
+            let sharedWrites = (mode & groupAccess) == groupAccess || (mode & otherAccess) == otherAccess
+            if (directoryStatus.User != user && directoryStatus.User != 0) ||
+                (sharedWrites && (mode & UnixFileMode.StickyBit) == UnixFileMode(0)) {
+                throw IOException("Cannot stage an atomic write in '$parent': the directory does not protect staging entries from other users.")
+            }
+            UnixFilePermissions.RequirePrivateParent(directory, parent)
+        }
         let mode = if metadata != nil { metadata.Value.PermissionBits } else { UnixFileMode(0x180) }
 
         using let stage = OpenRelative(directory, temporary, WriteOnly | Create | Exclusive, if hasPermissions { 0x180 } else { 0x1B6 })
@@ -41,20 +51,30 @@ internal shared class UnixAtomicFile {
                         if setGroup != nil { setGroup(stage, metadata.Value.Group) }
                         else { UnixFilePermissions.SetGroup(stage, metadata.Value.Group) }
                     }
-                    File.SetUnixFileMode(stage, mode)
+                    if setMode != nil { setMode(stage, mode) }
+                    else { File.SetUnixFileMode(stage, mode) }
                     VerifyPermissions(stage, temporary, user, mode, metadata)
                 }
                 write(stream)
                 flush(stream, durable)
             }
             if hasPermissions { VerifyPermissions(stage, temporary, user, mode, metadata) }
-            using let entry = OpenExisting(directory, temporary)
-            if !staged.SameIdentity(UnixFilePermissions.Read(entry)) {
+            let entry = UnixFilePermissions.ReadAt(directory, temporary)
+            if entry == nil || !staged.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
             ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
-            Rename(directory, temporary, name, exists)
-            published = true
+            if !exists && OperatingSystem.IsLinux() && TryLinkStage(directory, stage, name) {
+                published = true
+                try {
+                    Remove(directory, temporary)
+                } catch (e IOException) {
+                    throw IOException("Atomic write published '$path', but could not remove its staging entry.", e)
+                }
+            } else {
+                Rename(directory, temporary, name, exists)
+                published = true
+            }
             if durable {
                 try {
                     if syncDirectory != nil { syncDirectory(directory) }
@@ -66,8 +86,8 @@ internal shared class UnixAtomicFile {
         } catch (failure Exception) {
             if !published {
                 try {
-                    using let entry = TryOpenExisting(directory, temporary)
-                    if entry != nil && staged.SameIdentity(UnixFilePermissions.Read(entry)) {
+                    let entry = UnixFilePermissions.ReadAt(directory, temporary)
+                    if entry != nil && staged.SameIdentity(entry.Value) {
                         Remove(directory, temporary)
                     }
                 } catch (cleanup Exception) {
@@ -85,18 +105,20 @@ internal shared class UnixAtomicFile {
             !directoryStatus.SameIdentity(UnixFilePermissions.Read(Path.GetDirectoryName(current)!!)) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        using let entry = TryOpenExisting(directory, Path.GetFileName(current))
+        let name = Path.GetFileName(current)
+        let entry = UnixFilePermissions.ReadAt(directory, name)
         if entry == nil {
             if metadata != nil { throw AtomicFileWriter.DestinationChanged(path) }
             return
         }
-        let status = UnixFilePermissions.Read(entry)
+        let status = entry.Value
+        if (status.Mode & 0xF000) != 0x8000 { throw IOException("Atomic write requires a regular file: '$name'.") }
         if metadata == nil || !metadata.Value.SameIdentity(status) ||
             !status.SameIdentity(UnixFilePermissions.Read(current)) ||
             (hasPermissions && !metadata.Value.SamePermissions(status)) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        if hasPermissions { UnixFilePermissions.RejectTargetAcl(entry, path) }
+        if hasPermissions { UnixFilePermissions.RejectTargetAcl(directory, name, current) }
     }
 
     private func VerifyPermissions(handle SafeFileHandle, path string, user uint32, mode UnixFileMode, metadata UnixFileStatus?) {
@@ -117,50 +139,6 @@ internal shared class UnixAtomicFile {
         } finally {
             Marshal.FreeCoTaskMem(input)
         }
-    }
-
-    private func OpenExisting(directory SafeFileHandle, name string) SafeFileHandle {
-        let entry = TryOpenExisting(directory, name)
-        if entry == nil { throw IOException("The directory entry '$name' disappeared before commit.") }
-        return entry
-    }
-
-    private func TryOpenExisting(directory SafeFileHandle, name string) SafeFileHandle? {
-        let input = Marshal.StringToCoTaskMemUTF8(name)
-        try {
-            var fd = OpenWithoutBlocking(directory, input, 0)
-            if fd == -1 && Marshal.GetLastPInvokeError() == 13 {
-                fd = OpenWithoutBlocking(directory, input, WriteOnly)
-            }
-            if fd == -1 {
-                if Marshal.GetLastPInvokeError() == 2 { return nil }
-                throw NativeFailure("Cannot inspect the directory entry", name)
-            }
-            let handle = SafeFileHandle(IntPtr(fd), true)
-            try {
-                if (UnixFilePermissions.Read(handle).Mode & 0xF000) != 0x8000 {
-                    throw IOException("Atomic write requires a regular file: '$name'.")
-                }
-                return handle
-            } catch (Exception) {
-                handle.Dispose()
-                rethrow
-            }
-        } finally {
-            Marshal.FreeCoTaskMem(input)
-        }
-    }
-
-    private func OpenWithoutBlocking(directory SafeFileHandle, path nint, access int32) int32 {
-        // The pinned PAL OpenAt does not accept O_NONBLOCK. These calls use only the fixed
-        // openat arguments (no O_CREAT or variadic mode), including on Darwin arm64.
-        if OperatingSystem.IsMacOS() {
-            return DarwinOpenAt(directory, path, access | 0x01000000 | 0x100 | 4)
-        }
-        let arch = RuntimeInformation.ProcessArchitecture
-        let noFollow = if arch == Architecture.Arm64 { 0x8000 } else if arch == Architecture.X64 { 0x20000 } else { 0 }
-        if noFollow == 0 { throw PlatformNotSupportedException("Unsupported Linux openat ABI.") }
-        return LinuxOpenAt(directory, path, access | 0x80000 | noFollow | 0x800)
     }
 
     private func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
@@ -189,6 +167,22 @@ internal shared class UnixAtomicFile {
         } catch (e EntryPointNotFoundException) {
             throw IOException("The platform does not provide the required atomic rename operation.", e)
         } finally {
+            Marshal.FreeCoTaskMem(to)
+            Marshal.FreeCoTaskMem(from)
+        }
+    }
+
+    private func TryLinkStage(directory SafeFileHandle, stage SafeFileHandle, name string) bool {
+        // Following procfs's descriptor link binds the source inode without AT_EMPTY_PATH privileges.
+        let from = Marshal.StringToCoTaskMemUTF8("/proc/self/fd/${stage.DangerousGetHandle()}")
+        let to = Marshal.StringToCoTaskMemUTF8(name)
+        try {
+            if LinuxLink(-100, from, directory, to, 0x400) == 0 { return true } // AT_FDCWD, AT_SYMLINK_FOLLOW
+            let error = Marshal.GetLastPInvokeError()
+            if error == 1 || error == 2 || error == 18 || error == 38 || error == 95 { return false }
+            throw NativeFailure("Cannot link the staging handle into the destination", name)
+        } finally {
+            GC.KeepAlive(stage)
             Marshal.FreeCoTaskMem(to)
             Marshal.FreeCoTaskMem(from)
         }
@@ -232,10 +226,8 @@ internal shared class UnixAtomicFile {
     private func Open(path nint, flags int32, mode int32) nint;
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
-    @DllImport("libc", EntryPoint: "openat", SetLastError: true)
-    private func LinuxOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", SetLastError: true)
-    private func DarwinOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
+    @DllImport("libc", EntryPoint: "linkat", SetLastError: true)
+    private func LinuxLink(fromDir int32, from nint, toDir SafeFileHandle, to nint, flags int32) int32;
     @DllImport("System.Native", EntryPoint: "SystemNative_UnlinkAt", SetLastError: true)
     private func UnlinkAt(dir SafeFileHandle, path nint, flags int32) int32;
     @DllImport("System.Native", EntryPoint: "SystemNative_FSync", SetLastError: true)

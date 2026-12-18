@@ -9,6 +9,19 @@ P02.22 and configuration spec §3.8 require one byte-oriented atomic writer
 independent of settings and launch configuration. Readers must see the
 previous file or the complete replacement, not a partially written file.
 
+## Threat model
+
+The writer guarantees crash-atomic publication of the destination and
+correctness against cooperating writers and other users who do not already
+have permission to mutate the destination namespace. Cooperating writers
+serialize updates to an existing destination, including metadata and link
+changes; atomic no-replace separately arbitrates creation of a new name.
+A hostile same-user process that mutates the staging directory is out of
+scope: it could write the destination directly. Administrators or other
+principals explicitly granted equivalent namespace control are also
+trusted. Crash atomicity describes the destination, not removal of an
+abandoned staging entry or persistence without a durable commit.
+
 ## Decision
 
 `Galaxy.Base` writes to an exclusively created sibling of the final target.
@@ -38,8 +51,8 @@ directory link is interpreted relative to its referent.
 A missing referent fails with `FileNotFoundException` before creating a
 temporary file, leaving the link unchanged and the target absent
 ([#38](https://github.com/intergalactive/galaxy/issues/38)). The exception
-names the caller's link path and the literal stored target, without folding
-`..`.
+names the caller's link path and the literal stored target of the failing
+hop, without folding `..`.
 
 Windows creates the staging file with the default ACL and a handle that
 denies sharing for data reads and writes. For an existing target it applies
@@ -54,27 +67,45 @@ The staging handle retains delete access for cleanup if replacement fails,
 regardless of the final ACL.
 
 On Unix the writer pins the resolved directory and uses directory-relative
-creation, cleanup, and commit. Windows pins the resolved directory and its
-canonical local-volume ancestors against rename, and moves using that
-canonical volume path. An initially absent file is committed only with
-no-replace semantics (`renameat2`/`RENAME_NOREPLACE` on Linux,
-`renameatx_np`/`RENAME_EXCL` on macOS, and `MoveFileExW` without
-`MOVEFILE_REPLACE_EXISTING` on Windows). If a required primitive, stable
-directory, file identity, or metadata cannot be obtained, the writer does
-not fall back to an unconditional path-based move.
+creation, cleanup, and commit. On filesystems with Unix permissions, the
+resolved directory must be owned by the effective user or root. A directory
+that permits group or other users to traverse and write requires the sticky
+bit; the writer does not infer privacy from ancestor permissions. `fstatat` with
+`AT_SYMLINK_NOFOLLOW` checks entries without opening them for data, including
+mode-`0000` targets and stages. Windows pins the directory and its canonical
+ancestors with `FILE_LIST_DIRECTORY` access and without delete sharing.
+Staging uses handle-relative creation, or exclusive creation on the pinned,
+verified path if the Windows redirector does not support a relative open.
+Normalized UNC paths use the same pinning and identity checks as local
+volume paths; a volume GUID is preferred where available.
+
+An initially absent target is always committed with atomic no-replace
+semantics. Linux first uses a descriptor-bound `linkat` through procfs,
+then removes the staging name. Where that operation is unavailable, Linux
+uses `renameat2`/`RENAME_NOREPLACE`; macOS uses `renameatx_np`/`RENAME_EXCL`.
+Non-durable Windows moves use `SetFileInformationByHandle` for handle-bound
+rename; durable Windows moves use `MoveFileExW` without
+`MOVEFILE_REPLACE_EXISTING` for a new name.
+Name-based commits use a random, exclusively created staging name in the
+pinned directory. Those commits are not a kernel binding to the staged
+handle; mutation of the protected staging name by the same user is out of
+scope. If a necessary primitive, stable directory, file identity, or metadata
+cannot be obtained, the writer fails closed rather than using an
+unconditional move.
 
 The writer resolves the caller's path again immediately before commit and
-checks the pinned directory, the staging entry, and the original file's
-identity and checked metadata. Windows repeats the checks on every rename
-attempt. Mismatch aborts without publishing the staged file. Neither
-`renameat` nor `MoveFileExW` provides compare-and-replace by file identity.
+checks the pinned directory and the original file's identity and checked
+metadata. Name-based commits also recheck the staging entry's identity.
+Windows repeats the checks on every rename attempt. Mismatch aborts without
+publishing the staged file. None of the rename operations compare and
+replace by destination identity.
 Callers must serialize competing namespace or metadata mutations for an
 existing destination; revalidation detects changes observed before the
 rename but cannot make the final check and rename indivisible against
 an uncooperative writer.
 
 The durable variant flushes the file before publication and syncs the pinned
-parent directory after rename on Unix. Windows uses `MOVEFILE_WRITE_THROUGH`.
+parent directory after publication on Unix. Windows uses `MOVEFILE_WRITE_THROUGH`.
 A directory-sync failure reports an unconfirmed durable commit: the new
 file is already published, and the writer does not attempt to roll it back.
 

@@ -64,7 +64,7 @@ public class AtomicFileWriterTests {
     public func UnixLinkRemainsAndExistingReferentKeepsItsMode() {
         using let dir = TestTempDirectory("atomic-link")
         let referentDir = dir.ChildPath("target")
-        let _ = Directory.CreateDirectory(referentDir)
+        let _ = Directory.CreateDirectory(referentDir, PrivateDirectoryMode)
         let path = Path.Combine(referentDir, "data")
         let relative = Path.Combine("target", "data")
         let link = dir.ChildPath("link")
@@ -93,7 +93,8 @@ public class AtomicFileWriterTests {
     public func ResolvesParentAfterDirectorySymlinkInFilesystemOrder(throughLink bool) {
         using let dir = TestTempDirectory("atomic-link-parent")
         let nested = dir.ChildPath("nested")
-        let _ = Directory.CreateDirectory(Path.Combine(nested, "child"))
+        let _ = Directory.CreateDirectory(nested, PrivateDirectoryMode)
+        let _ = Directory.CreateDirectory(Path.Combine(nested, "child"), PrivateDirectoryMode)
         let hop = dir.ChildPath("hop")
         let _ = Directory.CreateSymbolicLink(hop, Path.Combine("nested", "child"))
         let actual = Path.Combine(nested, "data")
@@ -229,8 +230,11 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsFact(TestOs.Unix, "Unprivileged symbolic links are available on Unix.")
-    public func MissingLinkReferentFailsClosedWithoutCreatingFiles() {
+    @OsTheory(TestOs.Unix, "Unprivileged symbolic links are available on Unix.")
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public func MissingLinkReferentFailsClosedWithoutCreatingFiles(twoHops bool, blockedByFile bool) {
         using let dir = TestTempDirectory("atomic-dangling")
         let realParent = dir.ChildPath("parent")
         let alias = dir.ChildPath("alias")
@@ -239,7 +243,10 @@ public class AtomicFileWriterTests {
         let link = Path.Combine(realParent, "link")
         let callerPath = Path.Combine(alias, "link")
         let literal = "missing-parent/../missing"
-        let _ = File.CreateSymbolicLink(link, literal)
+        let first = if twoHops { "middle" } else { literal }
+        if blockedByFile { File.WriteAllText(Path.Combine(realParent, "missing-parent"), "unchanged") }
+        let _ = File.CreateSymbolicLink(link, first)
+        if twoHops { let _ = File.CreateSymbolicLink(Path.Combine(realParent, first), literal) }
 
         let failure = Assert.Throws[FileNotFoundException](() -> AtomicFileWriter.WriteCore(callerPath, false,
             _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
@@ -249,10 +256,39 @@ public class AtomicFileWriterTests {
         let missing = Path.Combine(realParent, "missing")
         Assert.Contains("'$literal' does not exist", failure.Message)
         Assert.Equal(callerPath, failure.FileName)
-        Assert.Equal(literal, FileInfo(link).LinkTarget)
+        Assert.Equal(first, FileInfo(link).LinkTarget)
         Assert.False(File.Exists(missing))
-        let _ = Assert.Throws[FileNotFoundException](() -> File.ReadAllText(link))
-        Assert.Equal(link, Assert.Single(Directory.GetFileSystemEntries(realParent)))
+        if blockedByFile { Assert.Equal("unchanged", File.ReadAllText(Path.Combine(realParent, "missing-parent"))) }
+        Assert.Equal((if twoHops { 2 } else { 1 }) + (if blockedByFile { 1 } else { 0 }),
+                     Directory.GetFileSystemEntries(realParent).Length)
+    }
+
+    @OsFact(TestOs.Unix, "Reads only metadata from a mode-0000 destination.")
+    public func ReplacesAFileWithoutDataAccessAndKeepsItsMode() {
+        using let dir = TestTempDirectory("atomic-inaccessible")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        File.SetUnixFileMode(path, UnixFileMode(0))
+
+        AtomicFileWriter.Write(path, ReadOnlyMemory[uint8]([]uint8{42}))
+
+        Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite)
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsFact(TestOs.Unix, "A shared Unix directory without sticky-bit protection permits staging-name substitution.")
+    public func DoesNotStageInAnUnprotectedSharedDirectory() {
+        using let dir = TestTempDirectory("atomic-shared-directory")
+        File.SetUnixFileMode(dir.Path, PrivateDirectoryMode | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute)
+
+        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(dir.ChildPath("entry"), false,
+            _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
+            _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Contains("does not protect staging entries", failure.Message)
+        Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
     }
 
     @Theory
@@ -305,8 +341,8 @@ public class AtomicFileWriterTests {
         using let dir = TestTempDirectory("atomic-concurrent-path")
         let parent = dir.ChildPath("parent")
         let other = dir.ChildPath("other")
-        let _ = Directory.CreateDirectory(parent)
-        let _ = Directory.CreateDirectory(other)
+        let _ = Directory.CreateDirectory(parent, PrivateDirectoryMode)
+        let _ = Directory.CreateDirectory(other, PrivateDirectoryMode)
         File.WriteAllText(Path.Combine(parent, "entry"), "old")
         File.WriteAllText(Path.Combine(other, "entry"), "other")
         let link = dir.ChildPath("entry")
@@ -439,6 +475,22 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsFact(TestOs.Windows, "Windows directory-data access pins the parent against rename.")
+    public func WindowsPinsTheParentUntilPublication() {
+        using let dir = TestTempDirectory("atomic-windows-pin")
+        let parent = dir.ChildPath("parent")
+        let _ = Directory.CreateDirectory(parent)
+        let path = Path.Combine(parent, "entry")
+
+        AtomicFileWriter.WriteCore(path, false, stream -> {
+            let _ = Assert.ThrowsAny[IOException](() -> Directory.Move(parent, dir.ChildPath("moved")))
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
+
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(parent)))
+    }
+
     @OsFact(TestOs.Windows, "Windows enforces sharing when the open handle disallows deletion.")
     public func WindowsExhaustedSharingRetriesLeaveOriginalAndRemoveStagingFile() {
         using let dir = TestTempDirectory("atomic-sharing-failure")
@@ -551,6 +603,45 @@ public class AtomicFileWriterTests {
         }
     }
 
+    shared {
+        private const PrivateDirectoryMode UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+    }
+}
+
+@CollectionDefinition("Process umask", DisableParallelization: true)
+public class ProcessUmaskCollection {}
+
+@Collection("Process umask")
+public class AtomicFileWriterUmaskTests {
+    @OsFact(TestOs.Unix, "Requires a restrictive umask and an injected Unix chmod failure.")
+    public func CleansUpAModeZeroStageWhenChmodFails() {
+        using let dir = TestTempDirectory("atomic-restrictive-umask")
+        let path = dir.ChildPath("entry")
+        let injected = IOException("injected fchmod failure")
+        let previous = SetUmask(0x1FF)
+        try {
+            let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+                _ -> Assert.Fail("Payload must not be written."), (_, _) -> Assert.Fail("Payload must not be flushed."),
+                _ -> Assert.Fail("Unexpected retry."), setUnixMode: (file, _) -> {
+                    Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(file))
+                    throw injected
+                }))
+            Assert.Same(injected, failure)
+        } finally {
+            let _ = SetUmask(previous)
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
+    }
+
+    shared {
+        private func SetUmask(mode uint32) uint32 ->
+            if OperatingSystem.IsMacOS() { uint32(DarwinUmask(uint16(mode))) } else { LinuxUmask(mode) }
+
+        @DllImport("libc", EntryPoint: "umask")
+        private func LinuxUmask(mode uint32) uint32;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "umask")
+        private func DarwinUmask(mode uint16) uint16;
+    }
 }
 
 internal shared class TestAtomicAcl {

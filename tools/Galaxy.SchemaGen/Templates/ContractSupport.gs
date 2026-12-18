@@ -97,7 +97,7 @@ internal shared class ContractWire {
         token.ThrowIfCancellationRequested()
         let id = Guid.NewGuid().ToString("N")
         let pending = transport.RequestAsync(id, method, parameters)
-        if pending.IsCompleted {
+        if pending.IsCompleted || !token.CanBeCanceled {
             return await pending
         }
         return await WaitForResponse(transport, id, pending, token)
@@ -106,15 +106,32 @@ internal shared class ContractWire {
     private async func WaitForResponse(
         transport IContractRpcTransport, id string, pending Task[JsonElement], token CancellationToken
     ) Task[JsonElement] {
+        // The proxy can cancel before the transport completes.
+        ObserveFault(pending)
         // Register after WaitAsync so cancellation notifies the transport before
         // the cancelled wait can dispose the registration. Never cover decoding.
         let response = pending.WaitAsync(token)
+        // Register may invoke the notification synchronously and throw before the await.
+        ObserveFault(response, pending)
         using let registration = token.Register(() -> {
             if !pending.IsCompleted {
                 transport.Notify("$/cancelRequest", JsonElement.Parse("{\"id\":\"$id\"}"))
             }
         })
         return await response
+    }
+
+    private func ObserveFault(task Task, alreadyObserved Task? = nil) {
+        if Object.ReferenceEquals(task, alreadyObserved) {
+            return
+        }
+        if task.IsCompleted {
+            let _ = task.Exception
+            return
+        }
+        // Do not capture the caller's context or create another task to observe.
+        let awaiter = task.ConfigureAwait(false).GetAwaiter()
+        awaiter.UnsafeOnCompleted(() -> { let _ = task.Exception })
     }
 
     internal async func ReplyAsync[T](result Task[T], info JsonTypeInfo[T]) Task[JsonElement] {

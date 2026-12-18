@@ -783,6 +783,51 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinSidHitRequiresStableBsdIdentity() {
+        for canReadReplacement in []bool{false, true} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            for step in 0 ... 6 {
+                var sidRead = false
+                var readAfterSid = false
+                var probed = false
+                let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                    if pid == 10 {
+                        return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+                    }
+                    probed = true
+                    if step == 1 && sidRead {
+                        readAfterSid = true
+                        if !canReadReplacement {
+                            return (ProcessReadState.Failed, nil, false)
+                        }
+                    }
+                    if step == 0 || step == 2 || step == 5 {
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    if step == 4 {
+                        return (ProcessReadState.Disappeared, nil, false)
+                    }
+                    let token = if step == 1 && !sidRead { "20" } else { "40" }
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, -1, token), false)
+                }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+                if step == 0 { []int32{20} } else { Array.Empty[int32]() },
+                (_ int32) -> {
+                    sidRead = true
+                    return if step == 1 { 10 } else { 20 }
+                }, unresolved)
+                let blocks = step < 3 || (canReadReplacement && step == 3)
+                let expectedToken string? = if step != 0 && canReadReplacement { "40" } else { nil }
+                if complete == blocks || unresolved.ContainsKey(20) != blocks ||
+                    (blocks && unresolved[20] != expectedToken) || tracker.History().Length != 0 || evidence.Count != 0 ||
+                    probed != (step < 4 || (canReadReplacement && step == 4)) || readAfterSid != (step == 1) {
+                    throw InvalidOperationException("A matching SID with a changed or unreadable BSD identity must remain pending on scan $step.")
+                }
+            }
+        }
+    }
+
     public func VerifyDarwinParentQueryHandoff() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()

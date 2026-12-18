@@ -31,8 +31,10 @@ candidate. A root exit status is not a cleanup result.
 - Keep three separate sets:
   - **Confirmed ownership:** full BSD metadata binds a PID and exact start
     token to the owned group or session, or to an owned parent verified
-    around the parent query and at binding. Only confirmed ownership can
-    authorize per-PID signaling, subject to the signaling rules below.
+    around the parent query and at binding. After a matching `getsid`, re-read
+    the BSD start token; if it changed or cannot be read, keep the SID hit
+    pending rather than attributing it to the first BSD record. Only confirmed
+    ownership can authorize per-PID signaling, subject to the rules below.
     A corroborated identity stays tracked if it changes scope. Darwin start
     tokens use wall-clock time and do not establish creation order.
   - **Pending observations:** a trusted kernel group, session or verified

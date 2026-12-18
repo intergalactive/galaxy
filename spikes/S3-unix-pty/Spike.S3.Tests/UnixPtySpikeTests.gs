@@ -480,6 +480,11 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
+    public func ProcessTreeScanner_DarwinSidHitRequiresStableBsdIdentity() {
+        SpikeS3AcceptanceChecks.VerifyDarwinSidHitRequiresStableBsdIdentity()
+    }
+
+    @Fact
     public func ProcessTreeScanner_DarwinPendingChildBlocksAcrossRetries() {
         SpikeS3AcceptanceChecks.VerifyDarwinPendingChildBlocksUntilResolved()
     }

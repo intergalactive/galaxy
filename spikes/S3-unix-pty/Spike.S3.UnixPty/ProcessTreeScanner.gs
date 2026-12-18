@@ -521,6 +521,28 @@ public shared class ProcessTreeScanner {
             var observedSid = entry.SessionId
             if sid != nil && !zombie && readSessionId != nil {
                 observedSid = readSessionId(pid)
+                if pid != rootPid && observedSid == sid.Value {
+                    // getsid does not carry a start token. Never attribute its SID
+                    // to the first BSD row without checking the identity again.
+                    let (afterState, after, _) = read(pid)
+                    let afterToken string? = if afterState == ProcessReadState.Present && after != nil &&
+                        after.Pid == pid && !string.IsNullOrEmpty(after.StartTimeToken) {
+                        after.StartTimeToken
+                    } else { nil }
+                    if afterToken != entry.StartTimeToken {
+                        let _ = entries.Remove(pid)
+                        let _ = scopeCandidates.Add(pid)
+                        if afterToken != nil || afterState == ProcessReadState.Disappeared {
+                            observeIdentity?.Invoke(pid, afterToken)
+                            let _ = evidence.Remove(pid)
+                            unresolved[pid] = afterToken
+                        } else {
+                            let _ = unresolved.TryAdd(pid, nil)
+                        }
+                        complete = false
+                        continue
+                    }
+                }
                 if observedSid < 0 && (pid == rootPid || freshReport || matchesPending ||
                     source != DarwinMembershipSource.None || isTracked || inGroup) {
                     // This is missing membership evidence, not a missing identity.

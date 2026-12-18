@@ -21,8 +21,11 @@ on the runtime core.
   text, and missing versus explicit null values. Only the dispatch view of
   `params` treats null as missing.
 - Reject batch arrays and malformed envelopes with a null-id invalid request;
-  syntax errors produce a null-id parse error. On each connection,
-  `RuntimeRequestIds` allocates increasing positive IDs. Only a response with
+  syntax errors produce a null-id parse error. An envelope with both a method
+  and a reply member is ambiguous and is not dispatched. The API schema
+  defines `RequestId` for both directions; an incoming call uses a string or
+  exact integer, while a response claims only a matching runtime-issued ID.
+  `RuntimeRequestIds` allocates increasing positive IDs on each connection. Only a response with
   exactly one result or well-formed error can claim an ID, and only once.
   A stray response is `Unknown`, not a reply.
 - A connection starts one `OutboundFrameWriter` in its owner's
@@ -33,13 +36,19 @@ on the runtime core.
   `IOutboundFrameSink` hands off complete frames to a host callback or stream.
 - `StreamFrameSink` writes bounded chunks and resumes at the committed byte
   offset, with retry delays and inactivity deadlines on the injected
-  `TimeProvider`. Completed chunks and positive partial writes refresh the
-  deadline; zero-byte writes do not. A stalled write or flush
-  stops only its writer and calls the connection owner's fatal callback.
-  That owner is responsible for closing the transport. Cancellation of
+  `TimeProvider`, using the shared `BudgetDeadline` from
+  [ADR-0015](0015-concurrency-patterns-p6-to-p10.md). Completion is judged at
+  observation: exactly at the deadline is on time, and late completion cannot
+  succeed just because a timer has not fired. Completed chunks and positive
+  partial writes refresh the deadline; zero-byte writes do not. A stalled
+  write or flush stops only its writer and calls the connection owner's fatal
+  callback. That owner is responsible for closing the transport. Cancellation of
   abandoned I/O is requested without waiting for the peer or its callbacks.
 - `Limits` is the authoritative table for hosting and protocol constants.
-  Readers will use its read poll interval; session-event backpressure and
+  The checked-in schema pins the current protocol version but does not encode
+  most operational limits; retain the slice's pinned defaults in the table
+  until the owning transport or host contract wires them up. Readers will
+  use its read poll interval; session-event backpressure and
   transport-specific framing are separate work.
 
 ## Alternatives Considered
@@ -53,6 +62,8 @@ on the runtime core.
 
 The queue is unbounded in this slice. Later session-event handling can
 degrade or pause event delivery without changing response/request ordering.
-The host hand-off runs on the writer, never on a producer. The tests drive
+The host hand-off runs on the writer, never on a producer. The queue drains
+owned frames; `OutboundGate` remains the host's foreign callback quiescence
+primitive, not a second drain around stream I/O. The tests drive
 timeouts and retries with a manual clock and exercise the shared primitives
 without a runtime core or live socket.

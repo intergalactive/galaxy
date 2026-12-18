@@ -67,16 +67,12 @@ public class OutboundFrameWriter {
     // Seal the queue and let the writer flush the remaining frames.
     public func Complete() bool -> queue.Writer.TryComplete()
 
-    private async func RunAsync(cancellationToken CancellationToken) Task {
+    private func RunAsync(cancellationToken CancellationToken) Task ->
+        FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken)
+
+    private async func FinishDrainAsync(drain Task, cancellationToken CancellationToken) Task {
         try {
-            while await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
-                for i in 0 ... Limits.MaxFramesPerWriteWake {
-                    if !queue.Reader.TryRead(out let body) { break }
-                    cancellationToken.ThrowIfCancellationRequested()
-                    await sink.WriteFrameAsync(encoder.Encode(body), cancellationToken).ConfigureAwait(false)
-                }
-                await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
-            }
+            await drain.ConfigureAwait(false)
         } catch (ex Exception) {
             if ex is OperationCanceledException && cancellationToken.IsCancellationRequested { rethrow }
             let _ = queue.Writer.TryComplete(ex)
@@ -89,6 +85,17 @@ public class OutboundFrameWriter {
         } finally {
             let _ = queue.Writer.TryComplete()
             while queue.Reader.TryRead(out _) { }
+        }
+    }
+
+    private async func DrainAsync(cancellationToken CancellationToken) Task {
+        while await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
+            for i in 0 ... Limits.MaxFramesPerWriteWake {
+                if !queue.Reader.TryRead(out let body) { break }
+                cancellationToken.ThrowIfCancellationRequested()
+                await sink.WriteFrameAsync(encoder.Encode(body), cancellationToken).ConfigureAwait(false)
+            }
+            await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
         }
     }
 }

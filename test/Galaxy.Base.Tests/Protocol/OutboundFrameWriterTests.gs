@@ -94,9 +94,11 @@ public class OutboundFrameWriterTests {
         Assert.Equal([]uint8{0xaa, 2, 0xbb}, await delivered.Reader.ReadAsync())
 
         clock.Advance(TimeSpan.FromMilliseconds(1))
+        Assert.False(fatal.Task.IsCompleted)
+        clock.Advance(TimeSpan.FromTicks(1))
         let (failure, elapsed) = await fatal.Task
         Assert.IsType[TimeoutException](failure)
-        Assert.Equal(TimeSpan.FromSeconds(15), elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(15) + TimeSpan.FromTicks(1), elapsed)
         let fault = await Assert.ThrowsAsync[TimeoutException](() -> connectionA.Completion)
         Assert.Same(failure, fault)
         Assert.False(connectionA.TryEnqueue(Bytes([]uint8{3})))
@@ -135,9 +137,11 @@ public class OutboundFrameWriterTests {
             Assert.False(fatal.Task.IsCompleted)
             Assert.False(writer.Completion.IsCompleted)
             clock.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.False(fatal.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
             let fault = await Assert.ThrowsAsync[TimeoutException](() -> writer.Completion)
             Assert.Same(fault, await fatal.Task)
-            Assert.Equal(TimeSpan.FromSeconds(25), clock.GetElapsedTime(start))
+            Assert.Equal(TimeSpan.FromSeconds(25) + TimeSpan.FromTicks(1), clock.GetElapsedTime(start))
             Assert.Equal(64L * 1024L, stream.Length)
             return
         }
@@ -152,9 +156,11 @@ public class OutboundFrameWriterTests {
         Assert.False(fatal.Task.IsCompleted)
     }
 
-    @Fact
-    public async func PartialWritesRetryAtFiveMillisecondsFromTheExactByteOffset() Task {
-        let clock = RetryClock()
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PartialWritesRetryAtFiveMillisecondsFromTheExactByteOffset(deliverEarly bool) Task {
+        let clock = RetryClock(deliverEarly)
         using let tasks = OwnedTaskScope(clock)
         using let sink = SingleByteSink(clock)
         let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(sink, clock), UnexpectedFatal)
@@ -166,6 +172,9 @@ public class OutboundFrameWriterTests {
             await clock.RetryScheduled.Reader.ReadAsync()
             clock.Advance(TimeSpan.FromMilliseconds(4))
             Assert.False(writer.Completion.IsCompleted)
+            if deliverEarly && i == 0 {
+                Assert.Equal(TimeSpan.FromMilliseconds(1), await clock.RetryScheduled.Reader.ReadAsync())
+            }
             clock.Advance(TimeSpan.FromMilliseconds(1))
         }
         await writer.Completion
@@ -173,6 +182,38 @@ public class OutboundFrameWriterTests {
         Assert.Equal([]int32{4, 3, 2, 1, 4, 3, 2, 1}, sink.RemainingBytes.ToArray())
         Assert.Equal([]int64{0L, 5L, 10L, 15L, 15L, 20L, 25L, 30L}, sink.WriteTimesMs.ToArray())
         Assert.InRange(sink.Flushes, 1, 2)
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func CompletionIsJudgedByObservationEvenWithoutADeliveredTimer(flush bool, late bool) Task {
+        let clock = ManualTimeProvider()
+        let duration = Limits.StreamWriteStallDeadline + TimeSpan.FromTicks(late ? 1L : 0L)
+        let sink = StreamFrameSink(AdvancingSink(clock, duration, flush), clock)
+        let operation = flush
+            ? sink.FlushAsync(CancellationToken.None).AsTask()
+            : sink.WriteFrameAsync(Bytes([]uint8{1}), CancellationToken.None).AsTask()
+        if late {
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> operation)
+        } else {
+            await operation
+        }
+    }
+
+    @Fact
+    public async func AZeroByteWriteDoesNotExtendTheStallWindow() Task {
+        let clock = RetryClock(false)
+        let stalled = ZeroByteSink(clock)
+        let operation = StreamFrameSink(stalled, clock).WriteFrameAsync(Bytes([]uint8{1}), CancellationToken.None).AsTask()
+        await clock.RetryScheduled.Reader.ReadAsync()
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        Assert.False(operation.IsCompleted)
+        clock.Advance(TimeSpan.FromTicks(1))
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> operation)
+        Assert.Equal(1, stalled.Calls)
     }
 
     private func UnexpectedFatal(ex Exception) {
@@ -263,8 +304,53 @@ public class OutboundFrameWriterTests {
         }
     }
 
+    private class AdvancingSink(clock ManualTimeProvider, duration TimeSpan, flush bool) : IByteWriteSink {
+        public func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
+            if !flush { clock.Advance(duration) }
+            return ValueTask[int32](bytes.Length)
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask {
+            if flush { clock.Advance(duration) }
+            return ValueTask.CompletedTask
+        }
+    }
+
+    private class ZeroByteSink(clock RetryClock) : IByteWriteSink {
+        internal var Calls int32 = 0
+
+        public func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
+            Calls += 1
+            clock.Advance(Limits.StreamWriteStallDeadline - TimeSpan.FromMilliseconds(1))
+            return ValueTask[int32](0)
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
+    }
+
     private class RetryClock : TimeProvider {
+        private class RetryTimer(timer ITimer, clock RetryClock) : ITimer {
+            private var retry bool = false
+
+            public func Change(dueTime TimeSpan, period TimeSpan) bool {
+                if dueTime == Limits.PartialWriteRetryDelay { retry = true }
+                let actual = if retry && clock.UseEarlyDelivery() { TimeSpan.FromMilliseconds(4) } else { dueTime }
+                let changed = timer.Change(actual, period)
+                if changed && retry {
+                    let _ = clock.RetryScheduled.Writer.TryWrite(dueTime)
+                }
+                return changed
+            }
+
+            public func Dispose() { timer.Dispose() }
+            public func DisposeAsync() ValueTask -> timer.DisposeAsync()
+        }
+
         private let inner ManualTimeProvider = ManualTimeProvider()
+        private var earlyDelivery int32
+        internal init(deliverEarly bool) {
+            earlyDelivery = deliverEarly ? 1 : 0
+        }
         internal let RetryScheduled Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
         public override func GetTimestamp() int64 -> inner.GetTimestamp()
@@ -272,13 +358,10 @@ public class OutboundFrameWriterTests {
 
         internal func Advance(delta TimeSpan) { inner.Advance(delta) }
 
-        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = inner.CreateTimer(callback, state, dueTime, period)
-            if dueTime == TimeSpan.FromMilliseconds(5) {
-                let _ = RetryScheduled.Writer.TryWrite(dueTime)
-            }
-            return timer
-        }
+        internal func UseEarlyDelivery() bool -> Interlocked.Exchange(ref earlyDelivery, 0) == 1
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            RetryTimer(inner.CreateTimer(callback, state, dueTime, period), this)
     }
 
     private class SingleByteSink : IByteWriteSink, IDisposable {

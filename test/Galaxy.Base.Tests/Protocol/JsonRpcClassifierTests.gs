@@ -193,6 +193,8 @@ public class JsonRpcClassifierTests {
     @InlineData("\"error\":{\"code\":-1}")
     @InlineData("\"error\":{\"code\":-1.5,\"message\":\"failure\"}")
     @InlineData("\"error\":{\"code\":-1,\"message\":null}")
+    @InlineData("\"method\":\"m\",\"result\":null")
+    @InlineData("\"method\":\"m\",\"error\":{\"code\":-1,\"message\":\"failure\"}")
     public func MalformedResponseDoesNotClaimItsPendingId(replyFields string) {
         let ids = RuntimeRequestIds()
         Assert.Equal(1L, ids.Allocate())

@@ -145,7 +145,7 @@ public shared class JsonRpcClassifier {
         let _ = reader.Read()
         if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
         if method != JsonTokenType.None {
-            if method != JsonTokenType.String { return EnvelopeKind.Invalid }
+            if method != JsonTokenType.String || hasResult || hasError { return EnvelopeKind.Invalid }
             if id == JsonTokenType.None { return EnvelopeKind.Notification }
             return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
         }

@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System
 import Xunit
 
@@ -46,7 +47,7 @@ public class LimitsTests {
 
     @Fact
     public func JsonRpcLimits() {
-        Assert.Equal(1, Limits.ProtocolVersion)
+        Assert.Equal(ContractInfo.ProtocolVersion, Limits.ProtocolVersion)
         Assert.Equal(1, Limits.MinimumProtocolVersion)
         Assert.Equal(64 * 1024, Limits.MaxHeaderBlockBytes)
         Assert.Equal(256 * 1024 * 1024, Limits.MaxRetainedRequestBytesPerConnection)

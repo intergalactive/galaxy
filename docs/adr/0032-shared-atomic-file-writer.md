@@ -57,9 +57,10 @@ hop, without folding `..`.
 Windows creates the staging file with the default ACL and a handle that
 denies sharing for data reads, writes, and deletion from creation through
 publication. For an existing target, it retains an already matching DACL;
-otherwise it applies the destination ACL and verifies the ordered ACEs,
-protection, and inheritance flags before writing any bytes. Verification
-does not depend on the serialized ACL header or its padding.
+otherwise it applies the destination ACL and verifies its ACEs, protection,
+and inheritance flags before writing any bytes. Verification preserves
+meaningful ACE order but does not depend on the serialized ACL header,
+padding, or ordering within a run of ordinary allows or denies.
 New files keep the default ACL. Owner and system audit ACL preservation are
 out of scope. On filesystems that lack the relevant metadata (for example
 FAT/exFAT), the writer does not apply it. If the metadata is present but

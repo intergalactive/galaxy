@@ -612,12 +612,10 @@ public class AtomicFileWriterTests {
 
         let failure = IOException("injected flush failure after applying the target ACL")
         let run = () -> AtomicFileWriter.WriteCore(path, false, stream -> {
-            let stage = FileSystemAclExtensions.GetAccessControl(stream)
-            Assert.Equal(expected, stage.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+            AssertDaclEntries(expected, FileSystemAclExtensions.GetAccessControl(stream))
             stream.WriteByte(42)
         }, (stream, durable) -> {
-            let stage = FileSystemAclExtensions.GetAccessControl(stream)
-            Assert.Equal(expected, stage.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+            AssertDaclEntries(expected, FileSystemAclExtensions.GetAccessControl(stream))
             if failFlush { throw failure }
             stream.Flush(durable)
         }, _ -> Assert.Fail("Unexpected retry."))
@@ -630,8 +628,30 @@ public class AtomicFileWriterTests {
             Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
         }
         let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
-        Assert.Equal(expected, actual.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+        AssertDaclEntries(expected, actual)
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    private func AssertDaclEntries(expectedSddl string, actual FileSecurity) {
+        let expected = RawSecurityDescriptor(expectedSddl)
+        let descriptor = RawSecurityDescriptor(actual.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+        Assert.Equal(expected.ControlFlags, descriptor.ControlFlags)
+        // The fixture adds only allow rules; the order of those entries is immaterial.
+        Assert.Equal[string](DaclEntries(expected.DiscretionaryAcl!!), DaclEntries(descriptor.DiscretionaryAcl!!))
+    }
+
+    private func DaclEntries(acl RawAcl) List[string] {
+        let entries = List[string]()
+        var i = 0
+        while i < acl.Count {
+            let ace = acl[i]
+            let bytes = [ace.BinaryLength]uint8
+            ace.GetBinaryForm(bytes, 0)
+            entries.Add(Convert.ToHexString(bytes))
+            i++
+        }
+        entries.Sort(StringComparer.Ordinal)
+        return entries
     }
 
     private func OtherProcessGroup(group uint32) uint32? {

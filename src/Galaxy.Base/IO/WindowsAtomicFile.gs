@@ -272,8 +272,13 @@ internal shared class WindowsAtomicFile {
         let inherited = GetDacl(handle, temporary)
         if SameDacl(inherited, expected) { return }
         // Supply the descriptor, not just its ACL, so the kernel receives the inheritance control bits.
-        let descriptor = [expected.BinaryLength]uint8
-        expected.GetBinaryForm(descriptor, 0)
+        let autoInherited = (expected.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != ControlFlags.None
+        let requested = if autoInherited {
+            RawSecurityDescriptor(expected.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired,
+                nil, nil, nil, expected.DiscretionaryAcl)
+        } else { expected }
+        let descriptor = [requested.BinaryLength]uint8
+        requested.GetBinaryForm(descriptor, 0)
         let buffer = Marshal.AllocHGlobal(descriptor.Length)
         var status = 0
         try {
@@ -285,22 +290,40 @@ internal shared class WindowsAtomicFile {
         let native = GetDacl(handle, temporary)
         if status >= 0 && SameDacl(native, expected) { return }
 
-        let bytes = AclBytes(expected.DiscretionaryAcl)
+        let isProtected = (expected.ControlFlags & ControlFlags.DiscretionaryAclProtected) != ControlFlags.None
+        let protection = if isProtected { 0x80000000u } else { 0x20000000u }
+        let acl = expected.DiscretionaryAcl
+        let applied = ApplyAcl(handle, temporary, acl, protection)
+        if SameDacl(applied, expected) { return }
+        var actual = applied
+        if autoInherited && !isProtected && acl != nil {
+            // Ask the filesystem to derive inherited ACEs from the shared parent, not from copied entries.
+            let explicitAcl = RawAcl(acl.Revision, acl.Count)
+            var i = 0
+            while i < acl.Count {
+                let ace = acl[i]
+                if (ace.AceFlags & AceFlags.Inherited) == AceFlags.None { explicitAcl.InsertAce(explicitAcl.Count, ace) }
+                i++
+            }
+            actual = ApplyAcl(handle, temporary, explicitAcl, protection)
+            if SameDacl(actual, expected) { return }
+        }
+        throw IOException("Staged file '$temporary' does not have the target DACL and inheritance flags. " +
+            "Expected ${DaclSummary(expected)}; inherited ${DaclSummary(inherited)}; " +
+            "native ${DaclSummary(native)} (NTSTATUS 0x${status:X8}); applied ${DaclSummary(applied)}; " +
+            "final ${DaclSummary(actual)}. ACE match: native ${SameAces(native.DiscretionaryAcl, acl)}, " +
+            "applied ${SameAces(applied.DiscretionaryAcl, acl)}, final ${SameAces(actual.DiscretionaryAcl, acl)}.")
+    }
+
+    private func ApplyAcl(handle SafeFileHandle, temporary string, acl RawAcl?, protection uint32) RawSecurityDescriptor {
+        let bytes = AclBytes(acl)
         let dacl = if bytes.Length != 0 { Marshal.AllocHGlobal(bytes.Length) } else { IntPtr.Zero }
         try {
             if dacl != IntPtr.Zero { Marshal.Copy(bytes, 0, dacl, bytes.Length) }
-            let protection = if (expected.ControlFlags & ControlFlags.DiscretionaryAclProtected) != ControlFlags.None {
-                0x80000000u
-            } else { 0x20000000u }
             let applied = SetSecurityInfo(handle, FileObject, DaclInformation | protection,
                                           IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero)
             if applied != 0 { throw Win32Failure("Cannot preserve the target DACL", temporary, applied) }
-            let actual = GetDacl(handle, temporary)
-            if !SameDacl(actual, expected) {
-                throw IOException("Staged file '$temporary' does not have the target DACL and inheritance flags. " +
-                    "Expected ${DaclSummary(expected)}; inherited ${DaclSummary(inherited)}; " +
-                    "native ${DaclSummary(native)} (NTSTATUS 0x${status:X8}); applied ${DaclSummary(actual)}.")
-            }
+            return GetDacl(handle, temporary)
         } finally {
             Marshal.FreeHGlobal(dacl)
         }
@@ -319,15 +342,35 @@ internal shared class WindowsAtomicFile {
 
     private func SameDacl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
         if (expected.ControlFlags & DaclFlags) != (actual.ControlFlags & DaclFlags) { return false }
-        let left = actual.DiscretionaryAcl
-        let right = expected.DiscretionaryAcl
+        return SameAces(actual.DiscretionaryAcl, expected.DiscretionaryAcl)
+    }
+
+    private func SameAces(left RawAcl?, right RawAcl?) bool {
         if left == nil || right == nil { return left == nil && right == nil }
         if left.Count != right.Count { return false }
-        // ACE order, types, flags, masks and trustees matter; ACL header revision and padding do not.
+        // Only consecutive ordinary allows or consecutive ordinary denies commute.
+        // Never reorder other ACE types or move a deny across an allow.
         var i = 0
         while i < left.Count {
-            if !left[i].Equals(right[i]) { return false }
-            i++
+            if left[i].Equals(right[i]) {
+                i++
+                continue
+            }
+            let kind = left[i].AceType
+            if kind != AceType.AccessAllowed && kind != AceType.AccessDenied { return false }
+            var end = i
+            while end < left.Count && left[end].AceType == kind && right[end].AceType == kind { end++ }
+            if end == i { return false }
+            let used = [end - i]bool
+            var j = i
+            while j < end {
+                var k = i
+                while k < end && (used[k - i] || !left[j].Equals(right[k])) { k++ }
+                if k == end { return false }
+                used[k - i] = true
+                j++
+            }
+            i = end
         }
         return true
     }

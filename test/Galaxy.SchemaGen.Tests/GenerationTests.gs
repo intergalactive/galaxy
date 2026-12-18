@@ -35,6 +35,35 @@ public class GenerationTests {
     }
 
     @Fact
+    public func OpaqueEventDefinitionUsesOnlyBoundaryVisibility() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        root["definitions"]!!["OpaqueEvent"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"$$ref\":\"https://example.test/opaque\",\"allOf\":[{\"visibility\":\"internal\"}]}")
+        root["definitions"]!!["PrivateOpaqueEvent"] = JsonNode.Parse("{\"x-raw-json\":true,\"visibility\":\"internal\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let emitted = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
+        Assert.Contains("public partial class OpaqueEvent {", emitted, StringComparison.Ordinal)
+        Assert.DoesNotContain("class PrivateOpaqueEvent", emitted, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func EnumConstantsKeepDistinctWireValuesWhenNamesCollide() {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!["Mode"] = JsonNode.Parse("{\"enum\":[\"foo-bar\",\"foo.bar\",\"foo_bar\"]}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let emitted = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public const FooBar string = \"foo-bar\"", emitted, StringComparison.Ordinal)
+        Assert.Contains("public const FooBar2 string = \"foo.bar\"", emitted, StringComparison.Ordinal)
+        Assert.Contains("public const FooBar3 string = \"foo_bar\"", emitted, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ProductionContextsSerializeEmbeddedContractTypes() {
         let rpc = RpcJsonContext.Default
         let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!

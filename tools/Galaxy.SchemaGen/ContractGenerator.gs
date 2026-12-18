@@ -99,7 +99,7 @@ func Quote(value string) string {
     return "\"" + JsonEncodedText.Encode(value).ToString().Replace("$$", "$$$$") + "\""
 }
 
-func Identifier(wire string) string {
+func Identifier(wire string, fallback string = "") string {
     let result = StringBuilder()
     var upper = true
     for c in wire {
@@ -114,6 +114,9 @@ func Identifier(wire string) string {
         upper = false
     }
     if result.Length == 0 {
+        if fallback != "" {
+            return fallback
+        }
         throw InvalidDataException("No usable G# identifier for '$wire'.")
     }
     return result.ToString()

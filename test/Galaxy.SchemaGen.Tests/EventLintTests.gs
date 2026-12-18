@@ -248,6 +248,31 @@ public class EventLintTests {
         Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "out")))
     }
 
+    @Fact
+    public func CurrentDefinitionContainerCannotDuplicateOrBypassWriterAssertions() {
+        using let fixture = SchemaFixture()
+        let file = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(file))!!
+        let definitions = root["definitions"]!!.AsObject()
+        let name = "SessionEventWriterEnvelope"
+        let writer = definitions[name]!!.DeepClone()
+        let current = JsonObject()
+        current[name] = writer
+        root["$$defs"] = current
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/$$defs/$name:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let _ = definitions.Remove(name)
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        writer["properties"]!!["id"]!!["pattern"] = JsonValue.Create(".*")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/$$defs/$name/properties/id/pattern:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData("galaxyArchive")
     @InlineData("galaxyTranscript")

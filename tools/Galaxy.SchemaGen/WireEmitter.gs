@@ -357,14 +357,19 @@ internal partial class WireEmitter {
         let openValues = Field(schema, "x-extensible-enum")
         let values = if openValues.ValueKind == JsonValueKind.Array { openValues } else { Field(schema, "enum") }
         if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() > 1 {
-            let constants = HashSet[string](StringComparer.Ordinal)
+            let constants = HashSet[string]([]string{"Value", name}, StringComparer.Ordinal)
+            let suffixes = Dictionary[string, int32](StringComparer.Ordinal)
             for value in values.EnumerateArray() {
                 let wire = value.GetString()!!
-                let member = Identifier(wire)
-                let constant = if member == "Value" || member == name { "Known$member" } else { member }
-                if !constants.Add(constant) {
-                    throw InvalidDataException("Duplicate open enum constant '$name.$constant'.")
+                let member = Identifier(wire, "KnownValue")
+                let stem = if member == "Value" || member == name { "Known$member" } else { member }
+                var constant = stem
+                var suffix = suffixes.GetValueOrDefault(stem, 2)
+                while !constants.Add(constant) {
+                    constant = stem + suffix.ToString(CultureInfo.InvariantCulture)
+                    suffix++
                 }
+                suffixes[stem] = suffix
                 source.Line("    public const $constant string = ${Quote(wire)}")
             }
         }

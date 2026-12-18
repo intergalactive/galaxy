@@ -12,6 +12,7 @@ public class AuthoringProfileTests {
     @InlineData("{\"properties\":{}}", "/properties")
     @InlineData("{\"required\":[]}", "/required")
     @InlineData("{\"additionalProperties\":false}", "/additionalProperties")
+    @InlineData("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"integer\"}}", "/additionalProperties")
     @InlineData("{\"type\":\"integer\",\"const\":\"yes\"}", "/const")
     @InlineData("{\"const\":\"yes\",\"enum\":[\"yes\",\"no\"]}", "/const")
     @InlineData("{\"const\":false}", "/const")
@@ -50,8 +51,8 @@ public class AuthoringProfileTests {
         let first = if literal == "const" { "\"const\":\"first\"" } else { "\"enum\":[\"first\"]" }
         let marker = if key == "kind" { "" } else { "\"stability\":\"experimental\"," }
         definitions["BaseCase"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"object\"}}}")
-        definitions["FirstCase"] = JsonNode.Parse("{$marker\"allOf\":[" +
-            "{\"type\":\"object\",\"required\":[\"$key\"],\"properties\":{\"$key\":{$first,\"maxLength\":20}}}," +
+        definitions["FirstCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[\"$key\"],\"allOf\":[" +
+            "{\"type\":\"object\",\"properties\":{\"$key\":{$first,\"maxLength\":20}}}," +
             "{\"$$ref\":\"#/definitions/BaseCase\"}]}")
         definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[\"$key\"]," +
             "\"properties\":{\"$key\":{\"const\":\"second\"},\"data\":{\"type\":\"object\"}}}")
@@ -85,6 +86,37 @@ public class AuthoringProfileTests {
             "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Base\"}],\"properties\":{\"kind\":{\"const\":\"one\"}}}")
         fixture.Save()
         Assert.Contains("api.schema.json#/definitions/Variant/properties/kind:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func NamedFieldsRequireExplicitlyOpaqueExtraValuesEvenThroughComposition() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!
+        definitions["Counters"] = JsonNode.Parse("{\"type\":\"object\",\"additionalProperties\":{\"type\":\"integer\"}}")
+        definitions["NamedCounters"] = JsonNode.Parse("{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Counters\"}]," +
+            "\"properties\":{\"id\":{\"type\":\"integer\"}}}")
+        fixture.Save()
+        Assert.StartsWith("SG028 api.schema.json#/definitions/Counters/additionalProperties:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+        definitions["Counters"]!!["additionalProperties"]!!["x-raw-json"] = JsonValue.Create(true)
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
+    @InlineData("type", "{\"type\":\"integer\"}")
+    @InlineData("data", "{\"type\":\"string\"}")
+    public func EnvelopeMemberDiagnosticsUseTheAuthoredPointer(member string, schema string) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        definitions["ActualEnvelope"] = definitions["SessionEventEnvelope"]!!.DeepClone()
+        definitions["SessionEventEnvelope"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/ActualEnvelope\"}")
+        definitions["ActualEnvelope"]!!["properties"]!![member] = JsonNode.Parse(schema)
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/ActualEnvelope/properties/$member:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 

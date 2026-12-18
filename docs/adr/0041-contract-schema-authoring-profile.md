@@ -22,7 +22,7 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 
 | Construct | Authoring rule |
 | --- | --- |
-| Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. |
+| Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. |
 | String literal | Use a string `const` or a singleton string `enum`. A declared type must be `"string"`. Do not combine a literal with a multi-value enum or intersect it with another shape or choice. |
 | Enumeration | Use a string `enum` with at least two distinct values. The existing `x-extensible-enum` annotation lists known strings for an open enum. |
 | Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints. |
@@ -39,7 +39,8 @@ but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.
 Its canonical writer constraints do not change.
 
-Known union branches are emitted from their declared shapes. Runtime unknown
+Known union branches are emitted from their declared shapes, including
+typed fields that appear only on a particular event envelope. Runtime unknown
 tags still preserve the original payload, and explicitly open DTOs can still
 preserve unrecognized keys as extension data. Neither is an inference fallback
 for an authored member. Optional nullable primitive members have a typed

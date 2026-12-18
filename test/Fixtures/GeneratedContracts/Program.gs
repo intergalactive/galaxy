@@ -64,6 +64,14 @@ func CheckSerialization() {
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
           "external event serialization removes private envelope state")
+    let noticeWire = "{\"type\":\"fixture.notice\",\"data\":{},\"id\":\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\"," +
+                     "\"timestamp\":\"2026-12-18T18:00:00.000Z\",\"parentId\":null,\"origin\":\"terminal\"}"
+    let notice = cast[FixtureNoticeEvent](JsonSerializer.Deserialize(noticeWire, events.SessionEvent))
+    Check(notice.Fields.Origin == "terminal" && JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire,
+          "known events round-trip required variant-only envelope fields")
+    notice.Fields.Origin = "api"
+    Check(JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire.Replace("\"terminal\"", "\"api\""),
+          "typed variant fields take precedence over the shared envelope extension data")
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)

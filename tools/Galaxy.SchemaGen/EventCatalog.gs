@@ -26,7 +26,7 @@ func EventTag(references ApiReferences, container JsonElement, branch JsonElemen
 }
 
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
-internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?)
+internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Envelope JsonElement)
 
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
@@ -43,7 +43,7 @@ internal class EventCatalog {
             for item in events.EnumerateObject() {
                 let here = "$path/events/${SchemaRules.Escape(item.Name)}"
                 CheckCase(references, item.Name, item.Value,
-                    PublicEventCase(item.Value, nil), nil, here, errors)
+                    PublicEventCase(item.Value, nil, default(JsonElement)), nil, here, errors)
             }
         } else if events.ValueKind != JsonValueKind.Undefined {
             errors.Add("SG031 $path/events: expected an event payload map.")
@@ -56,8 +56,8 @@ internal class EventCatalog {
             }
             CheckContainer(references, container, "$path$location", errors)
         }
-        let writer = Field(Field(root, "definitions"), "SessionEventWriterEnvelope")
-        CheckNames(ObjectShape(references, writer), "$path/definitions/SessionEventWriterEnvelope", errors)
+        let (writer, writerLocation, _) = SpecialEventDefinition(root, "SessionEventWriterEnvelope")
+        CheckNames(ObjectShape(references, writer), "$path$writerLocation", errors)
         CheckContainer(references, root, path, errors)
     }
 
@@ -86,7 +86,7 @@ internal class EventCatalog {
             }
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
-            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"))
+            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch)
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
     }
@@ -273,6 +273,7 @@ func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?)
         let binding = references.UpdateDynamicAnchor(site, inherited)
         if !seen.Add((site, binding)) { continue }
         sites.Add((site, binding))
+        if IsRawJson(site) { continue }
         let keyword = ReferenceKeyword(site)
         if keyword != "" { pending.Push((Target(references, site, keyword, binding), binding)) }
         let allOf = Field(site, "allOf")
@@ -292,7 +293,7 @@ internal class EventMarkers {
     internal var ExcludesTrue bool = false
 
     internal init(references ApiReferences, schema JsonElement, anchor JsonElement? = nil) {
-        ExcludesTrue = (DeclaredTypes.ForWire(references, schema, anchor) & DeclaredTypes.Boolean) == 0
+        ExcludesTrue = (DeclaredTypes.ForWire(references, schema, anchor, opaqueRaw: true) & DeclaredTypes.Boolean) == 0
         for (node, _) in EventSites(references, schema, anchor) {
             if node.TryGetProperty("visibility", out _) {
                 let visibility = Text(node, "visibility")

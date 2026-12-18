@@ -8,7 +8,6 @@ import System.Linq
 import System.Text.Json
 
 internal shared class GenerationProfile {
-    private const WriterPath string = "session-events.schema.json#/definitions/SessionEventWriterEnvelope"
     private let WriterAssertions JsonElement = AssertionShape(JsonElement.Parse(
         "{\"type\":\"object\",\"required\":[\"type\",\"data\",\"id\",\"timestamp\",\"parentId\"]," +
         "\"properties\":{" +
@@ -32,12 +31,9 @@ internal shared class GenerationProfile {
         }
         let visible = HashSet[JsonElement](sites.Select(site -> site.Item1))
         let references = inputs.References
+        let document = inputs.Documents["session-events.schema.json"]
+        CheckWriter(document, inputs.Errors)
         for (node, path) in sites {
-            if path == WriterPath {
-                if let mismatch = AssertionDifference(WriterAssertions, AssertionShape(node), path) {
-                    Error(inputs.Errors, mismatch, "assertions must match the canonical event writer schema")
-                }
-            }
             if IsRawJson(node) {
                 if path is "session-events.schema.json#/definitions/SessionEventEnvelope" or
                            "session-events.schema.json#/$$defs/SessionEventEnvelope" or
@@ -51,12 +47,12 @@ internal shared class GenerationProfile {
             if reference.ValueKind != JsonValueKind.Undefined {
                 let authored = reference.GetString()!!
                 let target = references.Resolve(node, reference)
-                    if !authored.StartsWith('#') || !Uri.UnescapeDataString(authored.Substring(1)).StartsWith('/') ||
-                       target == nil || !visible.Contains(target.Value) {
+                if !authored.StartsWith('#') || !Uri.UnescapeDataString(authored.Substring(1)).StartsWith('/') ||
+                   target == nil || !visible.Contains(target.Value) {
                     Error(inputs.Errors, "$path/$$ref", "reference must target a visible same-document JSON Pointer schema", "SG026")
-                    } else if NullArm(target.Value) {
-                        Error(inputs.Errors, "$path/$$ref", "the null arm of a nullable reference is not a standalone type", "SG026")
-                    } else if ReferenceCycle(references, node) {
+                } else if NullArm(target.Value) {
+                    Error(inputs.Errors, "$path/$$ref", "the null arm of a nullable reference is not a standalone type", "SG026")
+                } else if ReferenceCycle(references, node) {
                     Error(inputs.Errors, "$path/$$ref", "reference aliases must resolve to a typed schema", "SG026")
                 }
             }
@@ -68,10 +64,21 @@ internal shared class GenerationProfile {
             }
         }
         if inputs.Errors.Count == 0 {
-            CheckEventEnvelope(inputs.Documents["session-events.schema.json"], references, inputs.Errors)
+            let checkedExtras = HashSet[JsonElement]()
+            CheckEventEnvelope(document, references, inputs.Errors, checkedExtras)
             for (root, path) in sites {
                 if !IsRawJson(root) {
                     CheckRepresentation(references, root, path, inputs.Errors)
+                    if Field(root, "allOf").ValueKind == JsonValueKind.Array {
+                        if ObjectShape(references, root, unconditionalOnly: true, opaqueRaw: true).Fields.Count > 0 {
+                            CheckTypedExtras(references, root, inputs.Errors, checkedExtras)
+                        }
+                    } else {
+                        let properties = Field(root, "properties")
+                        if properties.ValueKind == JsonValueKind.Object && properties.GetPropertyCount() > 0 {
+                            CheckTypedExtras(references, root, inputs.Errors, checkedExtras)
+                        }
+                    }
                 }
             }
             for (root, path) in references.ContractRoots {
@@ -83,32 +90,66 @@ internal shared class GenerationProfile {
         }
     }
 
-    private func CheckEventEnvelope(document JsonElement, references ApiReferences, errors List[string]) {
+    private func CheckWriter(document JsonElement, errors List[string]) {
+        let (writer, location, duplicate) = SpecialEventDefinition(document, "SessionEventWriterEnvelope")
+        if duplicate {
+            Error(errors, "session-events.schema.json#/$$defs/SessionEventWriterEnvelope",
+                  "writer envelope is already declared in definitions")
+        } else if writer.ValueKind == JsonValueKind.Object {
+            if let mismatch = AssertionDifference(WriterAssertions, AssertionShape(writer), "session-events.schema.json#$location") {
+                Error(errors, mismatch, "assertions must match the canonical event writer schema")
+            }
+        }
+    }
+
+    private func CheckEventEnvelope(document JsonElement, references ApiReferences, errors List[string], checkedExtras HashSet[JsonElement]) {
         let (dispatch, dispatchLocation, _) = SpecialEventDefinition(document, "SessionEvent")
         if dispatch.ValueKind == JsonValueKind.Object && Field(dispatch, "oneOf").ValueKind != JsonValueKind.Array {
             Error(errors, "session-events.schema.json#$dispatchLocation", "SessionEvent must declare its dispatch choice directly")
         }
-        let (envelope, location, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
+        let (envelope, _, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
         if envelope.ValueKind == JsonValueKind.Undefined {
             return
         }
-        let path = "session-events.schema.json#$location"
         let resolved = ResolveSchema(references, envelope)
         if IsRawJson(resolved) || DeclaredTypes.ForWire(references, envelope, nil) != DeclaredTypes.Object ||
            (!envelope.Equals(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array) {
-            Error(errors, path, "event envelope must describe objects")
+            Error(errors, references.PathOf(resolved), "event envelope must describe objects")
             return
         }
         let common = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
         if common.Fields.TryGetValue("type", out let tag) {
             let tagType = ResolveSchema(references, tag, common.Anchors.GetValueOrDefault("type"))
             if IsRawJson(tagType) || Text(tagType, "type") != "string" {
-                Error(errors, "$path/properties/type", "the shared event envelope tag must be a non-opaque string")
+                Error(errors, references.PathOf(tag), "the shared event envelope tag must be a non-opaque string")
             }
         }
         if common.Fields.TryGetValue("data", out let data) &&
            !IsRawJson(ResolveSchema(references, data, common.Anchors.GetValueOrDefault("data"))) {
-            Error(errors, "$path/properties/data", "the shared event envelope's data member must be explicitly opaque")
+            Error(errors, references.PathOf(data), "the shared event envelope's data member must be explicitly opaque")
+        }
+        CheckTypedExtras(references, envelope, errors, checkedExtras)
+    }
+
+    // JSON extension data on a DTO cannot use the typed dictionary emitted for map-only objects.
+    private func CheckTypedExtras(references ApiReferences, node JsonElement, errors List[string], checkedExtras HashSet[JsonElement]) {
+        let pending = Stack[JsonElement]()
+        pending.Push(node)
+        while pending.TryPop(out let site) {
+            let owner = ResolveSchema(references, site)
+            if IsRawJson(owner) || !checkedExtras.Add(owner) {
+                continue
+            }
+            let extra = Field(owner, "additionalProperties")
+            if extra.ValueKind == JsonValueKind.Object && !IsRawJson(ResolveSchema(references, extra)) {
+                Error(errors, references.PathOf(extra), "typed additionalProperties require a map-only object; mark extra values x-raw-json: true on a DTO")
+            }
+            let parts = Field(owner, "allOf")
+            if parts.ValueKind == JsonValueKind.Array {
+                for part in parts.EnumerateArray() {
+                    pending.Push(part)
+                }
+            }
         }
     }
 
@@ -319,7 +360,6 @@ internal shared class GenerationProfile {
         let own = if hasOwn { node } else if parts.GetArrayLength() == 2 { parts[ownIndex] } else { default(JsonElement) }
         if !IsDefinition(path) || parts.GetArrayLength() != (if hasOwn { 1 } else { 2 }) ||
            !RefArm(parts[baseIndex]) || Text(own, "type") != "object" || Field(own, "properties").ValueKind != JsonValueKind.Object ||
-           (!hasOwn && Field(node, "required").ValueKind != JsonValueKind.Undefined) ||
            (Field(node, "type").ValueKind != JsonValueKind.Undefined && Text(node, "type") != "object") ||
            (!hasOwn && Field(own, "allOf").ValueKind != JsonValueKind.Undefined) {
             Error(errors, "$path/allOf", "composition requires a definition with one base reference and one own object property map")

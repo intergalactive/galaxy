@@ -1,8 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "definitions": {
+    "SessionEvent": {
+      "oneOf": [{ "$ref": "#/definitions/FixtureNoticeWire" }]
+    },
+    "FixtureNoticeWire": {
+      "type": "object",
+      "stability": "experimental",
+      "required": ["type", "origin", "data"],
+      "properties": {
+        "type": { "const": "fixture.notice" },
+        "origin": { "type": "string" },
+        "data": { "x-raw-json": true }
+      }
+    },
     "SessionEventEnvelope": {
       "type": "object",
+      "additionalProperties": true,
       "required": ["id", "timestamp", "parentId", "type", "data"],
       "properties": {
         "id": { "type": "string", "format": "uuid" },

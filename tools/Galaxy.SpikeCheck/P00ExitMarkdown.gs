@@ -73,7 +73,7 @@ internal shared class P00ExitMarkdown {
                     }
                     // The shared metadata and gap validators still consume line-oriented input.
                     let legacyLines = InlineText(paragraph.Inline, true, true).Split('\n')
-                    if paragraph.Parent is ListItemBlock {
+                    if blocks is ListItemBlock && blocks[0] == paragraph {
                         legacyLines[0] = "- " + legacyLines[0]
                     }
                     for idx in 0 ... Math.Min(legacyLines.Length, lines.Length - paragraph.Line) {

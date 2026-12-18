@@ -1116,9 +1116,11 @@ public class SpikeCheckTests {
     @InlineData("block-long-wrapped-paragraph", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
+    @InlineData("block-loose-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-link-label", "")
     @InlineData("hidden-blocks", "")
+    @InlineData("gap-loose-list-item", "")
     @InlineData("unicode", "p00-exit.json: could not decode p00-exit JSON")
     @InlineData("p00-slice", "'blocks' includes P00: 'P00.06'")
     @InlineData("p00-phase", "'blocks' includes P00: 'P00'")
@@ -1214,6 +1216,9 @@ public class SpikeCheckTests {
                 verdict = verdict.Replace("| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n", "")
             } else if scenario == "table-header-whitespace" {
                 verdict = verdict.Replace("| RID | Verdict | CI Run |", "| Target   RID | Verdict | CI   Run |")
+            } else if scenario == "gap-loose-list-item" {
+                verdict += "\n## G# Gaps\n\n- Waiting on [the upstream fix](https://github.com/DavidObando/gsharp/issues/6592) for P22.10.\n\n" +
+                    "  The workaround preserves the behavior tested by this spike.\n"
             }
         } else if id == "S3" {
             verdict = ChangePassingRow(verdict, "win-x64", "not-run")
@@ -1229,6 +1234,8 @@ public class SpikeCheckTests {
                 verdict += "\n**Blocked  \nPhases:** P00.03\n"
             } else if scenario == "block-soft-wrapped-heading" {
                 verdict += "\nBlocked\nPhases\n------\n\nP00.03\n"
+            } else if scenario == "block-loose-list-item" {
+                verdict += "\n- **Blocked Phases:** P22.10\n\n  Follow-up: P00.03\n"
             } else if scenario == "block-long-wrapped-paragraph" {
                 let paragraph = StringBuilder()
                 let _ = paragraph.Append('\n')

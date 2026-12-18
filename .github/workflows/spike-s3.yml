@@ -6,6 +6,7 @@ on:
       - "spikes/S3-unix-pty/**"
       - ".github/workflows/spike-s3.yml"
       - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
       - "ci/runners.md"
       - "tools/Galaxy.SpikeCheck/**"
   push:
@@ -15,6 +16,7 @@ on:
       - "spikes/S3-unix-pty/**"
       - ".github/workflows/spike-s3.yml"
       - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
       - "ci/runners.md"
       - "tools/Galaxy.SpikeCheck/**"
   workflow_dispatch:

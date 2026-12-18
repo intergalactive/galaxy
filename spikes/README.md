@@ -36,7 +36,9 @@ Keep `p00Acceptance` at `open` until the spike's P00 acceptance is complete.
 Use `blocks` for the same set of phase and slice IDs recorded in the visible
 `Blocked Phases` or `Blocked Slices` field or section of the verdict, or `[]`
 if none. A section includes subheadings until a heading of the same or higher
-level. A field in a list covers its item and nested content, not siblings.
+level. A label with a value can appear in a paragraph, heading, or table cell,
+including inside a quote. In a list it covers the nearest enclosing item
+and its content, not its parent or siblings.
 Line wraps and repeated whitespace in field labels and headings are treated
 as single spaces.
 Put IDs in visible text, link labels, or autolinks, not just in hidden link

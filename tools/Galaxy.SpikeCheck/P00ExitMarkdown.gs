@@ -34,18 +34,71 @@ internal shared class P00ExitMarkdown {
         let labels = string.Join("|", blockedNames.Select(name -> Regex.Escape(name).Replace("\\ ", "\\s+")))
         let field = Regex("^[^\\S\\n]*(?:$labels)\\s*:",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.NonBacktracking)
-        VisitBlocks(document, false, "", lines, tables, gapItems, blockedNames, field, ids)
+        let blockerItems = HashSet[ListItemBlock]()
+        ScanBlockerFields(document, nil, field, blockerItems, ids)
+        CollectScopedBlockers(document, false, blockedNames, blockerItems, ids)
+        VisitBlocks(document, "", lines, tables, gapItems)
         return (lines, tables.ToArray(), gapItems.ToArray())
     }
 
-    private func VisitBlocks(
-        blocks ContainerBlock, inheritedScope bool, inheritedHeading string, lines []string,
-        tables List[MarkdownTable], gapItems List[(int32, string)], blockedNames []string, blockedField Regex, ids HashSet[string]
+    private func ScanBlockerFields(
+        blocks ContainerBlock, enclosingItem ListItemBlock?, field Regex,
+        blockerItems HashSet[ListItemBlock], ids HashSet[string]
     ) {
+        let owner = (blocks as ListItemBlock) ?? enclosingItem
+        for block in blocks {
+            if let leaf = block as LeafBlock {
+                if leaf.Inline != nil {
+                    let text = InlineText(leaf.Inline, false, true)
+                    let label = field.Match(text)
+                    if label.Success {
+                        if owner != nil {
+                            let _ = blockerItems.Add(owner)
+                        } else {
+                            AddBlockedIds(NormalizeWhitespace(text.Substring(label.Index + label.Length)), ids)
+                        }
+                    }
+                }
+            } else if let container = block as ContainerBlock {
+                ScanBlockerFields(container, owner, field, blockerItems, ids)
+            }
+        }
+    }
+
+    private func CollectScopedBlockers(
+        blocks ContainerBlock, inheritedScope bool, names []string,
+        blockerItems HashSet[ListItemBlock], ids HashSet[string]
+    ) {
+        let item = blocks as ListItemBlock
+        let inItem = inheritedScope || (item != nil && blockerItems.Contains(item))
         var sectionLevel = 0
+        for block in blocks {
+            if let heading = block as HeadingBlock {
+                if sectionLevel != 0 && heading.Level <= sectionLevel {
+                    sectionLevel = 0
+                }
+                let text = InlineText(heading.Inline, false)
+                if inItem || sectionLevel != 0 {
+                    AddBlockedIds(text, ids)
+                }
+                if sectionLevel == 0 && IsBlockedName(text, names) {
+                    sectionLevel = heading.Level
+                }
+            } else if let leaf = block as LeafBlock {
+                if (inItem || sectionLevel != 0) && leaf.Inline != nil {
+                    AddBlockedIds(InlineText(leaf.Inline, false), ids)
+                }
+            } else if let container = block as ContainerBlock {
+                CollectScopedBlockers(container, inItem || sectionLevel != 0, names, blockerItems, ids)
+            }
+        }
+    }
+
+    private func VisitBlocks(
+        blocks ContainerBlock, inheritedHeading string, lines []string,
+        tables List[MarkdownTable], gapItems List[(int32, string)]
+    ) {
         var headingText = inheritedHeading
-        let inBlockerItem = inheritedScope ||
-            (blocks is ListItemBlock && blocks.OfType[ParagraphBlock]().Any(p -> blockedField.IsMatch(InlineText(p.Inline, false, true))))
         if blocks is ListItemBlock && VerdictValidator.IsGsharpGapHeading(inheritedHeading) {
             let parts = List[string]()
             CollectGapParagraphs(blocks, parts)
@@ -55,28 +108,10 @@ internal shared class P00ExitMarkdown {
             switch block {
                 case heading is HeadingBlock: {
                     let text = InlineText(heading.Inline, false)
-                    if sectionLevel != 0 && heading.Level <= sectionLevel {
-                        sectionLevel = 0
-                    }
-                    if inBlockerItem || sectionLevel != 0 {
-                        AddBlockedIds(text, ids)
-                    }
-                    if sectionLevel == 0 && IsBlockedName(text, blockedNames) {
-                        sectionLevel = heading.Level
-                    }
                     headingText = String('#', heading.Level) + " " + text
                     lines[heading.Line] = headingText
                 }
                 case paragraph is ParagraphBlock: {
-                    if inBlockerItem || sectionLevel != 0 {
-                        AddBlockedIds(InlineText(paragraph.Inline, false), ids)
-                    } else {
-                        let text = InlineText(paragraph.Inline, false, true)
-                        let field = blockedField.Match(text)
-                        if field.Success {
-                            AddBlockedIds(NormalizeWhitespace(text.Substring(field.Index + field.Length)), ids)
-                        }
-                    }
                     // The shared metadata validators still consume line-oriented input.
                     let legacyLines = InlineText(paragraph.Inline, true, true).Split('\n')
                     for idx in 0 ... Math.Min(legacyLines.Length, lines.Length - paragraph.Line) {
@@ -84,9 +119,9 @@ internal shared class P00ExitMarkdown {
                     }
                 }
                 case table is Table:
-                    tables.Add(ReadTable(table, headingText, inBlockerItem || sectionLevel != 0, ids))
+                    tables.Add(ReadTable(table, headingText))
                 case container is ContainerBlock:
-                    VisitBlocks(container, inBlockerItem || sectionLevel != 0, headingText, lines, tables, gapItems, blockedNames, blockedField, ids)
+                    VisitBlocks(container, headingText, lines, tables, gapItems)
             }
         }
     }
@@ -104,7 +139,7 @@ internal shared class P00ExitMarkdown {
         }
     }
 
-    private func ReadTable(table Table, heading string, inSection bool, ids HashSet[string]) MarkdownTable {
+    private func ReadTable(table Table, heading string) MarkdownTable {
         var headers = Array.Empty[string]()
         let rows = List[(int32, []string)]()
         for rowBlock in table {
@@ -116,9 +151,6 @@ internal shared class P00ExitMarkdown {
                         if cell.Count > 0 {
                             if let paragraph = cell[0] as ParagraphBlock {
                                 cellText = InlineText(paragraph.Inline, false)
-                                if inSection {
-                                    AddBlockedIds(cellText, ids)
-                                }
                                 let label = if cells.Count < headers.Length { headers[cells.Count].Trim() } else { "" }
                                 if !row.IsHeader && ![]string{"rid", "target", "target rid", "verdict", "status", "result"}.Contains(label, StringComparer.OrdinalIgnoreCase) {
                                     cellText = InlineText(paragraph.Inline, true)

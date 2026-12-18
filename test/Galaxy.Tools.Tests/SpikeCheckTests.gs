@@ -1113,10 +1113,18 @@ public class SpikeCheckTests {
     @InlineData("block-soft-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-hard-wrapped-label", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-soft-wrapped-heading", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-atx-heading-value", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-setext-heading-value", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-long-wrapped-paragraph", "disagrees with VERDICT.md blocked IDs [P00.03]")
     @InlineData("block-subheading", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-list-subtree", "disagrees with VERDICT.md blocked IDs [P00.03, P00.04, P22.10]")
     @InlineData("block-loose-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-quote-in-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-nearest-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-quote-outside-list", "disagrees with VERDICT.md blocked IDs [P00.03]")
+    @InlineData("block-quoted-section", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-table-cells", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
+    @InlineData("block-table-in-list-item", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-autolink-label", "disagrees with VERDICT.md blocked IDs [P00.03, P22.10]")
     @InlineData("block-link-label", "")
     @InlineData("hidden-blocks", "")
@@ -1241,15 +1249,36 @@ public class SpikeCheckTests {
             } else if scenario == "missing-file" {
                 verdict += "\n```p00-exit\n$json\n```\n"
             } else if scenario == "hidden-blocks" {
-                verdict += "\n```markdown\nBlocked Phases: P00.04\n```\n"
+                verdict += "\n## Blocked Phases\n\n    Blocked Phases: P00.03\n\n```markdown\nBlocked Phases: P00.04\n```\n\n" +
+                    "---\n\n[ref]: https://example.test/P00.05 \"Blocked Phases: P00.06\"\n"
             } else if scenario == "block-soft-wrapped-label" {
                 verdict += "\n- **Blocked\n  Phases:** P00.03\n"
             } else if scenario == "block-hard-wrapped-label" {
                 verdict += "\n**Blocked  \nPhases:** P00.03\n"
             } else if scenario == "block-soft-wrapped-heading" {
                 verdict += "\nBlocked\nPhases\n------\n\nP00.03\n"
+            } else if scenario == "block-atx-heading-value" {
+                verdict += "\n## Blocked Phases: P00.03\n\nP00.04 is not a blocker.\n"
+            } else if scenario == "block-setext-heading-value" {
+                verdict += "\n**Blocked\nSlices:** `P00.03`\n------\n\nP00.04 is not a blocker.\n"
             } else if scenario == "block-loose-list-item" {
                 verdict += "\n- **Blocked Phases:** P22.10\n\n  Follow-up: P00.03\n"
+            } else if scenario == "block-quote-in-list-item" {
+                verdict += "\n- > **Blocked Phases:** P22.10\n\n  Follow-up: P00.03\n"
+            } else if scenario == "block-nearest-list-item" {
+                verdict += "\n- Parent: P00.04 is not a blocker.\n" +
+                    "  - > **Blocked Slices:** P22.10\n\n    Follow-up: P00.03\n" +
+                    "  - Sibling: P00.05 is not a blocker.\n"
+            } else if scenario == "block-quote-outside-list" {
+                verdict += "\n> > **Blocked Slices:** P00.03\n\nP00.04 is not a blocker.\n"
+            } else if scenario == "block-quoted-section" {
+                verdict += "\n> ## Blocked Slices\n>\n> - P22.10\n>\n> | Affected slice |\n> | --- |\n> | P00.03 |\n" +
+                    ">\n> ## Notes\n>\n> P00.04 is not a blocker.\n\nP00.05 is not a blocker either.\n"
+            } else if scenario == "block-table-cells" {
+                verdict += "\n| Blocked Phases: P22.10 | Note |\n| --- | --- |\n" +
+                    "| **Blocked Slices:** P00.03 | P00.04 is not a blocker. |\n"
+            } else if scenario == "block-table-in-list-item" {
+                verdict += "\n- | Field | Note |\n  | --- | --- |\n  | **Blocked Slices:** P22.10 | Example |\n\n  Follow-up: P00.03\n"
             } else if scenario == "block-long-wrapped-paragraph" {
                 let paragraph = StringBuilder()
                 let _ = paragraph.Append('\n')

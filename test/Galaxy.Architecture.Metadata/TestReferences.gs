@@ -121,7 +121,7 @@ public shared class TestReferences {
                     let name = reader.GetString(member.Name)
                     if (name == key || (op != 0x7e && name == "get_$key")) &&
                        member.Parent.Kind == HandleKind.TypeReference &&
-                       SignatureNames(assembly).TypeName(member.Parent) == "[Galaxy.Base]Galaxy.Base.Strings.StringKeys" {
+                       SignatureNames(assembly).TypeName(member.Parent) == "[Galaxy.Base.Strings]Galaxy.Base.Strings.StringKeys" {
                         return true
                     }
                 }

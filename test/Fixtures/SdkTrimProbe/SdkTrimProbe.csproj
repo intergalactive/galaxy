@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TrimMode>full</TrimMode>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Galaxy.Sdk/Galaxy.Sdk.gsproj" />
+    <TrimmerRootAssembly Include="Galaxy.Sdk" />
+    <TrimmerRootAssembly Include="Galaxy.Base.Strings" />
+  </ItemGroup>
+
+</Project>

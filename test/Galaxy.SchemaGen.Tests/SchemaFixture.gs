@@ -22,7 +22,7 @@ internal class SchemaFixture : IDisposable {
 
     internal func Leaf(group string, name string, method string, stability string, feature string) JsonObject {
         let parameters = if group == "session" || group == "clientSession" {
-            "{\"properties\":{\"sessionId\":{\"type\":\"string\"}}}"
+            "{\"type\":\"object\",\"properties\":{\"sessionId\":{\"type\":\"string\"}}}"
         } else {
             "{}"
         }

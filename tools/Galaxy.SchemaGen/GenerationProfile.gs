@@ -28,6 +28,7 @@ internal shared class GenerationProfile {
             let (node, file, path, schemaSlot) = entry
             if schemaSlot && (node.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(node)) {
                 positions[(file, path)] = node
+                schemaSites.Add((node, file, path))
             }
             if node.ValueKind == JsonValueKind.Array {
                 PushArray(pending, node, file, path, false)
@@ -40,7 +41,6 @@ internal shared class GenerationProfile {
                 return "SG025 $file#$path/if: applicable conditionals are not supported by the interim contract generation profile (#43)."
             }
             if schemaSlot {
-                schemaSites.Add((node, file, path))
                 for field in node.EnumerateObject() {
                     if IsObjectApplicator(field.Name) {
                         objectSites.Add((node, file, "$path/${SchemaRules.Escape(field.Name)}"))
@@ -106,7 +106,7 @@ internal shared class GenerationProfile {
             }
         }
         for (node, file, path) in schemaSites {
-            if let error = CheckForm(node, file, path, positions) {
+            if let error = CheckForm(node, file, path) {
                 return error
             }
         }
@@ -116,9 +116,11 @@ internal shared class GenerationProfile {
     private func Unsupported(file string, path string, keyword string) string ->
         "SG028 $file#$path: '$keyword' is unsupported in the interim contract generation profile (#43)."
 
-    private func CheckForm(node JsonElement, file string, path string,
-                           positions Dictionary[(string, string), JsonElement]) string? {
-        let reference = Field(node, "$$ref").ValueKind != JsonValueKind.Undefined
+    private func CheckForm(node JsonElement, file string, path string) string? {
+        if SchemaRules.IsBoolean(node) {
+            return Unsupported(file, path, "boolean schema")
+        }
+        let objectOnly = DeclaresObjectShape(Field(node, "type"))
         for field in node.EnumerateObject() {
             let key = field.Name
             let here = "$path/${SchemaRules.Escape(key)}"
@@ -126,47 +128,29 @@ internal shared class GenerationProfile {
             if path == "" {
                 if (key == "$$schema" && value.ValueKind == JsonValueKind.String &&
                     value.GetString() == "https://json-schema.org/draft/2019-09/schema") ||
-                   (file == "api.schema.json" && (key is "server" or "session" or "clientSession" or "clientGlobal")) ||
-                   (file == "session-events.schema.json" && key == "events") {
+                   (file == "api.schema.json" && (key is "server" or "session" or "clientSession" or "clientGlobal")) {
                     continue
                 }
             }
-            if reference && key != "$$ref" && !IsReferenceSibling(key, value) {
+            if IsObjectApplicator(key) && !objectOnly {
                 return Unsupported(file, here, key)
             }
             let allowed = switch key {
-                case "$$ref": true // SG026 already checked the target.
                 case "title" or "description": value.ValueKind == JsonValueKind.String
-                case "examples": value.ValueKind == JsonValueKind.Array
-                case "deprecated" or "x-secret": SchemaRules.IsBoolean(value)
                 case "type": IsType(value)
-                case "properties" or "patternProperties" or "$$defs" or "definitions" or "callbacks": IsSchemaMap(value)
-                case "required" or "x-extensible-enum": IsStringList(value)
-                case "additionalProperties" or "items": IsSchema(value)
-                case "allOf" or "anyOf" or "oneOf":
-                    value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 && value.EnumerateArray().All(IsSchema)
-                case "const": value.ValueKind is JsonValueKind.String or JsonValueKind.Null
-                case "enum": value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
-                             value.EnumerateArray().All(item -> item.ValueKind is JsonValueKind.String or JsonValueKind.Null)
-                case "minLength" or "maxLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
+                case "properties" or "definitions": IsSchemaMap(value)
+                case "required": IsStringList(value)
+                case "minLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
                 case "format": value.ValueKind == JsonValueKind.String &&
-                               value.GetString() is "date-time" or "uuid" or "int64" or "uint64"
-                case "x-type": value.ValueKind == JsonValueKind.String && value.GetString() is "decimal" or "uint64"
-                case "x-money": value.ValueKind == JsonValueKind.True
-                case "x-stability": value.ValueKind == JsonValueKind.String && value.GetString() == "experimental"
+                               value.GetString() is "date-time" or "uuid"
                 default: false
             }
             if !allowed {
                 return Unsupported(file, here, key)
             }
         }
-        return CheckComposition(node, file, path, positions)
+        return nil
     }
-
-    private func IsReferenceSibling(key string, value JsonElement) bool ->
-        (key is "title" or "description" or "$$defs" or "definitions" or "x-stability") ||
-        (key == "const" && value.ValueKind == JsonValueKind.String) ||
-        (key == "enum" && IsStringList(value) && value.GetArrayLength() == 1)
 
     private func IsSchema(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(value)
@@ -186,54 +170,28 @@ internal shared class GenerationProfile {
         value.ValueKind == JsonValueKind.String &&
         value.GetString() is "object" or "array" or "string" or "integer" or "number" or "boolean" or "null"
 
-    // Representation annotations are supported on plain schemas, not on the
-    // value path of a composition. Properties/items introduce independent values.
-    private func CheckComposition(node JsonElement, file string, path string,
-                                  positions Dictionary[(string, string), JsonElement]) string? {
-        let pending = Stack[(JsonElement, string, bool)]()
-        if !HasComposition(node) {
-            return nil
+    private func DeclaresObjectShape(type JsonElement) bool {
+        if type.ValueKind == JsonValueKind.String {
+            return type.GetString() == "object"
         }
-        pending.Push((node, path, false))
-        let visited = HashSet[(JsonElement, bool)]()
-        while pending.TryPop(out let entry) {
-            let (part, at, conjunction) = entry
-            if !visited.Add((part, conjunction)) {
-                continue
-            }
-            for key in []string{"x-type", "x-money", "format", "items"} {
-                let val = Field(part, key)
-                if val.ValueKind != JsonValueKind.Undefined &&
-                   (key != "items" || conjunction || HasComposition(part)) &&
-                   (key != "format" || Text(part, key) is "int64" or "uint64") {
-                    return Unsupported(file, "$at/$key", key)
-                }
-            }
-            if let target = Pointer(Field(part, "$$ref")) {
-                if positions.TryGetValue((file, target), out let schema) {
-                    pending.Push((schema, target, conjunction))
-                }
-            }
-            PushComposition(pending, part, at, conjunction)
+        if type.ValueKind != JsonValueKind.Array {
+            return false
         }
-        return nil
-    }
-
-    private func HasComposition(node JsonElement) bool ->
-        Field(node, "allOf").ValueKind == JsonValueKind.Array ||
-        Field(node, "anyOf").ValueKind == JsonValueKind.Array ||
-        Field(node, "oneOf").ValueKind == JsonValueKind.Array
-
-    private func PushComposition(pending Stack[(JsonElement, string, bool)], node JsonElement,
-                                 path string, conjunction bool) {
-        for key in []string{"allOf", "anyOf", "oneOf"} {
-            let arms = Field(node, key)
-            if arms.ValueKind == JsonValueKind.Array {
-                for i in 0 ... arms.GetArrayLength() {
-                    pending.Push((arms[i], "$path/$key/$i", conjunction || key == "allOf"))
-                }
+        var objects = 0
+        var nulls = 0
+        for name in type.EnumerateArray() {
+            if name.ValueKind != JsonValueKind.String {
+                return false
+            }
+            if name.GetString() == "object" {
+                objects++
+            } else if name.GetString() == "null" {
+                nulls++
+            } else {
+                return false
             }
         }
+        return objects == 1 && nulls <= 1
     }
 
     private func IsObjectApplicator(name string) bool ->

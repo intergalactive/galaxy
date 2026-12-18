@@ -11,8 +11,10 @@ literal from a valid schema that it cannot safely narrow.
 
 ## Decision
 
-Do not add schema lint rules. Generate a string type or default from a literal
-only when scoped references and unconditional `allOf` agree on one string
+Do not add schema lint rules. The following emitter rules remain in source
+for slices that enable the relevant forms; the active profile below is
+narrower. Generate a string type or default from a literal only when
+scoped references and unconditional `allOf` agree on one string
 `const` or singleton `enum`. Allow `"string"` or a valid type array containing
 `"string"`: the literal excludes any other type, including null. Allow
 annotations that do not change the value. Treat other value constraints
@@ -41,24 +43,25 @@ uses the three draft 2019-09 schema documents: titles and descriptions,
 no references, compositions, or representation overrides. Its type arrays
 are `["string","null"]` and `["string","number","null"]`.
 
-The allowlist also supports these fixture-backed forms for ordinary RPC
-and event shapes:
-
-| Form | Allowed placement or shape |
-| --- | --- |
-| Objects, maps, arrays | Object/boolean schemas in property maps, `additionalProperties`, and homogeneous `items`; use schema-valued `patternProperties` for extension data. Tuple `items` and `prefixItems` are excluded. |
-| References | Same-document `$ref` only. Siblings are limited to title/description, schema definitions, `x-stability`, and a string `const` or singleton string `enum`. Put object applicators on a separate schema instead. `$dynamicRef` and `$recursiveRef` are excluded, even when their fragments exist. |
-| Composition | Nonempty `allOf`, `anyOf`, or `oneOf` of schemas for object intersections and typed or raw choices. No `items` on a composing schema or on an `allOf` value path (including through aliases). An independent array property or choice arm can declare its own items. |
-| Field constraints and metadata | JSON type names and type arrays, length bounds, string/null `const` and `enum`, descriptions/titles, examples, deprecation, `x-secret`, experimental `x-stability`, string extensible enums, and callback schemas. Instance annotations such as `examples` are not scanned as schemas. |
-| Numeric representations | Direct decimal (`x-type` or `x-money`) and integer (`uint64` or `int64` as supported by the allowlist) annotations, including nullable declared types. They are excluded from composition value paths, including through aliases. An independently declared property may still use them. |
+The generator accepts production's schema keywords, not the broader set
+that the emitters know how to consume. A schema using `properties` or
+`required` must itself declare object as its sole non-null type; an
+untyped properties schema admits scalars and cannot safely become a DTO.
+Other object keywords (including `additionalProperties`), `$ref` and its
+variants, `allOf`/`anyOf`/`oneOf`, and representation overrides are not in
+the current allowlist. Reject composition before emission: for example,
+`number` intersected with `integer` cannot safely use the floating-point
+representation of the authored `number` type.
 
 SG025 retains the specific diagnostic for applicable `if`/`then`/`else`;
 standalone `if` and orphan `then` or `else` are now excluded by SG028. SG026
 still identifies invalid fragments and forbidden embedded `$id`, `$anchor`,
 and `$dynamicAnchor`. Reference targets must be indexed object or boolean
-schema positions, not metadata or container objects. These checks cover
-unreferenced definitions and recognize known subschema locations even inside
-unsupported forms so diagnostics identify the underlying problem.
+schema positions, not metadata or container objects; SG028 rejects even
+a well-formed reference until a slice explicitly enables its form. These
+checks cover unreferenced definitions and recognize known subschema
+locations inside unsupported forms so diagnostics identify the underlying
+problem.
 
 SG027 rejects object-only applicators (including `properties`, closure,
 required, and dependency keywords) on a schema whose effective declared
@@ -70,7 +73,7 @@ a non-object alternative cannot contribute object members. The profile does
 not attempt to validate instances or prove arbitrary schema equivalences.
 
 Syntax validation and lint are unchanged. Rejection avoids silent data
-loss; widening the generation profile is deferred to #43.
+loss; the broader authoring profile is tracked by #43.
 
 Each slice that introduces a schema form outside the allowlist must widen
 the allowlist explicitly in that slice. Add positive coverage for the
@@ -78,9 +81,10 @@ authored shape and generated wire behavior, and negative coverage for nearby
 unsupported combinations. Do not remove an existing generator path solely
 because the interim profile gates it off.
 
-The explicit session-event container still diagnoses ambiguous, unsupported,
-or conflicting tags at the authored branch. This does not change how a
-generated decoder handles an unknown tag received at runtime.
+When event choices are enabled, the explicit session-event container still
+diagnoses ambiguous, unsupported, or conflicting tags at the authored
+branch. This does not change how a generated decoder handles an unknown
+tag received at runtime.
 
 ## Alternatives Considered
 

@@ -85,117 +85,93 @@ public class GenerationTests {
     @InlineData("{\"oneOf\":[{\"type\":\"object\",\"required\":[\"file\"],\"properties\":{\"file\":{\"type\":\"string\"},\"kind\":{\"const\":\"file\"}}},{\"type\":\"object\",\"required\":[\"url\"],\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}}}]}")
     @InlineData("{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"note\":{\"type\":\"string\"}}}]}")
     @InlineData("{\"oneOf\":[{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"first\"}}}]}")
-    public func OrdinaryKindFieldsDoNotCreateTaggedUnions(choice string) {
+    public func GenerationProfileRejectsKindChoices(choice string) {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse("{\"Choice\":$choice}")
+        schema.Api["definitions"]!!.AsObject()["Choice"] = JsonNode.Parse(choice)
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        Assert.Contains("public partial class Choice {", types, StringComparison.Ordinal)
-        Assert.DoesNotContain("UnknownChoice", types, StringComparison.Ordinal)
+        AssertUnsupported(schema, "api.schema.json#/definitions/Choice/" +
+            (if choice.StartsWith("{\"properties\"", StringComparison.Ordinal) { "properties" } else { "oneOf" }))
     }
 
     @Theory
-    @InlineData("", "", "second", true)
-    @InlineData("\"required\":[\"kind\"],", "", "second", true)
-    @InlineData("\"patternProperties\":{\"^label$\":{\"type\":\"string\"}},", "\"additionalProperties\":false,", "second", true)
-    @InlineData("\"patternProperties\":{\"^kind$\":{\"type\":\"string\"}},", "", "second", false)
-    @InlineData("\"additionalProperties\":{\"type\":\"string\"},", "", "second", false)
-    @InlineData("", "\"allOf\":[{\"additionalProperties\":false}],", "second", false)
-    @InlineData("", "\"allOf\":[{\"patternProperties\":{\"^kind$\":true}}],", "second", true)
-    @InlineData("", "", "first", false)
-    public func KindDispatchRequiresDistinctUnconstrainedRequiredTags(
-        enclosing string, firstSibling string, secondTag string, dispatch bool
+    @InlineData("", "", "second")
+    @InlineData("\"required\":[\"kind\"],", "", "second")
+    @InlineData("\"patternProperties\":{\"^label$\":{\"type\":\"string\"}},", "\"additionalProperties\":false,", "second")
+    @InlineData("\"patternProperties\":{\"^kind$\":{\"type\":\"string\"}},", "", "second")
+    @InlineData("\"additionalProperties\":{\"type\":\"string\"},", "", "second")
+    @InlineData("", "\"allOf\":[{\"additionalProperties\":false}],", "second")
+    @InlineData("", "\"allOf\":[{\"patternProperties\":{\"^kind$\":true}}],", "second")
+    @InlineData("", "", "first")
+    public func GenerationProfileRejectsTaggedChoices(
+        enclosing string, firstSibling string, secondTag string
     ) {
         using let schema = SchemaFixture()
         let required = if enclosing.StartsWith("\"required\"", StringComparison.Ordinal) { "" }
                        else { "\"required\":[\"kind\"]," }
-        schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"type\":\"object\",$enclosing\"oneOf\":[{$required$firstSibling\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
-            "{$required\"properties\":{\"kind\":{\"const\":\"$secondTag\"}}}]}}")
+        schema.Api["definitions"]!!.AsObject()["Choice"] = JsonNode.Parse(
+            "{\"type\":\"object\",$enclosing\"oneOf\":[{$required$firstSibling\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
+            "{$required\"properties\":{\"kind\":{\"const\":\"$secondTag\"}}}]}")
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        if dispatch {
-            Assert.Contains("case \"first\": ChoiceFirst(", types, StringComparison.Ordinal)
-            Assert.Contains("case \"second\": ChoiceSecond(", types, StringComparison.Ordinal)
-        } else {
-            Assert.DoesNotContain("UnknownChoice", types, StringComparison.Ordinal)
-        }
+        let keyword = if enclosing.StartsWith("\"patternProperties\"", StringComparison.Ordinal) { "patternProperties" }
+                      else if enclosing.StartsWith("\"additionalProperties\"", StringComparison.Ordinal) { "additionalProperties" }
+                      else { "oneOf" }
+        AssertUnsupported(schema, "api.schema.json#/definitions/Choice/$keyword")
     }
 
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func KindDiscriminatorKeepsReferencedEnclosingDeclarations(throughAllOf bool) {
+    public func GenerationProfileRejectsReferencedEnclosingDeclarations(throughAllOf bool) {
         using let schema = SchemaFixture()
-        let target = "#/$$defs/Choice/$$defs"
+        let target = "#/definitions/Choice/definitions"
         let reference = "{\"$$ref\":\"$target/Base\"}"
         let shared = "\"properties\":{\"kind\":{\"$$ref\":\"$target/Tag\"}}"
         let enclosing = if throughAllOf { "\"allOf\":[$reference,{$shared}]" }
                         else { "\"$$ref\":\"$target/Base\",$shared" }
-        schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"type\":\"object\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
+        schema.Api["definitions"]!!.AsObject()["Choice"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"definitions\":{\"Tag\":{\"const\":\"yes\"}," +
             "\"Base\":{\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"yes\"}}}," +
-            "{\"properties\":{\"kind\":{\"const\":\"no\"}}}]}},$enclosing}}")
+            "{\"properties\":{\"kind\":{\"const\":\"no\"}}}]}},$enclosing}")
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        if !throughAllOf {
-            Assert.StartsWith("SG028 api.schema.json#/$$defs/Choice/type:",
-                              Assert.Single(ContractGenerator.Generate(schema.Dir, output)), StringComparison.Ordinal)
-            return
-        }
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        Assert.DoesNotContain("UnknownChoice", File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs")), StringComparison.Ordinal)
+        AssertUnsupported(schema, "api.schema.json#/definitions/Choice/" + (if throughAllOf { "allOf" } else { "$$ref" }))
     }
 
     @Theory
-    @InlineData("{\"const\":\"one\"}", "{\"const\":\"other\"}", "conflicting")
-    @InlineData("{\"const\":\"one\"}", "{\"type\":\"integer\"}", "unsupported")
-    @InlineData("{\"enum\":[\"one\",\"other\"]}", "{}", "unsupported")
-    @InlineData("{\"type\":\"string\"}", "{}", "ambiguous")
-    public func EventDiscriminatorDiagnosticNamesBranch(first string, second string, reason string) {
+    @InlineData("{\"const\":\"one\"}", "{\"const\":\"other\"}")
+    @InlineData("{\"const\":\"one\"}", "{\"type\":\"integer\"}")
+    @InlineData("{\"enum\":[\"one\",\"other\"]}", "{}")
+    @InlineData("{\"type\":\"string\"}", "{}")
+    public func GenerationProfileRejectsEventDiscriminatorComposition(first string, second string) {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",\"oneOf\":[" +
                           "{\"properties\":{\"type\":$first,\"data\":{}},\"allOf\":[{\"properties\":{\"type\":$second}}]}]}")
         Assert.Empty(SchemaLint.Check(schema.Dir))
-        let output = Path.Combine(schema.Dir, "generated")
-        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.Contains("session-events.schema.json#/oneOf/0: $reason discriminator 'type' (see #43)", error, StringComparison.Ordinal)
-        Assert.False(Directory.Exists(output))
+        AssertUnsupported(schema, "session-events.schema.json#/oneOf")
     }
 
     @Theory
-    @InlineData("\"patternProperties\":{\"^type$\":true},", "")
-    @InlineData("\"additionalProperties\":{},", "")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"description\":\"Event tag\",\"deprecated\":false}},", "")
-    @InlineData("\"additionalProperties\":{\"title\":\"Any member\",\"examples\":[\"sample\"]},", "")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":{\"type\":\"integer\"}}},", "SG028 session-events.schema.json#/patternProperties/^type$/if:")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"then\":false}},", "SG028 session-events.schema.json#/patternProperties/^type$/then:")
+    @InlineData("\"patternProperties\":{\"^type$\":true},", "SG028 session-events.schema.json#/patternProperties:")
+    @InlineData("\"additionalProperties\":{},", "SG028 session-events.schema.json#/additionalProperties:")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"description\":\"Event tag\",\"deprecated\":false}},", "SG028 session-events.schema.json#/patternProperties:")
+    @InlineData("\"additionalProperties\":{\"title\":\"Any member\",\"examples\":[\"sample\"]},", "SG028 session-events.schema.json#/additionalProperties:")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":{\"type\":\"integer\"}}},", "SG028 session-events.schema.json#/patternProperties:")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"then\":false}},", "SG028 session-events.schema.json#/patternProperties:")
     @InlineData("\"patternProperties\":{\"^type$\":{\"if\":true,\"then\":false}},", "SG025 session-events.schema.json#/patternProperties/^type$/if:")
-    @InlineData("\"patternProperties\":{\"^type$\":false},", "unsupported discriminator 'type'")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"not\":{}}},", "SG028 session-events.schema.json#/patternProperties/^type$/not:")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"type\":\"string\"}},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":false},", "SG028 session-events.schema.json#/patternProperties:")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"not\":{}}},", "SG028 session-events.schema.json#/patternProperties:")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"type\":\"string\"}},", "SG028 session-events.schema.json#/patternProperties:")
     @InlineData("\"patternProperties\":{\"^type$\":{\"$$ref\":\"#/$$defs/Missing\"}},", "SG026 session-events.schema.json#/patternProperties/^type$/$$ref:")
     @InlineData("\"if\":{\"$$ref\":\"#/oneOf/0/properties/type\"},", "SG028 session-events.schema.json#/if:")
     @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "SG025 session-events.schema.json#/if:")
-    public func EventDispatchIgnoresInertTagScopes(enclosing string, errorText string) {
+    public func GenerationProfileRejectsUnsupportedEventTagScopes(enclosing string, errorText string) {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
                           "${enclosing}\"oneOf\":[{\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{}}}]}")
         let output = Path.Combine(schema.Dir, "generated")
-        let errors = ContractGenerator.Generate(schema.Dir, output)
-        if errorText != "" {
-            Assert.Contains(errorText, Assert.Single(errors), StringComparison.Ordinal)
-        } else {
-            Assert.Empty(errors)
-            let events = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
-            Assert.Contains("case \"sample\": SampleEvent(", events, StringComparison.Ordinal)
-        }
+        Assert.StartsWith(errorText, Assert.Single(ContractGenerator.Generate(schema.Dir, output)), StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     @Fact
@@ -209,7 +185,7 @@ public class GenerationTests {
                           "{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}," +
                           "\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{\"$$ref\":\"#/definitions/Choice\"}}}]}")
         let output = Path.Combine(schema.Dir, "generated")
-        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Choice/if:",
+        Assert.StartsWith("SG028 session-events.schema.json#/oneOf:",
                           Assert.Single(ContractGenerator.Generate(schema.Dir, output)), StringComparison.Ordinal)
     }
 
@@ -319,58 +295,58 @@ public class GenerationTests {
     }
 
     @Fact
-    public func GenerationProfileAllowsTypeArraysThatAdmitObjects() {
+    public func GenerationProfileAllowsNullableObjects() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
-            "{\"type\":[\"object\",\"string\"],\"properties\":{\"value\":{\"type\":\"integer\"}}}")
+            "{\"type\":[\"null\",\"object\"],\"properties\":{\"value\":{\"type\":\"integer\"}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         Assert.Contains("class ProfileCase {", types, StringComparison.Ordinal)
-        Assert.Contains("Value JsonElement", types, StringComparison.Ordinal)
+        Assert.Contains("public prop Value int64?", types, StringComparison.Ordinal)
     }
 
     @Fact
-    public func EffectiveNonObjectTypesKeepArrayAndScalarRepresentations() {
+    public func GenerationProfileRejectsIntegerNarrowingOfNumberBeforeEmission() {
         using let schema = SchemaFixture()
         let definitions = schema.Api["definitions"]!!.AsObject()
-        definitions["ProfileList"] = JsonNode.Parse(
-            "{\"type\":[\"array\"],\"items\":{\"type\":\"string\"}}")
-        definitions["ProfileRecord"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"allOf\":[" +
-            "{\"type\":\"string\"},{\"additionalProperties\":{\"type\":\"integer\"}}]}},\"required\":[\"text\"]}")
+        definitions["ProfileNumber"] = JsonNode.Parse(
+            "{\"type\":\"number\",\"allOf\":[{\"type\":\"integer\"}]}")
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        Assert.Contains("Value List[string]", types, StringComparison.Ordinal)
-        Assert.Contains("Text string", types, StringComparison.Ordinal)
-        Assert.DoesNotContain("Dictionary[string, int64]", types, StringComparison.Ordinal)
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        AssertUnsupported(schema, "api.schema.json#/definitions/ProfileNumber/allOf")
     }
 
     @Theory
-    @InlineData("{\"$$ref\":\"#/definitions/BaseItems\",\"items\":{\"type\":\"object\"}}", "ProfileCase/items", "items")
+    @InlineData("{\"$$ref\":\"#/definitions/BaseItems\",\"items\":{\"type\":\"object\"}}", "ProfileCase/$$ref", "$$ref")
     @InlineData("{\"$$ref\":\"#/definitions/BaseItems\",\"properties\":{\"member\":{}}}", "", "properties")
-    @InlineData("{\"$$ref\":\"#/definitions/BaseObject\",\"properties\":{\"member\":{}}}", "ProfileCase/properties", "properties")
+    @InlineData("{\"$$ref\":\"#/definitions/BaseObject\",\"properties\":{\"member\":{}}}", "ProfileCase/$$ref", "$$ref")
+    @InlineData("{\"$$ref\":\"#/definitions/BaseObject\"}", "ProfileCase/$$ref", "$$ref")
     @InlineData("{\"$$dynamicRef\":\"#/definitions/BaseItems\",\"type\":\"string\"}", "ProfileCase/$$dynamicRef", "$$dynamicRef")
     @InlineData("{\"$$recursiveRef\":\"#/definitions/BaseItems\"}", "ProfileCase/$$recursiveRef", "$$recursiveRef")
-    @InlineData("{\"allOf\":[{\"type\":\"number\",\"x-type\":\"decimal\"}]}", "ProfileCase/allOf/0/x-type", "x-type")
-    @InlineData("{\"allOf\":[{\"$$ref\":\"#/definitions/DecimalAmount\"}]}", "DecimalAmount/x-type", "x-type")
-    @InlineData("{\"type\":\"number\",\"anyOf\":[{\"type\":\"number\"}],\"x-type\":\"decimal\"}", "ProfileCase/x-type", "x-type")
-    @InlineData("{\"allOf\":[{\"$$ref\":\"#/definitions/BaseItems\"}]}", "BaseItems/items", "items")
+    @InlineData("{\"allOf\":[{\"type\":\"number\",\"x-type\":\"decimal\"}]}", "ProfileCase/allOf", "allOf")
+    @InlineData("{\"allOf\":[{\"$$ref\":\"#/definitions/DecimalAmount\"}]}", "ProfileCase/allOf", "allOf")
+    @InlineData("{\"type\":\"number\",\"anyOf\":[{\"type\":\"number\"}],\"x-type\":\"decimal\"}", "ProfileCase/anyOf", "anyOf")
+    @InlineData("{\"allOf\":[{\"$$ref\":\"#/definitions/BaseItems\"}]}", "ProfileCase/allOf", "allOf")
     @InlineData("{\"items\":{\"type\":\"string\"},\"allOf\":[{\"type\":\"array\"}]}", "ProfileCase/items", "items")
     @InlineData("{\"items\":[{\"type\":\"integer\"}]}", "ProfileCase/items", "items")
     @InlineData("{\"type\":\"object\",\"x-unknown\":true}", "ProfileCase/x-unknown", "x-unknown")
     @InlineData("{\"dependentSchemas\":{\"marker\":true}}", "ProfileCase/dependentSchemas", "dependentSchemas")
+    @InlineData("{\"properties\":{\"status\":{\"type\":\"string\"}}}", "ProfileCase/properties", "properties")
+    @InlineData("{\"required\":[\"status\"]}", "ProfileCase/required", "required")
+    @InlineData("{\"type\":[\"object\",\"string\"],\"properties\":{\"value\":{\"type\":\"integer\"}}}", "ProfileCase/properties", "properties")
+    @InlineData("{\"type\":[\"object\",\"null\",\"string\"],\"required\":[\"value\"]}", "ProfileCase/required", "required")
+    @InlineData("{\"type\":\"object\",\"additionalProperties\":false}", "ProfileCase/additionalProperties", "additionalProperties")
+    @InlineData("{\"type\":\"string\",\"x-extensible-enum\":[\"pending\"]}", "ProfileCase/x-extensible-enum", "x-extensible-enum")
     public func GenerationProfileAllowsOnlyExplicitlySupportedForms(shape string, path string, keyword string) {
         using let schema = SchemaFixture()
         let definitions = schema.Api["definitions"]!!.AsObject()
+        definitions["ProfileCase"] = JsonNode.Parse(shape)
         definitions["BaseItems"] = JsonNode.Parse(
             "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}}")
         definitions["BaseObject"] = JsonNode.Parse("{\"type\":\"object\"}")
         definitions["DecimalAmount"] = JsonNode.Parse("{\"type\":\"number\",\"x-type\":\"decimal\"}")
-        definitions["ProfileCase"] = JsonNode.Parse(shape)
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -406,14 +382,22 @@ public class GenerationTests {
     }
 
     @Fact
-    public func GenerationProfileAcceptsBooleanRpcSchemaTargets() {
+    public func GenerationProfileRejectsReferenceToAnIndexedBooleanSchema() {
+        using let schema = SchemaFixture()
+        let definitions = schema.Api["definitions"]!!.AsObject()
+        definitions["ProfileCase"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/ProfileHolder/not\"}")
+        definitions["ProfileHolder"] = JsonNode.Parse("{\"not\":true}")
+        schema.Save()
+        AssertUnsupported(schema, "api.schema.json#/definitions/ProfileCase/$$ref")
+    }
+
+    @Fact
+    public func GenerationProfileRejectsBooleanRpcResultSchema() {
         using let schema = SchemaFixture()
         let leaf = schema.Leaf("server", "preview", "preview", "experimental", "server")
         leaf["result"] = JsonNode.Parse("true")
-        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
-            "{\"$$ref\":\"#/server/preview/result\"}")
         schema.Save()
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated")))
+        AssertUnsupported(schema, "api.schema.json#/server/preview/result")
     }
 
     @Theory
@@ -443,16 +427,20 @@ public class GenerationTests {
     }
 
     @Fact
-    public func GenerationProfileIgnoresSchemaLookingAnnotationData() {
+    public func GenerationProfileDoesNotTreatAnnotationDataAsASchema() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
             "{\"examples\":[{\"if\":true,\"then\":true,\"$$ref\":\"urn:example\",\"x-type\":\"decimal\"}]," +
             "\"properties\":{\"value\":{\"type\":\"string\"}}}")
         schema.Save()
+        AssertUnsupported(schema, "api.schema.json#/definitions/ProfileCase/examples")
+    }
+
+    private func AssertUnsupported(schema SchemaFixture, path string) {
         let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        Assert.Contains("public prop Value string?", types, StringComparison.Ordinal)
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG028 $path:", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
     }
 
     private func RejectConditional(schema SchemaFixture, path string) {
@@ -465,22 +453,14 @@ public class GenerationTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func MultipleDiscriminatedOneOfGroupsFallBack(throughAllOf bool) {
+    public func GenerationProfileRejectsMultipleDiscriminatedOneOfGroups(throughAllOf bool) {
         using let schema = SchemaFixture()
-        let composed = if throughAllOf { "\"allOf\":[{\"$$ref\":\"#/$$defs/Base\"}]," } else { "\"$$ref\":\"#/$$defs/Base\"," }
-        schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Base\":{\"type\":\"object\",\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}," +
-            "\"Choice\":{$composed\"oneOf\":[{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
-        )
+        let definitions = schema.Api["definitions"]!!.AsObject()
+        let composed = if throughAllOf { "\"allOf\":[{\"$$ref\":\"#/definitions/Base\"}]," } else { "\"$$ref\":\"#/definitions/Base\"," }
+        definitions["Choice"] = JsonNode.Parse("{$composed\"oneOf\":[{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"second\"}}}]}")
+        definitions["Base"] = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}")
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        if !throughAllOf {
-            Assert.StartsWith("SG028 api.schema.json#/$$defs/Choice/oneOf:",
-                              Assert.Single(ContractGenerator.Generate(schema.Dir, output)), StringComparison.Ordinal)
-            return
-        }
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        Assert.DoesNotContain("UnknownChoice", File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs")), StringComparison.Ordinal)
+        AssertUnsupported(schema, "api.schema.json#/definitions/Choice/" + (if throughAllOf { "allOf" } else { "$$ref" }))
     }
 
     @Fact
@@ -501,7 +481,7 @@ public class GenerationTests {
         using let schema = SchemaFixture()
         let _ = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         let session = schema.Leaf("session", "choose", "session.choose", "experimental", "session")
-        session["params"] = JsonNode.Parse("{\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
+        session["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -530,7 +510,7 @@ public class GenerationTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func LegacyCallbackMetadataFollowsComposedParams(throughAllOf bool) {
+    public func GenerationProfileRejectsComposedLegacyCallbackMetadata(throughAllOf bool) {
         using let schema = SchemaFixture()
         schema.Api["$$defs"] = JsonNode.Parse(
             "{\"ResumeOptions\":{\"callbacks\":{" +
@@ -545,13 +525,8 @@ public class GenerationTests {
             "{$composed\"callbacks\":{\"highlight\":{\"type\":\"boolean\"}," +
             "\"palette\":{\"$$ref\":\"#/$$defs/PreviewOption\"}}}"
         )
-        if throughAllOf {
-            AssertExperimentalFieldRow(schema, "session.resume", "\"highlight\", \"palette\"")
-        } else {
-            schema.Save()
-            let error = Assert.Single(ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated")))
-            Assert.StartsWith("SG028 api.schema.json#/server/session.resume/params/callbacks:", error, StringComparison.Ordinal)
-        }
+        schema.Save()
+        AssertUnsupported(schema, "api.schema.json#/server/session.resume/params/" + (if throughAllOf { "allOf" } else { "$$ref" }))
     }
 
     @Fact
@@ -573,18 +548,6 @@ public class GenerationTests {
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
         Assert.StartsWith("SG026 api.schema.json#/$$defs/PreviewOptions/$$id:", error, StringComparison.Ordinal)
         Assert.False(Directory.Exists(output))
-    }
-
-    private func AssertExperimentalFieldRow(schema SchemaFixture, method string, fields string) {
-        schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        AssertExperimentalFieldRow(File.ReadLines(Path.Combine(output, "ContractTables.g.gs")), method, fields)
-    }
-
-    private func AssertExperimentalFieldRow(rows IEnumerable[string], method string, fields string) {
-        let row = Assert.Single(rows.Where(line -> line.Contains("result.Add((\"$method\", true), Array.AsReadOnly", StringComparison.Ordinal)))
-        Assert.Equal("result.Add((\"$method\", true), Array.AsReadOnly([]string{$fields}))", row.Trim())
     }
 
     @Theory
@@ -610,10 +573,9 @@ public class GenerationTests {
     @InlineData("{\"JsonElement\":{\"type\":\"string\"}}", "JsonElement")
     @InlineData("{\"OptionalMoney\":{}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{}}", "ContractRouterTable")
-    @InlineData("{\"OptionalFooChildConverter\":{},\"Foo\":{\"properties\":{\"child\":{\"type\":[\"array\",\"null\"],\"items\":{\"type\":\"string\"}}}}}", "OptionalFooChildConverter")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse(definitions)
+        schema.Api["definitions"] = JsonNode.Parse(definitions)
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -630,7 +592,7 @@ public class GenerationTests {
     @InlineData("Stream")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
+        schema.Api["definitions"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -646,7 +608,7 @@ public class GenerationTests {
         for name in names {
             definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")
         }
-        schema.Api["$$defs"] = definitions
+        schema.Api["definitions"] = definitions
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -659,7 +621,7 @@ public class GenerationTests {
     @Theory
     @InlineData(true)
     @InlineData(false)
-    public func SpecialEventDefinitionsCanBeSplitAcrossContainers(envelopeFirst bool) {
+    public func GenerationProfileRejectsAlternativeDefinitionContainer(envelopeFirst bool) {
         using let schema = SchemaFixture()
         let envelope = "\"SessionEventEnvelope\":{\"properties\":{\"sampleLabel\":{\"type\":\"string\"}}}"
         let events = "\"SessionEvent\":{\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample.ready\"}," +
@@ -669,44 +631,31 @@ public class GenerationTests {
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
                           "\"definitions\":{$legacy},\"$$defs\":{$current}}")
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let generated = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
-        Assert.Contains("public prop SampleLabel string?", generated, StringComparison.Ordinal)
-        Assert.Contains("case \"sample.ready\": SampleReadyEvent(", generated, StringComparison.Ordinal)
+        AssertUnsupported(schema, "session-events.schema.json#/$$defs")
     }
 
     @Theory
     @InlineData("SessionEvent")
     @InlineData("SessionEventEnvelope")
-    public func DuplicateSpecialEventDefinitionsAreRejected(name string) {
+    public func ProfileRejectsAlternativeContainerBeforeDuplicateDefinitionEmission(name string) {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
                           "\"definitions\":{\"$name\":{}},\"$$defs\":{\"$name\":{}}}")
-        let output = Path.Combine(schema.Dir, "generated")
-        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.Equal("SG024: Duplicate generated type '$name'.", error)
-        Assert.False(Directory.Exists(output))
+        AssertUnsupported(schema, "session-events.schema.json#/$$defs")
     }
 
     @Theory
-    @InlineData("#/session/abort/params/$$defs/Local")
-    @InlineData("#%2Fsession%2Fabort%2Fparams%2F$$defs%2FLocal")
-    public func ReferencesInSessionParamsUseTheAuthoredPointer(reference string) {
+    @InlineData("#/session/abort/params/definitions/Local")
+    @InlineData("#%2Fsession%2Fabort%2Fparams%2Fdefinitions%2FLocal")
+    public func GenerationProfileRejectsEvenValidPointersInSessionParams(reference string) {
         using let schema = SchemaFixture()
         let leaf = schema.Leaf("session", "abort", "session.abort", "stable", "core")
-        schema.Api["$$defs"] = JsonNode.Parse("{\"Local\":{\"properties\":{\"outer\":{}}}}")
         leaf["params"] = JsonNode.Parse(
-            "{\"$$defs\":{\"Local\":{\"properties\":{\"sessionId\":{}}}}," +
-            "\"allOf\":[{\"$$ref\":\"$reference\"}]}"
+            "{\"$$ref\":\"$reference\",\"definitions\":{\"Local\":{\"type\":\"object\",\"properties\":{\"sessionId\":{}}}}}"
         )
         schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
-        let proxies = File.ReadAllText(Path.Combine(output, "RpcProxies.g.gs"))
-        Assert.Contains("SessionAbortParams{SessionId: sessionId}", proxies, StringComparison.Ordinal)
-        Assert.DoesNotContain("Outer:", proxies, StringComparison.Ordinal)
+        AssertUnsupported(schema, "api.schema.json#/session/abort/params/$$ref")
     }
 
     @Fact

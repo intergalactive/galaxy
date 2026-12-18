@@ -71,7 +71,10 @@ that run, before the review regressions listed below were added.
 
 ## G# Gaps
 
-Zero blocking G# gaps. Blittable `@DllImport` declarations and explicit symbol
-resolution avoid the `@LibraryImport` generator limitation described in the
-[local verification notes](NOTES.md). The fixture checks the NativeAOT publish
-for trimming and AOT warnings.
+No planned slice requires the C#-style `partial` form. The keychain backends
+avoid it, and the fixture checks the NativeAOT publish for trimming and AOT
+warnings.
+
+| Gap | Upstream issue | First waiting slice | S5 workaround |
+|---|---|---|---|
+| C#-style bodyless `partial` methods annotated with `@LibraryImport` fail with `GS0609` in SDK `0.6.85`. Ordinary non-`partial` `@LibraryImport` declarations use native G# lowering and are supported. | [DavidObando/gsharp#6592](https://github.com/DavidObando/gsharp/issues/6592) | None | Use blittable `@DllImport` declarations and explicit symbol resolution, as recorded in the [local verification notes](NOTES.md). |

@@ -1,0 +1,14 @@
+# Fixture containing anchors (&), aliases (*), and tags (!) at known 1-based lines
+defaults: &default_config
+  timeout: !!int 30
+  mode: !mode/strict fast
+  label: &shared_label "alpha"
+profiles:
+  - <<: *default_config
+    name: primary
+    label: *shared_label
+  - name: secondary
+    override: !custom_block
+      enabled: true
+inline: [&inline_anchor 1, *inline_anchor, !inline_tag "two"]
+verbatim: !<tag:yaml.org,2002:str> 12345

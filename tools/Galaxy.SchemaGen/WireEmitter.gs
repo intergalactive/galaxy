@@ -105,6 +105,8 @@ internal partial class WireEmitter {
                     Scalar(name, schema, representation)
                 } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
+                    // Bind the projected payload without reconstructing the discarded arms.
+                    let _ = bindSerialized.Add(name)
                 } else {
                     Scalar(name, schema, "JsonElement")
                 }
@@ -185,7 +187,7 @@ internal partial class WireEmitter {
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
             members.Add("    public prop $member $typeName\n")
-            let literal = StringLiteral(schema)
+            let literal = StringLiteralOrNone(field) ?? StringLiteral(schema)
             let value = if required && kind == "string" && literal != "" { Quote(literal) } else { initial }
             initializers.Add("        $member = $value")
             order++

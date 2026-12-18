@@ -442,12 +442,15 @@ func Discriminator(references ApiReferences, branch JsonElement, name string, an
     return ""
 }
 
-func StringLiteral(schema JsonElement) string {
+func StringLiteral(schema JsonElement) string -> StringLiteralOrNone(schema) ?? ""
+
+func StringLiteralOrNone(schema JsonElement) string? {
     let values = Field(schema, "enum")
     if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
         return values[0].GetString()!!
     }
-    return Text(schema, "const")
+    let constant = Field(schema, "const")
+    return if constant.ValueKind == JsonValueKind.String { constant.GetString() } else { nil }
 }
 
 func AddCase(cases SortedDictionary[string, JsonElement], tag string, node JsonElement) {

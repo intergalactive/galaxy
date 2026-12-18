@@ -18,6 +18,11 @@ func Check(ok bool, what string) {
     }
 }
 
+func CheckLiteralDefaults() {
+    let wire = JsonSerializer.Serialize(LiteralDefaults(), RpcJsonContext.Default.LiteralDefaults)
+    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\"}", "required literal reference defaults: $wire")
+}
+
 func CheckInvoice() {
     let context = RpcJsonContext.Default
     Check(!JsonSerializer.IsReflectionEnabledByDefault && context.Options.AllowOutOfOrderMetadataProperties, "RPC options")
@@ -801,6 +806,20 @@ func CheckNullableSessionIdBinding() {
     }
 }
 
+func CheckProjectedSessionBinding() {
+    let info = RpcJsonContext.Default.SessionProjectedParams
+    let wire = "{\"note\":\"sample\",\"sessionId\":\"before\",\"extra\":7}"
+    let parameters = JsonSerializer.Deserialize(wire, info)
+    let transport = RecordingTransport()
+    let _ = SessionRpcProxy(transport, "bound").ProjectedAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
+    Check(transport.LastMethod == "session.projected" &&
+          transport.Parameters.GetProperty("sessionId").GetString() == "bound" &&
+          transport.Parameters.GetProperty("note").GetString() == "sample" &&
+          transport.Parameters.GetProperty("extra").GetInt32() == 7 &&
+          !transport.Parameters.TryGetProperty("phantom", out _) &&
+          JsonSerializer.Serialize(parameters, info) == wire, "projected params bind only emitted fields without mutating caller data")
+}
+
 func CheckNullableResults() {
     let transport = RecordingTransport{ReplyJson: "null"}
     let proxy = ServerRpcProxy(transport)
@@ -874,6 +893,7 @@ func CheckTransport() {
 }
 
 func Main() {
+    CheckLiteralDefaults()
     CheckInvoice()
     CheckMaps()
     CheckNullableShapes()
@@ -902,6 +922,7 @@ func Main() {
     CheckSessionChoices()
     CheckComposedSessionBinding()
     CheckNullableSessionIdBinding()
+    CheckProjectedSessionBinding()
     CheckNullableResults()
     CheckTransport()
     Console.WriteLine("contract fixture passed")

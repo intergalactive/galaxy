@@ -258,6 +258,14 @@
       "properties": { "label": { "type": "string" }, "child": { "$ref": "#/$defs/Inner" } }
     },
     "CallerLabel": { "type": "string" },
+    "FixtureMode": { "type": "string", "enum": ["sample"] },
+    "LiteralDefaults": {
+      "required": ["authored", "inherited"],
+      "properties": {
+        "authored": { "$ref": "#/definitions/CallerLabel", "const": "fixed" },
+        "inherited": { "$ref": "#/definitions/FixtureMode" }
+      }
+    },
     "EmptyResult": { "type": "null" },
     "ChoiceParams": {
       "$id": "choice-params",
@@ -629,6 +637,19 @@
     "nullableId": {
       "rpcMethod": "session.nullableId", "description": "Bind over an optional schema member", "stability": "experimental", "feature": "session",
       "params": { "type": "object", "properties": { "sessionId": { "type": ["string", "null"] }, "note": { "type": "string" } } },
+      "result": { "type": "object" }
+    },
+    "projected": {
+      "rpcMethod": "session.projected", "description": "Projected params", "stability": "experimental", "feature": "session",
+      "params": {
+        "additionalProperties": true,
+        "required": ["sessionId"],
+        "properties": { "sessionId": { "type": "string" } },
+        "anyOf": [
+          { "type": "object", "properties": { "note": { "type": "string" } } },
+          { "type": "null", "properties": { "phantom": { "type": "string" } } }
+        ]
+      },
       "result": { "type": "object" }
     },
     "send": {

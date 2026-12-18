@@ -119,4 +119,6 @@ Only the recognized tagged event unions seed each branch with its declared
 stability; other compositions and incoming references still use the
 strictest applicable stability. An opaque incoming use blocks the tagged
 union shortcut. A newly declared branch property cannot narrow the
-enclosing envelope's existing rule for that property.
+enclosing envelope's existing rule for that property, including inside
+nested objects. If composition hides the effective rule, the gate rejects
+the addition unless it can prove that the new rule is unconstrained.

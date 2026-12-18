@@ -99,13 +99,13 @@ internal class DocumentProof {
     }
 
     private func CompareSchema(before JsonElement, after JsonElement, path string, inherited bool, direction CompatDirection,
-                               rootGroups HashSet[string]? = nil, eventDeclaration bool = false, eventEnvelope JsonElement? = nil) {
+                               rootGroups HashSet[string]? = nil, eventDeclaration bool = false, commonSchema JsonElement? = nil) {
         if Same(before, after) {
             return
         }
         if guardEventWaivers && (baseUses.IsReferenced(before) || candUses.IsReferenced(after)) {
             DocumentProof(owner, file, baseUses, candUses, true, false)
-                .CompareSchema(before, after, path, inherited, direction, rootGroups, eventDeclaration, eventEnvelope)
+                .CompareSchema(before, after, path, inherited, direction, rootGroups, eventDeclaration, commonSchema)
             return
         }
         let experimental = (!eventDeclaration || inherited) && IsExperimental(before, after, inherited)
@@ -162,7 +162,7 @@ internal class DocumentProof {
             if key is "definitions" or "$$defs" {
                 CompareEntries(l, r, here, experimental, CompatDirection.Invariant)
             } else if key == "properties" && simpleObject {
-                CompareProperties(before, after, here, experimental, direction, eventEnvelope)
+                CompareProperties(before, after, here, experimental, direction, commonSchema, eventDeclaration)
             } else if key == "required" && simpleObject {
                 CompareRequired(before, after, path, experimental)
             } else if IsRemoteVersionIncrease(before, after, key) {
@@ -247,7 +247,7 @@ internal class DocumentProof {
             Reject("unproven-change", Path(path, "stability"), false)
         }
         CompareSchema(before, after, path, wasExperimental && nowExperimental, CompatDirection.Invariant,
-            eventDeclaration: true, eventEnvelope: eventEnvelope)
+            eventDeclaration: true, commonSchema: eventEnvelope)
     }
 
     private func CompareEntries(before JsonElement, after JsonElement, path string, inherited bool, direction CompatDirection) {
@@ -279,7 +279,7 @@ internal class DocumentProof {
     }
 
     private func CompareProperties(before JsonElement, after JsonElement, path string, inherited bool,
-                                   direction CompatDirection, eventEnvelope JsonElement?) {
+                                   direction CompatDirection, commonSchema JsonElement?, eventDeclaration bool) {
         let left = Field(before, "properties")
         let right = Field(after, "properties")
         if !IsMap(left) || !IsMap(right) {
@@ -299,9 +299,10 @@ internal class DocumentProof {
             let l = Field(left, key)
             let r = Field(right, key)
             let here = Path(path, key)
+            let commonRule = CommonPropertyRule(commonSchema, key, eventDeclaration)
             if l.ValueKind == JsonValueKind.Undefined && IsSchema(r) &&
                !nowRequired.Contains(key) && (extra.ValueKind is JsonValueKind.Undefined or JsonValueKind.True) &&
-               (eventEnvelope == nil || AcceptsEnvelopeProperty(eventEnvelope.Value, key, r)) {
+               (commonRule == nil || AcceptsEnvelopeProperty(commonRule.Value, r)) {
                 continue
             }
             let experimental = IsExperimental(l, r, inherited)
@@ -320,7 +321,7 @@ internal class DocumentProof {
                 RejectEdit("unproven-change", here, experimental && !candUses.HasStableUse(r) &&
                     !baseUses.HasStableUse(extra) && !candUses.HasStableUse(candidateExtra), extra, r)
             } else {
-                CompareSchema(l, r, here, inherited, direction)
+                CompareSchema(l, r, here, inherited, direction, commonSchema: commonRule)
             }
         }
     }
@@ -329,16 +330,23 @@ internal class DocumentProof {
         (extra.ValueKind is JsonValueKind.Undefined or JsonValueKind.True) ||
         (extra.ValueKind == JsonValueKind.Object && (extra.GetPropertyCount() == 0 || SameWireShape(field, extra)))
 
-    private func AcceptsEnvelopeProperty(envelope JsonElement, key string, branchRule JsonElement) bool {
-        if SchemaDiffEngine.OpaqueShape(envelope, ignoreOneOf: true) || HasReference(envelope) {
-            return false
+    private func CommonPropertyRule(commonSchema JsonElement?, key string, eventDeclaration bool) JsonElement? {
+        if commonSchema == nil || commonSchema.Value.ValueKind == JsonValueKind.True {
+            return nil
         }
-        let commonProperty = Field(Field(envelope, "properties"), key)
-        let commonRule = DirectPropertyRule(envelope, key)
-        if commonProperty.ValueKind == JsonValueKind.Undefined &&
-           (commonRule.ValueKind is JsonValueKind.Undefined or JsonValueKind.True) {
-            return true
+        let common = commonSchema.Value
+        if common.ValueKind != JsonValueKind.Object ||
+           SchemaDiffEngine.OpaqueShape(common, ignoreOneOf: eventDeclaration) || HasReference(common) {
+            // A present but undefined rule keeps an opaque ancestor unknown at every depth.
+            return default(JsonElement)
         }
+        let property = Field(Field(common, "properties"), key)
+        if property.ValueKind != JsonValueKind.Undefined { return property }
+        let extras = Field(common, "additionalProperties")
+        return if extras.ValueKind is JsonValueKind.Undefined or JsonValueKind.True { nil } else { extras }
+    }
+
+    private func AcceptsEnvelopeProperty(commonRule JsonElement, branchRule JsonElement) bool {
         return branchRule.ValueKind == JsonValueKind.True ||
             (branchRule.ValueKind == JsonValueKind.Object && branchRule.EnumerateObject().All(p -> SchemaDiffEngine.IsAnnotation(p.Name))) ||
             SameWireShape(commonRule, branchRule) ||

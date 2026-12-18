@@ -612,6 +612,46 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData(false, false, "integer", true)
+    @InlineData(false, false, "string", false)
+    @InlineData(true, false, "integer", true)
+    @InlineData(true, false, "string", false)
+    @InlineData(true, true, "integer", true)
+    public func RetainedEventBranchChecksTheCommonRuleAtEachNestedProperty(deeper bool, opaque bool,
+                                                                          localType string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let commonObject = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}"
+        let localBefore = "{\"type\":\"object\"}"
+        let localAfter = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"$localType\"}}}"
+        let commonData = if deeper {
+            if opaque {
+                "{\"allOf\":[{\"type\":\"object\",\"properties\":{\"details\":$commonObject}}]}"
+            } else { "{\"type\":\"object\",\"additionalProperties\":$commonObject}" }
+        } else { commonObject }
+        let branchData = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localBefore}}"
+        } else { localBefore }
+        let replacement = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localAfter}}"
+        } else { localAfter }
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"data\":$branchData}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":$commonData},\"oneOf\":[$branch]}}}"
+        let after = before.Replace("[$branch]", "[${branch.Replace("\"data\":$branchData", "\"data\":$replacement")}]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            let nested = if deeper { "/properties/details" } else { "" }
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/data$nested/properties/value", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
+    @Theory
     @InlineData("/properties/data", "value", true)
     @InlineData("/properties/data/properties/value", "value", true)
     @InlineData("/properties/data/properties/value", "local", false)

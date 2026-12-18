@@ -235,15 +235,21 @@ public class EventEnvelopeTests {
         Assert.Equal(original.Id, writer.PrepareForPersistence(next)!!.ParentId)
     }
 
-    @Fact
-    public func PrepareForPersistenceRejectsMutationOfAnAdmittedCopy() {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func PrepareForPersistenceRejectsMutationAfterAdmission(copy bool) {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
         let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
-        let edited = original.TransformDataObject(obj -> { obj["message"] = "after" })
-        edited.Envelope.Data = Json("{}")
-        let error = Assert.Throws[ArgumentException](() -> writer.PrepareForPersistence(edited.Envelope))
+        let candidate = if copy { original.TransformDataObject(obj -> { obj["message"] = "after" }) } else { original }
+        let data = candidate.Envelope.Data
+        let next = writer.Create("user.message", Json("{}"))
+        candidate.Envelope.Data = Json("{}")
+        let error = Assert.Throws[ArgumentException](() -> writer.PrepareForPersistence(candidate.Envelope))
         Assert.Contains("data.infoType", error.Message, StringComparison.Ordinal)
+        candidate.Envelope.Data = data
         Assert.Same(original.Envelope, writer.PrepareForPersistence(original.Envelope))
+        Assert.Equal(original.Envelope.Id, writer.PrepareForPersistence(next)!!.ParentId)
     }
 
     @Theory

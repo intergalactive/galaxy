@@ -3,6 +3,7 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.IO
 import System.Text.Json
 
 // Generates nested DTO required-assignment validators, nested DTO builders, and
@@ -56,6 +57,11 @@ internal class EventBuilderEmitter {
             } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
                 session.Reserve("${ev.VariantName}Builder")
                 EmitScalarBuilder(ev, scalarKind, knownObjects, session.OptionalReferenceKinds)
+            } else if ev.PayloadName == "JsonElement" {
+                session.Reserve("${ev.VariantName}Builder")
+                EmitScalarBuilder(ev, "JsonElement", knownObjects, session.OptionalReferenceKinds)
+            } else {
+                throw InvalidDataException("Event '${ev.Tag}' payload '${ev.PayloadName}' has no writer-builder projection.")
             }
         }
         return source.Finish().TrimEnd('\n') + "\n"
@@ -143,9 +149,12 @@ internal class EventBuilderEmitter {
         nestedBuilders HashSet[string]
     ) {
         let builderName = "${dtoName}Builder"
+        let symbols = GeneratedTypeNames(builderName)
+        symbols.ReserveMembers([]string{"data", "Build"})
         let requiredProps = List[EmittedPropertyInfo]()
         for prop in objInfo.Properties {
             if prop.Required {
+                let _ = symbols.Member("has${prop.Member}")
                 requiredProps.Add(prop)
             }
         }
@@ -157,23 +166,8 @@ internal class EventBuilderEmitter {
         source.Line("    private let data $dtoName = $dtoName()\n")
         source.Line("    public init() { }\n")
 
-        if requiredProps.Count > 0 {
-            let ctorParams = List[string]()
-            let ctorCalls = List[string]()
-            for req in requiredProps {
-                let paramName = SafeParam(req.Wire)
-                let paramType = BuilderParamType(req)
-                ctorParams.Add("$paramName $paramType")
-                ctorCalls.Add("        let _ = With${req.Member}($paramName)")
-            }
-            source.Line("    public init(${string.Join(", ", ctorParams)}) {")
-            for call in ctorCalls {
-                source.Line(call)
-            }
-            source.Line("    }\n")
-        }
-
-        EmitPropertySetters(builderName, objInfo, nestedBuilders)
+        EmitRequiredConstructor(requiredProps, symbols, "")
+        EmitPropertySetters(builderName, objInfo, nestedBuilders, symbols)
 
         source.Line("    public func Build() $dtoName {")
         for req in requiredProps {
@@ -196,10 +190,13 @@ internal class EventBuilderEmitter {
         nestedBuilders HashSet[string]
     ) {
         let builderName = "${ev.VariantName}Builder"
+        let symbols = EventBuilderNames(builderName)
+        let _ = symbols.Member("data")
         let alwaysEph = if ev.AlwaysEphemeral { "true" } else { "false" }
         let requiredProps = List[EmittedPropertyInfo]()
         for prop in objInfo.Properties {
             if prop.Required {
+                let _ = symbols.Member("has${prop.Member}")
                 requiredProps.Add(prop)
             }
         }
@@ -212,23 +209,8 @@ internal class EventBuilderEmitter {
 
         source.Line("    public init() : base(${Quote(ev.Tag)}, $alwaysEph) { }\n")
 
-        if requiredProps.Count > 0 {
-            let ctorParams = List[string]()
-            let ctorCalls = List[string]()
-            for req in requiredProps {
-                let paramName = SafeParam(req.Wire)
-                let paramType = BuilderParamType(req)
-                ctorParams.Add("$paramName $paramType")
-                ctorCalls.Add("        let _ = With${req.Member}($paramName)")
-            }
-            source.Line("    public init(${string.Join(", ", ctorParams)}) : base(${Quote(ev.Tag)}, $alwaysEph) {")
-            for call in ctorCalls {
-                source.Line(call)
-            }
-            source.Line("    }\n")
-        }
-
-        EmitPropertySetters(builderName, objInfo, nestedBuilders)
+        EmitRequiredConstructor(requiredProps, symbols, " : base(${Quote(ev.Tag)}, $alwaysEph)")
+        EmitPropertySetters(builderName, objInfo, nestedBuilders, symbols)
 
         source.Line("    public func BuildData() ${ev.PayloadName} {")
         for req in requiredProps {
@@ -259,11 +241,14 @@ internal class EventBuilderEmitter {
     private func EmitPropertySetters(
         builderName string,
         objInfo EmittedObjectInfo,
-        nestedBuilders HashSet[string]
+        nestedBuilders HashSet[string],
+        symbols GeneratedTypeNames
     ) {
         for prop in objInfo.Properties {
             let paramType = BuilderParamType(prop)
-            source.Line("    public func With${prop.Member}(value $paramType) $builderName {")
+            let setter = symbols.Member("With${prop.Member}")
+            symbols.ReserveParameters("$setter($paramType)", []string{"value"})
+            source.Line("    public func $setter(value $paramType) $builderName {")
             if prop.Required && !prop.IsValueType && !prop.AllowsNull {
                 source.Line("        ArgumentNullException.ThrowIfNull(value)")
             }
@@ -279,6 +264,7 @@ internal class EventBuilderEmitter {
             source.Line("    }\n")
 
             if nestedBuilders.Contains(prop.BaseKind) {
+                symbols.ReserveParameters("$setter(${prop.BaseKind}Builder)", []string{"builder"})
                 if prop.Required {
                     source.Line("    public func With${prop.Member}(builder ${prop.BaseKind}Builder) $builderName {")
                     source.Line("        ArgumentNullException.ThrowIfNull(builder)")
@@ -290,6 +276,7 @@ internal class EventBuilderEmitter {
                     source.Line("    }\n")
                 }
             } else if let enumType = prop.ExtensibleEnumType {
+                symbols.ReserveParameters("$setter(string)", []string{"value"})
                 if prop.Required {
                     source.Line("    public func With${prop.Member}(value string) $builderName {")
                     source.Line("        ArgumentNullException.ThrowIfNull(value)")
@@ -303,6 +290,7 @@ internal class EventBuilderEmitter {
                     source.Line("    }\n")
                 }
             } else if prop.IsNullableStringElement {
+                symbols.ReserveParameters("$setter(string)", []string{"value"})
                 source.Line("    public func With${prop.Member}(value string?) $builderName {")
                 source.Line("        data.${prop.Member} = ContractWire.StringElement(value)")
                 source.Line("        return this")
@@ -319,6 +307,10 @@ internal class EventBuilderEmitter {
         let alwaysEph = if ev.AlwaysEphemeral { "true" } else { "false" }
         let defaultExpr = if scalarKind == "JsonElement" { "JsonElement.Parse(\"{}\")" } else { "default($scalarKind)" }
         let checksNested = HasNestedDto(scalarKind, knownObjects, optionalReferences)
+        let symbols = EventBuilderNames(builderName)
+        symbols.ReserveMembers([]string{"payload", "WithValue"})
+        symbols.ReserveParameters("WithValue", []string{"value"})
+        if checksNested { let _ = symbols.Member("ValidatePayloadAssigned") }
 
         source.Line("public partial class $builderName : SessionEventBuilder {")
         source.Line("    private var payload $scalarKind = $defaultExpr\n")
@@ -338,8 +330,9 @@ internal class EventBuilderEmitter {
             source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
             source.Line("        }")
         }
-        source.Line("        let built = ${ev.PayloadName}(payload)")
-        source.Line("        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
+        let built = if ev.PayloadName == "JsonElement" { "payload.Clone()" } else { "${ev.PayloadName}(payload)" }
+        source.Line("        let built = $built")
+        source.Line("        let raw = ${RawDataExpression(ev)}")
         source.Line("        let validation = SessionEventRecordValidator.ValidatePayload(${Quote(ev.Tag)}, raw)")
         source.Line("        if validation.Status == SessionEventPayloadStatus.Invalid {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + (validation.Reason ?? \"schema validation failed\"))")
@@ -354,7 +347,7 @@ internal class EventBuilderEmitter {
 
         source.Line("    public override func BuildRawData() JsonElement {")
         source.Line("        let built = BuildData()")
-        source.Line("        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
+        source.Line("        return ${RawDataExpression(ev)}")
         source.Line("    }\n")
 
         EmitBuildEnvelope(ev)
@@ -373,11 +366,36 @@ internal class EventBuilderEmitter {
             source.Line("        }")
         }
         source.Line("        let built = BuildData()")
-        source.Line("        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
+        source.Line("        let raw = ${RawDataExpression(ev)}")
         source.Line("        let wireEnvelope = envelope.CopyWithPayload(${Quote(ev.Tag)}, raw, \"envelope\")")
         source.Line("        return ${ev.VariantName}(wireEnvelope, built, raw)")
         source.Line("    }\n")
         source.Line("    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)")
+    }
+
+    private func RawDataExpression(ev EmittedEventInfo) string ->
+        if ev.PayloadName == "JsonElement" { "built" } else { "JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})" }
+
+    private func EventBuilderNames(builderName string) GeneratedTypeNames {
+        let symbols = GeneratedTypeNames(builderName)
+        symbols.ReserveMembers([]string{"EventType", "IsAlwaysEphemeral", "Build", "BuildData", "BuildRawData", "BuildEvent"})
+        symbols.ReserveParameters("Build", []string{"envelope"})
+        symbols.ReserveParameters("BuildEvent", []string{"envelope"})
+        return symbols
+    }
+
+    private func EmitRequiredConstructor(requiredProps List[EmittedPropertyInfo], symbols GeneratedTypeNames, baseCall string) {
+        if requiredProps.Count == 0 { return }
+        let ctorParams = List[string]()
+        let ctorCalls = List[string]()
+        for req in requiredProps {
+            let paramName = symbols.Parameter("init", SafeParam(req.Wire))
+            ctorParams.Add("$paramName ${BuilderParamType(req)}")
+            ctorCalls.Add("        let _ = With${req.Member}($paramName)")
+        }
+        source.Line("    public init(${string.Join(", ", ctorParams)})$baseCall {")
+        for call in ctorCalls { source.Line(call) }
+        source.Line("    }\n")
     }
 
     private func BuilderParamType(prop EmittedPropertyInfo) string {
@@ -396,7 +414,7 @@ internal class EventBuilderEmitter {
                  "enum" or "event" or "false" or "finally" or "for" or "func" or "guard" or "if" or "import" or
                  "in" or "init" or "interface" or "internal" or "is" or "let" or "nil" or "object" or "open" or
                  "out" or "override" or "package" or "params" or "private" or "prop" or "public" or "ref" or
-                 "rethrow" or "return" or "sealed" or "shared" or "string" or "struct" or "switch" or "this" or
+                 "rethrow" or "return" or "scope" or "sealed" or "shared" or "string" or "struct" or "switch" or "this" or
                  "throw" or "true" or "try" or "type" or "typeof" or "using" or "var" or "while" or "with":
                 camel + "Value"
             default: camel

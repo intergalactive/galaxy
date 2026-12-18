@@ -77,8 +77,8 @@ whole-record `RawElement` (`JsonElement`):
   payload. Edits, builder rebuilds, and parent repairs retain the original
   envelope's admission identity (not its UUID), so the admitting writer can
   resolve the occurrence. Payload replacements on admitted events must pass
-  the writer's object and payload checks. The writer rechecks mutable copies
-  before persistence.
+  the writer's object and payload checks. The writer rechecks every admitted
+  envelope before persistence, including mutable originals and copies.
 
 ### 3. NativeAOT-safe per-type record checks and unified integer parsing
 
@@ -135,8 +135,10 @@ to emit `SessionEventBuilders.g.gs` containing:
   with required-fields constructors, fluent `With*` setters (including nested
   builder and string overloads), full payload validation, and pinned-ephemeral
   envelope enforcement. Generated builder names share the contract type
-  registry; conflicting type names and normalized validator names fail
-  generation with `SG024`.
+  registry; conflicting type, member, parameter, and normalized validator names
+  fail generation with `SG024`. Event builders do not support kind-discriminated
+  unions: generation rejects them at the payload root or in nested payload
+  schemas, including within collections.
 
 [`EventEnvelopeWriter`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
 validates known event payloads on both raw `Create`/`Bridge` and typed

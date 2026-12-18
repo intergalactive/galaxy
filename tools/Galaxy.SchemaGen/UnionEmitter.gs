@@ -90,6 +90,14 @@ internal partial class WireEmitter {
     }
 
     internal func Events(root JsonElement, catalog EventCatalog) {
+        for tag, found in catalog.PublicCases {
+            RejectKindUnionPayload(tag, found.Payload, found.Anchor)
+            if let declarations = found.Declarations {
+                for (schema, _, anchor) in declarations {
+                    RejectKindUnionPayload(tag, schema, anchor)
+                }
+            }
+        }
         Definitions(root, catalog.VariantDefinitions)
         let (envelope, _, _) = SpecialEventDefinition(root, "SessionEventEnvelope")
         let (union, _, _) = SpecialEventDefinition(root, "SessionEvent")
@@ -145,6 +153,37 @@ internal partial class WireEmitter {
         Register("SessionEvent")
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads, catalog: catalog)
     }
+
+    private func RejectKindUnionPayload(tag string, payload JsonElement, inheritedAnchor JsonElement?) {
+        let visited = HashSet[(JsonElement, JsonElement?)]()
+        let pending = Stack[(JsonElement, JsonElement?, string)]()
+        pending.Push((payload, inheritedAnchor, "data"))
+        while pending.TryPop(out let node) {
+            let (schema, inherited, path) = node
+            let anchor = references.UpdateDynamicAnchor(schema, inherited)
+            if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) { continue }
+            if FindKindUnion(schema, anchor) != nil {
+                throw InvalidDataException("Event '$tag' payload at '$path' uses a kind-discriminated union, which event builders do not support.")
+            }
+            let keyword = ReferenceKeyword(schema)
+            if keyword != "" { pending.Push((Target(references, schema, keyword, anchor), anchor, path)) }
+            let properties = Field(schema, "properties")
+            if properties.ValueKind == JsonValueKind.Object {
+                for member in properties.EnumerateObject() {
+                    pending.Push((member.Value, anchor, "$path.${member.Name}"))
+                }
+            }
+            pending.Push((Field(schema, "items"), anchor, "${path}[]"))
+            pending.Push((Field(schema, "additionalProperties"), anchor, "$path.*"))
+            for composition in []string{"allOf", "oneOf", "anyOf"} {
+                let alternatives = Field(schema, composition)
+                if alternatives.ValueKind == JsonValueKind.Array {
+                    for branch in alternatives.EnumerateArray() { pending.Push((branch, anchor, path)) }
+                }
+            }
+        }
+    }
+
     private func LosesCommonEventData(common ObjectShape, data JsonElement, anchor JsonElement?) bool {
         if !common.Declarations.TryGetValue("data", out let declarations) {
             return false

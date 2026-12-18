@@ -229,17 +229,26 @@ internal partial class WireEmitter {
         let objectInfo = EmittedObjectInfo(name)
         let members = List[string]()
         let initializers = List[string]()
-        let unique = HashSet[string](StringComparer.Ordinal)
+        let symbols = GeneratedTypeNames(name)
+        let trackAssignments = context == "SessionEventsJsonContext" && !eventEnvelope
         if eventEnvelope {
-            let _ = unique.Add("CopyForRecord")
-            let _ = unique.Add("CopyWithPayload")
+            symbols.ReserveMembers([]string{"persistenceOrigin", "CopyForRecord", "CopyWithPayload"})
+            symbols.ReserveParameters("CopyForRecord", []string{"tag", "data"})
+            symbols.ReserveParameters("CopyWithPayload", []string{"tag", "data", "parameter"})
+        } else if trackAssignments {
+            symbols.ReserveMembers([]string{"ValidateRequiredAssigned"})
+            symbols.ReserveParameters("ValidateRequiredAssigned", []string{"path"})
+            for wire in shape.Fields.Keys {
+                if shape.Required.Contains(wire) {
+                    let member = Identifier(wire)
+                    symbols.ReserveMembers([]string{"_v_$member", "_has$member"})
+                }
+            }
         }
+        if shape.HasExtensionData { let _ = symbols.Member(shape.ExtensionDataMember()) }
         var order = 0
         for wire, field in shape.Fields {
-            let member = Identifier(wire)
-            if !unique.Add(member) {
-                throw InvalidDataException("Duplicate generated property '$name.$member'.")
-            }
+            let member = symbols.Member(Identifier(wire))
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
             let rawField = !(eventEnvelope && (wire is "type" or "data")) && shape.RequiresRawField(wire)
@@ -286,7 +295,7 @@ internal partial class WireEmitter {
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             let constant = literal.Value
             let value = if required && kind == "string" && constant != nil { Quote(constant) } else { initial }
-            let trackAssigned = context == "SessionEventsJsonContext" && name != "SessionEventEnvelope" && required
+            let trackAssigned = trackAssignments && required
             if trackAssigned {
                 members.Add("    private var _v_$member $typeName")
                 members.Add("    internal var _has$member bool")
@@ -522,18 +531,17 @@ internal partial class WireEmitter {
         let _ = bindSerialized.Add(name)
         Reserve(name + "Converter")
         EmittedScalars[name] = kind
+        let symbols = GeneratedTypeNames(name)
+        symbols.ReserveMembers([]string{"Value"})
+        symbols.ReserveParameters("init", []string{"value"})
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public partial class $name {")
         let values = Field(schema, "x-extensible-enum")
         if values.ValueKind == JsonValueKind.Array {
-            let constants = HashSet[string](StringComparer.Ordinal)
             for value in values.EnumerateArray() {
                 let wire = value.GetString()!!
                 let member = Identifier(wire)
-                let constant = if member == "Value" || member == name { "Known$member" } else { member }
-                if !constants.Add(constant) {
-                    throw InvalidDataException("Duplicate open enum constant '$name.$constant'.")
-                }
+                let constant = symbols.Member(if member == "Value" || member == name { "Known$member" } else { member })
                 source.Line("    public const $constant string = ${Quote(wire)}")
             }
         }

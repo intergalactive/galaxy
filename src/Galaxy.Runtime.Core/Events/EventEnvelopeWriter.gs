@@ -93,10 +93,8 @@ public class EventEnvelopeWriter {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
         let origin = event.persistenceOrigin ?? event
         if !emissions.TryGetValue(origin, out let occurrence) { return event }
-        if !Object.ReferenceEquals(event, origin) {
-            // Copies expose mutable properties even after validation.
-            ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
-        }
+        // Both admitted originals and copies expose mutable properties.
+        ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))

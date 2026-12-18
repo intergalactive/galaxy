@@ -230,15 +230,14 @@ internal class PendingLockClaims {
         }
     }
 
+    // Called with both the primitive monitor and the owner's rank monitor held.
     internal func RemoveLocked(claim PendingLockClaim) bool {
         // A canceled acquisition's continuation may run after a new claim is registered.
         if claims.TryGetValue(claim.OwnerId, out let current) && Object.ReferenceEquals(current, claim) {
-            lock claim.Owner.RankGate {
-                let _ = claims.Remove(claim.OwnerId)
-                claim.Owner.Pending = nil
-                if claim.Mode == LockMode.Write {
-                    writers -= 1
-                }
+            let _ = claims.Remove(claim.OwnerId)
+            claim.Owner.Pending = nil
+            if claim.Mode == LockMode.Write {
+                writers -= 1
             }
             return true
         }

@@ -114,9 +114,11 @@ Place the P6–P10 primitives in
      writer is queued; new readers wait behind queued writers. Same-owner write-to-read,
      write-to-write, and read-to-write recursion reject immediately with
      `LockRecursionException`.
-   - Acquisition waits verify `CancellationToken.IsCancellationRequested` and
-     `elapsed >= timeout` after taking both internal monitors, before mutating ownership
-     on both initial entry and every retry wakeup, use `TimeProvider` timers
+   - On initial entry and each retry, sample elapsed time outside both monitors.
+     Enter both without blocking, otherwise release any monitor held, wait on
+     the contended monitor alone, and retry with a fresh sample. Reject expiry
+     and recheck cancellation before recording a grant or waiter. Clock and
+     timer calls never run under either monitor. Waits use `TimeProvider` timers
      (defaulting to 30 s for `CreateSessionLock`), and recompute the remaining
      budget from the original start immediately before arming each timer.
      Queued acquisitions arm cancellation and their deadline before calling a

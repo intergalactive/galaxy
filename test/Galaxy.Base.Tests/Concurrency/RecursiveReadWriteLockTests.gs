@@ -736,23 +736,26 @@ public class RecursiveReadWriteLockTests {
         let secondGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(second)!!
         let watchdog = TimeSpan.FromSeconds(10)
         var winningGuard WriteLockGuard? = nil
-        var competing Task[LockOrderViolationException]? = nil
+        let context = ExecutionContext.Capture()!!
+        let competing = TaskCompletionSource[LockOrderViolationException](TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = DedicatedThreadFactory.Create("p9-park-try", () -> {
+            ExecutionContext.Run(context, (_) -> {
+                try {
+                    competing.SetResult(Assert.Throws[LockOrderViolationException](() -> {
+                        using let unexpected = second.TryAcquireWrite()
+                    }))
+                } catch (ex Exception) {
+                    competing.SetException(ex)
+                }
+            }, nil)
+        })
         try {
             lock rankGate {
-                competing = Task.Run[LockOrderViolationException](() -> Assert.Throws[LockOrderViolationException](() -> {
-                    using let unexpected = second.TryAcquireWrite()
-                }))
-                // Pin the competing branch between taking the primitive monitor and rank validation.
-                Assert.True(SpinWait.SpinUntil(() -> {
-                    if !Monitor.TryEnter(secondGate) {
-                        return true
-                    }
-                    Monitor.Exit(secondGate)
-                    return false
-                }, watchdog))
+                worker.Start()
+                WaitForRankBlock(worker, secondGate, watchdog)
                 winningGuard = first.TryAcquireWrite()!!
             }
-            let violation = (await competing!!.WaitAsync(watchdog)).Violation
+            let violation = (await competing.Task.WaitAsync(watchdog)).Violation
             Assert.Equal("first", violation.HeldLockName)
             Assert.Equal("second", violation.RequestedLockName)
             Assert.False(second.IsWriteLockHeld)
@@ -767,18 +770,10 @@ public class RecursiveReadWriteLockTests {
     }
 
     private func WaitForRankBlock(worker Thread, primitiveGate object, watchdog TimeSpan) {
-        // Confirm the worker holds the primitive monitor and is already blocked before
-        // invalidating the attempt, not merely about to run its first validity check.
-        Assert.True(SpinWait.SpinUntil(() -> {
-            if (worker.ThreadState & ThreadState.WaitSleepJoin) == 0 {
-                return false
-            }
-            if Monitor.TryEnter(primitiveGate) {
-                Monitor.Exit(primitiveGate)
-                return false
-            }
-            return true
-        }, watchdog))
+        Assert.True(SpinWait.SpinUntil(() ->
+            (worker.ThreadState & ThreadState.WaitSleepJoin) != 0, watchdog))
+        Assert.True(Monitor.TryEnter(primitiveGate), "A branch parked on the rank gate retained the primitive monitor.")
+        Monitor.Exit(primitiveGate)
     }
 
     private async func AcquireForRankTest(
@@ -883,6 +878,76 @@ public class RecursiveReadWriteLockTests {
         } else {
             clock.Advance(timeout)
         }
+    }
+
+    private class InlineAdvancingLockClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        private var samplesUntilAdvance int32 = 0
+        private var onAdvance Action? = nil
+
+        internal func AdvanceOnSecondSample(advance Action) {
+            onAdvance = advance
+            samplesUntilAdvance = 2
+        }
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Decrement(ref samplesUntilAdvance) == 0 {
+                onAdvance!!()
+            }
+            return Inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
+    @Fact
+    public async func ClockSampleCanExpireAnotherLockInlineWithoutHoldingEitherMonitor() Task {
+        let clock = InlineAdvancingLockClock()
+        let checker = LockOrderChecker(true)
+        let registry = RecursiveReadWriteLock.CreateRegistryMapLock(clock, checker)
+        let session = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let held = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let ownerScope = LockOwnerScope.Enter()
+        using let cancel = CancellationTokenSource()
+        await using let workers = OwnedTaskScope(clock)
+        let holder = workers.Spawn(async (token CancellationToken) -> {
+            using let independent = LockOwnerScope.Enter()
+            using let writeGuard = session.TryAcquireWrite()!!
+            held.SetResult()
+            await release.Task.WaitAsync(token)
+        })
+        await held.Task.WaitAsync(watchdog)
+        let sessionPending = session.AcquireReadAsync(TimeSpan.FromSeconds(1), cancel.Token)
+        let registryGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(registry)!!
+        let rankGate = ReadRankGate(ownerScope)
+        try {
+            Assert.Equal(1, session.PendingWaiterCount)
+            clock.AdvanceOnSecondSample(() -> {
+                Assert.False(Monitor.IsEntered(registryGate))
+                Assert.False(Monitor.IsEntered(rankGate))
+                clock.Inner.Advance(TimeSpan.FromSeconds(1))
+                Assert.Equal(0, session.PendingWaiterCount)
+            })
+            using let registryGuard = await registry.AcquireWriteAsync(TimeSpan.FromSeconds(2), "inline expiry", CancellationToken.None)
+                .WaitAsync(watchdog)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> sessionPending.WaitAsync(watchdog))
+            Assert.True(registry.IsWriteLockHeldByCurrentFlow)
+        } finally {
+            cancel.Cancel()
+            try {
+                using let unexpected = await sessionPending.WaitAsync(watchdog)
+            } catch (OperationCanceledException) {
+            } catch (TimeoutException) {
+            } finally {
+                release.SetResult()
+            }
+        }
+        await holder.Completion.WaitAsync(watchdog)
     }
 
     @Fact

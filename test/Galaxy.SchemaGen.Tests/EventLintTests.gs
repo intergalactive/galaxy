@@ -51,6 +51,20 @@ public class EventLintTests {
     }
 
     @Fact
+    public func OpaqueBooleanPinStillAppliesToTheProtocol() {
+        using let fixture = SchemaFixture()
+        let schema = "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"properties\":{\"ephemeral\":{\"type\":\"boolean\"}}}," +
+            "\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/Idle\"}]}," +
+            "\"Idle\":{\"type\":\"object\",\"stability\":\"stable\",\"required\":[\"type\",\"ephemeral\"],\"properties\":{" +
+            "\"type\":{\"const\":\"session.idle\"},\"data\":{\"type\":\"object\"}," +
+            "\"ephemeral\":{\"x-raw-json\":true,\"allOf\":[{\"const\":true}]}}}}"
+        Write(fixture, schema)
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Write(fixture, schema.Replace("\"const\":true", "\"const\":false"))
+        Assert.Contains("SG029", Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Fact
     public func EventBranchesCheckNarrowedFieldsInCommonData() {
         using let fixture = SchemaFixture()
         let schema = "\"properties\":{\"data\":{\"properties\":{\"encryptedContent\":{}}}}," +
@@ -114,7 +128,7 @@ public class EventLintTests {
     public func PermissionVariantsCheckFieldsBesideTheChoice(keyword string) {
         using let fixture = SchemaFixture()
         let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
-            "\"permissionRequest\":{\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
+            "\"permissionRequest\":{\"x-raw-json\":true,\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
             "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\"}}}]}]}}}}"
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")

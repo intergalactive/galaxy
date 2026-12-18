@@ -9,6 +9,29 @@ import Xunit
 
 public class AuthoringProfileTests {
     @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func EventVariantCannotChangeTheSharedEnvelopeMemberType(authored bool) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!.AsObject()
+        if !authored {
+            let _ = definitions.Remove("SessionEventEnvelope")
+        }
+        definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"agentId\"]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"agentId\":{\"type\":\"integer\"}}}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/agentId:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        definitions["Case"]!!["properties"]!!["agentId"] = JsonNode.Parse("{\"type\":\"string\",\"description\":\"Assigned agent\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
     @InlineData("{\"properties\":{}}", "/properties")
     @InlineData("{\"required\":[]}", "/required")
     @InlineData("{\"additionalProperties\":false}", "/additionalProperties")

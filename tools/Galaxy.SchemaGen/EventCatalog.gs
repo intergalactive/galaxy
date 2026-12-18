@@ -15,6 +15,11 @@ func SpecialEventDefinition(root JsonElement, name string) (JsonElement, string,
     return (current, "/$$defs/$name", false)
 }
 
+func EventEnvelopeDefaults() JsonElement -> JsonElement.Parse(
+    "{\"id\":{\"type\":\"string\"},\"timestamp\":{\"type\":\"string\"}," +
+    "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true}," +
+    "\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}}")
+
 func EventTag(references ApiReferences, container JsonElement, branch JsonElement, name string) StringLiteralResolution {
     let anchor = references.UpdateDynamicAnchor(container, nil)
     if HasDiscriminatorMapConstraint(references, container, nil, name, skipChoice: true) ||
@@ -145,8 +150,22 @@ internal class EventCatalog {
         if !shape.Declarations.TryGetValue("ephemeral", out let fragments) {
             return (required, false)
         }
-        let markers = fragments.Select(value -> EventMarkers(references, value.Item1, value.Item3)).ToArray()
-        return (required, markers.Any(marker -> marker.TrueConst) && !markers.Any(marker -> marker.ExcludesTrue))
+        var trueConst = false
+        for (schema, _, anchor) in fragments {
+            if (DeclaredTypes.ForWire(references, schema, anchor) & DeclaredTypes.Boolean) == 0 {
+                return (required, false)
+            }
+            for (node, _) in EventSites(references, schema, anchor) {
+                let literal = Field(node, "const")
+                let choices = Field(node, "enum")
+                if (literal.ValueKind != JsonValueKind.Undefined && literal.ValueKind != JsonValueKind.True) ||
+                   (choices.ValueKind == JsonValueKind.Array && !choices.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.True)) {
+                    return (required, false)
+                }
+                trueConst = trueConst || literal.ValueKind == JsonValueKind.True
+            }
+        }
+        return (required, trueConst)
     }
 
     private func CheckNarrowings(references ApiReferences, tag string, node JsonElement, anchor JsonElement?, path string,
@@ -262,7 +281,8 @@ internal class EventCatalog {
     }
 }
 
-func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?) List[(JsonElement, JsonElement?)] {
+func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?, opaqueRaw bool = false,
+                requireReferences bool = true) List[(JsonElement, JsonElement?)] {
     let sites = List[(JsonElement, JsonElement?)]()
     let seen = HashSet[(JsonElement, JsonElement?)]()
     let pending = Stack[(JsonElement, JsonElement?)]()
@@ -273,9 +293,15 @@ func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?)
         let binding = references.UpdateDynamicAnchor(site, inherited)
         if !seen.Add((site, binding)) { continue }
         sites.Add((site, binding))
-        if IsRawJson(site) { continue }
+        if opaqueRaw && IsRawJson(site) { continue }
         let keyword = ReferenceKeyword(site)
-        if keyword != "" { pending.Push((Target(references, site, keyword, binding), binding)) }
+        if keyword != "" {
+            if requireReferences {
+                pending.Push((Target(references, site, keyword, binding), binding))
+            } else if let target = TryTarget(references, site, keyword, binding) {
+                pending.Push((target, binding))
+            }
+        }
         let allOf = Field(site, "allOf")
         if allOf.ValueKind == JsonValueKind.Array {
             for part in allOf.EnumerateArray() { pending.Push((part, binding)) }
@@ -289,12 +315,8 @@ internal class EventMarkers {
     internal var Internal bool = false
     internal var HasStability bool = false
     internal var Stability string = ""
-    internal var TrueConst bool = false
-    internal var ExcludesTrue bool = false
-
-    internal init(references ApiReferences, schema JsonElement, anchor JsonElement? = nil) {
-        ExcludesTrue = (DeclaredTypes.ForWire(references, schema, anchor, opaqueRaw: true) & DeclaredTypes.Boolean) == 0
-        for (node, _) in EventSites(references, schema, anchor) {
+    internal init(references ApiReferences, schema JsonElement) {
+        for (node, _) in EventSites(references, schema, nil, opaqueRaw: true) {
             if node.TryGetProperty("visibility", out _) {
                 let visibility = Text(node, "visibility")
                 if visibility != "internal" && visibility != "public" {
@@ -309,12 +331,6 @@ internal class EventMarkers {
                 HasStability = true
                 Stability = Text(node, "stability")
             }
-            let literal = Field(node, "const")
-            let choices = Field(node, "enum")
-            TrueConst = TrueConst || literal.ValueKind == JsonValueKind.True
-            ExcludesTrue = ExcludesTrue ||
-                (literal.ValueKind != JsonValueKind.Undefined && literal.ValueKind != JsonValueKind.True) ||
-                (choices.ValueKind == JsonValueKind.Array && !choices.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.True))
         }
     }
 }

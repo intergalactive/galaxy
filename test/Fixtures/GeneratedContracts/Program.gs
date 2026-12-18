@@ -65,13 +65,18 @@ func CheckSerialization() {
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
           "external event serialization removes private envelope state")
     let noticeWire = "{\"type\":\"fixture.notice\",\"data\":{},\"id\":\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\"," +
-                     "\"timestamp\":\"2026-12-18T18:00:00.000Z\",\"parentId\":null,\"origin\":\"terminal\"}"
+                     "\"timestamp\":\"2026-12-18T18:00:00.000Z\",\"parentId\":null,\"origin\":\"terminal\",\"trace\":{\"id\":9007199254740993}}"
     let notice = cast[FixtureNoticeEvent](JsonSerializer.Deserialize(noticeWire, events.SessionEvent))
-    Check(notice.Fields.Origin == "terminal" && JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire,
-          "known events round-trip required variant-only envelope fields")
+    Check(notice.Fields.Origin == "terminal" && notice.AdditionalProperties.Count == 1 &&
+          notice.AdditionalProperties["trace"].GetProperty("id").GetInt64() == 9007199254740993 &&
+          JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire,
+          "known events round-trip required fields and extras from the variant envelope")
     notice.Fields.Origin = "api"
+    notice.AdditionalProperties["origin"] = JsonElement.Parse("\"duplicate\"")
+    notice.AdditionalProperties["id"] = JsonElement.Parse("\"duplicate\"")
+    notice.AdditionalProperties["__galaxyOriginatingMessageId"] = JsonElement.Parse("\"private\"")
     Check(JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire.Replace("\"terminal\"", "\"api\""),
-          "typed variant fields take precedence over the shared envelope extension data")
+          "variant extras cannot shadow named fields or leak private envelope state")
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)

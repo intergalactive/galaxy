@@ -45,15 +45,12 @@ internal partial class WireEmitter {
         let shape = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
         // Earlier schema versions declared only type/data. Supply the common
         // envelope members for these documents without making them mandatory.
-        using let defaults = JsonDocument.Parse(
-            "{\"id\":{\"type\":\"string\"},\"timestamp\":{\"type\":\"string\"}," +
-            "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true}," +
-            "\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}}")
-        for field in defaults.RootElement.EnumerateObject() {
+        let defaults = EventEnvelopeDefaults()
+        for field in defaults.EnumerateObject() {
             let _ = shape.Fields.TryAdd(field.Name, field.Value)
         }
         for field in []string{"type", "data"} {
-            shape.Fields[field] = defaults.RootElement.GetProperty(field)
+            shape.Fields[field] = defaults.GetProperty(field)
             let _ = shape.ConflictingFields.Remove(field)
             let _ = shape.Anchors.Remove(field)
             let _ = shape.Required.Add(field)
@@ -74,7 +71,7 @@ internal partial class WireEmitter {
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         let dataAnchors = Dictionary[string, JsonElement?](StringComparer.Ordinal)
         let rawPayloads = HashSet[string](StringComparer.Ordinal)
-        let variantFields = Dictionary[string, ObjectShape](StringComparer.Ordinal)
+        let variantFields = Dictionary[string, EventVariantEnvelope](StringComparer.Ordinal)
         for tag, found in publicCases {
             cases.Add(tag, found.Payload)
             dataAnchors.Add(tag, found.Anchor)
@@ -91,20 +88,22 @@ internal partial class WireEmitter {
                         own.Anchors.Add(wire, declared.Anchors.GetValueOrDefault(wire))
                     }
                 }
-                if own.Fields.Count > 0 {
+                let extras = declared.Additional.ValueKind is JsonValueKind.True or JsonValueKind.Object
+                if own.Fields.Count > 0 || extras {
                     own.Required.UnionWith(declared.Required)
-                    variantFields.Add(tag, own)
+                    variantFields.Add(tag, EventVariantEnvelope(own, extras))
                 }
             }
         }
         Register("SessionEvent")
         Union(root, "SessionEvent", cases, shape, dataAnchors: dataAnchors, rawPayloads: rawPayloads, variantFields: variantFields)
     }
+
     private func Union(
         root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
         caseAnchor JsonElement? = nil,
         dataAnchors Dictionary[string, JsonElement?]? = nil, rawPayloads HashSet[string]? = nil,
-        variantFields Dictionary[string, ObjectShape]? = nil
+        variantFields Dictionary[string, EventVariantEnvelope]? = nil
     ) {
         Reserve("Unknown$name")
         Reserve(name + "Converter")
@@ -139,9 +138,10 @@ internal partial class WireEmitter {
             let _ = payloads.TryAdd(tag, payload)
             Reserve(variant)
             variants.Add(tag, variant)
-            if let fields = variantFields?.GetValueOrDefault(tag) {
+            let projection = variantFields?.GetValueOrDefault(tag)
+            if projection != nil && projection.Named.Fields.Count > 0 {
                 Register("${variant}Fields")
-                ObjectDto(root, "${variant}Fields", fields)
+                ObjectDto(root, "${variant}Fields", projection.Named)
             }
         }
         source.Line("@JsonConverter(typeof(${name}Converter))")
@@ -163,10 +163,18 @@ internal partial class WireEmitter {
             let assignment = if rawPayloads?.Contains(tag) == true { "data.Clone()" } else { "data" }
             source.Line("public class $variant : $name {")
             source.Line("    public let Data $dataType")
-            if variantFields?.ContainsKey(tag) == true {
-                source.Line("    public let Fields ${variant}Fields")
-                source.Line("    public init(${prefix}data $dataType, fields ${variant}Fields) : base($value) {")
-                source.Line("        Data = $assignment\n        Fields = fields\n    }\n}\n")
+            if let projection = variantFields?.GetValueOrDefault(tag) {
+                let named = projection.Named.Fields.Count > 0
+                let extras = projection.PreserveExtras
+                if named { source.Line("    public let Fields ${variant}Fields") }
+                if extras { source.Line("    public let AdditionalProperties Dictionary[string, JsonElement]") }
+                let fieldsArg = if named { ", fields ${variant}Fields" } else { "" }
+                let extraArg = if extras { ", additionalProperties Dictionary[string, JsonElement]" } else { "" }
+                source.Line("    public init(${prefix}data $dataType$extraArg$fieldsArg) : base($value) {")
+                source.Line("        Data = $assignment")
+                if named { source.Line("        Fields = fields") }
+                if extras { source.Line("        AdditionalProperties = additionalProperties") }
+                source.Line("    }\n}\n")
             } else {
                 source.Line("    public init(${prefix}data $dataType) : base($value) { Data = $assignment }\n}\n")
             }
@@ -177,6 +185,8 @@ internal partial class WireEmitter {
         source.Line("    public init($arg, rawData JsonElement) : base($unknownArg) { RawData = rawData.Clone() }\n}\n")
 
         source.Line("public class ${name}Converter : JsonConverter[$name] {")
+        let hasVariantExtras = variantFields?.Values.Any(projection -> projection.PreserveExtras) == true
+        let commonKeys = if envelopeShape != nil { string.Join(", ", envelopeShape.Fields.Keys.Select(Quote)) } else { "" }
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
         if events {
             if (variantFields?.Count ?? 0) > 0 {
@@ -201,10 +211,15 @@ internal partial class WireEmitter {
                 let read = if rawPayloads?.Contains(tag) == true { "raw" }
                            else { "ContractWire.Read(raw, $context.Default.${payloads[tag]})" }
                 let data = if nullablePayloads.Contains(tag) { "if raw.ValueKind == JsonValueKind.Null { nil } else { $read }" } else { read }
-                let fields = if variantFields?.ContainsKey(tag) == true {
+                let projection = variantFields?.GetValueOrDefault(tag)
+                let fields = if projection != nil && projection.Named.Fields.Count > 0 {
                     ", JsonSerializer.Deserialize(ref eventReader, $context.Default.${variant}Fields) ?? throw JsonException()"
                 } else { "" }
-                source.Line("            case ${Quote(tag)}: $variant($prefix$data$fields)")
+                let extras = if projection != nil && projection.PreserveExtras {
+                    let keys = string.Join(", ", envelopeShape!!.Fields.Keys.Concat(projection.Named.Fields.Keys).Select(Quote))
+                    ", ReadEventExtras(eventReader, []string{$keys})"
+                } else { "" }
+                source.Line("            case ${Quote(tag)}: $variant($prefix$data$extras$fields)")
             }
             source.Line("            default: Unknown$name($fallback, raw)\n        }")
         } else {
@@ -251,12 +266,16 @@ internal partial class WireEmitter {
                 let additional = variantFields!!
                 source.Line("        switch value {")
                 for tag, variant in variants {
-                    if additional.TryGetValue(tag, out let fields) {
+                    if additional.TryGetValue(tag, out let projection) {
+                        let fields = projection.Named
                         let keys = string.Join(", ", fields.Fields.Keys.Select(Quote))
                         source.Line("            case item is $variant {")
                         source.Line("                let common = JsonSerializer.SerializeToElement(wire, $context.Default.SessionEventEnvelope)")
-                        source.Line("                let own = JsonSerializer.SerializeToElement(item.Fields, $context.Default.${variant}Fields)")
-                        source.Line("                WriteEventFields(writer, common, own, []string{$keys})\n            }")
+                        let own = if fields.Fields.Count > 0 {
+                            "JsonSerializer.SerializeToElement(item.Fields, $context.Default.${variant}Fields)"
+                        } else { "default(JsonElement)" }
+                        let extra = if projection.PreserveExtras { "item.AdditionalProperties" } else { "nil" }
+                        source.Line("                WriteEventFields(writer, common, $own, []string{$keys}, []string{$commonKeys}, $extra)\n            }")
                     }
                 }
                 source.Line("            default { JsonSerializer.Serialize(writer, wire, $context.Default.SessionEventEnvelope) }\n        }")
@@ -271,22 +290,40 @@ internal partial class WireEmitter {
             source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }\n        }")
         }
         source.Line("    }")
+        if hasVariantExtras {
+            source.Line("\n    private func ReadEventExtras(reader Utf8JsonReader, names []string) Dictionary[string, JsonElement] {")
+            source.Line("        var copy = reader")
+            source.Line("        let extra = Dictionary[string, JsonElement](StringComparer.Ordinal)")
+            source.Line("        for member in JsonElement.ParseValue(ref copy).EnumerateObject() {")
+            source.Line("            if Array.IndexOf(names, member.Name) < 0 { extra[member.Name] = member.Value }")
+            source.Line("        }\n        return extra\n    }")
+        }
         if (variantFields?.Count ?? 0) > 0 {
-            source.Line("\n    private func WriteEventFields(writer Utf8JsonWriter, common JsonElement, own JsonElement, names []string) {")
+            source.Line("\n    private func WriteEventFields(writer Utf8JsonWriter, common JsonElement, own JsonElement,")
+            source.Line("                                  names []string, sharedNames []string, extra Dictionary[string, JsonElement]?) {")
             source.Line("        writer.WriteStartObject()")
             source.Line("        for member in common.EnumerateObject() {")
-            source.Line("            if Array.IndexOf(names, member.Name) < 0 {")
+            source.Line("            if Array.IndexOf(names, member.Name) < 0 &&")
+            source.Line("               (Array.IndexOf(sharedNames, member.Name) >= 0 || extra?.ContainsKey(member.Name) != true) {")
             source.Line("                writer.WritePropertyName(member.Name)")
             source.Line("                writer.WriteRawValue(member.Value.GetRawText())\n            }\n        }")
-            source.Line("        for member in own.EnumerateObject() {")
-            source.Line("            writer.WritePropertyName(member.Name)")
-            source.Line("            writer.WriteRawValue(member.Value.GetRawText())\n        }")
+            source.Line("        if own.ValueKind == JsonValueKind.Object {")
+            source.Line("            for member in own.EnumerateObject() {")
+            source.Line("                writer.WritePropertyName(member.Name)")
+            source.Line("                writer.WriteRawValue(member.Value.GetRawText())\n            }\n        }")
+            source.Line("        if extra != nil {")
+            source.Line("            for key, value in extra {")
+            source.Line("                if Array.IndexOf(names, key) < 0 && Array.IndexOf(sharedNames, key) < 0 &&")
+            source.Line("                   key != \"__galaxyNonObjectiveContinuationCount\" && key != \"__galaxyOriginatingMessageId\" {")
+            source.Line("                    writer.WritePropertyName(key)")
+            source.Line("                    writer.WriteRawValue(value.GetRawText())\n                }\n            }\n        }")
             source.Line("        writer.WriteEndObject()\n    }")
         }
         source.Line("}\n")
     }
 }
 
+internal data class EventVariantEnvelope(Named ObjectShape, PreserveExtras bool)
 internal data class KindUnionSite(Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
 
 func ResolveDiscriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string) StringLiteralResolution {

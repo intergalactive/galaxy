@@ -40,7 +40,11 @@ definition is opaque because its `propertyNames` constraint uses `not`.
 Its canonical writer constraints do not change.
 
 Known union branches are emitted from their declared shapes, including
-typed fields that appear only on a particular event envelope. Runtime unknown
+typed fields and explicitly allowed extra keys that appear only on a particular
+event envelope. Except for the `type` discriminator, variant-specific `data`,
+and boolean `ephemeral` pins, a variant may repeat a shared envelope field
+only with the same schema assertions and opacity. Incompatible
+redeclarations fail lint at the variant property. Runtime unknown
 tags still preserve the original payload, and explicitly open DTOs can still
 preserve unrecognized keys as extension data. Neither is an inference fallback
 for an authored member. Optional nullable primitive members have a typed

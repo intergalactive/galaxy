@@ -109,6 +109,8 @@ internal shared class GenerationProfile {
         }
         let (envelope, _, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
         if envelope.ValueKind == JsonValueKind.Undefined {
+            CheckVariantEnvelopes(document, dispatch, envelope,
+                ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true), references, errors)
             return
         }
         let resolved = ResolveSchema(references, envelope)
@@ -129,7 +131,41 @@ internal shared class GenerationProfile {
             Error(errors, references.PathOf(data), "the shared event envelope's data member must be explicitly opaque")
         }
         CheckTypedExtras(references, envelope, errors, checkedExtras)
+        CheckVariantEnvelopes(document, dispatch, envelope, common, references, errors)
     }
+
+    private func CheckVariantEnvelopes(document JsonElement, dispatch JsonElement, envelope JsonElement,
+                                       common ObjectShape, references ApiReferences, errors List[string]) {
+        let defaults = EventEnvelopeDefaults()
+        let reported = HashSet[JsonElement]()
+        for container in []JsonElement{document, dispatch, envelope} {
+            let arms = Field(container, "oneOf")
+            if arms.ValueKind != JsonValueKind.Array { continue }
+            let anchor = references.UpdateDynamicAnchor(container, nil)
+            for arm in arms.EnumerateArray() {
+                let variant = ObjectShape(references, arm, anchor, unconditionalOnly: true, opaqueRaw: true)
+                for wire, field in variant.Fields {
+                    if wire is "type" or "data" { continue }
+                    let sharedField = common.Fields.GetValueOrDefault(wire, Field(defaults, wire))
+                    if sharedField.ValueKind == JsonValueKind.Undefined || field.Equals(sharedField) { continue }
+                    let matches = IsRawJson(field) == IsRawJson(sharedField) &&
+                                  JsonElement.DeepEquals(AssertionShape(field), AssertionShape(sharedField))
+                    let pin = wire == "ephemeral" &&
+                              DeclaredTypes.ForWire(references, sharedField, common.Anchors.GetValueOrDefault(wire),
+                                  opaqueRaw: true) == DeclaredTypes.Boolean &&
+                              IsBooleanPin(references, field, variant.Anchors.GetValueOrDefault(wire))
+                    if !matches && !pin && reported.Add(field) {
+                        Error(errors, references.PathOf(field), "variant field must agree with the shared event envelope declaration")
+                    }
+                }
+            }
+        }
+    }
+
+    private func IsBooleanPin(references ApiReferences, field JsonElement, anchor JsonElement?) bool ->
+        DeclaredTypes.ForWire(references, field, anchor) == DeclaredTypes.Boolean ||
+        EventSites(references, field, anchor, requireReferences: false)
+            .Any(site -> SchemaRules.IsBoolean(Field(site.Item1, "const")))
 
     // JSON extension data on a DTO cannot use the typed dictionary emitted for map-only objects.
     private func CheckTypedExtras(references ApiReferences, node JsonElement, errors List[string], checkedExtras HashSet[JsonElement]) {

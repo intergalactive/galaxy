@@ -1,0 +1,22 @@
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TrimMode>full</TrimMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Galaxy.Sdk/Galaxy.Sdk.gsproj" />
+    <TrimmerRootAssembly Include="Galaxy.Sdk" />
+    <TrimmerRootAssembly Include="Galaxy.Base.Strings" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+</Project>

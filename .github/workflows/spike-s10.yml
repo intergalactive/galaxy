@@ -7,6 +7,9 @@ on:
       - 'spikes/S10-kestrel-ws/**'
       - '.github/workflows/spike-s10.yml'
       - '.github/workflows/spike.yml'
+      - 'global.json'
+      - 'Directory.Build.*'
+      - 'Directory.Packages.props'
 
 permissions:
   contents: read

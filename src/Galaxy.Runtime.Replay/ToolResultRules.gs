@@ -156,10 +156,6 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
     public prop Name string -> "tool-interrupted-forms"
     public prop Order int32 -> 38
 
-    private let sessionAborted Regex = Regex(
-        "^(?:Error:\\s*)?Session aborted\\.?$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-    )
     private let shellReconfiguring Regex = Regex(
         "^(?:Error:\\s*)?(?:Shell context is reconfiguring(?:\\.?|[,;:\\s]+(?:command\\s+interrupted|please\\s+retry|try\\s+again)[^.\\r\\n]*\\.?)|Cannot\\s+(?:run|execute)\\s+(?:command\\s+)?while\\s+(?:the\\s+)?shell\\s+context\\s+is\\s+reconfiguring\\.?)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
@@ -175,8 +171,7 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
             let trimmed = text.Trim()
             if trimmed == canonical ||
                CatalogRecognizers.IsShellNotFound(trimmed) ||
-               sessionAborted.IsMatch(trimmed) ||
-               CatalogRecognizers.IsCataloguedAbort(trimmed) ||
+               CatalogRecognizers.IsAbort(trimmed) ||
                shellReconfiguring.IsMatch(trimmed) ||
                unknownAttachedShell.IsMatch(trimmed) {
                 return canonical

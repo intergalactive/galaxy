@@ -169,9 +169,11 @@ internal shared class ReplayJson {
         if canonicalWorkdir == "/" {
             return true
         }
-        return canonicalWorkdir.Length == 3 && char.IsAsciiLetter(canonicalWorkdir[0]) &&
-               canonicalWorkdir[1] == ':' && canonicalWorkdir[2] == '/'
+        return canonicalWorkdir.Length == 3 && IsWindowsDrivePath(canonicalWorkdir)
     }
+
+    private func IsWindowsDrivePath(path string) bool ->
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '/'
 
     internal func NormalizePathValue(path string, workingDirectory string) string {
         if string.IsNullOrEmpty(path) {
@@ -202,7 +204,8 @@ internal shared class ReplayJson {
             }
             return normalized
         }
-        if normalized.StartsWith(workdir, StringComparison.OrdinalIgnoreCase) {
+        let comparison = if IsWindowsDrivePath(workdir) { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+        if normalized.StartsWith(workdir, comparison) {
             if normalized.Length == workdir.Length {
                 return ReplayPlaceholders.Workdir
             }
@@ -241,7 +244,8 @@ internal shared class ReplayJson {
                 let _ = builder.Append(Regex.Escape(segments[i]))
             }
         }
-        return Regex(builder.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+        let options = if IsWindowsDrivePath(canonical) { RegexOptions.CultureInvariant | RegexOptions.IgnoreCase } else { RegexOptions.CultureInvariant }
+        return Regex(builder.ToString(), options)
     }
 
     internal func ReplaceDirectoryInText(text string, pattern Regex?, canonicalDirectory string, placeholder string) string {

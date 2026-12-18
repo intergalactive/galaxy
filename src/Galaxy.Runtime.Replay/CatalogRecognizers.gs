@@ -14,7 +14,8 @@ internal shared class CatalogRecognizers {
     private let failedNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_027, 1)
     private let idleNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_028, 0)
     private let shellNotFound Regex = BuildExactSlotMatcher(StringKeys.S08_031, 0, "id", "[^\\s\\r\\n]+")
-    private let requestAborted Regex = BuildRequestAbortedMatcher()
+    private let abortMessagePattern string = BuildAbortMessagePattern()
+    private let requestAborted Regex = Regex("\\A" + abortMessagePattern + "\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
     private let handlerAborted Regex = BuildHandlerAbortedMatcher()
     private let backgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S18_029)
     private let subagentBackgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S11_006)
@@ -32,7 +33,7 @@ internal shared class CatalogRecognizers {
 
     internal func IsShellNotFound(text string) bool -> shellNotFound.IsMatch(text)
 
-    internal func IsCataloguedAbort(text string) bool -> requestAborted.IsMatch(text) || handlerAborted.IsMatch(text)
+    internal func IsAbort(text string) bool -> requestAborted.IsMatch(text) || handlerAborted.IsMatch(text)
 
     internal func TryExtractBackgroundStartAgentId(text string, out agentId string) bool {
         let match = MatchBackgroundStart(text)
@@ -88,11 +89,13 @@ internal shared class CatalogRecognizers {
 
     internal func IsLargeOutputSpill(text string) bool -> largeOutputHeader.IsMatch(text)
 
-    private func BuildRequestAbortedMatcher() Regex {
-        let plain = Regex.Escape(InterfaceStrings.Format(StringKeys.S05_006, 0).TrimEnd('.'))
-        let error = Regex.Escape(InterfaceStrings.Format(StringKeys.S05_006, 1).TrimEnd('.'))
-            .Replace(Regex.Escape("Error: "), "Error:\\s*", StringComparison.Ordinal)
-        return Regex("\\A(?:" + plain + "|" + error + ")\\.?\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+    private func BuildAbortMessagePattern() string {
+        let variants = List[string]()
+        for text in InterfaceStrings.Resolve(StringKeys.S05_006).Texts {
+            variants.Add(Regex.Escape(text.TrimEnd('.')).Replace(Regex.Escape("Error: "), "Error:\\s*", StringComparison.Ordinal))
+        }
+        variants.Add("(?:Error:\\s*)?Session aborted")
+        return "(?:" + string.Join("|", variants) + ")\\.?"
     }
 
     private func BuildHandlerAbortedMatcher() Regex {
@@ -101,7 +104,7 @@ internal shared class CatalogRecognizers {
         })
         let pattern = Regex.Escape(template)
             .Replace(Regex.Escape("Error: "), "(?:Error:\\s*)?", StringComparison.Ordinal)
-            .Replace(Regex.Escape("{MESSAGE}"), "Session aborted\\.?", StringComparison.Ordinal)
+            .Replace(Regex.Escape("{MESSAGE}"), abortMessagePattern, StringComparison.Ordinal)
             .Replace(Regex.Escape("{TOOL}"), "[^`\\r\\n]+", StringComparison.Ordinal)
             .Replace(Regex.Escape("{JSON}"), "[\\s\\S]*?", StringComparison.Ordinal)
         return Regex("\\A(?:<error>)?" + pattern + "(?:</error>)?\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)

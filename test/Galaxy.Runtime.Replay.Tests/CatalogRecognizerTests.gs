@@ -30,6 +30,14 @@ public class CatalogRecognizerTests {
                 StringSlot("tool", "view"), StringSlot("json", "{\"path\":\"a.gs\"}"),
                 StringSlot("message value", "Session aborted")
             }),
+            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+                StringSlot("tool", "view"), StringSlot("json", "{}"),
+                StringSlot("message value", InterfaceStrings.Format(StringKeys.S05_006, 0))
+            }),
+            "<error>" + InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+                StringSlot("tool", "view"), StringSlot("json", "{}"),
+                StringSlot("message value", InterfaceStrings.Format(StringKeys.S05_006, 1))
+            }) + "</error>",
             "Cannot run command while shell context is reconfiguring.",
             "shellId: 42 not found or was never created. Please supply a valid shell ID.",
             "Unknown attached-shell handle: sh-9"

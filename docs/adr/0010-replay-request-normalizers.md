@@ -59,11 +59,16 @@ reflection.
      tool-call argument serialization preserves JSON key order and normalizes
      empty arguments to `{}`.
    - Working-directory and Windows relative-path normalization use pure string
-     and invariant regex logic with no OS-dependent `Path` calls, so Windows
-     and Unix inputs normalize identically on every OS leg.
+     and invariant regex logic with no OS-dependent `Path` calls. Match
+     Windows drive paths case-insensitively and Unix paths case-sensitively,
+     on every host. The unqualified “case-insensitive” in 19 §3 needs
+     clarification to avoid equating distinct Unix paths.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
+   - MCP skill aliases only change identity attributes and matching URI
+     components, not instructions. Compaction payloads already represented
+     by a canonical SHA-256 digest are not hashed again.
    - `ReplayRequestComparer` compares normalized requests by deep JSON equality
      without rounding JSON numbers. It reports exact JSON paths, difference
      kinds, and expected/actual previews on divergence.

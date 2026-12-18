@@ -81,6 +81,14 @@ public class RuleCoverageAndGoldenTests {
         })
         let nativePayload = "{\"opaque\":\"token-123\",\"version\":1}"
         let payloadDigest = "sha256:4978811710c0b0cd9c788b17b285f25002355ed022ed473372d07d2fa76625de"
+        let mcpBody = "\nKeep srv-uuid-1234 and 9f8e7d6c5b4a in these instructions.\n</skill-context>\n"
+        let mcpHeader = "<skill-context source=\"mcp\" name=\"docs:guide-9f8e7d6c5b4a\" server-id=\"srv-uuid-1234\" server-name=\"srv-uuid-1234\" " +
+            "uri=\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/\" manifest=\"abcdef0123456789\">"
+        let mcpExpectedHeader = "<skill-context source=\"mcp\" name=\"docs:guide-mcp-hash-0\" server-id=\"mcp-server-0\" server-name=\"srv-uuid-1234\" " +
+            "uri=\"mcp://mcp-server-0/guide-mcp-hash-0/SKILL.md?ref=9f8e7d6c5b4a#srv-uuid-1234\" root-uri=\"mcp://mcp-server-0/guide-mcp-hash-0/\" manifest=\"mcp-manifest-0\">"
+        let innerJson = "{\"z\":1,\"a\":{\"b\":2,\"a\":3}}"
+        let sortedInnerJson = "{\"a\":{\"a\":3,\"b\":2},\"z\":1}"
+        let successJson = "{\"resultType\":\"success\",\"textResultForLlm\":${JsonString(innerJson)}}"
         let authHeaders = Dictionary[string, string](StringComparer.Ordinal)
         authHeaders["Authorization"] = "Bearer ignored-token"
         authHeaders["X-Request-Id"] = "req-999"
@@ -193,9 +201,9 @@ public class RuleCoverageAndGoldenTests {
             ),
             RuleGoldenCase(
                 "S2.11",
-                "native compaction payload hashed with SHA-256 while summary text stays exact",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"<summary>kept verbatim</summary>\",\"__galaxyNativeCompaction\":$nativePayload}]}",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"<summary>kept verbatim</summary>\",\"__galaxyNativeCompaction\":\"$payloadDigest\"}]}"
+                "native compaction hashes raw payloads and preserves canonical SHA-256 digests",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"<summary>kept verbatim</summary>\",\"__galaxyNativeCompaction\":$nativePayload},{\"role\":\"user\",\"content\":\"already digested\",\"__galaxyNativeCompaction\":\"$payloadDigest\"}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"<summary>kept verbatim</summary>\",\"__galaxyNativeCompaction\":\"$payloadDigest\"},{\"role\":\"user\",\"content\":\"already digested\",\"__galaxyNativeCompaction\":\"$payloadDigest\"}]}"
             ),
             RuleGoldenCase(
                 "S2.12",
@@ -223,9 +231,9 @@ public class RuleCoverageAndGoldenTests {
             ),
             RuleGoldenCase(
                 "S2.16",
-                "MCP skill-context server ids and content-hash skill names aliased while trailing prompt stays normalized",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"<skill-context source=\\\"mcp\\\" name=\\\"docs:guide-9f8e7d6c5b4a\\\" server-id=\\\"srv-uuid-1234\\\" server-name=\\\"docs\\\" uri=\\\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/SKILL.md\\\" root-uri=\\\"mcp://srv-uuid-1234/guide-9f8e7d6c5b4a/\\\" manifest=\\\"abcdef0123456789\\\">\\nBody\\n</skill-context>\\n<reminder>drop</reminder>\\nPrompt\"}]}",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"<skill-context source=\\\"mcp\\\" name=\\\"docs:guide-mcp-hash-0\\\" server-id=\\\"mcp-server-0\\\" server-name=\\\"docs\\\" uri=\\\"mcp://mcp-server-0/guide-mcp-hash-0/SKILL.md\\\" root-uri=\\\"mcp://mcp-server-0/guide-mcp-hash-0/\\\" manifest=\\\"mcp-manifest-0\\\">\\nBody\\n</skill-context>\\nPrompt\"}]}"
+                "MCP aliases are limited to identity attributes and URI components, not instructions or URI queries and fragments",
+                "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpHeader + mcpBody + "<reminder>drop</reminder>\nPrompt")}}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":${JsonString(mcpExpectedHeader + mcpBody + "Prompt")}}]}"
             ),
             RuleGoldenCase(
                 "S2.17",
@@ -235,9 +243,9 @@ public class RuleCoverageAndGoldenTests {
             ),
             RuleGoldenCase(
                 "S2.18",
-                "tool JSON success envelope unwrapped and other JSON keys sorted",
-                "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"{\\\"resultType\\\":\\\"success\\\",\\\"textResultForLlm\\\":\\\"ok\\\"}\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"{\\\"z\\\":1,\\\"a\\\":2}\"}]}",
-                "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"toolcall_0\",\"content\":\"ok\"},{\"role\":\"tool\",\"tool_call_id\":\"toolcall_1\",\"content\":\"{\\\"a\\\":2,\\\"z\\\":1}\"}]}"
+                "JSON inside string and object success envelopes is sorted in the unwrapping pass",
+                "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(successJson)}},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":$successJson},{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":${JsonString(innerJson)}}]}",
+                "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"toolcall_0\",\"content\":${JsonString(sortedInnerJson)}},{\"role\":\"tool\",\"tool_call_id\":\"toolcall_1\",\"content\":${JsonString(sortedInnerJson)}},{\"role\":\"tool\",\"tool_call_id\":\"toolcall_2\",\"content\":${JsonString(sortedInnerJson)}}]}"
             ),
             RuleGoldenCase(
                 "S2.19",
@@ -310,9 +318,9 @@ public class RuleCoverageAndGoldenTests {
             ),
             RuleGoldenCase(
                 "S3.06",
-                "apply_patch file headers and path-like tool arguments normalized to workdir and forward slashes",
-                "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\n*** Update File: C:\\\\Users\\\\Dev\\\\Project\\\\src\\\\A.gs\\n*** Move to: src\\\\B.gs\\n*** End Patch\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\src\\\",\\\"paths\\\":[\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\a.gs\\\"],\\\"file_path\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\b.gs\\\",\\\"filePath\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\c.gs\\\",\\\"cwd\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\",\\\"directory\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\dir\\\"}\"}}]}]}",
-                "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\n*** Update File: ${ReplayPlaceholders.Workdir}/src/A.gs\\n*** Move to: src/B.gs\\n*** End Patch\"}},{\"id\":\"toolcall_1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"path\\\":\\\"${ReplayPlaceholders.Workdir}/src\\\",\\\"paths\\\":[\\\"${ReplayPlaceholders.Workdir}/a.gs\\\"],\\\"file_path\\\":\\\"${ReplayPlaceholders.Workdir}/b.gs\\\",\\\"filePath\\\":\\\"${ReplayPlaceholders.Workdir}/c.gs\\\",\\\"cwd\\\":\\\"${ReplayPlaceholders.Workdir}\\\",\\\"directory\\\":\\\"${ReplayPlaceholders.Workdir}/dir\\\"}\"}}]}]}",
+                "apply_patch headers preserve CRLF boundaries and path-like arguments normalize to forward slashes",
+                "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\r\\n*** Update File: C:\\\\Users\\\\Dev\\\\Project\\\\src\\\\A.gs\\r\\n*** Move to: src\\\\B.gs\\r\\n*** End Patch\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\src\\\",\\\"paths\\\":[\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\a.gs\\\"],\\\"file_path\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\b.gs\\\",\\\"filePath\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\c.gs\\\",\\\"cwd\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\",\\\"directory\\\":\\\"C:\\\\\\\\Users\\\\\\\\Dev\\\\\\\\Project\\\\\\\\dir\\\"}\"}}]}]}",
+                "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\r\\n*** Update File: ${ReplayPlaceholders.Workdir}/src/A.gs\\r\\n*** Move to: src/B.gs\\r\\n*** End Patch\"}},{\"id\":\"toolcall_1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"path\\\":\\\"${ReplayPlaceholders.Workdir}/src\\\",\\\"paths\\\":[\\\"${ReplayPlaceholders.Workdir}/a.gs\\\"],\\\"file_path\\\":\\\"${ReplayPlaceholders.Workdir}/b.gs\\\",\\\"filePath\\\":\\\"${ReplayPlaceholders.Workdir}/c.gs\\\",\\\"cwd\\\":\\\"${ReplayPlaceholders.Workdir}\\\",\\\"directory\\\":\\\"${ReplayPlaceholders.Workdir}/dir\\\"}\"}}]}]}",
                 workdirOpts
             ),
 
@@ -400,9 +408,9 @@ public class RuleCoverageAndGoldenTests {
             // Extra Unix working-directory golden pair for S3.01
             RuleGoldenCase(
                 "S3.01",
-                "Unix working directory replaced case-insensitively with workdir placeholder",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"Open /HOME/dev/Project/src/App.gs\"}]}",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"Open ${ReplayPlaceholders.Workdir}/src/App.gs\"}]}",
+                "Unix working directory matches exact case in message text and tool path arguments",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Open /home/dev/project/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"/home/dev/project/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Open ${ReplayPlaceholders.Workdir}/a.gs and /HOME/dev/Project/a.gs\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"toolcall_0\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"paths\\\":[\\\"${ReplayPlaceholders.Workdir}/a.gs\\\",\\\"/HOME/dev/Project/a.gs\\\"]}\"}}]}]}",
                 unixWorkdirOpts
             )
         }
@@ -453,6 +461,28 @@ public class RuleCoverageAndGoldenTests {
         let expectedNormalized = BuildExpectedFromRaw(testCase.ExpectedAfterJson)
         let comparison = ReplayRequestComparer.Compare(expectedNormalized, actual)
         Assert.True(comparison.IsEqual, "[$ruleId: $label]\n${comparison.FormatReport()}\nActual JSON: ${actual.ToJson()}")
+    }
+
+    @Fact
+    public func BuiltInNormalizationIsIdempotentAcrossGoldenCorpus() {
+        for testCase in cases {
+            let first = ReplayRequestNormalizer.NormalizeJson(testCase.BeforeJson, testCase.Options, testCase.Headers, testCase.Endpoint).ToJson()
+            let second = ReplayRequestNormalizer.NormalizeJson(first, testCase.Options).ToJson()
+            Assert.True(first == second, "[${testCase.RuleId}: ${testCase.Label}]\nFirst: $first\nSecond: $second")
+        }
+    }
+
+    @Fact
+    public func UnclosedNoticesPreserveTheirTextWithOneForwardScan() {
+        let malformed = string.Concat(Enumerable.Repeat("<reminder>", 4096))
+        let prefix = "Lead\n\n<reminder kind=\"test\">drop</reminder>\n\nTail "
+        for scale in []int32{1, 2} {
+            let suffix = string.Concat(Enumerable.Repeat(malformed, scale))
+            let input = prefix + suffix
+            let output = MessageBlockHelper.StripXmlBlock(input, "reminder", out let scanned)
+            Assert.Equal("Lead\n\nTail " + suffix, output)
+            Assert.InRange(scanned, suffix.Length, input.Length)
+        }
     }
 
     private func BuildExpectedFromRaw(expectedJson string) NormalizedReplayRequest {

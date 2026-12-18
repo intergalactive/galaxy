@@ -7,30 +7,62 @@ import System.Text
 import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Runtime.Replay.Tests")
+
 internal shared class MessageBlockHelper {
-    internal func StripXmlBlock(text string, tagName string) string {
-        let pattern = Regex("<" + tagName + "(?:\\s[^>]*)?>[\\s\\S]*?</" + tagName + ">", RegexOptions.CultureInvariant)
-        var current = text
-        while true {
-            let match = pattern.Match(current)
-            if !match.Success {
+    internal func StripXmlBlock(text string, tagName string) string -> StripXmlBlock(text, tagName, out _)
+
+    internal func StripXmlBlock(text string, tagName string, out scannedPositions int32) string {
+        let opening = "<" + tagName
+        let closing = "</" + tagName + ">"
+        var output StringBuilder? = nil
+        var search = 0
+        var retained = 0
+        scannedPositions = 0
+        while search < text.Length {
+            let start = text.IndexOf('<', search)
+            if start < 0 {
+                scannedPositions += text.Length - search
                 break
             }
-            let start = match.Index
-            let end = match.Index + match.Length
-            let hasDoubleBefore = start >= 2 && current[start - 1] == '\n' && current[start - 2] == '\n'
-            let hasDoubleAfter = end + 1 < current.Length && current[end] == '\n' && current[end + 1] == '\n'
-            let hasSingleBefore = start >= 1 && current[start - 1] == '\n'
-            let hasSingleAfter = end < current.Length && current[end] == '\n'
-            if hasDoubleBefore && hasDoubleAfter {
-                current = current.Substring(0, start) + current.Substring(end + 2)
-            } else if hasSingleBefore && hasSingleAfter {
-                current = current.Substring(0, start) + current.Substring(end + 1)
-            } else {
-                current = current.Substring(0, start) + current.Substring(end)
+            scannedPositions += start + 1 - search
+            search = start + 1
+            let boundary = start + opening.Length
+            if boundary >= text.Length || (text[boundary] != '>' && !char.IsWhiteSpace(text[boundary])) ||
+               string.CompareOrdinal(text, start, opening, 0, opening.Length) != 0 {
+                continue
             }
+            let tagEnd = text.IndexOf('>', boundary)
+            if tagEnd < 0 {
+                scannedPositions += text.Length - search
+                break
+            }
+            let close = text.IndexOf(closing, tagEnd + 1, StringComparison.Ordinal)
+            if close < 0 {
+                scannedPositions += text.Length - search
+                break
+            }
+            let end = close + closing.Length
+            scannedPositions += end - search
+            if output == nil {
+                output = StringBuilder(text.Length)
+            }
+            let _ = output.Append(text, retained, start - retained)
+            retained = end
+            if output.Length > 0 && output[output.Length - 1] == '\n' && retained < text.Length && text[retained] == '\n' {
+                retained += 1
+                scannedPositions += 1
+                if output.Length > 1 && output[output.Length - 2] == '\n' && retained < text.Length && text[retained] == '\n' {
+                    retained += 1
+                    scannedPositions += 1
+                }
+            }
+            search = retained
         }
-        return current
+        if output == nil {
+            return text
+        }
+        return output.Append(text, retained, text.Length - retained).ToString()
     }
 }
 
@@ -223,9 +255,14 @@ internal class NativeCompactionPayloadDigestRule : IReplayNormalizationRule {
     public prop Name string -> "native-compaction-payload-digest"
     public prop Order int32 -> 17
 
+    private let canonicalDigest Regex = Regex("\\Asha256:[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)
+
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
             if item is JsonObject msg && msg.TryGetPropertyValue("__galaxyNativeCompaction", out let payload) && payload != nil {
+                if ReplayJson.TryGetString(payload, out let digest) && canonicalDigest.IsMatch(digest) {
+                    continue
+                }
                 msg["__galaxyNativeCompaction"] = JsonValue.Create(ReplayJson.Sha256Digest(payload))
             }
         }
@@ -310,14 +347,16 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     public prop Name string -> "mcp-skill-context-alias"
     public prop Order int32 -> 22
 
-    private let mcpBlock Regex = Regex(
-        "<skill-context\\b(?=[^>]*\\bsource=\"mcp\")[^>]*>[\\s\\S]*?</skill-context>",
+    private const closingTag string = "</skill-context>"
+    private let openTag Regex = Regex("<skill-context(?=[\\s>])[^>]*>", RegexOptions.CultureInvariant)
+    private let attributes Regex = Regex(
+        "\\s+(?<key>[^\\s=<>/]+)\\s*=\\s*(?:\"(?<value>[^\"]*)\"|'(?<value>[^']*)')",
         RegexOptions.CultureInvariant
     )
-    private let openTag Regex = Regex("<skill-context\\b[^>]*>", RegexOptions.CultureInvariant)
-    private let serverIdAttr Regex = Regex("(\\bserver-id=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
-    private let manifestAttr Regex = Regex("(\\bmanifest=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
-    private let nameAttr Regex = Regex("(\\bname=\")([^\"]+)(\")", RegexOptions.CultureInvariant)
+    private let resourceUri Regex = Regex(
+        "\\A(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?<authority>[^/?#]*)(?<path>[^?#]*)(?<tail>[?#].*)?\\z",
+        RegexOptions.CultureInvariant
+    )
     private let contentHashSegment Regex = Regex(
         "(?<=[:/_-]|^)(?:sha256:[0-9a-fA-F]{6,}|(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{8,})(?=$|[:/_.-])",
         RegexOptions.CultureInvariant
@@ -437,42 +476,74 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         if !text.Contains("<skill-context", StringComparison.Ordinal) {
             return text
         }
-        return mcpBlock.Replace(text, m -> NormalizeBlock(state, m.Value))
+        let output = StringBuilder(text.Length)
+        var cursor = 0
+        while cursor < text.Length {
+            let tag = openTag.Match(text, cursor)
+            if !tag.Success {
+                break
+            }
+            let headerEnd = tag.Index + tag.Length
+            let closing = text.IndexOf(closingTag, headerEnd, StringComparison.Ordinal)
+            if closing < 0 {
+                break
+            }
+            let end = closing + closingTag.Length
+            let _ = output.Append(text, cursor, tag.Index - cursor).Append(NormalizeHeader(state, tag.Value))
+                .Append(text, headerEnd, end - headerEnd)
+            cursor = end
+        }
+        return output.Append(text, cursor, text.Length - cursor).ToString()
     }
 
-    private func NormalizeBlock(state ReplayNormalizationState, block string) string {
-        var result = block
-        let tagMatch = openTag.Match(result)
-        if !tagMatch.Success {
-            return result
+    private func NormalizeHeader(state ReplayNormalizationState, header string) string {
+        let fields = Dictionary[string, string](StringComparer.Ordinal)
+        for attribute in attributes.Matches(header) {
+            let _ = fields.TryAdd(attribute.Groups["key"].Value, attribute.Groups["value"].Value)
         }
-        let header = tagMatch.Value
-        let serverMatch = serverIdAttr.Match(header)
-        if serverMatch.Success {
-            let rawServerId = serverMatch.Groups[2].Value
-            let alias = state.MapMcpServerId(rawServerId)
-            result = result.Replace(rawServerId, alias, StringComparison.Ordinal)
+        if !fields.TryGetValue("source", out let source) || source != "mcp" {
+            return header
         }
-        let manifestMatch = manifestAttr.Match(openTag.Match(result).Value)
-        if manifestMatch.Success {
-            let rawManifest = manifestMatch.Groups[2].Value
-            let alias = state.MapMcpManifest(rawManifest)
-            result = manifestAttr.Replace(result, mm -> mm.Groups[1].Value + alias + mm.Groups[3].Value, 1)
-        }
-        let updatedHeader = openTag.Match(result).Value
-        let nameMatch = nameAttr.Match(updatedHeader)
-        if nameMatch.Success {
-            let rawName = nameMatch.Groups[2].Value
-            let hashes = List[string]()
-            for h in contentHashSegment.Matches(rawName) {
-                hashes.Add(h.Value)
-            }
-            for rawHash in hashes.OrderByDescending(s -> s.Length) {
-                let alias = state.MapMcpSkillHash(rawHash)
-                result = result.Replace(rawHash, alias, StringComparison.Ordinal)
+        let server = if fields.TryGetValue("server-id", out let id) { id } else { "" }
+        let serverAlias = if server.Length > 0 { state.MapMcpServerId(server) } else { "" }
+        let hashes = Dictionary[string, string](StringComparer.Ordinal)
+        if fields.TryGetValue("name", out let name) {
+            for hash in contentHashSegment.Matches(name) {
+                if !hashes.ContainsKey(hash.Value) {
+                    hashes.Add(hash.Value, state.MapMcpSkillHash(hash.Value))
+                }
             }
         }
-        return result
+        return attributes.Replace(header, attribute -> {
+            let value = attribute.Groups["value"]
+            let updated = switch attribute.Groups["key"].Value {
+                case "server-id": serverAlias
+                case "manifest": if value.Length > 0 { state.MapMcpManifest(value.Value) } else { value.Value }
+                case "name": ReplaceSkillHashes(value.Value, hashes)
+                case "uri" or "root-uri": NormalizeResourceUri(value.Value, server, serverAlias, hashes)
+                default: value.Value
+            }
+            let offset = value.Index - attribute.Index
+            return attribute.Value.Substring(0, offset) + updated + attribute.Value.Substring(offset + value.Length)
+        })
+    }
+
+    private func ReplaceSkillHashes(value string, hashes Dictionary[string, string]) string {
+        return contentHashSegment.Replace(value, hash ->
+            if hashes.TryGetValue(hash.Value, out let alias) { alias } else { hash.Value })
+    }
+
+    private func NormalizeResourceUri(value string, server string, alias string, hashes Dictionary[string, string]) string {
+        let uri = resourceUri.Match(value)
+        if !uri.Success {
+            return value
+        }
+        let scheme = uri.Groups["scheme"].Value
+        var authority = uri.Groups["authority"].Value
+        if scheme.Equals("mcp://", StringComparison.OrdinalIgnoreCase) && authority == server {
+            authority = alias
+        }
+        return scheme + authority + ReplaceSkillHashes(uri.Groups["path"].Value, hashes) + uri.Groups["tail"].Value
     }
 }
 
@@ -581,7 +652,7 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
         if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
            obj.TryGetPropertyValue("textResultForLlm", out let inner) {
             if ReplayJson.TryGetString(inner, out let innerText) {
-                value = innerText
+                value = if ReplayJson.TryParseJsonContainer(innerText, out let parsed) { ReplayJson.WriteSortedCompact(parsed) } else { innerText }
                 return true
             }
             value = ReplayJson.WriteSortedCompact(inner)

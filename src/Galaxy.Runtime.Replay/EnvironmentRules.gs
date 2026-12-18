@@ -370,7 +370,7 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
         StringComparer.Ordinal
     )
     private let patchHeader Regex = Regex(
-        "(?m)^(\\*\\*\\* (?:Add File|Update File|Delete File|Move to): )([^\\r\\n]+)$",
+        "(?m)^(\\*\\*\\* (?:Add File|Update File|Delete File|Move to): )([^\\r\\n]+)(?=\\r?$)",
         RegexOptions.CultureInvariant
     )
 

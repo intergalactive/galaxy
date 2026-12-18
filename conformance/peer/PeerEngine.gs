@@ -106,9 +106,7 @@ public class PeerEngine {
                 }
                 case "stdout" {
                     let line = payload.GetProperty("text").GetString()!!
-                    if line.Contains('\r') || line.Contains('\n') {
-                        throw InvalidDataException("stdout must contain exactly one line without CR or LF")
-                    }
+                    StreamPeerTransport.ValidateStdoutLine(line)
                     await transport.WriteStdoutLineAsync(line, token)
                 }
                 case "closeTransport" {
@@ -159,7 +157,7 @@ public class PeerEngine {
     private func EnsureNoQueuedInboundFrames(context string) {
         while transport.TryReadQueuedFrame(out let queued) {
             let kind = validator.ValidateClientToPeer(queued, pendingPeerRequestsById)
-            if kind == FrameKind.Request {
+            if kind == FrameKind.Request && !(transport is StreamPeerTransport) {
                 let idEl = queued.GetProperty("id")
                 let idKey = ApiSchemaValidator.RequestIdKey(idEl)
                 if inFlightClientIds.Contains(idKey) {
@@ -183,7 +181,7 @@ public class PeerEngine {
             throw EndOfStreamException("unexpected EOF while waiting for $context")
         }
         let kind = validator.ValidateClientToPeer(frame, pendingPeerRequestsById)
-        if kind == FrameKind.Request {
+        if kind == FrameKind.Request && !(transport is StreamPeerTransport) {
             let idEl = frame.GetProperty("id")
             let idKey = ApiSchemaValidator.RequestIdKey(idEl)
             if !inFlightClientIds.Add(idKey) {
@@ -364,8 +362,12 @@ public class PeerEngine {
         let frame = BuildReplyFrame(stored.Id, hasResult, if hasResult { matcher.Materialize(rawResult) } else { matcher.Materialize(rawError) })
         let _ = validator.ValidatePeerToClient(frame, stored.Method)
         stored.Replied = true
-        let _ = inFlightClientIds.Remove(stored.IdKey)
-        await transport.WriteFrameAsync(frame, token)
+        if let source = transport as StreamPeerTransport {
+            await source.WriteReplyAsync(stored.IdKey, frame, token)
+        } else {
+            await transport.WriteFrameAsync(frame, token)
+            let _ = inFlightClientIds.Remove(stored.IdKey)
+        }
     }
 
     private async func HandleSendAsync(payload JsonElement, token CancellationToken) Task {

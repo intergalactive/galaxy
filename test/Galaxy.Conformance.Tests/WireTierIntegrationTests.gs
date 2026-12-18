@@ -416,6 +416,38 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
+    public async func Teardown_AllowsPeerToFinishTimedWaitAfterFinalOutcome() Task {
+        using let dir = TestTempDirectory("peer-finishes-after-outcomes")
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-208\",\"title\":\"peer waits after last outcome\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," +
+            "{\"id\":\"last\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"result\":{\"ok\":true,\"message\":\"last\"}}}]," +
+            "\"peer\":[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}},{\"reply\":{\"to\":\"p\",\"result\":{\"ok\":true,\"message\":\"last\"}}}," +
+            "{\"wait\":{\"step\":\"last\"}},{\"wait\":{\"ms\":3000}},{\"exit\":{\"code\":0}}]}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data")).WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Null(result.Error)
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData("9.007199254740993e15", "9007199254740993", "rpcError")
+    @InlineData("-328e2", "-32800.0", "cancelled")
+    public async func RpcError_ReportsExactJsonCode(code string, expected string, kind string) Task {
+        using let dir = TestTempDirectory("peer-exact-rpc-error")
+        let scenario = SuiteJson.Parse(
+            "{\"id\":\"selftest-209\",\"title\":\"lossless rpc error code\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," +
+            "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"error\":{\"kind\":\"$kind\",\"code\":$expected}}}," +
+            "{\"op\":\"client.stop\"}]," +
+            "\"peer\":[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}},{\"reply\":{\"to\":\"p\",\"error\":{\"code\":$code,\"message\":\"test\"}}}]}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
+        Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
     public async func Teardown_RecordsEndOfOutcomesBeforeTerminatingPeer() Task {
         using let dir = TestTempDirectory("peer-end-before-cleanup")
         let scenario = SuiteJson.Parse(

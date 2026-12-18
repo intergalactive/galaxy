@@ -139,7 +139,11 @@ async func Main(args []string) Task[int32] {
 func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, stateFile string?, timeoutMs int32) Task[int32] {
     let waiter IStepWaiter? = if let sf = stateFile { StepStateTailer(sf) } else { nil }
     let (stdoutStream, closeStdout) = NativeStdio.OpenOwnedStdout()
-    let transport = StreamPeerTransport(Console.OpenStandardInput(), stdoutStream, Console.Error, closeStdout,
+    let stdin = Console.OpenStandardInput()
+    let transport = StreamPeerTransport(stdin, stdoutStream, Console.Error, () -> {
+        NativeStdio.CloseStdin(stdin)
+        closeStdout()
+    },
         NativeStdio.AvailableStdin, TimeProvider.System)
     let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
     return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs), transport, stdoutStream)

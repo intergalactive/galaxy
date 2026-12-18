@@ -1,10 +1,10 @@
 package Galaxy.Conformance.Peer
 
 import Galaxy.Contracts
+import Galaxy.Conformance.Patterns
 import Json.Schema
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
@@ -104,11 +104,8 @@ public class ApiSchemaValidator {
             if id.ValueKind == JsonValueKind.String {
                 return "s:" + id.GetString()!!
             }
-            if id.ValueKind == JsonValueKind.Number {
-                if id.TryGetInt64(out let signed) {
-                    return "n:" + signed.ToString(CultureInfo.InvariantCulture)
-                }
-                return "n:" + id.GetRawText()
+            if ExactJsonNumber.TryGetIntegerKey(id, out let integer) {
+                return "n:" + integer
             }
             throw InvalidDataException("invalid JSON-RPC request id kind '${id.ValueKind}'")
         }
@@ -266,9 +263,12 @@ public class ApiSchemaValidator {
 
     private func ValidateRequestId(id JsonElement, label string) {
         if id.ValueKind == JsonValueKind.Number {
-            if !IsJsonInteger(id) {
+            if !ExactJsonNumber.TryGetIntegerKey(id, out let integer) {
                 throw InvalidDataException("$label: numeric id must be an integer, got '${id.GetRawText()}'")
             }
+            // Some schema engines classify exponent spellings of zero as non-integers.
+            Evaluate(requestIdSchema, PeerJson.Parse(integer), label)
+            return
         } else if id.ValueKind != JsonValueKind.String {
             throw InvalidDataException("$label: id must be a string or integer, got ${id.ValueKind}")
         }
@@ -485,17 +485,4 @@ public class ApiSchemaValidator {
         return nil
     }
 
-    private func IsJsonInteger(value JsonElement) bool {
-        if value.ValueKind != JsonValueKind.Number {
-            return false
-        }
-        let raw = value.GetRawText()
-        if raw.IndexOfAny([]char{'.', 'e', 'E'}) < 0 {
-            return true
-        }
-        if value.TryGetDecimal(out let dec) {
-            return decimal.Truncate(dec) == dec
-        }
-        return false
-    }
 }

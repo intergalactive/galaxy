@@ -242,7 +242,7 @@
         "stderr": { "$ref": "#/$defs/line" },
         "stdout": {
           "$ref": "#/$defs/line",
-          "properties": { "text": { "not": { "pattern": "[\\r\\n]" } } }
+          "properties": { "text": { "not": { "pattern": "[\\r\\n]|^\\s*[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-([Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Yy][Pp][Ee])\\s*:" } } }
         },
         "closeTransport": { "type": "object", "maxProperties": 0 },
         "exit": {

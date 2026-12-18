@@ -29,9 +29,10 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   over overlapping patterns with isolated per-branch capture clones before
   committing), `reply`, `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
   or `step`), `stderr`, `stdout`, `closeTransport`, `exit`, and `quiet`.
-- Track in-flight client wire request IDs separately from script aliases,
-  rejecting duplicate in-flight IDs until answered while permitting reuse after
-  `reply`.
+- Register client wire request IDs as frames are decoded, separately from
+  script aliases. Reject duplicate IDs while the first reply is in flight.
+  Permit reuse after the reply write completes. Canonicalize numeric IDs as
+  exact integers (e.g. `1`, `1.0`, and `1e0`), distinct from strings.
 - Before succeeding on `closeTransport` or `exit`, the reader drains both its
   buffered bytes and a snapshot of bytes already readable on stdin. Unexpected
   frames, including a partial frame at the cutoff, fail the script without waiting
@@ -44,14 +45,14 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Use a single inbound frame reader feeding a channel so `quiet { ms }` checks
   for early frames on an injected `TimeProvider` without dropping or splitting
   bytes before subsequent `expect` entries.
-- Open stdout directly without initializing `Console.Out` and close any
-  duplicate pipe descriptor inherited from the runtime PAL on `closeTransport`
-  so clients observe immediate transport EOF while the peer process remains
-  alive for subsequent `stderr`, `wait`, or `exit` entries.
-- Keep `stdout` to one unframed line without CR or LF. Only validated JSON-RPC
-  writes may emit frames. If a blocked pipe prevents the normal timeout from
-  completing, the peer watchdog terminates with exit code 124; the runner
-  reports a missing terminal verdict.
+- Close both native pipe endpoints and any duplicate descriptors on
+  `closeTransport`, so clients see EOF on reads and a broken pipe on writes
+  while the peer remains alive for subsequent `stderr`, `wait`, or `exit`.
+- Keep `stdout` to one unframed line without CR, LF, or framing headers
+  (`Content-Length` and `Content-Type`, case-insensitive). Only validated
+  JSON-RPC writes may emit frames. If a blocked pipe prevents the normal
+  timeout from completing, the peer watchdog terminates with exit code 124;
+  the runner reports a missing terminal verdict.
 - When a script completes without an explicit `exit` and the transport is still
   open, wait for clean stdin EOF and fail if any unexpected trailing frame
   arrives. Accept and ignore standard `galaxy-runtime` launch flags so real SDK
@@ -95,9 +96,11 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
   own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
   written atomically via temp file + flush + move so concurrent incarnations
-  cannot overwrite each other. The runner signals end of outcomes before
-  requesting teardown, then gives the peer up to two seconds to record a terminal
-  verdict before forcing containment cleanup. After cleanup it verifies that
+  cannot overwrite each other. On successful step completion the runner
+  signals end of outcomes and closes driver input, then waits for peer
+  verdicts and natural process exit within the remaining five-minute execution
+  budget. If the tree stalls, the runner falls back to bounded containment
+  cleanup. After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures cleanly in JUnit XML without echoing raw payloads.
 - Running any selected, unskipped wire-tier scenario with a non-empty `peer`

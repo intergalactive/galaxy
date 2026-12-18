@@ -1,6 +1,7 @@
 package Galaxy.Conformance.Peer
 
 import System
+import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
 import System.Text.Json
@@ -32,6 +33,7 @@ public class StreamPeerTransport : IPeerTransport {
     private let pumpCts CancellationTokenSource = CancellationTokenSource()
     private let disconnectCts CancellationTokenSource = CancellationTokenSource()
     private let inputCutoff InboundCutoff
+    private let requests RequestLedger = RequestLedger()
     private let pump Task
     private var closed bool = false
 
@@ -62,6 +64,7 @@ public class StreamPeerTransport : IPeerTransport {
                     naturalEof = true
                     break
                 }
+                requests.Ingest(frame)
                 let _ = channel.Writer.TryWrite(InboundItem(frame, nil))
             }
         } catch (OperationCanceledException) {
@@ -148,14 +151,70 @@ public class StreamPeerTransport : IPeerTransport {
         await writer.WriteFrameAsync(frame, token)
     }
 
+    internal async func WriteReplyAsync(idKey string, frame JsonElement, token CancellationToken) Task {
+        let reply = requests.Reply(idKey, () -> WriteFrameAsync(frame, token))
+        await reply.ConfigureAwait(false)
+        requests.Complete(idKey, reply)
+    }
+
+    shared {
+        internal func ValidateStdoutLine(text string) {
+            if text.Contains('\r') || text.Contains('\n') {
+                throw InvalidDataException("stdout must contain exactly one line without CR or LF")
+            }
+            let colon = text.IndexOf(':')
+            if colon >= 0 {
+                let name = text.Substring(0, colon).Trim()
+                if name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) {
+                    throw InvalidDataException("stdout cannot emit a JSON-RPC framing header")
+                }
+            }
+        }
+    }
+
     public async func WriteStdoutLineAsync(text string, token CancellationToken) Task {
         if closed {
             throw InvalidOperationException("cannot write stdout after closeTransport")
         }
-        if text.Contains('\r') || text.Contains('\n') {
-            throw InvalidDataException("stdout must contain exactly one line without CR or LF")
-        }
+        ValidateStdoutLine(text)
         await writer.WriteRawLineAsync(text, token)
+    }
+
+    internal class RequestLedger {
+        private let gate Object = Object()
+        private let requests Dictionary[string, Task?] = Dictionary[string, Task?](StringComparer.Ordinal)
+
+        internal func Ingest(frame JsonElement) {
+            if frame.ValueKind != JsonValueKind.Object || !frame.TryGetProperty("method", out let method) ||
+               method.ValueKind != JsonValueKind.String || !frame.TryGetProperty("id", out let id) ||
+               (id.ValueKind != JsonValueKind.String && id.ValueKind != JsonValueKind.Number) {
+                return
+            }
+            let key = ApiSchemaValidator.RequestIdKey(id)
+            lock gate {
+                if requests.TryGetValue(key, out let reply) && (reply == nil || !reply.IsCompletedSuccessfully) {
+                    throw InvalidDataException("client->peer: duplicate in-flight request id ${id.GetRawText()}")
+                }
+                requests[key] = nil
+            }
+        }
+
+        internal func Reply(key string, write Func[Task]) Task {
+            lock gate {
+                let reply = write()
+                requests[key] = reply
+                return reply
+            }
+        }
+
+        internal func Complete(key string, reply Task) {
+            lock gate {
+                if requests.TryGetValue(key, out let prior) && prior == reply {
+                    let _ = requests.Remove(key)
+                }
+            }
+        }
     }
 
     public async func WriteStderrLineAsync(text string, token CancellationToken) Task {
@@ -167,6 +226,7 @@ public class StreamPeerTransport : IPeerTransport {
         if closed {
             return
         }
+        await SealInboundAsync(token)
         closed = true
         try {
             await writer.FlushAsync(token)
@@ -333,6 +393,9 @@ internal shared class NativeStdio {
     @DllImport("kernel32.dll", EntryPoint: "SetStdHandle", SetLastError: true)
     private func SetStdHandle(which int32, handle nint) int32;
 
+    @DllImport("kernel32.dll", EntryPoint: "CloseHandle", SetLastError: true)
+    private func CloseHandle(handle nint) int32;
+
     @DllImport("kernel32.dll", EntryPoint: "PeekNamedPipe", SetLastError: true)
     private func PeekNamedPipe(handle nint, buffer nint, size uint32, read nint, out available uint32, left nint) int32;
 
@@ -416,28 +479,48 @@ internal shared class NativeStdio {
             let fallback = Console.OpenStandardOutput()
             return (fallback, () -> fallback.Dispose())
         }
-        let dupFds = FindStdoutPipeDuplicates()
+        let dupFds = FindPipeDuplicates(1)
         let unixHandle = Microsoft.Win32.SafeHandles.SafeFileHandle(nint(1), true)
         let unixStream = FileStream(unixHandle, FileAccess.Write, 4096, false)
         return (unixStream, () -> {
             unixStream.Dispose()
             for fd in dupFds {
-                if OperatingSystem.IsLinux() {
-                    let _ = LinuxClose(fd)
-                } else if OperatingSystem.IsMacOS() {
-                    let _ = DarwinClose(fd)
-                }
+                CloseUnixFd(fd)
             }
         })
     }
 
-    // CoreCLR's Unix PAL duplicates stdout (e.g. fd 4) at startup. Close any duplicate FDs
-    // that reference the exact same stdout pipe inode so closeTransport signals EOF immediately.
-    private func FindStdoutPipeDuplicates() System.Collections.Generic.List[int32] {
+    internal func CloseStdin(stream Stream) {
+        stream.Dispose()
+        if OperatingSystem.IsWindows() {
+            let handle = GetStdHandle(StdInputHandle)
+            if handle != nint(0) && handle != nint(-1) {
+                let _ = SetStdHandle(StdInputHandle, nint(0))
+                let _ = CloseHandle(handle)
+            }
+        } else {
+            let duplicates = FindPipeDuplicates(0)
+            CloseUnixFd(0)
+            for fd in duplicates {
+                CloseUnixFd(fd)
+            }
+        }
+    }
+
+    private func CloseUnixFd(fd int32) {
+        if OperatingSystem.IsLinux() {
+            let _ = LinuxClose(fd)
+        } else if OperatingSystem.IsMacOS() {
+            let _ = DarwinClose(fd)
+        }
+    }
+
+    // Close any Unix PAL duplicates of the endpoint's pipe or socket as well as the standard fd.
+    private func FindPipeDuplicates(standardFd int32) System.Collections.Generic.List[int32] {
         let result = System.Collections.Generic.List[int32]()
         if OperatingSystem.IsLinux() {
             try {
-                let stdoutTarget = FileInfo("/proc/self/fd/1").LinkTarget
+                let stdoutTarget = FileInfo("/proc/self/fd/$standardFd").LinkTarget
                 if stdoutTarget == nil || (!stdoutTarget.StartsWith("pipe:[", StringComparison.Ordinal) &&
                                            !stdoutTarget.StartsWith("socket:[", StringComparison.Ordinal)) {
                     return result
@@ -462,7 +545,7 @@ internal shared class NativeStdio {
         if OperatingSystem.IsMacOS() {
             let mem = Marshal.AllocHGlobal(256)
             try {
-                if DarwinFstat(1, mem) != 0 {
+                if DarwinFstat(standardFd, mem) != 0 {
                     return result
                 }
                 let stdoutDev = Marshal.ReadInt32(mem, 0)

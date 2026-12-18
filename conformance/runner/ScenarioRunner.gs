@@ -108,17 +108,22 @@ public class ScenarioRunner {
     private async func StartDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
-        let beforeTerminate Func[Task]? = if let peerRun = session {
-            () -> AwaitPeerGraceAsync(peerRun, token)
+        let beforeTerminate Func[ProcessContainment, Task]? = if let peerRun = session {
+            child -> AwaitPeerCompletionAsync(peerRun, start, token, child)
         } else { nil }
         let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
-    internal async func AwaitPeerGraceAsync(session PeerRunSession, token CancellationToken) Task {
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(2), clock)
+    internal async func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
+                                                child ProcessContainment? = nil) Task {
+        let remaining = Execution.Budget() - clock.GetElapsedTime(start)
+        if !session.IsCompleting() || remaining <= TimeSpan.Zero {
+            return
+        }
+        using let deadline = CancellationTokenSource(remaining, clock)
         using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
-        await session.AwaitVerdictsAsync(clock, linked.Token).ConfigureAwait(false)
+        await session.AwaitVerdictsAsync(clock, linked.Token, child).ConfigureAwait(false)
     }
 
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
@@ -174,7 +179,9 @@ public class ScenarioRunner {
 }
 
 internal class Execution {
-    private let operationBudget TimeSpan = TimeSpan.FromMinutes(5)
+    shared {
+        internal func Budget() TimeSpan -> TimeSpan.FromMinutes(5)
+    }
     private let sdk string
     private let clock TimeProvider
     private let driver IDriver
@@ -244,7 +251,7 @@ internal class Execution {
         }
         let command = Command(scenario, step, op, id)
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(operationBudget, cancellation,
+        return WithDeadlineAsync(Budget(), cancellation,
                                  token -> SendStepAsync(command, step, id, started, token, cancellation))
     }
 
@@ -260,7 +267,7 @@ internal class Execution {
 
     private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(operationBudget, cancellation, token -> FinishAsync(id, step, started, token, cancellation))
+        return WithDeadlineAsync(Budget(), cancellation, token -> FinishAsync(id, step, started, token, cancellation))
     }
 
     private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
@@ -278,7 +285,7 @@ internal class Execution {
 
     private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
-        peerSession?.SignalEndOfScenario()
+        peerSession?.BeginCompletion()
         driver.CloseInput()
         if driver is DriverProcess {
             return ReadUntilEofAsync(cancellation)
@@ -458,7 +465,7 @@ internal class Execution {
         let (original, _) = issued
         let checkArrival Action[int64] = timestamp -> {
             cancellation.ThrowIfCancellationRequested()
-            if clock.GetElapsedTime(started, timestamp) >= operationBudget {
+            if clock.GetElapsedTime(started, timestamp) >= Budget() {
                 throw TimeoutException("driver operation timed out")
             }
         }

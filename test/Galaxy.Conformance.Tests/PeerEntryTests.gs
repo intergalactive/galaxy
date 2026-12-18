@@ -73,10 +73,13 @@ internal class InMemoryPeerHarness : IDisposable {
 
 internal class ManualStepWaiter : IStepWaiter {
     private let tcs TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var RequestedStep string? = nil
+    internal prop Requested Task -> entered.Task
 
     public func WaitForStepAsync(step string, token CancellationToken) Task {
         RequestedStep = step
+        let _ = entered.TrySetResult()
         return tcs.Task.WaitAsync(token)
     }
 
@@ -100,6 +103,54 @@ public class PeerEntryTests {
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{}}")
         let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
         Assert.Contains("expected Null, got Object", failure.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("Content-Length: 2")
+    @InlineData(" cOnTeNt-TyPe : application/json")
+    @InlineData("\u000bContent-Length: 2")
+    public async func Stdout_RejectsFramingHeadersBeforeSubsequentSend(text string) Task {
+        using let harness = InMemoryPeerHarness()
+        let script = PeerJson.Parse("[{\"stdout\":{\"text\":${JsonSerializer.Serialize(text)}}}," +
+            "{\"send\":{\"method\":\"session.lifecycle\",\"params\":{\"type\":\"ready\",\"sessionId\":\"s\"}}}]")
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+                .RunAsync(script, CancellationToken.None))
+        Assert.Contains("framing header", failure.Message, StringComparison.Ordinal)
+        harness.FinishPeerOutput()
+        Assert.Equal(JsonValueKind.Undefined, (await harness.ReadPeerFrameAsync()).ValueKind)
+    }
+
+    @Fact
+    public func RequestIdRemainsInFlightWhileReplyWriteIsPending() {
+        let ledger = StreamPeerTransport.RequestLedger()
+        let first = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
+        let reused = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"ping\"}")
+        let write = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let key = ApiSchemaValidator.RequestIdKey(first.GetProperty("id"))
+        ledger.Ingest(first)
+        let _ = ledger.Reply(key, () -> write.Task)
+        let failure = Assert.Throws[InvalidDataException](() -> ledger.Ingest(reused))
+        Assert.Contains("duplicate in-flight request id", failure.Message, StringComparison.Ordinal)
+        write.SetResult()
+        ledger.Ingest(reused)
+        ledger.Complete(key, write.Task)
+        let _ = Assert.Throws[InvalidDataException](() -> ledger.Ingest(reused))
+    }
+
+    @Fact
+    public async func DuplicateNumericId_IngestedBeforeReplyCannotBeHiddenByScriptOrder() Task {
+        using let harness = InMemoryPeerHarness()
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
+        await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}")
+        await harness.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        let script = PeerJson.Parse("[{\"expect\":{\"method\":\"ping\",\"as\":\"first\"}}," +
+            "{\"reply\":{\"to\":\"first\",\"result\":{\"ok\":true,\"message\":\"pong\"}}}," +
+            "{\"expect\":{\"method\":\"ping\"}}]")
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() ->
+            PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+                .RunAsync(script, CancellationToken.None))
+        Assert.Contains("duplicate in-flight request id", failure.Message, StringComparison.Ordinal)
     }
 
     @Theory
@@ -583,19 +634,21 @@ public class PeerEntryTests {
     public async func CloseTransport_ClosesOutputWithoutExitingAndBlocksFurtherTransportOps() Task {
         let clock = ManualTimeProvider()
         using let harness = InMemoryPeerHarness()
+        let waiter = ManualStepWaiter()
         let script = PeerJson.Parse(
-            "[{\"closeTransport\":{}},{\"stderr\":{\"text\":\"still-alive\"}},{\"wait\":{\"ms\":100}},{\"exit\":{\"code\":0}}]"
+            "[{\"closeTransport\":{}},{\"stderr\":{\"text\":\"still-alive\"}},{\"wait\":{\"step\":\"release\"}},{\"exit\":{\"code\":0}}]"
         )
-        let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, clock, false)
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, waiter, clock, false)
         let run = engine.RunAsync(script, CancellationToken.None)
 
         // Client observes EOF on stdout BEFORE the peer finishes its wait/exit!
         let eof = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(3))
         Assert.Equal(JsonValueKind.Undefined, eof.ValueKind)
+        await waiter.Requested.WaitAsync(TimeSpan.FromSeconds(3))
         Assert.False(run.IsCompleted)
         Assert.Contains("still-alive", harness.StderrText, StringComparison.Ordinal)
 
-        clock.Advance(TimeSpan.FromMilliseconds(100))
+        waiter.Release()
         let outcome = await run.WaitAsync(TimeSpan.FromSeconds(3))
         Assert.Equal(0, outcome.ExitCode)
         Assert.True(outcome.ExplicitExit)
@@ -634,6 +687,11 @@ public class PeerEntryTests {
             let buf = [16]uint8
             let read = await proc.StandardOutput.BaseStream.ReadAsync(buf, 0, buf.Length).WaitAsync(TimeSpan.FromSeconds(5))
             Assert.Equal(0, read)
+            Assert.False(proc.HasExited)
+            let stdin = proc.StandardInput.BaseStream
+            let bytes = Encoding.ASCII.GetBytes("must not reach closed transport")
+            let _ = await Assert.ThrowsAnyAsync[IOException](() ->
+                stdin.WriteAsync(bytes, 0, bytes.Length).WaitAsync(TimeSpan.FromSeconds(5)))
             Assert.False(proc.HasExited)
 
             File.AppendAllText(stateFile, "{\"step\":\"release\",\"outcome\":{\"kind\":\"result\",\"step\":\"release\",\"value\":null}}\n")
@@ -818,7 +876,7 @@ public class PeerEntryTests {
         await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"a\"}}")
         let r1 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Equal("first", r1.GetProperty("result").GetProperty("message").GetString())
-        await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"b\"}}")
+        await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"ping\",\"params\":{\"message\":\"b\"}}")
         let r2 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Equal("second", r2.GetProperty("result").GetProperty("message").GetString())
         reuse.CloseClientInput()

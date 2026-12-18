@@ -488,7 +488,7 @@ public class RunnerTests {
     }
 
     @Fact
-    public async func PeerVerdictGrace_ForceCleansUpAfterRunnerDeadline() Task {
+    public async func PeerCompletion_ForceCleansUpAfterRemainingRunnerBudget() Task {
         using let directory = TestTempDirectory("conformance-peer-grace")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let clock = ManualTimeProvider()
@@ -499,21 +499,24 @@ public class RunnerTests {
         using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
         let armed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let terminate = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let start = clock.GetTimestamp()
         let driver = DriverProcess(child, clock, grace -> {
             let _ = terminate.TrySetResult()
             return child.TerminateAsync(grace)
         }, beforeTerminate: () -> {
-            let wait = runner.AwaitPeerGraceAsync(peer, watchdog.Token)
+            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token)
             let _ = armed.TrySetResult()
             return wait
         })
         let retained = RetainedDrivers()
-        let run = runner.RunDriverAsync(driver, scenario, directory.Path, clock.GetTimestamp(), retained, watchdog.Token, peer)
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
         try {
             await armed.Task.WaitAsync(watchdog.Token)
             Assert.Contains("\"eof\":true", File.ReadAllText(peer.StateFilePath), StringComparison.Ordinal)
             Assert.False(terminate.Task.IsCompleted)
-            clock.Advance(TimeSpan.FromSeconds(2))
+            clock.Advance(TimeSpan.FromSeconds(3))
+            Assert.False(terminate.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(3))
             await terminate.Task.WaitAsync(watchdog.Token)
             let result = await run.WaitAsync(watchdog.Token)
             Assert.Null(result.Error)

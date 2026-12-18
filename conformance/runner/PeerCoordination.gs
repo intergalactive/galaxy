@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
 import System.IO
@@ -30,6 +31,7 @@ public class PeerRunSession : IDisposable {
     private let stateGate Object = Object()
     private var disposed int32 = 0
     private var outcomesEnded bool = false
+    private var completing bool = false
 
     shared {
         public func ScenarioRequiresPeer(scenario JsonElement) bool {
@@ -128,14 +130,31 @@ public class PeerRunSession : IDisposable {
 
     public func SignalEndOfScenario() {
         lock stateGate {
-            if !outcomesEnded {
-                AppendStateLine(Encoding.UTF8.GetBytes("{\"eof\":true}\n"))
-                outcomesEnded = true
-            }
+            EndOutcomesLocked()
         }
     }
 
-    internal async func AwaitVerdictsAsync(clock TimeProvider, token CancellationToken) Task {
+    internal func BeginCompletion() {
+        lock stateGate {
+            EndOutcomesLocked()
+            completing = true
+        }
+    }
+
+    internal func IsCompleting() bool {
+        lock stateGate {
+            return completing
+        }
+    }
+
+    private func EndOutcomesLocked() {
+        if !outcomesEnded {
+            AppendStateLine(Encoding.UTF8.GetBytes("{\"eof\":true}\n"))
+            outcomesEnded = true
+        }
+    }
+
+    internal async func AwaitVerdictsAsync(clock TimeProvider, token CancellationToken, child ProcessContainment?) Task {
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
         let failures = List[string]()
@@ -144,8 +163,14 @@ public class PeerRunSession : IDisposable {
             completed.Clear()
             failures.Clear()
             ReadVerdicts(started, completed, failures)
-            if completed.Count >= started.Count &&
-                (failures.Count > 0 || !RequiresLaunch || completed.Count >= ExpectedIncarnations) {
+            if let contained = child {
+                // Verdicts are written before exit. Let the driver reap the peer rather than
+                // signaling a process that has completed its script and is already exiting.
+                if (await contained.GetLiveMembersAsync().ConfigureAwait(false)).Count == 0 {
+                    return
+                }
+            } else if completed.Count >= started.Count &&
+                      (failures.Count > 0 || !RequiresLaunch || completed.Count >= ExpectedIncarnations) {
                 return
             }
             await Task.Delay(TimeSpan.FromMilliseconds(25), clock, token).ConfigureAwait(false)

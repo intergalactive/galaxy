@@ -152,6 +152,19 @@ public class PatternMatcher {
 }
 
 public shared class ExactJsonNumber {
+    public func TryGetIntegerKey(value JsonElement, out key string) bool {
+        key = ""
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (coefficient, exponent) = Normalize(value)
+        if exponent.Sign < 0 {
+            return false
+        }
+        key = if exponent.IsZero { coefficient } else { coefficient + "e" + exponent.ToString(CultureInfo.InvariantCulture) }
+        return true
+    }
+
     public func TryGetNonNegativeInt32(value JsonElement, out result int32) bool {
         result = 0
         if value.ValueKind != JsonValueKind.Number {

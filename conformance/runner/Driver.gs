@@ -109,11 +109,12 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         }
 
         internal async func StartWithGraceAsync(path string, supervisor ContainmentLaunch, clock TimeProvider,
-                                               token CancellationToken, beforeTerminate Func[Task]?) Task[DriverProcess] {
+                                               token CancellationToken, beforeTerminate Func[ProcessContainment, Task]?) Task[DriverProcess] {
             ArgumentNullException.ThrowIfNull(clock)
             let launch = ContainmentLaunch(Path.GetFullPath(path), []string{"--conformance-protocol", "1"})
             let child = await ProcessContainment.StartAsync(launch, supervisor, token)
-            return DriverProcess(child, clock, beforeTerminate: beforeTerminate)
+            let complete Func[Task]? = if let finish = beforeTerminate { () -> finish(child) } else { nil }
+            return DriverProcess(child, clock, beforeTerminate: complete)
         }
 
         internal func Combine(first string?, second string?) string? {

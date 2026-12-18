@@ -323,7 +323,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             }
             let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')
             let _ = output.Append(text, cursor, pathStart - cursor)
-            let _ = output.Append("/session-state/cleared-results/").Append(fileName)
+            let _ = output.Append(ReplayPlaceholders.ClearedResultsPath).Append(fileName)
             cursor = fileEnd
         }
         return output.ToString()
@@ -406,9 +406,9 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     private let statusFields Regex = Regex(
         "\\A(?<identity>agent_id: [^,]+, agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
-        "(?:, model: [^,\\s]+)?(?<running>(?:, current_intent: \".*\")?(?:, tool_calls_completed: [0-9]+)?)" +
+        "(?:, model: [^,\\s]+)?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
-        "(?<suffix>(?:[ .(].*)?)\\z",
+        "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
         RegexOptions.CultureInvariant
     )
     private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\]\\r?\\n?", RegexOptions.CultureInvariant)
@@ -492,15 +492,29 @@ internal class PerTestExtraNormalizersRule : IReplayNormalizationRule {
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
                 let (normalizedTool, rawTool) = state.ResolveToolNames(msg)
-                state.TransformMessageTextParts(msg, text -> {
-                    var current = text
-                    for extra in state.Options.ExtraToolNormalizers {
-                        if extra.MatchesTool(normalizedTool, rawTool) {
-                            current = extra.Apply(current)
+                for extra in state.Options.ExtraToolNormalizers {
+                    if !extra.MatchesTool(normalizedTool, rawTool) {
+                        continue
+                    }
+                    if extra.DecodeJsonStringValues {
+                        state.TransformMessageTextParts(msg, text -> extra.Apply(text))
+                    } else if msg.TryGetPropertyValue("content", out let content) && content != nil {
+                        if ReplayJson.TryGetString(content, out let text) {
+                            let updated = extra.Apply(text)
+                            if updated != text {
+                                msg["content"] = JsonValue.Create(updated)
+                            }
+                        } else {
+                            let json = ReplayJson.WriteCompact(content)
+                            let updated = extra.Apply(json)
+                            if updated != json {
+                                msg["content"] = if ReplayJson.TryParseJsonContainer(updated, out let parsed) { parsed } else {
+                                    JsonValue.Create(updated)
+                                }
+                            }
                         }
                     }
-                    return current
-                })
+                }
             }
         }
     }

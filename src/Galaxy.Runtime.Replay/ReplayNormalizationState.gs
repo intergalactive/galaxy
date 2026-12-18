@@ -70,43 +70,67 @@ public class ReplayNormalizationState {
 
     internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool) {
         if UserParts.TryGetValue(msg, out let parts) {
-            var changed = false
-            let ranges = MessageBlockHelper.MemoryRanges(ReplayJson.GetStringOrEmpty(msg, "content"))
-            var offset = 0
-            var rangeIndex = 0
-            for part in parts {
-                let (updated, nextRange) = if part.IsImage { (part.Text, rangeIndex) } else {
-                    MessageBlockHelper.OutsideMemories(part.Text, text ->
-                        TransformDecodedText(text, transform), ranges, offset, rangeIndex)
-                }
-                rangeIndex = nextRange
-                offset += part.Text.Length + 1
-                if updated != part.Text {
-                    part.Text = updated
-                    if markRemovalOnChange {
-                        let _ = UserMessageHadRemovals.Add(msg)
-                    }
-                    changed = true
-                }
-            }
-            if changed {
-                msg["content"] = JsonValue.Create(string.Join("\n", parts.Select(p -> p.Text)))
+            if TransformUserParts(parts, transform) {
+                SetUserText(msg, string.Join("\n", parts.Select(p -> p.Text)), markRemovalOnChange)
             }
             return
         }
         if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
+            let blocks = ReplayJson.SplitStandaloneJsonBlocks(text)
+            if blocks != nil {
+                let flattenedParts = blocks.Select(block -> UserPartState(block, false)).ToList()
+                if TransformUserParts(flattenedParts, transform) {
+                    SetUserText(msg, string.Join("\n", flattenedParts.Select(p -> p.Text)), markRemovalOnChange)
+                }
+                return
+            }
             let updated = TransformDecodedText(text, transform)
             if updated != text {
-                msg["content"] = JsonValue.Create(updated)
-                if markRemovalOnChange {
-                    let _ = UserMessageHadRemovals.Add(msg)
-                }
+                SetUserText(msg, updated, markRemovalOnChange)
             }
+        }
+    }
+
+    private func TransformUserParts(parts List[UserPartState], transform Func[string, string]) bool {
+        var changed = false
+        let ranges = MessageBlockHelper.UserMemoryRanges(parts)
+        var offset = 0
+        var rangeIndex = 0
+        for part in parts {
+            let updated = if part.IsImage { part.Text } else {
+                ReplayJson.TransformStringValues(part.Text, value -> MessageBlockHelper.OutsideMemories(value, transform), text -> {
+                    let (updatedPart, nextRange) = MessageBlockHelper.OutsideMemories(text, transform, ranges, offset, rangeIndex)
+                    rangeIndex = nextRange
+                    return updatedPart
+                })
+            }
+            offset += part.Text.Length + 1
+            if updated != part.Text {
+                part.Text = updated
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func SetUserText(msg JsonObject, text string, markRemovalOnChange bool) {
+        msg["content"] = JsonValue.Create(text)
+        if markRemovalOnChange {
+            let _ = UserMessageHadRemovals.Add(msg)
         }
     }
 
     private func TransformDecodedText(text string, transform Func[string, string]) string ->
         ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform))
+
+    internal func CloneMessage(node JsonNode?) JsonNode? {
+        let clone = ReplayJson.Clone(node)
+        if node is JsonObject original && clone is JsonObject msg && UserParts.TryGetValue(original, out let parts) {
+            UserParts[msg] = parts
+            let _ = UserParts.Remove(original)
+        }
+        return clone
+    }
 
     internal func ResolveToolNames(toolMsg JsonObject) (string?, string?) {
         let callId = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
@@ -141,6 +165,11 @@ public class ReplayNormalizationState {
     }
 
     internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true, soleText bool = false) {
+        if decodeJson && !soleText && ReplayJson.GetStringOrEmpty(msg, "role") == "user" &&
+           (UserParts.ContainsKey(msg) || ReplayJson.TryGetString(msg["content"], out _)) {
+            TransformUserMessageTexts(msg, transform, false)
+            return
+        }
         if !msg.TryGetPropertyValue("content", out let content) || content == nil {
             return
         }

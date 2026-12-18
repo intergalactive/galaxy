@@ -24,13 +24,16 @@ public interface IReplayNormalizationRule {
 public class ReplayToolResultNormalizer {
     public let Name string
     public let ToolName string?
+    // Opt in to decoded string values instead of receiving the whole result.
+    public let DecodeJsonStringValues bool
     private let transform Func[string, string]
 
-    public init(name string, toolName string?, transform Func[string, string]) {
+    public init(name string, toolName string?, transform Func[string, string], decodeJsonStringValues bool = false) {
         ArgumentException.ThrowIfNullOrWhiteSpace(name)
         ArgumentNullException.ThrowIfNull(transform)
         Name = name
         ToolName = if string.IsNullOrWhiteSpace(toolName) { nil } else { toolName }
+        DecodeJsonStringValues = decodeJsonStringValues
         this.transform = transform
     }
 
@@ -45,12 +48,12 @@ public class ReplayToolResultNormalizer {
     public func Apply(content string) string -> transform(content)
 
     shared {
-        public func ForAllTools(name string, transform Func[string, string]) ReplayToolResultNormalizer ->
-            ReplayToolResultNormalizer(name, nil, transform)
+        public func ForAllTools(name string, transform Func[string, string], decodeJsonStringValues bool = false) ReplayToolResultNormalizer ->
+            ReplayToolResultNormalizer(name, nil, transform, decodeJsonStringValues)
 
-        public func ForTool(name string, toolName string, transform Func[string, string]) ReplayToolResultNormalizer {
+        public func ForTool(name string, toolName string, transform Func[string, string], decodeJsonStringValues bool = false) ReplayToolResultNormalizer {
             ArgumentException.ThrowIfNullOrWhiteSpace(toolName)
-            return ReplayToolResultNormalizer(name, toolName, transform)
+            return ReplayToolResultNormalizer(name, toolName, transform, decodeJsonStringValues)
         }
     }
 }

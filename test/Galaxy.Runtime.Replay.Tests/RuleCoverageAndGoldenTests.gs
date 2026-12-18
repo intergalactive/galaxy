@@ -437,9 +437,13 @@ public class RuleCoverageAndGoldenTests {
             ),
             RuleGoldenCase(
                 "S3.01",
-                "Unix root workdir aliases absolute paths but leaves existing placeholders unchanged",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read /src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}]}",
-                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read ${ReplayPlaceholders.Workdir}/src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}]}",
+                "Unix root workdir aliases absolute paths but preserves canonical paths and protocol tags",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read /src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}," +
+                    "{\"role\":\"tool\",\"content\":\"Spilled to /home/dev/session-state/temp/1735000001-galaxy-tool-output-abc123.txt.\"}," +
+                    "{\"role\":\"tool\",\"content\":\"<cleared_tool_result tool=\\\"view\\\">\\nSaved at /var/data/session-state/sess-42/cleared-results/0003-view.txt\\n</cleared_tool_result>\"}]}",
+                "{\"messages\":[{\"role\":\"user\",\"content\":\"Read ${ReplayPlaceholders.Workdir}/src/Main.gs and ${ReplayPlaceholders.Workdir}/other.gs\"}," +
+                    "{\"role\":\"tool\",\"content\":\"Spilled to ${ReplayPlaceholders.SpillFilePath}.\"}," +
+                    "{\"role\":\"tool\",\"content\":\"<cleared_tool_result tool=\\\"view\\\">\\nSaved at /session-state/cleared-results/0003-view.txt\\n</cleared_tool_result>\"}]}",
                 ReplayNormalizationOptions(workingDirectory: "/")
             ),
             RuleGoldenCase(

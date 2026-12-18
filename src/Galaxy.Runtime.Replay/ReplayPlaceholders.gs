@@ -15,6 +15,7 @@ public shared class ReplayPlaceholders {
     public let ShellId string = Token("shellId")
     public let SpillFileName string = "PLACEHOLDER-galaxy-tool-output-PLACEHOLDER"
     public let SpillFilePath string = "/session-state/temp/PLACEHOLDER-galaxy-tool-output-PLACEHOLDER"
+    internal let ClearedResultsPath string = "/session-state/cleared-results/"
     public let GhAuthRequired string = Token("gh_auth_required")
     public let ShellLargeOutputConfigResult string = Token("shell_large_output_config_result")
     public let AsyncLargeShellResult string = Token("async_large_shell_result")

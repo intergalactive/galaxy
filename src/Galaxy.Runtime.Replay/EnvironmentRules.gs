@@ -286,13 +286,12 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     }
                     if isTask || isAgentApi {
                         RegisterStructuredResultIds(msg["content"], register)
-                    }
-                    state.TransformMessageTextParts(msg, text -> {
-                        if isTask || isAgentApi {
+                        state.TransformMessageTextParts(msg, text -> {
                             RegisterIdsFromText(text, register)
-                        }
-                        return state.ApplyAgentIdReplacements(text)
-                    })
+                            return text
+                        })
+                    }
+                    state.TransformMessageTextParts(msg, text -> state.ApplyAgentIdReplacements(text))
                 }
             }
         }
@@ -300,14 +299,11 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
 
     private func RegisterStructuredResultIds(content JsonNode?, register Action[string]) {
         if ReplayJson.TryGetString(content, out let text) {
-            if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj {
-                RegisterStructuredResultIds(obj, register)
+            if ReplayJson.TryParseJsonContainer(text, out let parsed) {
+                RegisterStructuredAgentIds(parsed, register)
             }
         } else if content is JsonObject obj {
-            let id = ReplayJson.GetStringOrEmpty(obj, "agent_id")
-            if id.Length > 0 {
-                register(id)
-            }
+            RegisterStructuredAgentIds(obj, register)
         } else if content is JsonArray parts {
             for part in parts {
                 if part is JsonObject obj && ReplayJson.GetStringOrEmpty(obj, "type") == "text" {
@@ -315,6 +311,22 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                 } else if ReplayJson.TryGetString(part, out _) {
                     RegisterStructuredResultIds(part, register)
                 }
+            }
+        }
+    }
+
+    private func RegisterStructuredAgentIds(node JsonNode?, register Action[string]) {
+        if node is JsonObject obj {
+            let id = ReplayJson.GetStringOrEmpty(obj, "agent_id")
+            if id.Length > 0 {
+                register(id)
+            }
+            for pair in obj {
+                RegisterStructuredAgentIds(pair.Value, register)
+            }
+        } else if node is JsonArray arr {
+            for item in arr {
+                RegisterStructuredAgentIds(item, register)
             }
         }
     }

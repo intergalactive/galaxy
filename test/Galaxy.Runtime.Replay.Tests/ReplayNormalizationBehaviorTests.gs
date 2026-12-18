@@ -9,6 +9,83 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
+    public func UndecodableJsonStringTokensSurviveAlongsideNormalizedValues() {
+        let payload = "{\"a_bad\":\"\\ud800\",\"z_path\":\"/repo/file.gs\"}"
+        let encoded = JsonValue.Create(payload).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"tool\",\"content\":$encoded},{\"role\":\"assistant\",\"content\":$payload}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input, ReplayNormalizationOptions(workingDirectory: "/repo"))
+        let expected = "{\"a_bad\":\"\\ud800\",\"z_path\":\"${ReplayPlaceholders.Workdir}/file.gs\"}"
+        Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Contains("\"content\":" + expected, normalized.ToJson(), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func MultipartJsonProtectsMemoryValuesWithoutTreatingKeysAsText() {
+        let key = "read_bash <memories>key</memories><reminder>keep key</reminder>"
+        let payload = "{\n  \"$key\":\"<memories><reminder>keep value</reminder> read_bash</memories>\",\n" +
+            "  \"outside\":\"<reminder>drop value</reminder>read_bash\"\n}"
+        let encoded = JsonValue.Create(payload).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"Context café:\",$encoded]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        let content = normalized.Messages[0]!!["content"]!!.GetValue[string]()
+        let result = JsonNode.Parse(content.Substring("Context café:\n".Length))
+        Assert.Equal("<memories><reminder>keep value</reminder> read_bash</memories>", result!![key]!!.GetValue[string]())
+        Assert.Equal(ReplayPlaceholders.ReadShell, result!!["outside"]!!.GetValue[string]())
+        Assert.Equal(normalized.ToJson(), ReplayRequestNormalizer.NormalizeJson(normalized.ToJson()).ToJson())
+    }
+
+    @Fact
+    public func AgentResultsDiscoverIdsInLaterValuesBeforeRewritingEarlierOnes() {
+        let result = "{\"a_note\":\"sent to ag-9 and ag-8\",\"m_data\":{\"agent_id\":\"ag-8\"},\"z_notice\":\"agent_id: ag-9\"}"
+        let encoded = JsonValue.Create(result).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$encoded}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        let content = JsonNode.Parse(normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("sent to api-agent-1 and api-agent", content!!["a_note"]!!.GetValue[string]())
+        Assert.Equal("api-agent", content!!["m_data"]!!["agent_id"]!!.GetValue[string]())
+        Assert.Equal("agent_id: api-agent-1", content!!["z_notice"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func CustomCallbacksSeeTheWholeResultUnlessTheyOptInToDecodedValues() {
+        let wholeInputs = List[string]()
+        let leafInputs = List[string]()
+        let extras = []ReplayToolResultNormalizer{
+            ReplayToolResultNormalizer.ForAllTools("inspect-structure", text -> {
+                wholeInputs.Add(text)
+                return text.Replace("\"second\":\"two\"", "\"second\":\"changed\"", StringComparison.Ordinal)
+            }),
+            ReplayToolResultNormalizer.ForTool("rewrite-values", "probe", text -> {
+                leafInputs.Add(text)
+                return if text == "changed" { "done" } else { text }
+            }, decodeJsonStringValues: true)
+        }
+        let encoded = JsonValue.Create("{\"first\":\"one\",\"second\":\"two\"}").ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"probe\",\"content\":$encoded}," +
+            "{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input, ReplayNormalizationOptions(extraToolNormalizers: extras))
+        Assert.Equal(2, wholeInputs.Count)
+        Assert.Equal("{\"first\":\"one\",\"second\":\"two\"}", wholeInputs[0])
+        Assert.StartsWith("[{\"text\":\"hi\",\"type\":\"text\"},", wholeInputs[1], StringComparison.Ordinal)
+        Assert.Equal([]string{"one", "changed"}, leafInputs.ToArray())
+        Assert.Equal("{\"first\":\"one\",\"second\":\"done\"}", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("hi", normalized.Messages[1]!!["content"]!![0]!!["text"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func RunningAgentStatusNormalizesRealCountersWithoutTouchingQuotedIntent() {
+        let intent = "check \\\"example\\\", elapsed: 88s, total_turns: 99 next"
+        let text = "Agent is still running. agent_id: ext-1, agent_type: explore, status: running, description: Scan, " +
+            "elapsed: 14s, total_turns: 2, model: test-model, current_intent: \"$intent\", tool_calls_completed: 3."
+        let encoded = JsonValue.Create(text).ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$encoded}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("Agent is still running. agent_id: api-agent, agent_type: explore, status: running, description: Scan, " +
+            "elapsed: 0s, total_turns: 0, current_intent: \"$intent\", tool_calls_completed: 3.",
+            normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
     public func EnvironmentRulesWalkDecodedJsonValuesWithoutRewritingKeysOrEscapes() {
         let payload = JsonObject()
         payload["src\\util\\Main.gs"] = JsonArray(JsonValue.Create("C:\\repo\\src\\Main.gs\n\"quoted\"; src\\util\\Other.gs"))

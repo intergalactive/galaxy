@@ -13,6 +13,20 @@ internal shared class MessageBlockHelper {
     private let memoryOpening Regex = Regex("<memories(?:\\s[^<>]*)?>", RegexOptions.CultureInvariant)
     private let memoryClosing string = "</memories>"
 
+    internal func UserMemoryRanges(parts List[UserPartState]) List[(int32, int32)] {
+        let visibleText = StringBuilder()
+        for part in parts {
+            if (part.Text.Contains("<memories", StringComparison.Ordinal) ||
+                part.Text.Contains(memoryClosing, StringComparison.Ordinal)) && ReplayJson.IsJsonContainer(part.Text) {
+                let _ = visibleText.Append(' ', part.Text.Length)
+            } else {
+                let _ = visibleText.Append(part.Text)
+            }
+            let _ = visibleText.Append('\n')
+        }
+        return MemoryRanges(visibleText.ToString())
+    }
+
     internal func MemoryRanges(text string) List[(int32, int32)] {
         let ranges = List[(int32, int32)]()
         var cursor = 0
@@ -622,8 +636,8 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
                 let hadRemoval = state.UserMessageHadRemovals.Contains(msg)
                 if state.UserParts.TryGetValue(msg, out let parts) {
-                    let rendered = List[string]()
-                    let ranges = MessageBlockHelper.MemoryRanges(ReplayJson.GetStringOrEmpty(msg, "content"))
+                    let rendered = List[UserPartState]()
+                    let ranges = MessageBlockHelper.UserMemoryRanges(parts)
                     var offset = 0
                     var rangeIndex = 0
                     for part in parts {
@@ -644,17 +658,18 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
                             trimmedPart = trimmedPart.TrimEnd()
                         }
                         if trimmedPart.Length > 0 || keepStart {
-                            rendered.Add(trimmedPart)
+                            rendered.Add(UserPartState(trimmedPart, part.IsImage))
                         }
                         offset = end + 1
                     }
-                    let _ = state.UserParts.Remove(msg)
-                    let joined = string.Join("\n", rendered).Trim()
+                    let joined = string.Join("\n", rendered.Select(part -> part.Text)).Trim()
                     if joined.Length == 0 && hadRemoval {
+                        let _ = state.UserParts.Remove(msg)
                         continue
                     }
+                    state.UserParts[msg] = rendered
                     msg["content"] = JsonValue.Create(joined)
-                    kept.Add(ReplayJson.Clone(msg))
+                    kept.Add(state.CloneMessage(msg))
                     continue
                 }
                 if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
@@ -763,7 +778,7 @@ internal class ConsecutiveToolRunOrderRule : IReplayNormalizationRule {
     public func Apply(state ReplayNormalizationState) {
         let messages = List[JsonNode?]()
         for item in state.Messages {
-            messages.Add(ReplayJson.Clone(item))
+            messages.Add(state.CloneMessage(item))
         }
         var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
         var i = 0

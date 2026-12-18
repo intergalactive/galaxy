@@ -12,6 +12,8 @@ import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
 internal shared class ReplayJson {
+    private let jsonLineStart Regex = Regex("(?m)^[ \\t]*[\\[{]", RegexOptions.CultureInvariant)
+
     internal func Clone(node JsonNode?) JsonNode? -> node?.DeepClone()
 
     internal func CanonicalizeSorted(node JsonNode?) JsonNode? {
@@ -49,25 +51,108 @@ internal shared class ReplayJson {
         options.Indented = false
         options.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         using let writer = Utf8JsonWriter(buffer, options)
-        node.WriteTo(writer)
+        WriteNode(writer, node)
         writer.Flush()
         return Encoding.UTF8.GetString(buffer.ToArray())
     }
 
     internal func WriteSortedCompact(node JsonNode?) string -> WriteCompact(CanonicalizeSorted(node))
 
-    internal func TransformStringValues(text string, transform Func[string, string]) string {
+    private func WriteNode(writer Utf8JsonWriter, node JsonNode?) {
+        if node is JsonObject obj {
+            writer.WriteStartObject()
+            for pair in obj {
+                writer.WritePropertyName(pair.Key)
+                WriteNode(writer, pair.Value)
+            }
+            writer.WriteEndObject()
+        } else if node is JsonArray arr {
+            writer.WriteStartArray()
+            for item in arr {
+                WriteNode(writer, item)
+            }
+            writer.WriteEndArray()
+        } else if node is JsonValue value && value.TryGetValue[JsonElement](out let element) &&
+                  element.ValueKind == JsonValueKind.String && !TryGetString(value, out _) {
+            // JsonElement.WriteTo would try to decode this already-validated token.
+            writer.WriteRawValue(element.GetRawText(), skipInputValidation: true)
+        } else if node == nil {
+            writer.WriteNullValue()
+        } else {
+            node.WriteTo(writer)
+        }
+    }
+
+    internal func IsJsonContainer(text string) bool {
         let trimmed = text.TrimStart()
         if trimmed.Length == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
-            return transform(text)
+            return false
         }
-        let bytes = Encoding.UTF8.GetBytes(text)
-        // Validate before invoking transforms, which may register aliases as a side effect.
         try {
             using let _ = JsonDocument.Parse(text)
+            return true
         } catch (JsonException) {
-            return transform(text)
+            return false
         }
+    }
+
+    // User parts are joined with newlines. Recover whole JSON blocks from that flattened form on replay.
+    internal func SplitStandaloneJsonBlocks(text string) List[string]? {
+        if !text.Contains('\n') || !jsonLineStart.IsMatch(text) {
+            return nil
+        }
+        let bytes = Encoding.UTF8.GetBytes(text)
+        var charCursor = 0
+        var byteCursor = 0
+        var next = 0
+        var parts List[string]? = nil
+        for opening in jsonLineStart.Matches(text) {
+            if opening.Index < next {
+                continue
+            }
+            byteCursor += Encoding.UTF8.GetByteCount(text.AsSpan(charCursor, opening.Index - charCursor))
+            charCursor = opening.Index
+            var reader = Utf8JsonReader(bytes.AsSpan(byteCursor))
+            var length = 0
+            try {
+                if reader.Read() {
+                    reader.Skip()
+                    length = Convert.ToInt32(reader.BytesConsumed)
+                }
+            } catch (JsonException) {
+                continue
+            }
+            if length == 0 {
+                continue
+            }
+            var end = opening.Index + Encoding.UTF8.GetCharCount(bytes, byteCursor, length)
+            while end < text.Length && (text[end] == ' ' || text[end] == '\t' || text[end] == '\r') {
+                end += 1
+            }
+            if end < text.Length && text[end] != '\n' {
+                continue
+            }
+            if parts == nil {
+                parts = List[string]()
+            }
+            if opening.Index > next {
+                parts.Add(text.Substring(next, opening.Index - next - 1))
+            }
+            parts.Add(text.Substring(opening.Index, end - opening.Index))
+            next = end + 1
+        }
+        if parts != nil && next <= text.Length {
+            parts.Add(text.Substring(next))
+        }
+        return parts
+    }
+
+    internal func TransformStringValues(text string, transform Func[string, string], plainTextTransform Func[string, string]? = nil) string {
+        // Validate before invoking transforms, which may register aliases as a side effect.
+        if !IsJsonContainer(text) {
+            return if plainTextTransform == nil { transform(text) } else { plainTextTransform(text) }
+        }
+        let bytes = Encoding.UTF8.GetBytes(text)
         var reader = Utf8JsonReader(bytes.AsSpan())
         using let output = MemoryStream()
         var cursor = 0
@@ -75,7 +160,13 @@ internal shared class ReplayJson {
             if reader.TokenType != JsonTokenType.String {
                 continue
             }
-            let value = reader.GetString() ?? ""
+            var value string
+            try {
+                value = reader.GetString() ?? ""
+            } catch (InvalidOperationException) {
+                // Keep the original token in the untouched byte span.
+                continue
+            }
             let updated = transform(value)
             if updated != value {
                 let start = Convert.ToInt32(reader.TokenStartIndex)
@@ -143,12 +234,20 @@ internal shared class ReplayJson {
         return switch element.ValueKind {
             case JsonValueKind.Object: ConvertObject(element)
             case JsonValueKind.Array: ConvertArray(element)
-            case JsonValueKind.String: JsonValue.Create(element.GetString())
+            case JsonValueKind.String: ConvertString(element)
             case JsonValueKind.True: JsonValue.Create(true)
             case JsonValueKind.False: JsonValue.Create(false)
             case JsonValueKind.Null: nil
             case JsonValueKind.Number: JsonNode.Parse(element.GetRawText())
             default: nil
+        }
+    }
+
+    private func ConvertString(element JsonElement) JsonNode? {
+        try {
+            return JsonValue.Create(element.GetString())
+        } catch (InvalidOperationException) {
+            return JsonNode.Parse(element.GetRawText())
         }
     }
 
@@ -169,9 +268,15 @@ internal shared class ReplayJson {
     }
 
     internal func TryGetString(node JsonNode?, out value string) bool {
-        if node is JsonValue val && val.TryGetValue[string](out let str) && str != nil {
-            value = str
-            return true
+        if node is JsonValue val {
+            try {
+                if val.TryGetValue[string](out let str) && str != nil {
+                    value = str
+                    return true
+                }
+            } catch (InvalidOperationException) {
+                // A syntactically valid string token may not decode to Unicode.
+            }
         }
         value = ""
         return false
@@ -295,9 +400,11 @@ internal shared class ReplayJson {
             return nil
         }
         if canonical == "/" {
-            // Root Unix workdir: match absolute path starts without touching URLs (://) or math spaces.
+            // Root Unix workdir: skip canonical paths, closing tags, URLs, and math spaces.
             return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
-                ")(?<![A-Za-z0-9_./\\\\:-])/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
+                ")(?<![A-Za-z0-9_./\\\\:<-])(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
+                "(?=$|\\.(?:$|\\s)|[^A-Za-z0-9_./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
+                "))/(?=[A-Za-z0-9_.~@(\\[])", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
             let drive = Regex.Escape(canonical.Substring(0, 2))

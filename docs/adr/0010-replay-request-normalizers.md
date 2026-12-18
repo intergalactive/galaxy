@@ -64,12 +64,20 @@ reflection.
      case-sensitively on every host. Treat a `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
-     “case-insensitive” in 19 §3 needs clarification.
+     “case-insensitive” in 19 §3 needs clarification. At a `/` workdir,
+     canonical spill and cleared-result paths and protocol closing tags are
+     not treated as absolute input paths.
    - Message text rewrites operate on decoded JSON string values, not JSON
-     keys, escapes, or structural syntax. Text in complete `<memories>` blocks
-     is preserved. Whole tool interruption forms require a scalar or one text
-     part; handler errors require a complete JSON argument and a matching full
-     cause.
+     keys, escapes, or structural syntax. Undecodable string tokens remain
+     unchanged. Apply memory protection after identifying JSON boundaries:
+     preserve complete `<memories>` blocks in decoded values and across plain
+     user text parts. Whole tool interruption forms require a scalar or one
+     text part; handler errors require a complete JSON argument and a matching
+     full cause.
+   - Per-test tool callbacks receive the whole result after built-in rules.
+     Set `decodeJsonStringValues: true` to opt in to decoded value callbacks.
+     Background-agent aliases are discovered across a result before rewriting
+     it; read-agent counters are normalized outside quoted intent text.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.

@@ -20,12 +20,13 @@ internal shared class GenerationProfile {
             let separator = path.IndexOf('#')
             pending.Push((root, path.Substring(0, separator), path.Substring(separator + 1), true))
         }
-        let positions = HashSet[(string, string)]()
+        let positions = Dictionary[(string, string), JsonElement]()
+        let objectSites = List[(JsonElement, string, string)]()
         let references = List[(string, string, string, string)]()
         while pending.TryPop(out let entry) {
             let (node, file, path, schemaSlot) = entry
             if schemaSlot && (node.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(node)) {
-                let _ = positions.Add((file, path))
+                positions[(file, path)] = node
             }
             if node.ValueKind == JsonValueKind.Array {
                 PushArray(pending, node, file, path, false)
@@ -36,6 +37,14 @@ internal shared class GenerationProfile {
             }
             if HasApplicableConditional(node) {
                 return "SG025 $file#$path/if: applicable conditionals are not supported by the interim contract generation profile (#43)."
+            }
+            if schemaSlot {
+                for field in node.EnumerateObject() {
+                    if IsObjectApplicator(field.Name) {
+                        objectSites.Add((node, file, "$path/${SchemaRules.Escape(field.Name)}"))
+                        break
+                    }
+                }
             }
             for field in node.EnumerateObject().Reverse() {
                 let key = field.Name
@@ -77,12 +86,30 @@ internal shared class GenerationProfile {
         }
         // Check the completed document index, not the contents of a reference target in isolation.
         for (file, path, key, pointer) in references {
-            if !positions.Contains((file, pointer)) {
+            if !positions.ContainsKey((file, pointer)) {
                 return "SG026 $file#$path: '$key' target '#$pointer' must resolve to an object or boolean schema position in the interim contract generation profile (#43)."
+            }
+        }
+        for (node, file, path) in objectSites {
+            let effective = DeclaredTypes.Analyze(node, (schema, keyword) -> {
+                if let pointer = Pointer(Field(schema, keyword)) {
+                    if positions.TryGetValue((file, pointer), out let target) {
+                        return target
+                    }
+                }
+                return nil
+            })
+            if (effective & DeclaredTypes.Object) == 0 {
+                return "SG027 $file#$path: object keyword requires an effective type that admits objects in the interim contract generation profile (#43)."
             }
         }
         return nil
     }
+
+    private func IsObjectApplicator(name string) bool ->
+        name is "properties" or "patternProperties" or "additionalProperties" or "required" or "propertyNames" or
+                "dependentSchemas" or "dependentRequired" or "dependencies" or "propertyDependencies" or
+                "minProperties" or "maxProperties" or "unevaluatedProperties"
 
     private func PushArray(pending Stack[(JsonElement, string, string, bool)], node JsonElement,
                            file string, path string, schemaSlot bool) {

@@ -63,14 +63,15 @@ internal partial class WireEmitter {
     ) SortedDictionary[string, JsonElement]? {
         let alternatives = Field(schema, "oneOf")
         // Required only applies to objects. Nullable wrappers are handled by ValueBranch.
-        if !ExplicitObject(references, enclosing, enclosingAnchor, HashSet[(JsonElement, JsonElement?)](), nil) ||
+        if !ExplicitObject(references, enclosing, enclosingAnchor, nil) ||
            HasDiscriminatorMapConstraint(references, enclosing, enclosingAnchor, "kind", requireReferences: false) {
             return nil
         }
         let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
         for arm in alternatives.EnumerateArray() {
-            if AnalyzeNull(references, arm, anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
+            if (DeclaredTypes.ForWire(references, arm, anchor) & DeclaredTypes.Object) == 0 ||
+               AnalyzeNull(references, arm, anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
                 return nil
             }
             let branch = ObjectShape(references, arm, anchor, unconditionalOnly: true)
@@ -92,6 +93,9 @@ internal partial class WireEmitter {
         Definitions(root)
         let envelope = SpecialEventDefinition(root, "SessionEventEnvelope")
         let union = SpecialEventDefinition(root, "SessionEvent")
+        if (DeclaredTypes.ForWire(references, envelope, nil) & DeclaredTypes.Object) == 0 {
+            throw InvalidDataException("SessionEventEnvelope must admit objects.")
+        }
         Register("SessionEventEnvelope")
         let shape = ObjectShape(references, envelope)
         // Earlier schema versions declared only type/data. Supply the common
@@ -258,6 +262,9 @@ internal partial class WireEmitter {
     private func SharedUnionPayload(
         site JsonElement, siteAnchor JsonElement?, unionSchema JsonElement, arm JsonElement, armAnchor JsonElement?
     ) ObjectShape? {
+        if (DeclaredTypes.ForWire(references, arm, armAnchor) & DeclaredTypes.Object) == 0 {
+            return nil
+        }
         let shared = ObjectShape(references, site, siteAnchor, unionSchema)
         if shared.Fields.Count == 0 && shared.Required.Count == 0 &&
            shared.Additional.ValueKind == JsonValueKind.Undefined && !shared.HasPatternValues {

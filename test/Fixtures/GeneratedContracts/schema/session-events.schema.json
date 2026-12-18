@@ -48,13 +48,13 @@
         { "properties": { "type": { "const": "session.openNullable" }, "data": {
           "anyOf": [
             { "$ref": "#/definitions/OpenEventPayload" },
-            { "type": "null", "additionalProperties": false }
+            { "type": "null" }
           ]
         } } },
         { "properties": { "type": { "const": "session.closedNullable" }, "data": {
           "anyOf": [
             { "$ref": "#/definitions/ClosedEventPayload" },
-            { "type": "null", "additionalProperties": true }
+            { "type": "null" }
           ]
         } } },
         { "properties": { "type": { "const": "session.equivalentOpen" }, "data": {

@@ -265,6 +265,9 @@ internal class ObjectShape {
     ) (bool, bool) {
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         let position = (schema, anchor)
+        if (DeclaredTypes.ForWire(references, schema, anchor, nullableChoice) & DeclaredTypes.Object) == 0 {
+            return (false, false)
+        }
         if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
             return (true, false)
         }
@@ -316,14 +319,11 @@ internal class ObjectShape {
                     mixed = mixed || partMixed
                     if key == "allOf" {
                         openExtras = openExtras && partOpen
-                    } else if part.ValueKind != JsonValueKind.False {
-                        let partType = SchemaType(ResolveSchema(references, part, anchor))
-                        if partType == "" || partType == "object" {
-                            openArm = openArm || partOpen
-                            constrainedArm = constrainedArm || !partOpen
-                            if !conditional {
-                                objectArms.Add(part)
-                            }
+                    } else if (DeclaredTypes.ForWire(references, part, anchor, nullableChoice) & DeclaredTypes.Object) != 0 {
+                        openArm = openArm || partOpen
+                        constrainedArm = constrainedArm || !partOpen
+                        if !conditional {
+                            objectArms.Add(part)
                         }
                     }
                 }
@@ -475,7 +475,7 @@ internal class ObjectShape {
         schema JsonElement, inheritedAnchor JsonElement?, summary MapChoiceScope,
         path HashSet[(JsonElement, JsonElement?)], includeChoices bool = true
     ) {
-        if schema.ValueKind == JsonValueKind.False {
+        if (DeclaredTypes.ForWire(references, schema, inheritedAnchor) & DeclaredTypes.Object) == 0 {
             summary.AllowsObject = false
             return
         }
@@ -486,12 +486,6 @@ internal class ObjectShape {
         }
         let _ = path.Add(position)
         try {
-            let types = Field(schema, "type")
-            if types.ValueKind == JsonValueKind.String && types.GetString() != "object" {
-                summary.AllowsObject = false
-            } else if types.ValueKind == JsonValueKind.Array && !types.EnumerateArray().Any(kind -> kind.GetString() == "object") {
-                summary.AllowsObject = false
-            }
             let properties = Field(schema, "properties")
             if properties.ValueKind == JsonValueKind.Object {
                 for property in properties.EnumerateObject() {

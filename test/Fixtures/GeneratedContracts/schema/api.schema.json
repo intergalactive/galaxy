@@ -145,7 +145,6 @@
           "properties": { "extra": { "type": "boolean" } }
         },
         "scalar": {
-          "properties": { "inapplicable": { "type": "string" } },
           "anyOf": [{ "type": "string" }, { "type": "null" }]
         }
       }
@@ -452,7 +451,7 @@
             { "type": "object", "additionalProperties": false },
             { "type": "object" }
           ] },
-          { "type": "null", "additionalProperties": true }
+          { "type": "null" }
         ] }
       ]
     },
@@ -638,7 +637,7 @@
       "params": {
         "anyOf": [
           { "type": "object", "required": ["sessionId"], "properties": { "sessionId": { "type": "string" }, "note": { "type": "string" } } },
-          { "type": "null", "properties": { "sessionId": { "type": "string" }, "phantom": { "type": "string" } } }
+          { "const": null, "properties": { "sessionId": { "type": "string" }, "phantom": { "type": "string" } } }
         ]
       },
       "result": { "type": "object" }
@@ -679,7 +678,7 @@
         "properties": { "sessionId": { "type": "string" } },
         "anyOf": [
           { "type": "object", "properties": { "note": { "type": "string" } } },
-          { "type": "null", "properties": { "phantom": { "type": "string" } } }
+          { "type": "null" }
         ]
       },
       "result": { "type": "object" }
@@ -693,7 +692,7 @@
         "properties": { "sessionId": { "type": "string" } },
         "anyOf": [
           { "type": "object", "properties": { "sessionId": { "type": "string", "minLength": 1 }, "note": { "type": "string" } } },
-          { "type": "null", "properties": { "phantom": { "type": "string" } } }
+          { "type": "null" }
         ]
       },
       "result": { "type": "object" }

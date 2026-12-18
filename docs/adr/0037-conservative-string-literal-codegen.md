@@ -45,9 +45,19 @@ SG026 restricts `$ref`, `$dynamicRef`, and `$recursiveRef` to same-document
 JSON Pointer fragments that resolve to an object or boolean schema position.
 Missing targets, metadata, and container objects are not schemas. The
 profile rejects nested `$id`, `$anchor`, and `$dynamicAnchor` at their
-authored pointers even when no reference reaches them. Syntax validation
-and lint are unchanged. Rejection avoids silent data loss; widening the
-generation profile is deferred to #43.
+authored pointers even when no reference reaches them.
+
+SG027 rejects object-only applicators (including `properties`, closure,
+required, and dependency keywords) on a schema whose effective declared
+type excludes objects. The diagnostic points to the object keyword.
+The type check includes type arrays and same-document references, intersects
+conjuncts such as `allOf`, and unions the possible types of alternatives.
+Object shape collection and DTO/map selection check the allowed types first:
+a non-object alternative cannot contribute object members. The profile does
+not attempt to validate instances or prove arbitrary schema equivalences.
+
+Syntax validation and lint are unchanged. Rejection avoids silent data
+loss; widening the generation profile is deferred to #43.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a

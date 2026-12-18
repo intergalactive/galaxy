@@ -292,6 +292,60 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData("{\"type\":\"object\",\"anyOf\":[{\"type\":\"object\"},{\"type\":\"string\",\"properties\":{\"value\":{\"type\":\"integer\"}}}]}", "/anyOf/1/properties")
+    @InlineData("{\"type\":\"array\",\"additionalProperties\":false}", "/additionalProperties")
+    @InlineData("{\"properties\":{\"member\":{\"type\":\"string\",\"additionalProperties\":{\"type\":\"integer\"}}}}", "/properties/member/additionalProperties")
+    @InlineData("{\"type\":[\"array\"],\"required\":[\"value\"]}", "/required")
+    @InlineData("{\"type\":[\"string\",\"integer\"],\"unevaluatedProperties\":false}", "/unevaluatedProperties")
+    @InlineData("{\"$$ref\":\"#/definitions/ProfileScalar\",\"dependentRequired\":{\"a\":[\"b\"]}}", "/dependentRequired")
+    @InlineData("{\"allOf\":[{\"type\":[\"object\",\"integer\"]},{\"type\":[\"integer\",\"null\"]}],\"minProperties\":1}", "/minProperties")
+    @InlineData("{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"properties\":{\"value\":true}}", "/properties")
+    public func GenerationProfileRejectsObjectApplicatorsOnEffectiveNonObjectTypes(shape string, path string) {
+        using let schema = SchemaFixture()
+        let definitions = schema.Api["definitions"]!!.AsObject()
+        definitions["ProfileCase"] = JsonNode.Parse(shape)
+        definitions["ProfileScalar"] = JsonNode.Parse("{\"type\":\"string\"}")
+        schema.Save()
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG027 api.schema.json#/definitions/ProfileCase$path:", error, StringComparison.Ordinal)
+        Assert.Contains("interim contract generation profile (#43)", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func GenerationProfileAllowsTypeArraysThatAdmitObjects() {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
+            "{\"type\":[\"object\",\"string\"],\"properties\":{\"value\":{\"type\":\"integer\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("class ProfileCase {", types, StringComparison.Ordinal)
+        Assert.Contains("Value JsonElement", types, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func EffectiveNonObjectTypesKeepArrayAndScalarRepresentations() {
+        using let schema = SchemaFixture()
+        let definitions = schema.Api["definitions"]!!.AsObject()
+        definitions["ProfileList"] = JsonNode.Parse(
+            "{\"type\":[\"array\"],\"items\":{\"type\":\"string\"},\"allOf\":[{\"additionalProperties\":false}]}")
+        definitions["ProfileRecord"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"allOf\":[" +
+            "{\"type\":\"string\"},{\"additionalProperties\":{\"type\":\"integer\"}}]}},\"required\":[\"text\"]}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("Value List[string]", types, StringComparison.Ordinal)
+        Assert.Contains("Text string", types, StringComparison.Ordinal)
+        Assert.DoesNotContain("Dictionary[string, int64]", types, StringComparison.Ordinal)
+    }
+
+    @Theory
     @InlineData("lifecycle-diagnostics.schema.json", "not", "$$ref", "#/missing")
     @InlineData("lifecycle-diagnostics.schema.json", "not", "$$ref", "#/title")
     @InlineData("session-events.schema.json", "not", "$$ref", "#/missing")

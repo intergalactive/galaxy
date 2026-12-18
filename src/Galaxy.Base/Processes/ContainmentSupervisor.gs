@@ -109,8 +109,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             // can still confirm cleanup if the underlying observation recovers.
             return ValidateReply(response)
         }
-        await ConfirmShutdownAsync().WaitAsync(token)
-        return nil
+        return await CompletedReplyAsync(ConfirmShutdownAsync(), token)
     }
 
     private func ConfirmShutdownAsync() Task {

@@ -110,7 +110,7 @@ internal class Execution {
     private let driver IDriver
     private let dataDirectory string
     private let matcher PatternMatcher = PatternMatcher()
-    private let pending Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
@@ -149,7 +149,8 @@ internal class Execution {
         for i in 0 ... unfinished.Count {
             let id = unfinished[i]
             Current = id
-            await FinishWithBudgetAsync(id, pending[id], cancellation)
+            let (step, _) = pending[id]
+            await FinishWithBudgetAsync(id, step, cancellation)
         }
         await ShutdownAsync(cancellation)
     }
@@ -169,7 +170,6 @@ internal class Execution {
         if op == "cancel" && !pending.ContainsKey(SuiteJson.Text(step.GetProperty("args"), "step")) {
             throw InvalidDataException("cancel requires a pending step")
         }
-        pending.Add(id, step)
         let command = Command(scenario, step, op, id)
         let started = clock.GetTimestamp()
         return WithDeadlineAsync(operationBudget, cancellation,
@@ -178,7 +178,9 @@ internal class Execution {
 
     private async func SendStepAsync(command JsonElement, step JsonElement, id string, started int64,
                                     token CancellationToken, cancellation CancellationToken) Task {
-        await driver.SendAsync(command, token)
+        let write = driver.SendAsync(command, token, out let sendPoint)
+        pending.Add(id, (step, sendPoint))
+        await write
         if !step.TryGetProperty("async", out let start) || !start.GetBoolean() {
             await FinishAsync(id, step, started, token, cancellation)
         }
@@ -320,9 +322,10 @@ internal class Execution {
     private async func FinishAsync(id string, check JsonElement, started int64, token CancellationToken,
                                   cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        if !pending.TryGetValue(id, out let original) {
+        if !pending.TryGetValue(id, out let issued) {
             throw InvalidDataException("no pending step '$id'")
         }
+        let (original, _) = issued
         let checkArrival Action[int64] = timestamp -> {
             cancellation.ThrowIfCancellationRequested()
             if clock.GetElapsedTime(started, timestamp) >= operationBudget {
@@ -386,7 +389,7 @@ internal class Execution {
             token.ThrowIfCancellationRequested()
         }
         let observation = await driver.ReadAsync(token)
-        let (item, timestamp) = observation
+        let (item, timestamp, lastSent) = observation
         if item.ValueKind == JsonValueKind.Undefined {
             return false
         }
@@ -406,7 +409,11 @@ internal class Execution {
                 } else {
                     CheckError(item)
                 }
-                if !pending.ContainsKey(id) || !outcomes.TryAdd(id, item) {
+                if !pending.TryGetValue(id, out let issued) {
+                    throw InvalidDataException("unexpected or duplicate outcome")
+                }
+                let (_, sendPoint) = issued
+                if lastSent < sendPoint || !outcomes.TryAdd(id, item) {
                     throw InvalidDataException("unexpected or duplicate outcome")
                 }
                 return true

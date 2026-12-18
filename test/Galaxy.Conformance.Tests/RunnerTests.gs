@@ -18,33 +18,42 @@ import Xunit
 
 internal class ScriptDriver : IDriver {
     internal let Sent List[JsonElement] = List[JsonElement]()
-    internal let Lines Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
+    internal let Lines Queue[(JsonElement, int64, int64?)] = Queue[(JsonElement, int64, int64?)]()
     internal var Wait bool = false
     internal var FirstReadGate TaskCompletionSource? = nil
+    internal var OnSend Action[JsonElement]? = nil
 
     internal init(lines string) {
         for item in SuiteJson.Parse("[$lines]").EnumerateArray() {
-            Lines.Enqueue((item, 0L))
+            Lines.Enqueue((item, 0L, nil))
         }
     }
 
-    public func SendAsync(step JsonElement, token CancellationToken) Task {
+    public func SendAsync(step JsonElement, token CancellationToken, out sendPoint int64) Task {
         Sent.Add(step)
+        sendPoint = int64(Sent.Count)
+        OnSend?.Invoke(step)
         return Task.CompletedTask
     }
 
-    public async func ReadAsync(token CancellationToken) Task[(JsonElement, int64)] {
+    internal func Enqueue(item JsonElement, timestamp int64) {
+        Lines.Enqueue((item, timestamp, int64(Sent.Count)))
+    }
+
+    public async func ReadAsync(token CancellationToken) Task[(JsonElement, int64, int64)] {
         if let gate = FirstReadGate {
             FirstReadGate = nil
             await gate.Task
         }
         if Lines.Count > 0 {
-            return Lines.Dequeue()
+            let (item, timestamp, lastSent) = Lines.Dequeue()
+            // Canned replies are produced on demand; Enqueue simulates an already-arrived reply.
+            return (item, timestamp, lastSent ?? int64(Sent.Count))
         }
         if Wait {
             await Task.Delay(Timeout.InfiniteTimeSpan, token)
         }
-        return (JsonElement(), 0L)
+        return (JsonElement(), 0L, 0L)
     }
 
     public func CloseInput() {
@@ -100,7 +109,7 @@ public class RunnerTests {
         let scenario = Scenario("{\"op\":\"observe\",\"args\":{\"withinMs\":5,\"expect\":[{\"name\":\"ready\"}]}}")
         let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
         clock.Advance(TimeSpan.FromMilliseconds(arrivalMs))
-        driver.Lines.Enqueue((SuiteJson.Parse("{\"kind\":\"callback.cancelled\",\"name\":\"ready\"}"), clock.GetTimestamp()))
+        driver.Enqueue(SuiteJson.Parse("{\"kind\":\"callback.cancelled\",\"name\":\"ready\"}"), clock.GetTimestamp())
         clock.Advance(TimeSpan.FromMilliseconds(10))
         release.SetResult()
         let result = await run
@@ -123,7 +132,7 @@ public class RunnerTests {
         let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"ping\",\"expect\":{\"result\":7}}")
         let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
         clock.Advance(TimeSpan.FromMilliseconds(arrivalMs))
-        driver.Lines.Enqueue((SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"ping\",\"value\":7}"), clock.GetTimestamp()))
+        driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"ping\",\"value\":7}"), clock.GetTimestamp())
         clock.Advance(TimeSpan.FromMilliseconds(10))
         release.SetResult()
         let result = await run
@@ -131,6 +140,36 @@ public class RunnerTests {
             Assert.Null(result.Failure)
         } else {
             Assert.Contains("ping (client.ping): driver operation timed out", result.Failure!!, StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func OutcomeMustBeQueuedAfterItsOwnCommandWasSent(early bool) Task {
+        let clock = ManualTimeProvider()
+        let driver = ScriptDriver("")
+        let first = SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"first\",\"value\":1}")
+        let second = SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"second\",\"value\":2}")
+        driver.OnSend = command -> {
+            if SuiteJson.Text(command, "id") == "first" {
+                driver.Enqueue(first, clock.GetTimestamp())
+                if early {
+                    driver.Enqueue(second, clock.GetTimestamp())
+                }
+            } else if !early {
+                driver.Enqueue(second, clock.GetTimestamp())
+            }
+        }
+        let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"first\",\"expect\":{\"result\":1}}," +
+                                "{\"op\":\"client.ping\",\"id\":\"second\",\"expect\":{\"result\":2}}")
+        let result = await ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
+        Assert.Equal(2, driver.Sent.Count)
+        if early {
+            Assert.Equal("second (client.ping): unexpected or duplicate outcome", result.Failure)
+        } else {
+            Assert.Null(result.Failure)
+            Assert.Null(result.Error)
         }
     }
 
@@ -639,7 +678,7 @@ public class RunnerTests {
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
         }
         await using let driver = await DriverProcess.StartAsync(path, Supervisor(), TimeProvider.System, watchdog.Token)
-        let (ready, _) = await driver.ReadAsync(watchdog.Token)
+        let (ready, _, _) = await driver.ReadAsync(watchdog.Token)
         Assert.Equal("ready", ready.GetProperty("name").GetString())
         let scenario = Scenario("{\"op\":\"client.ping\"}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, directory.Path, watchdog.Token)

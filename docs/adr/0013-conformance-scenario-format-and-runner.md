@@ -82,6 +82,8 @@ with IDs. The duplex transport pumps stdout and stderr continuously from
 launch and drains stdout into an ordered queue while
 commands are written and discards stderr separately. On an stdin write failure
 the runner also reports a root exit code if observed before any teardown signal.
+Each queued observation records the latest command send point. A result or
+error queued before its command was sent is unsolicited, even if it is read later.
 The common child test
 harness's one-shot stdin cannot drive interactive steps.
 

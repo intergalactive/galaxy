@@ -57,10 +57,12 @@ internal class RetainedDrivers {
 }
 
 public interface IDriver {
-    func SendAsync(step JsonElement, token CancellationToken) Task;
+    // The send point increases when the command write starts, not when it finishes.
+    func SendAsync(step JsonElement, token CancellationToken, out sendPoint int64) Task;
     // Undefined indicates clean EOF, not a JSON null.
     // An observation already queued takes precedence over a cancelled read.
-    func ReadAsync(token CancellationToken) Task[(JsonElement, int64)];
+    // The third field is the most recent send point at enqueue time (zero before any send).
+    func ReadAsync(token CancellationToken) Task[(JsonElement, int64, int64)];
     func CloseInput();
 }
 
@@ -79,8 +81,9 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     private let stderr Task
     private let observationGate Object = Object()
     // Applying backpressure here could block stdout while the runner is writing stdin.
-    private let observations Channel[(JsonElement, int64)] = Channel.CreateUnbounded[(JsonElement, int64)](
+    private let observations Channel[(JsonElement, int64, int64)] = Channel.CreateUnbounded[(JsonElement, int64, int64)](
         UnboundedChannelOptions{SingleReader: true})
+    private var sendSequence int64
     private var disposed bool
 
     internal init(child ProcessContainment, clock TimeProvider, terminate Func[TimeSpan, Task]? = nil,
@@ -119,9 +122,15 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     public prop Limitation string? -> child.Limitation
 
-    public func SendAsync(step JsonElement, token CancellationToken) Task {
+    public func SendAsync(step JsonElement, token CancellationToken, out sendPoint int64) Task {
         let line = Encoding.UTF8.GetBytes(step.GetRawText() + "\n")
-        return CheckWriteAsync(WriteInputAsync(line, token))
+        var write Task
+        lock observationGate {
+            sendSequence++
+            sendPoint = sendSequence
+            write = WriteInputAsync(line, token)
+        }
+        return CheckWriteAsync(write)
     }
 
     private async func WriteInputAsync(line []uint8, token CancellationToken) Task {
@@ -150,14 +159,14 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         }
     }
 
-    public func ReadAsync(token CancellationToken) Task[(JsonElement, int64)] {
+    public func ReadAsync(token CancellationToken) Task[(JsonElement, int64, int64)] {
         if observations.Reader.TryRead(out let item) {
             return Task.FromResult(item)
         }
         return AwaitObservationAsync(observations.Reader.WaitToReadAsync(token))
     }
 
-    private async func AwaitObservationAsync(wait ValueTask[bool]) Task[(JsonElement, int64)] {
+    private async func AwaitObservationAsync(wait ValueTask[bool]) Task[(JsonElement, int64, int64)] {
         try {
             let available = await wait.ConfigureAwait(false)
             if available && observations.Reader.TryRead(out let item) {
@@ -171,10 +180,10 @@ public class DriverProcess : IDriver, IAsyncDisposable {
             }
             rethrow
         }
-        return (JsonElement(), 0L)
+        return (JsonElement(), 0L, 0L)
     }
 
-    private func TryReadAfterDeadline(out item (JsonElement, int64)) bool {
+    private func TryReadAfterDeadline(out item (JsonElement, int64, int64)) bool {
         lock observationGate {
             return observations.Reader.TryRead(out item)
         }
@@ -182,7 +191,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     private func EnqueueObservation(item JsonElement) {
         lock observationGate {
-            let _ = observations.Writer.TryWrite((item, clock.GetTimestamp()))
+            let _ = observations.Writer.TryWrite((item, clock.GetTimestamp(), sendSequence))
         }
     }
 

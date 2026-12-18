@@ -1,6 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "definitions": {
+    "RequestId": { "type": ["string", "number", "null"] },
+    "FixtureCosts": {
+      "type": "object",
+      "required": ["costUsd", "maxSessionCostUsd"],
+      "properties": {
+        "costUsd": { "type": "string" },
+        "maxSessionCostUsd": { "type": ["number", "null"] }
+      }
+    },
     "FixtureRecord": {
       "type": ["object", "null"],
       "required": ["sequence", "status", "data"],

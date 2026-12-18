@@ -110,6 +110,14 @@ internal shared class GenerationProfile {
                 return error
             }
         }
+        for (root, path) in inputs.References.ContractRoots {
+            if path.EndsWith("/params", StringComparison.Ordinal) &&
+               (path.StartsWith("api.schema.json#/clientGlobal/", StringComparison.Ordinal) ||
+                path.StartsWith("api.schema.json#/clientSession/", StringComparison.Ordinal)) &&
+               AllowsNull(inputs.References, root, nil) {
+                return "SG028 $path/type: nullable callback parameters are unsupported in the interim contract generation profile (#43)."
+            }
+        }
         return nil
     }
 

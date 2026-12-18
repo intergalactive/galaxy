@@ -52,6 +52,9 @@ variants, `allOf`/`anyOf`/`oneOf`, and representation overrides are not in
 the current allowlist. Reject composition before emission: for example,
 `number` intersected with `integer` cannot safely use the floating-point
 representation of the authored `number` type.
+Client callbacks cannot declare nullable `params`: generated handlers
+decode a non-null payload. Nullable members and nullable results are not
+subject to that restriction.
 
 SG025 retains the specific diagnostic for applicable `if`/`then`/`else`;
 standalone `if` and orphan `then` or `else` are now excluded by SG028. SG026

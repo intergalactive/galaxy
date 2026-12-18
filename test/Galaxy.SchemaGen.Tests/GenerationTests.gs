@@ -307,6 +307,54 @@ public class GenerationTests {
         Assert.Contains("public prop Value int64?", types, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("clientGlobal", "settings.read", "settings", "[\"object\",\"null\"]")
+    @InlineData("clientSession", "providerToken.acquire", "providerToken", "[\"null\",\"object\"]")
+    public func GenerationProfileRejectsNullableCallbackParams(group string, method string, feature string, type string) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf(group, method, method, "experimental", feature)
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":$type,\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
+        schema.Save()
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG028 api.schema.json#/$group/$method/params/type: nullable callback parameters are unsupported " +
+                     "in the interim contract generation profile (#43).", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func GenerationProfileAllowsNullableCallbackMembersAndResults() {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("clientGlobal", "sample", "sample", "experimental", "sample")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"params\":{\"type\":[\"null\",\"object\"],\"properties\":{\"note\":{\"type\":\"string\"}}}}}")
+        leaf["result"] = JsonNode.Parse(
+            "{\"type\":[\"object\",\"null\"],\"properties\":{\"note\":{\"type\":\"string\"}}}")
+        schema.Save()
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated")))
+    }
+
+    @Theory
+    @InlineData("costUsd", "CostUsd", "{\"type\":\"string\"}", "string")
+    @InlineData("maxSessionCostUsd", "MaxSessionCostUsd", "{\"type\":\"boolean\"}", "bool")
+    @InlineData("costUsd", "CostUsd", "{}", "JsonElement")
+    @InlineData("maxSessionCostUsd", "MaxSessionCostUsd", "{\"type\":[\"string\",\"number\",\"null\"]}", "JsonElement")
+    @InlineData("costUsd", "CostUsd", "{\"type\":\"object\",\"properties\":{\"note\":{\"type\":\"string\"}}}", "ProfileMoneyCostUsd?")
+    @InlineData("maxSessionCostUsd", "MaxSessionCostUsd", "{\"type\":[\"number\",\"null\"]}", "decimal?")
+    @InlineData("costUsd", "CostUsd", "{\"type\":\"integer\"}", "decimal")
+    public func MoneyFieldNamesOnlySelectDecimalForNumericTypes(wire string, member string, field string, expected string) {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!.AsObject()["ProfileMoney"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"required\":[\"$wire\"],\"properties\":{\"$wire\":$field}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public prop $member $expected\n", types, StringComparison.Ordinal)
+    }
+
     @Fact
     public func GenerationProfileRejectsIntegerNarrowingOfNumberBeforeEmission() {
         using let schema = SchemaFixture()

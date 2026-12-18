@@ -42,6 +42,11 @@ func CheckSerialization() {
     Check(record.Sequence == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
           "typed and raw integers remain exact")
 
+    let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
+    let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)
+    Check(decodedCosts.CostUsd == "pending" && decodedCosts.MaxSessionCostUsd == 9007199254740993.25m &&
+          JsonSerializer.Serialize(decodedCosts, rpc.FixtureCosts) == costs, "numeric money keeps precision without coercing text")
+
     let events = SessionEventsJsonContext.Default
     let envelope = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,\"type\":\"FuTure.V2\"," +
                    "\"data\":{\"\\ud800\":[18446744073709551615,\"\\udc00\",null]}}"
@@ -49,6 +54,24 @@ func CheckSerialization() {
     Check(decoded is UnknownSessionEvent && JsonSerializer.Serialize(decoded, events.SessionEvent) == envelope,
           "unknown event preserves opaque data")
     Console.WriteLine(envelope)
+}
+
+func CheckCancellationIds() {
+    let rpc = RpcJsonContext.Default
+    for (id, kind) in [](string, JsonValueKind){
+        ("null", JsonValueKind.Null), ("9007199254740993.25", JsonValueKind.Number), ("\"request-7\"", JsonValueKind.String)
+    } {
+        let wire = "{\"id\":$id}"
+        let incoming = JsonSerializer.Deserialize(wire, rpc.CancelRequestParams)
+        let outgoing = JsonSerializer.Deserialize(wire, rpc.Outgoing_CancelRequest_Params)
+        let scalar = JsonSerializer.Deserialize(id, rpc.RequestId)
+        Check(incoming.Id.ValueKind == kind && JsonSerializer.Serialize(incoming, rpc.CancelRequestParams) == wire,
+              "incoming cancellation ID round-trip: $id")
+        Check(outgoing.Id.ValueKind == kind && JsonSerializer.Serialize(outgoing, rpc.Outgoing_CancelRequest_Params) == wire,
+              "outgoing cancellation ID round-trip: $id")
+        Check(scalar.Value.ValueKind == kind && JsonSerializer.Serialize(scalar, rpc.RequestId) == id,
+              "RequestId scalar round-trip: $id")
+    }
 }
 
 func CheckTransport() {
@@ -74,6 +97,7 @@ func CheckTransport() {
 
 func Main() {
     CheckSerialization()
+    CheckCancellationIds()
     CheckTransport()
     Console.WriteLine("contract fixture passed")
 }

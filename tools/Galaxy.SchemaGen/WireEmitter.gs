@@ -144,7 +144,7 @@ internal partial class WireEmitter {
             } else {
                 let representation = NumericRepresentation(references, node, anchor, branch, branchAnchor, name)
                 let kind = if representation != "" { representation }
-                           else { ComposedValueType(branch, schema, name, types) }
+                           else { ComposedValueType(branch, schema, types) }
                 Scalar(name, schema, kind)
             }
         } finally {
@@ -313,7 +313,7 @@ internal partial class WireEmitter {
             inlineNames.Add(key, suggested)
             return suggested
         }
-        return ComposedValueType(branch, schema, wire, types)
+        return ComposedValueType(branch, schema, types)
     }
 
     private func ProjectNullableObject(
@@ -323,7 +323,7 @@ internal partial class WireEmitter {
         let kind = SchemaType(schema)
         if (DeclaredTypes.ForWire(references, site, anchor, choice) & DeclaredTypes.Object) == 0 ||
            (kind != "" && kind != "object") || FindKindUnion(site, anchor) != nil || FindKindUnion(branch, branchAnchor) != nil ||
-           MixedAlternatives(references, site, anchor, choice) || Primitive(ValueType(schema, "")) {
+           MixedAlternatives(references, site, anchor, choice) || Primitive(ValueType(schema)) {
             return nil
         }
         let shape = ObjectShape(references, site, anchor, nil, choice)
@@ -766,7 +766,13 @@ func NumericRepresentation(
             return projected
         }
     }
-    return if wire == "costUsd" || wire == "maxSessionCostUsd" { "decimal" } else { "" }
+    if wire is "costUsd" or "maxSessionCostUsd" {
+        let types = DeclaredTypes.ForWire(references, site, inheritedAnchor) & ~DeclaredTypes.Null
+        if types != 0 && (types & ~DeclaredTypes.Number) == 0 {
+            return "decimal"
+        }
+    }
+    return ""
 }
 
 func NumericRepresentationAlongReferences(references ApiReferences, site JsonElement, inheritedAnchor JsonElement?) string {
@@ -788,15 +794,11 @@ func NumericRepresentationAlongReferences(references ApiReferences, site JsonEle
     return ""
 }
 
-func ValueType(schema JsonElement, wire string) string {
+func ValueType(schema JsonElement) string {
     let representation = ExplicitNumericRepresentation(schema)
     if representation != "" {
         return representation
     }
-    if wire == "costUsd" || wire == "maxSessionCostUsd" {
-        return "decimal"
-    }
-
     if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
         return "string"
     }
@@ -809,15 +811,15 @@ func ValueType(schema JsonElement, wire string) string {
     }
 }
 
-func ComposedValueType(site JsonElement, target JsonElement, wire string, types int32) string {
+func ComposedValueType(site JsonElement, target JsonElement, types int32) string {
     if types == 0 {
         return "JsonElement"
     }
-    let authored = ValueType(site, wire)
+    let authored = ValueType(site)
     if authored != "JsonElement" {
         return authored
     }
-    let resolved = ValueType(target, wire)
+    let resolved = ValueType(target)
     if resolved != "JsonElement" {
         return resolved
     }

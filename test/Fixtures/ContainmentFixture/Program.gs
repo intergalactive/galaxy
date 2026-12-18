@@ -1,0 +1,95 @@
+package ContainmentFixture
+
+import Galaxy.Base.Processes
+import System
+import System.Diagnostics
+import System.IO
+import System.Runtime.InteropServices
+import System.Threading
+import System.Threading.Tasks
+
+async func Main(args []string) Task[int32] {
+    if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        return await ProcessContainment.RunSupervisorAsync(args[1])
+    }
+    if args.Length == 0 {
+        return 2
+    }
+    if args[0] == "normal" {
+        Console.WriteLine(await Console.In.ReadLineAsync())
+        Console.Error.WriteLine("stderr")
+        return 17
+    }
+    if args[0] == "exit" {
+        return 42
+    }
+    if args[0] == "orphan" {
+        let start = Self()
+        start.ArgumentList.Add(if args[1] == "detach" { "detached-child" } else { "child" })
+        using let child = Process.Start(start) ?? throw InvalidOperationException()
+        let _ = await Console.In.ReadLineAsync()
+        return 23
+    }
+    if args[0] == "detached-child" || args[0] == "child" || args[0] == "ignore-term" {
+        if args[0] == "detached-child" {
+            let sid = if OperatingSystem.IsMacOS() { FixtureNative.MacSetSid() } else { FixtureNative.LinuxSetSid() }
+            if sid != Environment.ProcessId {
+                return 3
+            }
+        }
+        using let ignore = if args[0] == "ignore-term" || args[0] == "detached-child" {
+            PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true })
+        } else { nil }
+        Console.WriteLine(Environment.ProcessId)
+        await Task.Delay(Timeout.Infinite)
+    }
+    if args[0] == "self-test" && OperatingSystem.IsLinux() {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let start = Self()
+        start.ArgumentList.Add("orphan")
+        start.ArgumentList.Add("detach")
+        let host = Self()
+        let run = await ProcessContainment.StartAsync(ContainmentLaunch(start.FileName, start.ArgumentList),
+                                                       ContainmentLaunch(host.FileName, host.ArgumentList), watchdog.Token)
+        try {
+            using let output = StreamReader(run.StandardOutput)
+            let stderr = run.StandardError.CopyToAsync(Stream.Null, watchdog.Token)
+            let ready = await output.ReadLineAsync(watchdog.Token)
+            if !Int32.TryParse(ready, out let pid) {
+                return 4
+            }
+            run.StandardInput.Dispose()
+            let exitCode = await run.WaitForExitAsync(watchdog.Token)
+            let members = await run.GetLiveMembersAsync()
+            if exitCode != 23 || members.Count != 1 || members[0] != pid {
+                return 5
+            }
+            let rest = output.ReadToEndAsync(watchdog.Token)
+            await run.TerminateAsync(TimeSpan.Zero)
+            if !await run.DrainOutputAsync(rest, stderr, TimeSpan.FromSeconds(3)) {
+                return 6
+            }
+            Console.WriteLine("containment NativeAOT self-test passed")
+            return 0
+        } finally {
+            await run.DisposeAsync()
+        }
+    }
+    return 2
+}
+
+func Self() ProcessStartInfo {
+    let exe = Environment.ProcessPath ?? throw InvalidOperationException()
+    let start = ProcessStartInfo(exe)
+    if String.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase) {
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+    }
+    return start
+}
+
+internal shared class FixtureNative {
+    @DllImport("libc", EntryPoint: "setsid")
+    internal func LinuxSetSid() int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
+    internal func MacSetSid() int32;
+}

@@ -10,6 +10,7 @@ x86/
 [Ll]og/
 artifacts/
 out/
+/src/Galaxy.Contracts/Generated/
 
 # Visual Studio / Rider / VS Code caches
 .vs/

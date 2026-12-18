@@ -43,12 +43,15 @@ if [ "$RUNNER_MODE" = "native" ]; then
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     --nologo
 
+  echo "==> Verifying the interface string catalog and compiled test map"
+  dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
+
   echo "==> Running dotnet test Galaxy.slnx (Release)"
   rm -rf test/*/TestResults
   set +e
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
-  dotnet test Galaxy.slnx -c Release --no-build \
+  dotnet test Galaxy.slnx -c Release --no-build -m:1 \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
   test_rc=$?

@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "commit": "b0f023fd04c567568ced0bc8abc6592ef82fd1ea",
+  "rid": "linux-musl-x64",
+  "form": "jit",
+  "runnerLabel": "ubuntu-24.04",
+  "warmup": 1,
+  "n": 10,
+  "metrics": {
+    "startup.cold_to_connect": {
+      "status": "ok",
+      "unit": "ms",
+      "median": 33.2983,
+      "p95": 52.8843,
+      "min": 32.7537,
+      "samples": [
+        42.6249,
+        33.1005,
+        32.7537,
+        33.4782,
+        32.7987,
+        52.8843,
+        33.3718,
+        33.6125,
+        33.2248,
+        32.8941
+      ]
+    },
+    "recovery.crash_to_first_response": {
+      "status": "ok",
+      "unit": "ms",
+      "median": 39.28245,
+      "p95": 60.3643,
+      "min": 38.3558,
+      "samples": [
+        39.1252,
+        38.3558,
+        38.6904,
+        38.6364,
+        39.5326,
+        40.4967,
+        38.9591,
+        39.4397,
+        60.3643,
+        42.7743
+      ]
+    },
+    "transport.per_frame_overhead.stdio": {
+      "status": "ok",
+      "unit": "ms",
+      "median": 0.0526203125,
+      "p95": 0.10886875,
+      "min": 0.032278125,
+      "samples": [
+        0.05235,
+        0.088525,
+        0.040840625,
+        0.037759375,
+        0.10886875,
+        0.075965625,
+        0.052890625,
+        0.060628125,
+        0.032278125,
+        0.0517375
+      ]
+    },
+    "transport.per_frame_overhead.socket": {
+      "status": "unavailable",
+      "enablingPhase": "P22",
+      "reason": "The socket transport is not implemented yet."
+    },
+    "transport.per_frame_overhead.inprocess": {
+      "status": "unavailable",
+      "enablingPhase": "P22",
+      "reason": "The inprocess transport is not implemented yet."
+    },
+    "memory.rss_idle": {
+      "status": "ok",
+      "unit": "bytes",
+      "median": 25112576,
+      "p95": 25235456,
+      "min": 24805376,
+      "samples": [
+        25112576,
+        25120768,
+        25210880,
+        24805376,
+        25219072,
+        25235456,
+        25067520,
+        25112576,
+        25055232,
+        24981504
+      ]
+    },
+    "memory.rss_load": {
+      "status": "ok",
+      "unit": "bytes",
+      "median": 25112576,
+      "p95": 25235456,
+      "min": 24805376,
+      "samples": [
+        25112576,
+        25120768,
+        25210880,
+        24805376,
+        25219072,
+        25235456,
+        25067520,
+        25112576,
+        25055232,
+        24981504
+      ]
+    },
+    "threads.worker_count": {
+      "status": "ok",
+      "unit": "count",
+      "median": 7,
+      "p95": 7,
+      "min": 7,
+      "samples": [
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    "shutdown.latency": {
+      "status": "ok",
+      "unit": "ms",
+      "median": 2.0905500000000004,
+      "p95": 2.7431,
+      "min": 1.9192,
+      "samples": [
+        2.3624,
+        2.0046,
+        1.9437,
+        2.3067,
+        2.7431,
+        1.9192,
+        2.1669,
+        2.0057,
+        2.421,
+        2.0142
+      ]
+    }
+  }
+}

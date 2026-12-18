@@ -1,0 +1,5 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Galaxy.Base</AssemblyName>
+  </PropertyGroup>
+</Project>

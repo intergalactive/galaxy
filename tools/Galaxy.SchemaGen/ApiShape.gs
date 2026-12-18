@@ -37,6 +37,7 @@ internal class ApiReferences {
     private let positions Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let anchors Dictionary[(string, string), JsonElement] = Dictionary[(string, string), JsonElement]()
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
+    internal let ContractRoots List[(JsonElement, string)] = List[(JsonElement, string)]()
 
     shared {
         internal func IsLocalReference(text string) bool -> text.Length == 0 || text.StartsWith('#')
@@ -77,10 +78,10 @@ internal class ApiReferences {
             return nil
         }
         let text = reference.GetString()!!
-        if !IsLocalReference(text) {
+        if !IsLocalReference(text) || !schemas.TryGetValue(node, out let position) {
             return nil
         }
-        let resource = schemas[node].Resource
+        let resource = position.Resource
         let fragment = if text.Length == 0 { "" } else { Uri.UnescapeDataString(text.Substring(1)) }
         if fragment.StartsWith('/') || fragment.Length == 0 {
             if positions.TryGetValue(resource + fragment, out let target) {
@@ -99,6 +100,17 @@ internal class ApiReferences {
     }
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
+
+    internal func AddContractRoot(path string) {
+        if positions.TryGetValue(path, out let node) {
+            ContractRoots.Add((node, path))
+        }
+    }
+
+    internal func SameResource(first JsonElement, second JsonElement) bool {
+        return schemas.TryGetValue(first, out let left) && schemas.TryGetValue(second, out let right) &&
+            left.Resource == right.Resource
+    }
 
     internal func AnchorPath(anchor JsonElement?) string {
         if let node = anchor {
@@ -184,7 +196,11 @@ internal class ApiReferences {
            marker.GetString() == "stable" && reported.Add("$nodePath/x-stability") {
             errors.Add("SG023 $path/x-stability: experimental leaves cannot declare stable members.")
         }
+        let conditional = HasApplicableConditional(node)
         for (suffix, child) in schemas[node].Children {
+            if !conditional && (suffix is "/if" or "/then" or "/else") {
+                continue
+            }
             CheckExperimental(child, path + suffix, errors, anchor, seen, reported)
         }
     }
@@ -211,6 +227,12 @@ internal class ApiShape {
         if sessionScoped && declaration != SessionDeclaration.Declared {
             errors.Add("SG011 $path/properties: params must resolve and declare 'sessionId' in every alternative.")
         }
+    }
+
+    internal func HasExperimentalMember(schema JsonElement, dynamicAnchor JsonElement?) bool {
+        return InspectMember(
+            schema, "", dynamicAnchor, Dictionary[(string, string), MemberStability?]()
+        ).HasExperimental
     }
 
     private func Inspect(schema JsonElement, path string, dynamicAnchor JsonElement?) SessionDeclaration {
@@ -269,9 +291,10 @@ internal class ApiShape {
         }
 
         // Conditional members affect this object but cannot guarantee a sessionId.
-        for keyword in []string{"then", "else"} {
-            if schema.TryGetProperty(keyword, out let branch) {
-                if Inspect(branch, "$path/$keyword", anchor) == SessionDeclaration.Unresolved {
+        if HasApplicableConditional(schema) {
+            for keyword in []string{"then", "else"} {
+                if schema.TryGetProperty(keyword, out let branch) &&
+                   Inspect(branch, "$path/$keyword", anchor) == SessionDeclaration.Unresolved {
                     unresolved = true
                 }
             }
@@ -401,12 +424,14 @@ internal class ApiShape {
             }
         }
 
-        for keyword in []string{"then", "else"} {
-            if schema.TryGetProperty(keyword, out let branch) {
-                let result = InspectMember(branch, "$path/$keyword", anchor, states)
-                hasExperimental = hasExperimental || result.HasExperimental
-                hasStable = hasStable || result.HasStable
-                unresolved = unresolved || result.Unresolved
+        if HasApplicableConditional(schema) {
+            for keyword in []string{"then", "else"} {
+                if schema.TryGetProperty(keyword, out let branch) {
+                    let result = InspectMember(branch, "$path/$keyword", anchor, states)
+                    hasExperimental = hasExperimental || result.HasExperimental
+                    hasStable = hasStable || result.HasStable
+                    unresolved = unresolved || result.Unresolved
+                }
             }
         }
         for keyword in []string{"dependentSchemas", "dependencies"} {

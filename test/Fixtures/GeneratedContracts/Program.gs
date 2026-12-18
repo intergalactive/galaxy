@@ -1,0 +1,165 @@
+package GeneratedContracts
+
+import Galaxy.Contracts
+import System
+import System.Diagnostics.CodeAnalysis
+import System.Reflection
+import System.Runtime.CompilerServices
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+func Check(ok bool, what string) {
+    if !ok {
+        throw InvalidOperationException(what)
+    }
+}
+
+class RecordingTransport : IContractRpcTransport {
+    public var Parameters JsonElement = default(JsonElement)
+    public var Method string = ""
+    public var Id string = ""
+    public var Notification string = ""
+    public var CancelId string? = nil
+    public let Response TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement]()
+
+    public func RequestAsync(id string, method string, parameters JsonElement) Task[JsonElement] {
+        Id = id
+        Method = method
+        Parameters = parameters
+        return if method == "session.send" { Response.Task } else { Task.FromResult(JsonElement.Parse("null")) }
+    }
+
+    public func Notify(method string, parameters JsonElement) {
+        Notification = method
+        CancelId = parameters.GetProperty("id").GetString()
+    }
+
+    public func Register(method string, sessionId string?, callback Func[JsonElement, CancellationToken, Task[JsonElement]]) {}
+}
+
+func CheckSerialization() {
+    let rpc = RpcJsonContext.Default
+    let wire = "{\"sequence\":9007199254740993,\"status\":null,\"data\":{\"count\":18446744073709551615}}"
+    let record = JsonSerializer.Deserialize(wire, rpc.FixtureRecord)
+    Check(record.Sequence == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
+          "typed and raw integers remain exact")
+
+    let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
+    let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)
+    Check(decodedCosts.CostUsd == "pending" && decodedCosts.MaxSessionCostUsd == 9007199254740993.25m &&
+          JsonSerializer.Serialize(decodedCosts, rpc.FixtureCosts) == costs, "numeric money keeps precision without coercing text")
+
+    let events = SessionEventsJsonContext.Default
+    let envelope = "{\"id\":\"1\",\"timestamp\":\"now\",\"parentId\":null,\"type\":\"FuTure.V2\"," +
+                   "\"data\":{\"\\ud800\":[18446744073709551615,\"\\udc00\",null]}}"
+    let decoded = JsonSerializer.Deserialize(envelope, events.SessionEvent)
+    Check(decoded is UnknownSessionEvent && JsonSerializer.Serialize(decoded, events.SessionEvent) == envelope,
+          "unknown event preserves opaque data")
+    Console.WriteLine(envelope)
+}
+
+func CheckCancellationIds() {
+    let rpc = RpcJsonContext.Default
+    for (id, kind) in [](string, JsonValueKind){
+        ("null", JsonValueKind.Null), ("9007199254740993.25", JsonValueKind.Number), ("\"request-7\"", JsonValueKind.String)
+    } {
+        let wire = "{\"id\":$id}"
+        let incoming = JsonSerializer.Deserialize(wire, rpc.CancelRequestParams)
+        let outgoing = JsonSerializer.Deserialize(wire, rpc.Outgoing_CancelRequest_Params)
+        let scalar = JsonSerializer.Deserialize(id, rpc.RequestId)
+        Check(incoming.Id.ValueKind == kind && JsonSerializer.Serialize(incoming, rpc.CancelRequestParams) == wire,
+              "incoming cancellation ID round-trip: $id")
+        Check(outgoing.Id.ValueKind == kind && JsonSerializer.Serialize(outgoing, rpc.Outgoing_CancelRequest_Params) == wire,
+              "outgoing cancellation ID round-trip: $id")
+        Check(scalar.Value.ValueKind == kind && JsonSerializer.Serialize(scalar, rpc.RequestId) == id,
+              "RequestId scalar round-trip: $id")
+    }
+}
+
+func CheckExperimentalMethod(method MethodInfo) {
+    let attribute = method.GetCustomAttribute[ExperimentalAttribute]()
+    Check(attribute?.DiagnosticId == "GALAXY0001", "${method.Name} has no GALAXY0001 experimental metadata")
+}
+
+func CheckExperimentalMetadata() {
+    CheckExperimentalMethod(typeof(ServerRpcProxy).GetMethod("PreviewAsync")!!)
+    CheckExperimentalMethod(typeof(ServerRpcProxy).GetMethod("SettingsReadAsync")!!)
+    CheckExperimentalMethod(typeof(ClientRpcHandlers).GetMethod("RegisterSettings")!!)
+    CheckExperimentalMethod(typeof(ClientRpcHandlers).GetMethod("RegisterHost")!!)
+    Check(!typeof(SessionRpcProxy).GetMethod("SendAsync")!!.IsDefined(typeof(ExperimentalAttribute), false),
+          "stable session method must not be marked experimental")
+}
+
+func CheckTransport() {
+    let transport = RecordingTransport()
+    // This call is intentionally unsuppressed to probe experimental diagnostics.
+    let result = ServerRpcProxy(transport).PreviewAsync(CancellationToken.None).GetAwaiter().GetResult()
+    Check(result == nil && transport.Method == "preview" && transport.Parameters.ValueKind == JsonValueKind.Undefined,
+          "nullable result and parameterless experimental method")
+
+    using let cancel = CancellationTokenSource()
+    let parameters = SessionSendParams{SessionId: "caller", Prompt: "hello"}
+    let pending = SessionRpcProxy(transport, "bound").SendAsync(parameters, cancel.Token)
+    Check(transport.Method == "session.send" &&
+          transport.Parameters.GetRawText() == "{\"sessionId\":\"bound\",\"prompt\":\"hello\"}" &&
+          parameters.SessionId == "caller", "session binding does not mutate caller parameters")
+    cancel.Cancel()
+    Check(transport.Notification == "$/cancelRequest" && transport.CancelId == transport.Id, "bound request cancellation")
+    try {
+        let _ = pending.GetAwaiter().GetResult()
+        throw InvalidOperationException("Expected cancellation")
+    } catch (OperationCanceledException) { }
+}
+
+@MethodImpl(MethodImplOptions.NoInlining)
+func FaultTransportAfterCallerCancels(fault Exception) WeakReference {
+    let transport = RecordingTransport()
+    using let cancel = CancellationTokenSource()
+    let request = SessionRpcProxy(transport, "bound").SendAsync(
+        SessionSendParams{SessionId: "caller", Prompt: "hello"}, cancel.Token)
+    cancel.Cancel()
+    try {
+        let _ = request.GetAwaiter().GetResult()
+        throw InvalidOperationException("Expected cancellation")
+    } catch (OperationCanceledException) { }
+    Check(!transport.Response.Task.IsCompleted, "cancelling the caller does not complete the transport task")
+    transport.Response.SetException(fault)
+    return WeakReference(transport.Response.Task)
+}
+
+func CheckLateTransportFaultIsObserved() {
+    let fault = InvalidOperationException("late transport fault")
+    var unobserved = false
+    let handler = EventHandler[UnobservedTaskExceptionEventArgs]((_, args) -> {
+        for error in args.Exception.Flatten().InnerExceptions {
+            if Object.ReferenceEquals(error, fault) {
+                unobserved = true
+                args.SetObserved()
+            }
+        }
+    })
+    TaskScheduler.UnobservedTaskException += handler
+    try {
+        let taskReference = FaultTransportAfterCallerCancels(fault)
+        let collected = SpinWait.SpinUntil(() -> {
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            return !taskReference.IsAlive
+        }, TimeSpan.FromSeconds(5))
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        Check(collected && !unobserved, "a late transport fault must be observed after caller cancellation")
+    } finally {
+        TaskScheduler.UnobservedTaskException -= handler
+    }
+}
+
+func Main() {
+    CheckSerialization()
+    CheckCancellationIds()
+    CheckExperimentalMetadata()
+    CheckTransport()
+    CheckLateTransportFaultIsObserved()
+    Console.WriteLine("contract fixture passed")
+}

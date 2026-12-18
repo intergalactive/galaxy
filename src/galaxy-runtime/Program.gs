@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base
+import Galaxy.Runtime
 import System
 
 func Main(args[]string) int32 {
@@ -8,6 +9,7 @@ func Main(args[]string) int32 {
         Console.WriteLine(BuildIdentityFormatting.ToJson())
         return 0
     }
+    let _ = FeatureRegistrationCatalog.CreateRegistry()
     return 0
 }
 

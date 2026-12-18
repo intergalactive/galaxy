@@ -8,6 +8,7 @@ import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -57,6 +58,30 @@ public class BenchmarkTests {
         Assert.Equal("test-host", doc.RootElement.GetProperty("runnerLabel").GetString())
         Assert.Equal("abc123", doc.RootElement.GetProperty("commit").GetString())
         Assert.Equal(1, doc.RootElement.GetProperty("n").GetInt32())
+    }
+
+    @Fact
+    public async func ContentLengthFrames_UseUtf8BytesAndPreserveAdjacentReplies() Task {
+        using let wire = MemoryStream()
+        await ContentLengthFrames.WriteAsync(wire, "π\n", CancellationToken.None)
+        await ContentLengthFrames.WriteAsync(wire, "next", CancellationToken.None)
+        Assert.Equal("Content-Length: 3\r\n\r\nπ\nContent-Length: 4\r\n\r\nnext", Encoding.UTF8.GetString(wire.ToArray()))
+        wire.Position = 0L
+        using let buffered = BufferedStream(wire)
+        let first = await ContentLengthFrames.ReadAsync(buffered, CancellationToken.None)
+        let second = await ContentLengthFrames.ReadAsync(buffered, CancellationToken.None)
+        Assert.Equal("π\n", first)
+        Assert.Equal("next", second)
+    }
+
+    @Theory
+    @InlineData("Content-Length: 1\r\nContent-Length: 2\r\n\r\na")
+    @InlineData("Content-Length: 1048577\r\n\r\n")
+    public async func ContentLengthFrames_RejectAmbiguousOrOversizedBody(frame string) Task {
+        using let wire = MemoryStream(Encoding.UTF8.GetBytes(frame))
+        let _ = await Assert.ThrowsAsync[InvalidDataException](async () -> {
+            let _ = await ContentLengthFrames.ReadAsync(wire, CancellationToken.None)
+        })
     }
 
     @Fact

@@ -1,0 +1,8 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Galaxy.Runtime.Fixture</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\..\..\src\Galaxy.Base\ProcessGlobalMutatorAttribute.gs" />
+  </ItemGroup>
+</Project>

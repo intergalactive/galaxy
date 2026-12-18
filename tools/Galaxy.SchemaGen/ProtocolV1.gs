@@ -18,6 +18,10 @@ internal class StableSurface {
 }
 
 internal shared class ProtocolV1 {
+    internal func Direction(group string) RpcDirection {
+        return if group == "server" || group == "session" { RpcDirection.Incoming } else { RpcDirection.Outgoing }
+    }
+
     // Option-only features and namespaces may be referenced before their first leaf is authored.
     public let FeatureCatalog []string = []string{
         "core", "sendAndWait", "prompts", "replay", "session.github",

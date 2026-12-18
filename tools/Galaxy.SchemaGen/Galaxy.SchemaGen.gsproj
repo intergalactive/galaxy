@@ -6,4 +6,10 @@
     <RootNamespace>Galaxy.Tools.SchemaGen</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
+    <Compile Remove="Templates/*.gs" />
+    <EmbeddedResource Include="Templates/*.gs" LogicalName="%(Filename).gs" WithCulture="false" />
+  </ItemGroup>
+
 </Project>

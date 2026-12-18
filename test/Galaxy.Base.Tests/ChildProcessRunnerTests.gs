@@ -97,7 +97,7 @@ public class ChildProcessRunnerTests {
         options.Timeout = TimeSpan.FromSeconds(10)
         options.TimeProvider = clock
 
-        using let running = ChildProcessRunner.Start(options)
+        await using let running = ChildProcessRunner.Start(options)
 
         let deadline = Stopwatch.StartNew()
         while !running.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(15) {
@@ -108,7 +108,7 @@ public class ChildProcessRunnerTests {
         // Advance the manual clock far past the timeout BEFORE calling WaitForExitAsync.
         clock.Advance(TimeSpan.FromSeconds(60))
 
-        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.False(result.TimedOut)
         Assert.Equal(0, result.ExitCode)
         Assert.Equal([]uint8{0x00, 0x01, 0x02, 0xFF, 0xFE, 0x0D, 0x0A, 0x41}, result.StdoutBytes)
@@ -142,7 +142,7 @@ public class ChildProcessRunnerTests {
 
         var orphanPid = 0
         try {
-            using let running = ChildProcessRunner.Start(options)
+            await using let running = ChildProcessRunner.Start(options)
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
@@ -152,9 +152,9 @@ public class ChildProcessRunnerTests {
             Assert.False(running.IsCompleted, "Runner should still wait for inherited stdout/stderr pipes to close.")
 
             // Advance the controllable clock past timeout while only the orphan holds pipes open.
-            clock.Advance(TimeSpan.FromSeconds(15))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(15)))
 
-            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.True(result.TimedOut)
 
             let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
@@ -208,7 +208,7 @@ public class ChildProcessRunnerTests {
 
         var orphanPid = 0
         try {
-            using let running = ChildProcessRunner.Start(options)
+            await using let running = ChildProcessRunner.Start(options)
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
@@ -216,9 +216,9 @@ public class ChildProcessRunnerTests {
             Assert.True(rootExited, "Expected root child $rootPid to exit immediately after spawning orphan.")
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding stdin/pipes.")
 
-            clock.Advance(TimeSpan.FromSeconds(15))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(15)))
 
-            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.True(result.TimedOut)
 
             let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
@@ -250,12 +250,12 @@ public class ChildProcessRunnerTests {
         }
 
         var childPid = 0
-        using let running = ChildProcessRunner.Start(options)
+        await using let running = ChildProcessRunner.Start(options)
         childPid = running.ProcessId
 
         let ex = await Assert.ThrowsAsync[InvalidOperationException](() ->
-            running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-        )
+            running.WaitForExitAsync()
+        ).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal("callback failed on first line", ex.Message)
 
         let childDead = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(10))
@@ -289,13 +289,13 @@ public class ChildProcessRunnerTests {
             }
         }
 
-        using let running = ChildProcessRunner.Start(options)
+        await using let running = ChildProcessRunner.Start(options)
         let _ = await sentinelObserved.Task.WaitAsync(TimeSpan.FromSeconds(30))
         let _ = await errObserved.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
-        clock.Advance(TimeSpan.FromSeconds(10))
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10)))
 
-        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.True(result.TimedOut)
         Assert.Equal("SENTINEL_LINE_1\nSENTINEL_LINE_2\n", result.StdoutUtf8)
         Assert.Equal("SENTINEL_ERR\n", result.StderrUtf8)
@@ -332,7 +332,7 @@ public class ChildProcessRunnerTests {
 
         var orphanPid = 0
         try {
-            using let running = ChildProcessRunner.Start(options)
+            await using let running = ChildProcessRunner.Start(options)
             let rootPid = running.ProcessId
             orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
 
@@ -344,8 +344,8 @@ public class ChildProcessRunnerTests {
             File.WriteAllText(triggerFile, "go")
 
             let ex = await Assert.ThrowsAsync[InvalidOperationException](() ->
-                running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-            )
+                running.WaitForExitAsync()
+            ).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal("post-exit orphan stderr callback failure", ex.Message)
 
             let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
@@ -376,8 +376,8 @@ public class ChildProcessRunnerTests {
             options.StdinBytes = []uint8{1, 2, 3, 4}
 
             let running = ChildProcessRunner.Start(options)
-            running.Dispose()
-            let _ = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
+            await TestLiveness.RunDedicated(() -> running.Dispose()).WaitAsync(TestLiveness.Watchdog)
+            let _ = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
         }
     }
 
@@ -483,7 +483,7 @@ public class ChildProcessRunnerTests {
         emptyOptions.Arguments.Add("echo-stdin")
         emptyOptions.StdinBytes = []uint8{}
 
-        let emptyResult = await ChildProcessRunner.RunAsync(emptyOptions).WaitAsync(TimeSpan.FromSeconds(15))
+        let emptyResult = await ChildProcessRunner.RunAsync(emptyOptions).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, emptyResult.ExitCode)
         Assert.False(emptyResult.TimedOut)
         Assert.Empty(emptyResult.StdoutBytes)
@@ -495,7 +495,7 @@ public class ChildProcessRunnerTests {
         nullOptions.Arguments.Add("echo-stdin")
         nullOptions.StdinBytes = nil
 
-        let nullResult = await ChildProcessRunner.RunAsync(nullOptions).WaitAsync(TimeSpan.FromSeconds(15))
+        let nullResult = await ChildProcessRunner.RunAsync(nullOptions).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, nullResult.ExitCode)
         Assert.False(nullResult.TimedOut)
         Assert.Empty(nullResult.StdoutBytes)
@@ -510,13 +510,17 @@ public class ChildProcessRunnerTests {
 
         var childPid = 0
         {
-            using let running = ChildProcessRunner.Start(options)
+            let running = ChildProcessRunner.Start(options)
             childPid = running.ProcessId
-            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10))
-            Assert.Equal(0, result.ExitCode)
-            Assert.False(result.TimedOut)
-            // Before Dispose(), leader PID stays reserved (zombie in /proc) so PGID cannot be recycled.
-            Assert.True(Directory.Exists("/proc/$childPid"))
+            try {
+                let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
+                Assert.Equal(0, result.ExitCode)
+                Assert.False(result.TimedOut)
+                // Before Dispose(), leader PID stays reserved (zombie in /proc) so PGID cannot be recycled.
+                Assert.True(Directory.Exists("/proc/$childPid"))
+            } finally {
+                await TestLiveness.RunDedicated(() -> running.Dispose()).WaitAsync(TestLiveness.Watchdog)
+            }
         }
 
         // After Dispose(), waitpid has reaped the leader zombie completely.
@@ -529,7 +533,7 @@ public class ChildProcessRunnerTests {
         options.Arguments.Add("-c")
         options.Arguments.Add("/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $!")
 
-        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TimeSpan.FromSeconds(15))
+        let result = await ChildProcessRunner.RunAsync(options).WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(0, result.ExitCode)
         Assert.False(result.TimedOut)
@@ -573,17 +577,17 @@ public class ChildProcessRunnerTests {
 
         var orphanPid = 0
         try {
-            using let running = ChildProcessRunner.Start(options)
+            await using let running = ChildProcessRunner.Start(options)
             let rootPid = running.ProcessId
-            orphanPid = await orphanReady.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            orphanPid = await orphanReady.Task.WaitAsync(TestLiveness.Watchdog)
 
             let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
             Assert.True(rootExited, "Expected root /bin/sh process $rootPid to exit immediately.")
             Assert.True(IsProcessRunning(orphanPid), "Expected cleared-env orphan $orphanPid to remain alive holding pipes.")
 
-            clock.Advance(TimeSpan.FromSeconds(10))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10)))
 
-            let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            let result = await running.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.True(result.TimedOut)
 
             let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
@@ -624,21 +628,47 @@ public class ChildProcessRunnerTests {
             }
         }
 
-        using let running = ChildProcessRunner.Start(options)
-        let grandchildPid = await grandchildReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+        let diagnostics = ChildClockDiagnostics(options)
+        await using let running = ChildProcessRunner.Start(options)
+        let grandchildPid = await diagnostics.WaitAsync("grandchild PID stdout readiness", grandchildReady.Task,
+            TimeSpan.FromSeconds(30))
         let childPid = running.ProcessId
 
         Assert.True(IsProcessRunning(childPid), "Expected child process $childPid to be running before timeout.")
         Assert.True(IsProcessRunning(grandchildPid), "Expected grandchild process $grandchildPid to be running before timeout.")
 
         // Advance the controllable clock past the runner's timeout (no wall-clock wait).
-        clock.Advance(TimeSpan.FromSeconds(30))
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(30)))
 
-        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        let result = await diagnostics.WaitAsync("child exit and pipe drain after timeout clock advance",
+            running.WaitForExitAsync(), TestLiveness.Watchdog)
         Assert.True(result.TimedOut)
 
+        let grandchildExit = Stopwatch.StartNew()
         let grandchildDead = await WaitForProcessExitAsync(grandchildPid, TimeSpan.FromSeconds(10))
-        Assert.True(grandchildDead, "Expected grandchild process $grandchildPid to be killed with the child process tree.")
+        Assert.True(grandchildDead, diagnostics.Describe("grandchild $grandchildPid exit after tree kill", grandchildExit.Elapsed))
+    }
+
+    @Fact
+    public async func ChildClockTimeoutIdentifiesPhaseAndIncludesBoundedOutputTails() Task {
+        let options = ChildProcessOptions("unused")
+        var ready = false
+        options.OnStdoutLine = line -> { ready = line == "WAITING" }
+        let diagnostics = ChildClockDiagnostics(options)
+        options.OnStdoutLine!!("discard this prefix" + "".PadLeft(2048, 'x'))
+        options.OnStdoutLine!!("WAITING")
+        options.OnStderrLine!!("fixture stderr")
+        Assert.True(ready)
+
+        let pending = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let error = await Assert.ThrowsAsync[TimeoutException](async () -> {
+            let _ = await diagnostics.WaitAsync("fixture readiness", pending.Task, TimeSpan.Zero)
+        })
+        Assert.Contains("fixture readiness", error.Message, StringComparison.Ordinal)
+        Assert.Contains("elapsed=", error.Message, StringComparison.Ordinal)
+        Assert.Contains("WAITING", error.Message, StringComparison.Ordinal)
+        Assert.Contains("fixture stderr", error.Message, StringComparison.Ordinal)
+        Assert.DoesNotContain("discard this prefix", error.Message, StringComparison.Ordinal)
     }
 
     shared {
@@ -732,5 +762,41 @@ public class ChildProcessRunnerTests {
             await Task.Delay(25)
         }
         return !IsProcessRunning(pid)
+    }
+}
+
+internal class ChildClockDiagnostics {
+    private const TailLimit int32 = 2048
+    private var stdout string = ""
+    private var stderr string = ""
+
+    internal init(options ChildProcessOptions) {
+        let onStdout = options.OnStdoutLine
+        options.OnStdoutLine = line -> {
+            Volatile.Write(ref stdout, AppendTail(stdout, line))
+            onStdout?.Invoke(line)
+        }
+        let onStderr = options.OnStderrLine
+        options.OnStderrLine = line -> {
+            Volatile.Write(ref stderr, AppendTail(stderr, line))
+            onStderr?.Invoke(line)
+        }
+    }
+
+    internal async func WaitAsync[T](phase string, task Task[T], bound TimeSpan) Task[T] {
+        let watch = Stopwatch.StartNew()
+        try {
+            return await task.WaitAsync(bound)
+        } catch (error TimeoutException) {
+            throw TimeoutException(Describe("$phase (limit $bound)", watch.Elapsed), error)
+        }
+    }
+
+    internal func Describe(phase string, elapsed TimeSpan) string ->
+        "$phase; elapsed=$elapsed\nchild stdout tail:\n${Volatile.Read(in stdout)}\nchild stderr tail:\n${Volatile.Read(in stderr)}"
+
+    private func AppendTail(previous string, line string) string {
+        let text = previous + line + "\n"
+        return text.Substring(Math.Max(0, text.Length - TailLimit))
     }
 }

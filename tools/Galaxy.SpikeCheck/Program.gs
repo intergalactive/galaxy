@@ -204,6 +204,7 @@ func Main(args[]string) int32 {
     var spikesDir string? = nil
     var requireCompleteSpikeId string? = nil
     var osScope string? = nil
+    var p00Exit = false
     let resultFiles = List[string]()
     let workflowFiles = List[string]()
 
@@ -239,6 +240,11 @@ func Main(args[]string) int32 {
             }
             spikesDir = args[i + 1]
             i += 2
+            continue
+        }
+        if arg == "--p00-exit" {
+            p00Exit = true
+            i += 1
             continue
         }
         if arg == "--check-result" {
@@ -282,6 +288,11 @@ func Main(args[]string) int32 {
         return 2
     }
 
+    if p00Exit && (runnersFile != nil || spikesDir != nil || requireCompleteSpikeId != nil ||
+        osScope != nil || resultFiles.Count > 0 || workflowFiles.Count > 0) {
+        Console.Error.WriteLine("'--p00-exit' may only be combined with '--repo-root'.")
+        return 2
+    }
     if osScope != nil && requireCompleteSpikeId == nil {
         Console.Error.WriteLine("'--os-scope' requires '--require-complete-spike'.")
         return 2
@@ -298,15 +309,19 @@ func Main(args[]string) int32 {
         Path.Combine(effectiveRoot, "spikes")
     }
 
-    let report = SpikeCheckRunner.Run(
-        effectiveRunners,
-        effectiveSpikes,
-        requireSpikesDirExists,
-        resultFiles.ToArray(),
-        requireCompleteSpikeId,
-        workflowFiles.ToArray(),
-        osScope ?? "all"
-    )
+    let report = if p00Exit {
+        P00ExitValidator.Run(effectiveRoot)
+    } else {
+        SpikeCheckRunner.Run(
+            effectiveRunners,
+            effectiveSpikes,
+            requireSpikesDirExists,
+            resultFiles.ToArray(),
+            requireCompleteSpikeId,
+            workflowFiles.ToArray(),
+            osScope ?? "all"
+        )
+    }
     let formatted = SpikeCheckRunner.FormatReport(report)
     if report.IsSuccess {
         Console.WriteLine(formatted)
@@ -321,4 +336,5 @@ func PrintUsage() {
     Console.Error.WriteLine(
         "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--require-complete-spike <spikeId> [--os-scope <all|unix|windows>]] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
     )
+    Console.Error.WriteLine("       galaxy-spikecheck --p00-exit [--repo-root <dir>]")
 }

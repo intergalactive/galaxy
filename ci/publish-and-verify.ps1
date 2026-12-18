@@ -58,6 +58,10 @@ if ($RunnerMode -eq "native") {
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
+    Write-Host "==> Verifying the interface string catalog and compiled test map"
+    dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
+    if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
+
     Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
         $tr = Join-Path $_.FullName "TestResults"
@@ -69,7 +73,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
-        dotnet test Galaxy.slnx -c Release --no-build `
+        dotnet test Galaxy.slnx -c Release --no-build -m:1 `
             --logger "trx;LogFileName=results-$TargetRid.trx" `
             --nologo
         $testExitCode = $LASTEXITCODE

@@ -1,0 +1,39 @@
+# Deterministic RPC/HTTP replay recording fixture
+schema_version: 1
+session_id: "rec-2026-12-17-001"
+recorded_at: "2026-12-17T00:00:00Z"
+metadata:
+  provider: "mock-llm"
+  model: gpt-test-1
+  tags: []
+  extra_headers: {}
+exchanges:
+  - id: ex-01
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        "content-type": application/json
+        "x-request:id": "req-001"
+      body: |
+        {
+          "model": "gpt-test-1",
+          "input": "hello"
+        }
+    response:
+      status: 200
+      summary: >-
+        Completed successfully on first attempt
+        with zero retries.
+      chunks:
+        - "Hello, "
+        - "world!\n"
+  - id: ex-02
+    request:
+      method: GET
+      path: /v1/health
+      headers: {}
+    response:
+      status: 204
+      body: ~
+...

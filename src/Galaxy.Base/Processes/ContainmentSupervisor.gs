@@ -1,0 +1,601 @@
+package Galaxy.Base.Processes
+
+import Microsoft.Win32.SafeHandles
+import System
+import System.Collections.Generic
+import System.ComponentModel
+import System.Diagnostics
+import System.Globalization
+import System.IO
+import System.IO.Pipes
+import System.Runtime.ExceptionServices
+import System.Runtime.InteropServices
+import System.Security.Cryptography
+import System.Text
+import System.Threading
+import System.Threading.Tasks
+
+internal class ContainmentSupervisor : ContainmentBackend {
+    private let host SupervisorHost
+    private let pipe NamedPipeServerStream
+    private let input NamedPipeServerStream
+    private let output NamedPipeServerStream
+    private let error NamedPipeServerStream
+    private let reader StreamReader
+    private let writer StreamWriter
+    private let pid int32
+    private var released bool
+
+    private init(host SupervisorHost, pipe NamedPipeServerStream, input NamedPipeServerStream, output NamedPipeServerStream,
+                 error NamedPipeServerStream, reader StreamReader, writer StreamWriter, pid int32) {
+        this.host = host
+        this.pipe = pipe
+        this.input = input
+        this.output = output
+        this.error = error
+        this.reader = reader
+        this.writer = writer
+        this.pid = pid
+    }
+
+    public prop RootPid int32 { get { return pid } }
+    public prop StandardInput Stream -> input
+    public prop StandardOutput Stream -> output
+    public prop StandardError Stream -> error
+    public prop Limitation string? {
+        get {
+            return if OperatingSystem.IsMacOS() {
+                "macOS containment is best effort: descendants can detach before the launcher observes them."
+            } else { nil }
+        }
+    }
+
+    private func RequestAsync(command string) Task[string] {
+        let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        return FinishRequestAsync(ExchangeAsync(command, deadline.Token), deadline)
+    }
+
+    private async func ExchangeAsync(command string, token CancellationToken) Task[string] {
+        await writer.WriteLineAsync(command.AsMemory(), token)
+        return await ReadReplyAsync(reader, token)
+    }
+
+    private async func FinishRequestAsync(request Task[string], timeout CancellationTokenSource) Task[string] {
+        using let deadline = timeout
+        try {
+            return await request
+        } catch (Exception) {
+            // EOF tells the isolated supervisor to hard-kill and reap its tree.
+            pipe.Dispose()
+            rethrow
+        }
+    }
+
+    public async func SnapshotAsync() Task[ContainmentSnapshot] {
+        let fields = (await RequestAsync("list")).Split(' ')
+        let members = List[int32]()
+        let suspected = List[int32]()
+        for i in 1 ... (fields.Length - 1) {
+            if fields[i].StartsWith('?') {
+                suspected.Add(Int32.Parse(fields[i].Substring(1), CultureInfo.InvariantCulture))
+            } else {
+                members.Add(Int32.Parse(fields[i], CultureInfo.InvariantCulture))
+            }
+        }
+        let exitCode int32? = if fields[0] == "-" { nil } else { Int32.Parse(fields[0], CultureInfo.InvariantCulture) }
+        return ContainmentSnapshot(exitCode, members, fields[fields.Length - 1] == "+", suspected)
+    }
+
+    public async func SignalAsync(hard bool) Task {
+        if !hard && OperatingSystem.IsWindows() {
+            // Windows provides no cooperative, job-scoped process-tree signal.
+            input.Dispose()
+            return
+        }
+        let _ = await RequestAsync(if hard { "kill" } else { "term" })
+    }
+
+    public func ReleaseAsync() Task {
+        if released {
+            return Task.CompletedTask
+        }
+        released = true
+        pipe.Dispose()
+        reader.Dispose()
+        input.Dispose()
+        output.Dispose()
+        error.Dispose()
+        return ConfirmReleaseAsync(WaitForSupervisorAsync(host))
+    }
+
+    shared {
+        internal const PreLaunchFailure int32 = 20
+
+        internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
+                                      token CancellationToken) Task[ContainmentBackend] {
+            let pipeName = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
+            let launch = PrepareHost(hostStart, pipeName)
+            let pipes = SupervisorChannels.Create(pipeName)
+            let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
+            // A cold supervisor startup and all four pipe connections share this
+            // budget. The caller can still enforce an earlier deadline.
+            deadline.CancelAfter(TimeSpan.FromSeconds(30))
+            var host SupervisorHost
+            try {
+                host = SupervisorHost.Start(launch)
+            } catch (Exception) {
+                pipes.Dispose()
+                deadline.Dispose()
+                rethrow
+            }
+            return FinishStartAsync(HandshakeAsync(driver, host, pipes, deadline.Token), host, pipes, deadline)
+        }
+
+        internal func PrepareHost(source ContainmentLaunch, pipeName string) ContainmentLaunch {
+            let args = List[string](source.Arguments)
+            args.Add(ProcessContainment.SupervisorArgument)
+            args.Add(pipeName)
+            return ContainmentLaunch(source.FileName, args, source.WorkingDirectory, source.Environment)
+        }
+
+        private async func HandshakeAsync(driver ContainmentLaunch, host SupervisorHost, pipes SupervisorChannels,
+                                          token CancellationToken) Task[ContainmentBackend] {
+            await pipes.Control.WaitForConnectionAsync(token)
+            let reader = StreamReader(pipes.Control, Encoding.UTF8, false, 4096, true)
+            let writer = StreamWriter(pipes.Control, UTF8Encoding(false), 4096, true)
+            writer.AutoFlush = true
+            await writer.WriteLineAsync(Encode(driver).AsMemory(), token)
+            if await ReadReplyAsync(reader, token) != "ready" {
+                throw IOException("The containment supervisor did not open its driver pipes.")
+            }
+            await pipes.Input.WaitForConnectionAsync(token)
+            await pipes.Output.WaitForConnectionAsync(token)
+            await pipes.Error.WaitForConnectionAsync(token)
+            token.ThrowIfCancellationRequested()
+            // A cancelled write can still deliver the complete command.
+            pipes.StartMayHaveBeenSent = true
+            await writer.WriteLineAsync("start".AsMemory(), token)
+            let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
+            return ContainmentSupervisor(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
+        }
+
+        private async func FinishStartAsync(start Task[ContainmentBackend], host SupervisorHost, pipes SupervisorChannels,
+                                            deadline CancellationTokenSource) Task[ContainmentBackend] {
+            var failure Exception
+            try {
+                return await start
+            } catch (ex Exception) {
+                failure = ex
+            } finally {
+                deadline.Dispose()
+            }
+            // EOF forces cleanup if cancellation raced the actual driver spawn.
+            pipes.Dispose()
+            let exit = WaitForSupervisorAsync(host)
+            return await RecoverStartAsync(failure, exit, pipes.StartMayHaveBeenSent)
+        }
+
+        internal async func RecoverStartAsync(failure Exception, exit Task[int32], launchPossible bool) Task[ContainmentBackend] {
+            var code int32
+            try {
+                code = await exit
+            } catch (ex Exception) {
+                throw AggregateException(if launchPossible { "Containment startup failed and cleanup could not be confirmed." }
+                                         else { "Containment startup failed and the supervisor exit could not be observed." },
+                                         failure, ex)
+            }
+            if launchPossible && code != 0 && code != PreLaunchFailure {
+                throw AggregateException("Containment startup failed and cleanup could not be confirmed.", failure,
+                                         CleanupFailure(code))
+            }
+            ExceptionDispatchInfo.Throw(failure)
+            throw UnreachableException()
+        }
+
+        private func WaitForSupervisorAsync(host SupervisorHost) Task[int32] {
+            let timeout = CancellationTokenSource(TimeSpan.FromSeconds(6))
+            return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), host, timeout)
+        }
+
+        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost,
+                                                     timeout CancellationTokenSource) Task[int32] {
+            using let process = host
+            using let deadline = timeout
+            return await exit
+        }
+
+        private async func ConfirmReleaseAsync(exit Task[int32]) Task {
+            let code = await exit
+            if code != 0 {
+                throw CleanupFailure(code)
+            }
+        }
+
+        private func CleanupFailure(code int32) IOException ->
+            IOException("The containment supervisor could not confirm cleanup (exit code $code).")
+
+        internal func Client(name string, direction PipeDirection) NamedPipeClientStream {
+            return NamedPipeClientStream(".", name, direction, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        }
+
+        private async func ReadReplyAsync(reader StreamReader, token CancellationToken) Task[string] {
+            let reply = await reader.ReadLineAsync(token)
+            if reply == nil {
+                throw IOException("The containment supervisor disconnected.")
+            }
+            if reply.StartsWith("error:", StringComparison.Ordinal) {
+                throw IOException(reply.Substring(6))
+            }
+            return reply
+        }
+
+        private func Encode(driver ContainmentLaunch) string {
+            let fields = List[string]{driver.FileName, driver.WorkingDirectory,
+                                     driver.Arguments.Count.ToString(CultureInfo.InvariantCulture)}
+            fields.AddRange(driver.Arguments)
+            for entry in driver.Environment {
+                if let value = entry.Value {
+                    fields.Add(entry.Key)
+                    fields.Add(value)
+                }
+            }
+            let encoded = List[string]()
+            for field in fields {
+                encoded.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(field)))
+            }
+            return String.Join('\t', encoded)
+        }
+
+        internal func SuperviseUnixAsync(pipeName string) Task[int32] {
+            let (tree, code) = RunSupervisor(pipeName)
+            if let running = tree {
+                return FinishTreeAsync(running.CleanupAsync(), running, code)
+            }
+            return Task.FromResult(code)
+        }
+        private async func FinishTreeAsync(cleanup Task, tree UnixTree, code int32) Task[int32] {
+            using let owned = tree
+            await cleanup
+            return code
+        }
+
+        // Only the dedicated supervisor's entrypoint calls this blocking
+        // control loop; it never runs in the owning application's ThreadPool.
+        private func RunSupervisor(pipeName string) (UnixTree?, int32) {
+            if UnixSpawnNative.SetSid() == -1 {
+                throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not detach the containment supervisor.")
+            }
+            using let pipe = Client(pipeName, PipeDirection.InOut)
+            using let input = Client("$pipeName-i", PipeDirection.In)
+            using let output = Client("$pipeName-o", PipeDirection.Out)
+            using let error = Client("$pipeName-e", PipeDirection.Out)
+            pipe.Connect(5000)
+            input.Connect(5000)
+            output.Connect(5000)
+            error.Connect(5000)
+            using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
+            let writer = StreamWriter(pipe, UTF8Encoding(false), 4096, true)
+            writer.AutoFlush = true
+            let request = reader.ReadLine()
+            if request == nil {
+                return (nil, 0)
+            }
+            var tree UnixTree
+            try {
+                if !AcceptStart(reader, writer) {
+                    return (nil, 0)
+                }
+                tree = StartTree(request, input, output, error)
+            } catch (ex Exception) {
+                try {
+                    writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
+                } catch (IOException) { }
+                return (nil, PreLaunchFailure)
+            }
+            try {
+                // The driver owns the only remaining write endpoints for stdout/stderr.
+                input.Dispose()
+                output.Dispose()
+                error.Dispose()
+                Serve(tree, reader, writer)
+                return (tree, 0)
+            } catch (ex Exception) {
+                try {
+                    writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
+                } catch (IOException) { }
+                // The command error travels over the pipe; the process exit now
+                // reports whether the owned tree's cleanup completed.
+                return (tree, 0)
+            }
+        }
+
+        internal func AcceptStart(reader StreamReader, writer StreamWriter) bool {
+            // Confirm all endpoints before a fast driver can exit and close them.
+            writer.WriteLine("ready")
+            return reader.ReadLine() == "start"
+        }
+
+        private func StartTree(request string, input NamedPipeClientStream, output NamedPipeClientStream,
+                               error NamedPipeClientStream) UnixTree {
+            let launch = Decode(request)
+            let argv = List[string]{launch.FileName}
+            argv.AddRange(launch.Arguments)
+            let env = List[string]()
+            for entry in launch.Environment {
+                env.Add("${entry.Key}=${entry.Value}")
+            }
+            return UnixTree.Start(argv, env, launch.WorkingDirectory, int32(input.SafePipeHandle.DangerousGetHandle()),
+                                  int32(output.SafePipeHandle.DangerousGetHandle()), int32(error.SafePipeHandle.DangerousGetHandle()))
+        }
+
+        internal func Decode(request string) ContainmentLaunch {
+            let fields = request.Split('\t')
+            for i in 0 ... fields.Length {
+                fields[i] = Encoding.UTF8.GetString(Convert.FromBase64String(fields[i]))
+            }
+            let count = Int32.Parse(fields[2], CultureInfo.InvariantCulture)
+            let args = List[string]()
+            let env = List[KeyValuePair[string, string?]]()
+            let end = 3 + count
+            for i in 3 ... end {
+                args.Add(fields[i])
+            }
+            var i = end
+            for i < fields.Length {
+                env.Add(KeyValuePair[string, string?](fields[i], fields[i + 1]))
+                i += 2
+            }
+            return ContainmentLaunch(fields[0], args, fields[1], env)
+        }
+
+        private func Serve(tree UnixTree, reader StreamReader, writer StreamWriter) {
+            tree.Refresh()
+            using let observation = UnixObservation(tree)
+            writer.WriteLine(tree.RootPid.ToString(CultureInfo.InvariantCulture))
+            for {
+                let command = reader.ReadLine()
+                if command == nil {
+                    return
+                }
+                writer.WriteLine(observation.Handle(command))
+            }
+        }
+    }
+}
+
+internal class SupervisorHost : IDisposable {
+    private let unix Process?
+    private let windows SafeFileHandle?
+
+    private init(unix Process?, windows SafeFileHandle?) {
+        this.unix = unix
+        this.windows = windows
+    }
+
+    internal func WaitForExitCodeAsync(token CancellationToken) Task[int32] {
+        return if let process = windows { WaitForWindowsExitAsync(process, token) }
+               else { WaitForUnixExitAsync(unix ?? throw InvalidOperationException("Missing supervisor process."), token) }
+    }
+
+    public func Dispose() {
+        unix?.Dispose()
+        windows?.Dispose()
+    }
+
+    shared {
+        internal func Start(launch ContainmentLaunch) SupervisorHost {
+            if OperatingSystem.IsWindows() {
+                return SupervisorHost(nil, WindowsContainment.StartHost(launch))
+            }
+            let start = ProcessStartInfo(launch.FileName)
+            start.WorkingDirectory = launch.WorkingDirectory
+            start.Environment.Clear()
+            for entry in launch.Environment {
+                start.Environment[entry.Key] = entry.Value
+            }
+            for arg in launch.Arguments {
+                start.ArgumentList.Add(arg)
+            }
+            return SupervisorHost(Process.Start(start) ?? throw InvalidOperationException("Failed to start containment supervisor."), nil)
+        }
+
+        private async func WaitForUnixExitAsync(process Process, token CancellationToken) Task[int32] {
+            await process.WaitForExitAsync(token)
+            return process.ExitCode
+        }
+
+        private async func WaitForWindowsExitAsync(process SafeFileHandle, token CancellationToken) Task[int32] {
+            for {
+                token.ThrowIfCancellationRequested()
+                if let code = WindowsContainment.TryExitCode(process) {
+                    return code
+                }
+                await Task.Delay(20, token)
+            }
+        }
+    }
+}
+
+internal class UnixObservation : IDisposable {
+    private let gate object = Object()
+    private let tree UnixTree
+    private let timer Timer
+    private var stopped bool
+    private var failure Exception?
+
+    internal init(tree UnixTree) {
+        this.tree = tree
+        timer = Timer(_ -> Observe(), nil, 20, 20)
+    }
+
+    internal func Handle(command string) string {
+        lock gate {
+            if let error = failure {
+                throw IOException("Could not observe the containment tree.", error)
+            }
+            tree.Refresh()
+            if command == "list" {
+                return tree.FormatSnapshot()
+            }
+            if command == "term" || command == "kill" {
+                tree.Signal(if command == "kill" { 9 } else { 15 })
+                return "ok"
+            }
+            throw IOException("Unknown containment supervisor request.")
+        }
+    }
+
+    private func Observe() {
+        lock gate {
+            if stopped || failure != nil {
+                return
+            }
+            try {
+                tree.ObserveIdle()
+            } catch (ex Exception) {
+                failure = ex
+            }
+        }
+    }
+
+    public func Dispose() {
+        lock gate {
+            stopped = true
+        }
+        timer.Dispose()
+    }
+}
+
+internal class SupervisorChannels : IDisposable {
+    internal let Control NamedPipeServerStream
+    internal let Input NamedPipeServerStream
+    internal let Output NamedPipeServerStream
+    internal let Error NamedPipeServerStream
+    internal var StartMayHaveBeenSent bool
+
+    private init(control NamedPipeServerStream, input NamedPipeServerStream,
+                 output NamedPipeServerStream, error NamedPipeServerStream) {
+        Control = control
+        Input = input
+        Output = output
+        Error = error
+    }
+
+    public func Dispose() {
+        Control.Dispose()
+        Input.Dispose()
+        Output.Dispose()
+        Error.Dispose()
+    }
+
+    shared {
+        internal func Create(name string) SupervisorChannels {
+            let control = Server(name, PipeDirection.InOut)
+            var input NamedPipeServerStream? = nil
+            var output NamedPipeServerStream? = nil
+            var error NamedPipeServerStream? = nil
+            try {
+                input = Server("$name-i", PipeDirection.Out)
+                output = Server("$name-o", PipeDirection.In)
+                error = Server("$name-e", PipeDirection.In)
+                return SupervisorChannels(control, input, output, error)
+            } catch (Exception) {
+                control.Dispose()
+                input?.Dispose()
+                output?.Dispose()
+                error?.Dispose()
+                rethrow
+            }
+        }
+
+        private func Server(name string, direction PipeDirection) NamedPipeServerStream {
+            return NamedPipeServerStream(name, direction, 1, PipeTransmissionMode.Byte,
+                                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        }
+    }
+}
+
+internal shared class UnixSpawnNative {
+    internal func AttrInit(attrs nint) int32 -> if OperatingSystem.IsMacOS() { MacAttrInit(attrs) } else { LinuxAttrInit(attrs) }
+    internal func AttrDestroy(attrs nint) int32 -> if OperatingSystem.IsMacOS() { MacAttrDestroy(attrs) } else { LinuxAttrDestroy(attrs) }
+    internal func AttrFlags(attrs nint, flags int16) int32 -> if OperatingSystem.IsMacOS() { MacAttrFlags(attrs, flags) } else { LinuxAttrFlags(attrs, flags) }
+    internal func ActionsInit(actions nint) int32 -> if OperatingSystem.IsMacOS() { MacActionsInit(actions) } else { LinuxActionsInit(actions) }
+    internal func ActionsDestroy(actions nint) int32 -> if OperatingSystem.IsMacOS() { MacActionsDestroy(actions) } else { LinuxActionsDestroy(actions) }
+    internal func AddDup2(actions nint, source int32, destination int32) int32 {
+        return if OperatingSystem.IsMacOS() { MacAddDup2(actions, source, destination) } else { LinuxAddDup2(actions, source, destination) }
+    }
+    internal func AddChdir(actions nint, path nint) int32 -> if OperatingSystem.IsMacOS() { MacAddChdir(actions, path) } else { LinuxAddChdir(actions, path) }
+    internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, env nint) int32 {
+        return if OperatingSystem.IsMacOS() { MacSpawn(out pid, file, actions, attrs, argv, env) }
+               else { LinuxSpawn(out pid, file, actions, attrs, argv, env) }
+    }
+    internal func SetSid() int32 -> if OperatingSystem.IsMacOS() { MacSetSid() } else { LinuxSetSid() }
+    internal func WaitPid(pid int32, out status int32, flags int32) int32 {
+        return if OperatingSystem.IsMacOS() { MacWaitPid(pid, out status, flags) } else { LinuxWaitPid(pid, out status, flags) }
+    }
+    internal func Kill(pid int32, signal int32) int32 -> if OperatingSystem.IsMacOS() { MacKill(pid, signal) } else { LinuxKill(pid, signal) }
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_init")
+    private func LinuxAttrInit(attrs nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnattr_destroy")
+    private func LinuxAttrDestroy(attrs nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnattr_setflags")
+    private func LinuxAttrFlags(attrs nint, flags int16) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_init")
+    private func LinuxActionsInit(actions nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_destroy")
+    private func LinuxActionsDestroy(actions nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_adddup2")
+    private func LinuxAddDup2(actions nint, source int32, destination int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    private func LinuxAddChdir(actions nint, path nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnp")
+    private func LinuxSpawn(out pid int32, file nint, actions nint, attrs nint, argv nint, env nint) int32;
+    @DllImport("libc", EntryPoint: "close", SetLastError: true)
+    internal func Close(fd int32) int32;
+    @DllImport("libc", EntryPoint: "setsid", SetLastError: true)
+    private func LinuxSetSid() int32;
+    @DllImport("libc", EntryPoint: "waitpid", SetLastError: true)
+    private func LinuxWaitPid(pid int32, out status int32, flags int32) int32;
+    @DllImport("libc", EntryPoint: "kill", SetLastError: true)
+    private func LinuxKill(pid int32, signal int32) int32;
+    @DllImport("libc", EntryPoint: "prctl", SetLastError: true)
+    internal func Prctl(operation int32, value nuint, arg3 nuint, arg4 nuint, arg5 nuint) int32;
+    @DllImport("libc", EntryPoint: "poll")
+    internal func Poll(ref descriptor LinuxPollFd, count nuint, timeout int32) int32;
+    @DllImport("libc", EntryPoint: "getpid")
+    internal func GetPid() int32;
+    @DllImport("libc", EntryPoint: "syscall", SetLastError: true)
+    internal func Syscall(number nint, arg1 nint, arg2 nint, arg3 nint, arg4 nint) nint;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_init")
+    private func MacAttrInit(attrs nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_destroy")
+    private func MacAttrDestroy(attrs nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_setflags")
+    private func MacAttrFlags(attrs nint, flags int16) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_init")
+    private func MacActionsInit(actions nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_destroy")
+    private func MacActionsDestroy(actions nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
+    private func MacAddDup2(actions nint, source int32, destination int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    private func MacAddChdir(actions nint, path nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnp")
+    private func MacSpawn(out pid int32, file nint, actions nint, attrs nint, argv nint, env nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid", SetLastError: true)
+    private func MacSetSid() int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitpid", SetLastError: true)
+    private func MacWaitPid(pid int32, out status int32, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitid", SetLastError: true)
+    internal func MacWaitId(type int32, pid uint32, info nint, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "kill", SetLastError: true)
+    private func MacKill(pid int32, signal int32) int32;
+    @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_listchildpids", SetLastError: true)
+    internal func MacListChildren(pid int32, buffer nint, size int32) int32;
+    @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_listpids", SetLastError: true)
+    internal func MacListPids(type uint32, typeInfo uint32, buffer nint, size int32) int32;
+    @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_pidinfo", SetLastError: true)
+    internal func MacPidInfo(pid int32, flavor int32, arg uint64, buffer nint, size int32) int32;
+}

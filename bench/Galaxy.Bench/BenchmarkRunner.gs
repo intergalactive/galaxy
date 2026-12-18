@@ -36,21 +36,23 @@ public shared class BenchmarkRunner {
 
     private func Measure(target TargetAdapter, info ProcessStartInfo) Trial {
         let start = Stopwatch.GetTimestamp()
-        using let cold = Connect(target, info)
+        using let cold = Connect(target, info, out let coldFrames)
+        using let _ = coldFrames
         let startup = Stopwatch.GetElapsedTime(start).TotalMilliseconds
         let crash = Stopwatch.GetTimestamp()
         KillTreeAndReapRoot(cold)
-        using let child = Connect(target, info)
+        using let child = Connect(target, info, out let frames)
+        using let _ = frames
         let recovery = Stopwatch.GetElapsedTime(crash).TotalMilliseconds
         try {
             let idle = ProcessProbe.Read(child)
             let batch = Stopwatch.GetTimestamp()
             for i in 0 ... FramesPerTrial {
-                Probe(child, target)
+                Probe(child, target, frames)
             }
             let overhead = Stopwatch.GetElapsedTime(batch).TotalMilliseconds / FramesPerTrial
-            let load = ReadUnderLoad(child, target)
-            let shutdown = Shutdown(child, target.ShutdownTrigger)
+            let load = ReadUnderLoad(child, target, frames)
+            let shutdown = Shutdown(child, target.ShutdownTrigger, frames)
             return Trial(startup, recovery, overhead, idle.RssBytes, load.RssBytes, load.ThreadCount, shutdown)
         } finally {
             if !child.HasExited {
@@ -59,24 +61,33 @@ public shared class BenchmarkRunner {
         }
     }
 
-    private func Connect(target TargetAdapter, info ProcessStartInfo) Process {
+    private func Connect(target TargetAdapter, info ProcessStartInfo, out frames BufferedStream?) Process {
         let child = Process.Start(info)!!
+        frames = nil
         try {
             let _ = child.StandardError.BaseStream.CopyToAsync(Stream.Null)
             child.StandardInput.NewLine = "\n"
-            Probe(child, target)
+            if target.ContentLength {
+                frames = BufferedStream(child.StandardOutput.BaseStream)
+            }
+            Probe(child, target, frames)
             return child
         } catch (Exception) {
             using let failed = child
             if !failed.HasExited {
                 KillTreeAndReapRoot(failed)
             }
+            frames?.Dispose()
             rethrow
         }
     }
 
-    private func Probe(child Process, target TargetAdapter) {
+    private func Probe(child Process, target TargetAdapter, frames BufferedStream?) {
         let timeout = TimeSpan.FromMilliseconds(TimeoutMs)
+        if frames != nil {
+            ProbeFramedAsync(child.StandardInput.BaseStream, frames, target, timeout).GetAwaiter().GetResult()
+            return
+        }
         let start = Stopwatch.GetTimestamp()
         child.StandardInput.WriteLineAsync(target.ProbeFrame).WaitAsync(timeout).GetAwaiter().GetResult()
         for {
@@ -94,14 +105,25 @@ public shared class BenchmarkRunner {
         }
     }
 
-    private func ReadUnderLoad(child Process, target TargetAdapter) ProcessSnapshot {
+    private async func ProbeFramedAsync(input Stream, output Stream, target TargetAdapter, timeout TimeSpan) Task {
+        using let ct = CancellationTokenSource(timeout)
+        await ContentLengthFrames.WriteAsync(input, target.ProbeFrame, ct.Token)
+        for {
+            let reply = await ContentLengthFrames.ReadAsync(output, ct.Token)
+            if target.ReplyPredicate(reply) {
+                return
+            }
+        }
+    }
+
+    private func ReadUnderLoad(child Process, target TargetAdapter, frames BufferedStream?) ProcessSnapshot {
         // Keep requests flowing during the OS read, outside the timed transport batch.
         using let active = ManualResetEventSlim(false)
         using let stop = ManualResetEventSlim(false)
         let traffic = Task.Run(() -> {
             try {
                 while !stop.IsSet {
-                    Probe(child, target)
+                    Probe(child, target, frames)
                     active.Set()
                 }
             } finally {
@@ -124,11 +146,18 @@ public shared class BenchmarkRunner {
         }
     }
 
-    private func Shutdown(child Process, trigger string?) float64 {
-        let _ = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null)
+    private func Shutdown(child Process, trigger string?, frames BufferedStream?) float64 {
+        let output Stream = frames ?? child.StandardOutput.BaseStream
+        let _ = output.CopyToAsync(Stream.Null)
         let start = Stopwatch.GetTimestamp()
         if let frame = trigger {
-            child.StandardInput.WriteLineAsync(frame).WaitAsync(TimeSpan.FromMilliseconds(TimeoutMs)).GetAwaiter().GetResult()
+            let timeout = TimeSpan.FromMilliseconds(TimeoutMs)
+            if frames != nil {
+                using let ct = CancellationTokenSource(timeout)
+                ContentLengthFrames.WriteAsync(child.StandardInput.BaseStream, frame, ct.Token).GetAwaiter().GetResult()
+            } else {
+                child.StandardInput.WriteLineAsync(frame).WaitAsync(timeout).GetAwaiter().GetResult()
+            }
         } else {
             child.StandardInput.Close()
         }

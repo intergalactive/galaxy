@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "definitions": {
+    "RequestId": { "type": ["string", "number", "null"] },
+    "FixtureCosts": {
+      "type": "object",
+      "required": ["costUsd", "maxSessionCostUsd"],
+      "properties": {
+        "costUsd": { "type": "string" },
+        "maxSessionCostUsd": { "type": ["number", "null"] }
+      }
+    },
+    "FixtureRecord": {
+      "type": ["object", "null"],
+      "required": ["sequence", "status", "data"],
+      "properties": {
+        "sequence": { "type": "integer" },
+        "status": { "type": ["string", "null"] },
+        "data": {}
+      }
+    }
+  },
+  "server": {
+    "preview": {
+      "rpcMethod": "preview", "description": "Preview", "stability": "experimental", "feature": "server",
+      "result": { "type": ["object", "null"], "properties": { "note": { "type": "string" } } }
+    },
+    "settings.read": {
+      "rpcMethod": "settings.read", "description": "Read settings", "stability": "experimental", "feature": "settings",
+      "params": { "type": "object", "properties": { "key": { "type": "string" } } },
+      "result": { "type": "object", "properties": { "value": {} } }
+    },
+    "outgoing.settingsRead": {
+      "rpcMethod": "outgoing.settingsRead", "description": "Prefixed method", "stability": "experimental", "feature": "outgoing",
+      "params": { "type": "object", "properties": { "note": { "type": "string" } } },
+      "result": { "type": "object", "properties": { "value": {} } }
+    },
+    "$/cancelRequest": {
+      "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the server", "stability": "stable", "feature": "core",
+      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"] } } },
+      "notification": true, "handling": "engine"
+    }
+  },
+  "session": {
+    "send": {
+      "rpcMethod": "session.send", "description": "Send", "stability": "stable", "feature": "core",
+      "access": { "ownerOnly": true, "localAuthority": true, "noExtension": true },
+      "params": {
+        "type": "object", "required": ["sessionId", "prompt"],
+        "properties": { "sessionId": { "type": "string" }, "prompt": { "type": "string" } }
+      },
+      "result": { "type": "object", "properties": { "messageId": { "type": "string" } } }
+    }
+  },
+  "clientSession": {},
+  "clientGlobal": {
+    "settings.read": {
+      "rpcMethod": "settings.read", "description": "Read settings callback", "stability": "experimental", "feature": "settings",
+      "params": { "type": "object", "properties": { "index": { "type": "integer" } } },
+      "result": { "type": "object", "properties": { "value": {} } }
+    },
+    "$/cancelRequest": {
+      "rpcMethod": "$/cancelRequest", "description": "Cancel a request to the client", "stability": "stable", "feature": "core",
+      "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": ["string", "number", "null"] } } },
+      "notification": true, "handling": "engine"
+    }
+  }
+}

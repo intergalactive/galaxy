@@ -155,28 +155,11 @@ func CheckMixedTypes() {
 
 func CheckConditionalTags() {
     let rpc = RpcJsonContext.Default
-    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", rpc.ConditionalTag), rpc.ConditionalTag) == "{}",
-          "conditional kind is not a mandatory root discriminator")
     let wire = "{\"kind\":\"labelled\",\"note\":\"sample\"}"
-    let data = JsonSerializer.Deserialize(wire, rpc.ConditionalTag)
-    Check(JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
-          "the conditional object retains its data without a projected arm")
     let orphanWire = "{\"kind\":\"first\",\"value\":\"text\",\"other\":\"also text\"}"
     let orphan = JsonSerializer.Deserialize(orphanWire, rpc.OrphanConditionalChoice)
     Check(orphan is OrphanConditionalChoiceFirst && JsonSerializer.Serialize(orphan, rpc.OrphanConditionalChoice) == orphanWire,
           "orphan then and else do not project fields into a typed arm")
-    for conditional in []string{"{\"kind\":\"first\",\"value\":\"text\"}",
-        "{\"kind\":\"first\",\"marker\":true,\"value\":17,\"receipt\":9007199254740993}",
-        "{\"kind\":\"mapped\",\"marker\":true,\"safe\":\"kept\"}"} {
-        let variant = JsonSerializer.Deserialize(conditional, rpc.ActiveConditionalChoice)
-        using let expected = JsonDocument.Parse(conditional)
-        let restored = JsonSerializer.SerializeToElement(variant, rpc.ActiveConditionalChoice)
-        Check(!(variant is UnknownActiveConditionalChoice) && JsonElement.DeepEquals(restored, expected.RootElement),
-            "raw tagged payload retains conditionally required and pattern-admitted members")
-        if expected.RootElement.TryGetProperty("receipt", out let receipt) {
-            Check(restored.GetProperty("receipt").GetRawText() == receipt.GetRawText(), "raw arm preserves receipt lexeme")
-        }
-    }
     for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
         let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
         Check(value.Variant != nil && JsonSerializer.Serialize(value, rpc.ConditionalContainer) == nested,
@@ -585,23 +568,23 @@ func CheckTables() {
     Check(ContractMetadataTable.Lookup("session.send")!!.Access.OwnerOnly, "metadata access")
     Check(ContractExperimentalFieldsTable.Lookup("session.create")!!.SequenceEqual([]string{"badge", "callbacks", "callbacks.onPlan", "choice", "layout", "preview"}), "create fields")
     let create = RpcJsonContext.Default.SessionCreateParams
-    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", create), create) == "{}", "inactive branch leaves the empty object intact")
+    Check(JsonSerializer.Serialize(JsonSerializer.Deserialize("{}", create), create) == "{}", "inactive dependencies leave the empty object intact")
     for (wire, choice) in [](string, JsonValueKind){
         ("{\"model\":\"sample\",\"preview\":true,\"choice\":4,\"layout\":\"plain\",\"badge\":false}", JsonValueKind.Number),
         ("{\"choice\":\"default\"}", JsonValueKind.String)
     } {
         let value = JsonSerializer.Deserialize(wire, create)
-        Check(value.Value.GetProperty("choice").ValueKind == choice, "raw params retain either conditional value")
+        Check(value.Choice.ValueKind == choice, "params retain either choice type")
         let roundTrip = JsonSerializer.SerializeToElement(value, create)
         let actualChoice = roundTrip.GetProperty("choice")
         if choice == JsonValueKind.Number {
             Check(roundTrip.EnumerateObject().Count() == 5 && actualChoice.GetInt32() == 4 &&
                   roundTrip.GetProperty("model").GetString() == "sample" && roundTrip.GetProperty("preview").GetBoolean() &&
                   roundTrip.GetProperty("layout").GetString() == "plain" && !roundTrip.GetProperty("badge").GetBoolean(),
-                  "then branch and dependent declarations round trip")
+                  "dependent declarations round trip")
         } else {
             Check(roundTrip.EnumerateObject().Count() == 1 && actualChoice.GetString() == "default",
-                  "else branch round trip omits absent declarations")
+                  "round trip omits absent declarations")
         }
     }
     Check(ContractExperimentalFieldsTable.Lookup("session.resume")!!.SequenceEqual([]string{"callbacks", "callbacks.onTask", "highlight"}), "resume callbacks")

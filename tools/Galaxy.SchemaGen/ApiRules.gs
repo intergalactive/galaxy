@@ -174,6 +174,7 @@ internal class ApiRules {
 
     private func CheckSchema(node JsonElement, path string, experimental bool) {
         schemas.Check(node, path, document)
+        schemas.Api.AddContractRoot(node)
         if experimental {
             pending.Add(() -> schemas.Api.CheckExperimental(node, path, errors))
         }

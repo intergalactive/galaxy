@@ -30,20 +30,19 @@ constraining `additionalProperties` rule at a schema site that does not
 name `kind`, prevents dispatch. A named field at another site does not
 exempt it from that rule. Allow-all rules (`true`, empty schemas, and
 schemas containing only annotations or inactive conditionals) do not
-restrict the tag. Payload projection and tag analysis use the same test:
-`if` applies only when accompanied by `then` or `else`, and an orphan
-`then` or `else` applies nothing. RPC shape and member-stability checks
-also skip orphan branches; syntax validation remains separate.
+restrict the tag. Unproved choices, including references unresolved only by
+the inference scan, use the existing DTO or raw JSON representation instead
+of failing generation.
 
-Do not project an object with an applicable conditional to a DTO. Keep the
-whole object as `JsonElement`, including when the conditional is inherited
-through references or same-object composition. A proved tag can still
-select an arm, but its conditional payload stays raw. This preserves
-members introduced only by `required` and avoids guessing which rules change
-a property's type. Property dependencies without an applicable conditional
-keep their existing conservative projection. Unproved choices, including
-references unresolved only by the inference scan, use the existing DTO or
-raw JSON representation instead of failing generation.
+Contract generation rejects a reachable `if` with `then`, `else`, or both
+before emitting any code. SG025 reports the authored JSON pointer, including
+when the conditional is reached through references, negation, nested value
+schemas, or event envelopes and data. A standalone `if` and orphan `then` or
+`else` are inert, so generation does not descend into them unless a reference
+explicitly targets a schema there. Unreferenced nested definitions and
+instance data such as examples do not participate. Syntax validation and
+lint are unchanged. Rejection avoids silent data loss; widening the
+generation profile is deferred to #43.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a
@@ -51,9 +50,10 @@ generated decoder handles an unknown tag received at runtime.
 
 ## Alternatives Considered
 
-A general schema evaluator is broader than code generation. Rejecting valid
-schema constructs at lint time would change the authoring policy before #43
-is resolved.
+A general schema evaluator is broader than code generation. Field-level
+projection and raw-object fallback did not reliably preserve conditional
+fields across all paths. Reject at generation, not lint, while the
+authoring profile is unresolved.
 
 ## Consequences
 

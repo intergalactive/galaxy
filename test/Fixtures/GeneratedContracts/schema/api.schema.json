@@ -47,14 +47,6 @@
       "required": ["sessionId"],
       "properties": { "sessionId": { "type": "string" }, "note": { "type": "string" } }
     },
-    "ConditionalTag": {
-      "oneOf": [{
-        "type": "object",
-        "properties": { "note": { "type": "string" } },
-        "if": { "required": ["note"] },
-        "then": { "required": ["kind"], "properties": { "kind": { "const": "labelled" } } }
-      }]
-    },
     "OrphanConditionalChoice": {
       "type": "object",
       "oneOf": [
@@ -64,28 +56,6 @@
           "additionalProperties": true,
           "then": { "properties": { "value": { "type": "integer" } } },
           "else": { "properties": { "other": { "type": "integer" } } }
-        },
-        { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
-      ]
-    },
-    "ActiveConditionalChoice": {
-      "type": "object",
-      "oneOf": [
-        {
-          "required": ["kind"],
-          "properties": { "kind": { "const": "first" }, "marker": { "type": "boolean" } },
-          "if": { "required": ["marker"] },
-          "then": { "required": ["receipt"], "properties": { "value": { "type": "integer" } } }
-        },
-        {
-          "required": ["kind"],
-          "properties": { "kind": { "const": "mapped" }, "marker": { "type": "boolean" }, "safe": { "type": "string" } },
-          "if": { "required": ["marker"] },
-          "then": {
-            "properties": { "kind": true, "marker": true },
-            "patternProperties": { "^safe$": true },
-            "additionalProperties": false
-          }
         },
         { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
       ]
@@ -618,22 +588,17 @@
       "params": {
         "properties": {
           "model": { "type": "string" },
+          "choice": { "type": ["integer", "string"], "x-stability": "experimental" },
           "callbacks": {
             "x-stability": "experimental",
             "properties": { "onPlan": { "type": "boolean", "x-stability": "experimental" } }
           }
         },
-        "if": { "required": ["model"] },
-        "then": {
-          "required": ["preview"],
-          "properties": {
-            "preview": { "type": "boolean", "x-stability": "experimental" },
-            "choice": { "type": "integer", "x-stability": "experimental" }
-          }
-        },
-        "else": { "properties": { "choice": { "type": "string", "x-stability": "experimental" } } },
         "dependentSchemas": {
-          "model": { "properties": { "layout": { "type": "string", "x-stability": "experimental" } } }
+          "model": { "properties": {
+            "preview": { "type": "boolean", "x-stability": "experimental" },
+            "layout": { "type": "string", "x-stability": "experimental" }
+          } }
         },
         "dependencies": {
           "preview": { "properties": { "badge": { "type": "boolean", "x-stability": "experimental" } } },

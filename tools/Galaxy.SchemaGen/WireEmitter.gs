@@ -130,7 +130,7 @@ internal partial class WireEmitter {
                 return
             }
             let shape = ObjectShape(references, branch, branchAnchor)
-            if shape.HasConditionalShape || (shape.Fields.Count == 0 && shape.RequiresRawAdditional(SchemaType(schema))) {
+            if shape.Fields.Count == 0 && shape.RequiresRawAdditional(SchemaType(schema)) {
                 Scalar(name, schema, "JsonElement")
             } else if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
                 ObjectDto(root, name, shape)
@@ -260,16 +260,6 @@ internal partial class WireEmitter {
         if MixedAlternatives(references, branch, branchAnchor) {
             return "JsonElement"
         }
-        let shape = ObjectShape(references, branch, branchAnchor)
-        if shape.HasConditionalShape {
-            if let union = FindKindUnion(branch, branchAnchor) {
-                if union.ThroughAllOf {
-                    return "JsonElement"
-                }
-            } else {
-                return "JsonElement"
-            }
-        }
         if wire == "sessionId" && Field(schema, "type").ValueKind == JsonValueKind.Undefined {
             return "string"
         }
@@ -277,6 +267,7 @@ internal partial class WireEmitter {
         if representation != "" {
             return representation
         }
+        let shape = ObjectShape(references, branch, branchAnchor)
         if shape.Fields.Count == 0 && shape.RequiresRawAdditional(SchemaType(schema)) {
             return "JsonElement"
         }
@@ -329,8 +320,8 @@ internal partial class WireEmitter {
             return nil
         }
         let shape = ObjectShape(references, site, anchor, nil, choice)
-        return if !shape.HasConditionalShape && (shape.Fields.Count > 0 ||
-                  (shape.Additional.ValueKind == JsonValueKind.False && !shape.RequiresRawAdditional(kind))) { shape } else { nil }
+        return if shape.Fields.Count > 0 ||
+                  (shape.Additional.ValueKind == JsonValueKind.False && !shape.RequiresRawAdditional(kind)) { shape } else { nil }
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?, shape ObjectShape) string {
@@ -453,7 +444,7 @@ internal partial class WireEmitter {
 }
 
 func HasShapeSiblings(schema JsonElement, except string = "") bool {
-    if HasPatternProperties(schema) || HasApplicableConditional(schema) {
+    if HasPatternProperties(schema) {
         return true
     }
     for key in []string{"type", "properties", "required", "additionalProperties", "allOf", "oneOf", "anyOf",

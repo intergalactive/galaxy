@@ -37,6 +37,7 @@ internal class ApiReferences {
     private let positions Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let anchors Dictionary[(string, string), JsonElement] = Dictionary[(string, string), JsonElement]()
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
+    private let contractRoots List[JsonElement] = List[JsonElement]()
 
     shared {
         internal func IsLocalReference(text string) bool -> text.Length == 0 || text.StartsWith('#')
@@ -99,6 +100,50 @@ internal class ApiReferences {
     }
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
+
+    internal func AddContractRoot(node JsonElement) {
+        if schemas.ContainsKey(node) {
+            contractRoots.Add(node)
+        }
+    }
+
+    internal func CheckGenerationProfile() string? {
+        let pending = Stack[(JsonElement, JsonElement?)]()
+        for index in 0 ... contractRoots.Count {
+            pending.Push((contractRoots[contractRoots.Count - index - 1], nil))
+        }
+        let seen = HashSet[(JsonElement, JsonElement?)]()
+        while pending.TryPop(out let entry) {
+            let (node, inheritedAnchor) = entry
+            if !schemas.TryGetValue(node, out let position) {
+                continue
+            }
+            let anchor = UpdateDynamicAnchor(node, inheritedAnchor)
+            if !seen.Add((node, anchor)) {
+                continue
+            }
+            if HasApplicableConditional(node) {
+                return "SG025 ${position.Path}/if: applicable conditionals are not supported by the interim contract generation profile (#43)."
+            }
+            for index in 0 ... position.Children.Count {
+                let (suffix, child) = position.Children[position.Children.Count - index - 1]
+                // Inert branches and nested definitions are not traversed unless referenced.
+                if (suffix is "/if" or "/then" or "/else") ||
+                   suffix.StartsWith("/$$defs/", StringComparison.Ordinal) ||
+                   suffix.StartsWith("/definitions/", StringComparison.Ordinal) {
+                    continue
+                }
+                pending.Push((child, anchor))
+            }
+            if let recursive = ResolveRecursive(node, Field(node, "$$recursiveRef"), anchor) {
+                pending.Push((recursive, anchor))
+            }
+            if let target = Resolve(node, Field(node, "$$ref")) {
+                pending.Push((target, anchor))
+            }
+        }
+        return nil
+    }
 
     internal func SameResource(first JsonElement, second JsonElement) bool {
         return schemas.TryGetValue(first, out let left) && schemas.TryGetValue(second, out let right) &&

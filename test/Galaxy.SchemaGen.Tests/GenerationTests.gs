@@ -168,13 +168,13 @@ public class GenerationTests {
     @InlineData("\"additionalProperties\":{\"title\":\"Any member\",\"examples\":[\"sample\"]},", "")
     @InlineData("\"patternProperties\":{\"^type$\":{\"if\":{\"type\":\"integer\"}}},", "")
     @InlineData("\"patternProperties\":{\"^type$\":{\"then\":false}},", "")
-    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":true,\"then\":false}},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":true,\"then\":false}},", "SG025 session-events.schema.json#/patternProperties/^type$/if:")
     @InlineData("\"patternProperties\":{\"^type$\":false},", "unsupported discriminator 'type'")
     @InlineData("\"patternProperties\":{\"^type$\":{\"not\":{}}},", "unsupported discriminator 'type'")
     @InlineData("\"patternProperties\":{\"^type$\":{\"type\":\"string\"}},", "unsupported discriminator 'type'")
     @InlineData("\"patternProperties\":{\"^type$\":{\"$$ref\":\"#/$$defs/Missing\"}},", "unsupported discriminator 'type'")
     @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},", "")
-    @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "Unresolved schema reference '#/$$defs/Missing'")
+    @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "SG025 session-events.schema.json#/if:")
     public func EventDispatchIgnoresInertTagScopes(enclosing string, errorText string) {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
@@ -191,44 +191,100 @@ public class GenerationTests {
         }
     }
 
-    @Theory
-    @InlineData("", true)
-    @InlineData(",\"then\":true", false)
-    public func KindInferenceDoesNotFailOnAnUnresolvedConditionalReference(thenClause string, dispatch bool) {
+    @Fact
+    public func KindInferenceDoesNotFollowAStandaloneIfReference() {
         using let schema = SchemaFixture()
         File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
                           "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
                           "\"definitions\":{\"Choice\":{\"type\":\"object\",\"required\":[\"kind\"]," +
-                          "\"if\":{\"$$ref\":\"#/definitions/Missing\"}$thenClause,\"oneOf\":[" +
+                          "\"if\":{\"$$ref\":\"#/definitions/Missing\"},\"oneOf\":[" +
                           "{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}," +
                           "\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{\"$$ref\":\"#/definitions/Choice\"}}}]}")
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "SessionEvents.g.gs"))
-        Assert.Equal(dispatch, types.Contains("case \"first\": ChoiceFirst(", StringComparison.Ordinal))
+        Assert.Contains("case \"first\": ChoiceFirst(", types, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("ACTIVE", "")
+    @InlineData("{\"allOf\":[{\"not\":ACTIVE}]}", "/allOf/0/not")
+    @InlineData("{\"allOf\":[{\"$$ref\":\"#/definitions/ProfileCase\"},ACTIVE]}", "/allOf/1")
+    @InlineData("{\"anyOf\":[true,ACTIVE]}", "/anyOf/1")
+    @InlineData("{\"oneOf\":[ACTIVE,false]}", "/oneOf/0")
+    @InlineData("{\"properties\":{\"a/~b\":ACTIVE}}", "/properties/a~1~0b")
+    @InlineData("{\"items\":ACTIVE}", "/items")
+    @InlineData("{\"items\":[ACTIVE]}", "/items/0")
+    @InlineData("{\"items\":[true],\"additionalItems\":ACTIVE}", "/additionalItems")
+    @InlineData("{\"contains\":ACTIVE}", "/contains")
+    @InlineData("{\"unevaluatedItems\":ACTIVE}", "/unevaluatedItems")
+    @InlineData("{\"propertyNames\":ACTIVE}", "/propertyNames")
+    @InlineData("{\"unevaluatedProperties\":ACTIVE}", "/unevaluatedProperties")
+    @InlineData("{\"contentSchema\":ACTIVE}", "/contentSchema")
+    @InlineData("{\"properties\":{\"then\":ACTIVE}}", "/properties/then")
+    @InlineData("{\"patternProperties\":{\"^a$\":ACTIVE}}", "/patternProperties/^a$")
+    @InlineData("{\"additionalProperties\":ACTIVE}", "/additionalProperties")
+    @InlineData("{\"dependentSchemas\":{\"a\":ACTIVE}}", "/dependentSchemas/a")
+    @InlineData("{\"dependencies\":{\"a\":ACTIVE}}", "/dependencies/a")
+    @InlineData("{\"$$id\":\"local\",\"$$defs\":{\"target\":ACTIVE},\"$$ref\":\"#/$$defs/target\"}", "/$$defs/target")
+    @InlineData("{\"$$defs\":{\"target\":ACTIVE},\"$$recursiveRef\":\"#/definitions/ProfileCase/$$defs/target\"}", "/$$defs/target")
+    @InlineData("{\"then\":ACTIVE,\"$$ref\":\"#/definitions/ProfileCase/then\"}", "/then")
+    public func GenerationProfileRejectsReachableConditionals(shape string, path string) {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
+            shape.Replace("ACTIVE", "{\"if\":{\"required\":[\"marker\"]},\"then\":{\"required\":[\"receipt\"]}}"))
+        schema.Save()
+        if path == "" {
+            Assert.Empty(SchemaLint.Check(schema.Dir))
+        }
+        RejectConditional(schema, "api.schema.json#/definitions/ProfileCase$path/if")
+    }
+
+    @Theory
+    @InlineData("\"definitions\":{\"SessionEventEnvelope\":{\"if\":true,\"then\":{\"properties\":{\"receipt\":true}}}}",
+                "/definitions/SessionEventEnvelope")
+    @InlineData("\"oneOf\":[{\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"sample\"}},\"if\":true," +
+                "\"then\":{\"required\":[\"data\"],\"properties\":{\"data\":true}}}]", "/oneOf/0")
+    @InlineData("\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"sample\"},\"data\":{\"if\":true,\"else\":false}}}]",
+                "/oneOf/0/properties/data")
+    @InlineData("\"events\":{\"sample\":{\"if\":false,\"then\":true}}", "/events/sample")
+    public func GenerationProfileRejectsConditionalsInEventSchemas(document string, path string) {
+        using let schema = SchemaFixture()
+        File.WriteAllText(Path.Combine(schema.Dir, "session-events.schema.json"),
+                          "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",$document}")
+        RejectConditional(schema, "session-events.schema.json#$path/if")
+    }
+
+    @Theory
+    @InlineData("params")
+    @InlineData("result")
+    public func GenerationProfileRejectsAtRpcMemberBeforeEmission(member string) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf[member] = JsonNode.Parse("{\"if\":true,\"then\":true}")
+        schema.Save()
+        RejectConditional(schema, "api.schema.json#/server/preview/$member/if")
     }
 
     @Fact
-    public func ConditionalObjectsAreRawAcrossReferencesAndSameInstanceComposition() {
+    public func GenerationProfileIgnoresInertBranchesUnusedNestedDefinitionsAndInstanceData() {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"type\":\"object\",\"properties\":{\"safe\":{\"type\":\"string\"}}," +
-            "\"allOf\":[{\"$$ref\":\"#/$$defs/Rules\"}]}," +
-            "\"Rules\":{\"if\":{\"required\":[\"marker\"]},\"then\":{\"required\":[\"receipt\"]}}," +
-            "\"Tagged\":{\"type\":\"object\",\"required\":[\"kind\"],\"oneOf\":[" +
-            "{\"$$ref\":\"#/$$defs/Choice\",\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
-            "{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}," +
-            "\"Holder\":{\"properties\":{\"nested\":{\"$$ref\":\"#/$$defs/Choice\"},\"untouched\":{\"type\":\"string\"}}}}")
+        schema.Api["definitions"]!!.AsObject()["ProfileCase"] = JsonNode.Parse(
+            "{\"allOf\":[{\"if\":{\"if\":true,\"then\":true}},{\"then\":{\"if\":true,\"then\":true}}]," +
+            "\"else\":{\"if\":true,\"then\":true},\"$$defs\":{\"unused\":{\"if\":true,\"then\":true}}," +
+            "\"examples\":[{\"if\":true,\"then\":true}],\"properties\":{\"value\":{\"type\":\"string\"}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
-        Assert.Contains("public partial class Choice {\n    public prop Value JsonElement", types, StringComparison.Ordinal)
-        Assert.Contains("public prop Nested JsonElement", types, StringComparison.Ordinal)
-        Assert.DoesNotContain("public prop Safe ", types, StringComparison.Ordinal)
-        Assert.Contains("public prop Untouched string?", types, StringComparison.Ordinal)
-        Assert.Contains("public class TaggedFirst : Tagged {\n    public let Data JsonElement", types, StringComparison.Ordinal)
-        Assert.Contains("public class TaggedSecond : Tagged {\n    public let Data TaggedSecondPayload", types, StringComparison.Ordinal)
+        Assert.Contains("public prop Value string?", types, StringComparison.Ordinal)
+    }
+
+    private func RejectConditional(schema SchemaFixture, path string) {
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Equal("SG025 $path: applicable conditionals are not supported by the interim contract generation profile (#43).",
+                     Assert.Single(ContractGenerator.Generate(schema.Dir, output)))
+        Assert.False(Directory.Exists(output))
     }
 
     @Theory

@@ -147,10 +147,15 @@ internal shared class ReplayJson {
         return parts
     }
 
-    internal func TransformStringValues(text string, transform Func[string, string], plainTextTransform Func[string, string]? = nil) string {
+    internal func TransformStringValues(text string, transform Func[string, string],
+                                        plainTextTransform Func[string, string]? = nil,
+                                        discoverJson Action[JsonNode?]? = nil) string {
         // Validate before invoking transforms, which may register aliases as a side effect.
         if !IsJsonContainer(text) {
             return if plainTextTransform == nil { transform(text) } else { plainTextTransform(text) }
+        }
+        if discoverJson != nil && TryParseJsonContainer(text, out let parsed) {
+            discoverJson(parsed)
         }
         let bytes = Encoding.UTF8.GetBytes(text)
         var reader = Utf8JsonReader(bytes.AsSpan())
@@ -318,11 +323,14 @@ internal shared class ReplayJson {
         return "sha256:" + Convert.ToHexStringLower(hash)
     }
 
-    internal func NormalizeWorkingDirectoryPrefix(workingDirectory string) string {
+    internal func NormalizeWorkingDirectoryPrefix(workingDirectory string, windowsPathFlavor bool) string {
         if string.IsNullOrWhiteSpace(workingDirectory) {
             return ""
         }
-        var normalized = workingDirectory.Trim().Replace('\\', '/')
+        var normalized = workingDirectory.Trim()
+        if IsWindowsDirectory(normalized, windowsPathFlavor) {
+            normalized = normalized.Replace('\\', '/')
+        }
         if normalized.Length == 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':' {
             return normalized + "/"
         }
@@ -342,6 +350,12 @@ internal shared class ReplayJson {
     private func IsWindowsDrivePath(path string) bool ->
         path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '/'
 
+    internal func IsWindowsDirectory(path string, windowsPathFlavor bool) bool {
+        let spelling = path.TrimStart()
+        let canonical = spelling.Replace('\\', '/')
+        return IsWindowsDrivePath(canonical) || IsUncPath(spelling, canonical, windowsPathFlavor)
+    }
+
     private func IsUncPath(rawPath string, canonical string, windowsPathFlavor bool) bool {
         let spelling = rawPath.TrimStart()
         if canonical.Length < 5 || (!spelling.StartsWith("\\\\", StringComparison.Ordinal) &&
@@ -356,8 +370,11 @@ internal shared class ReplayJson {
         if string.IsNullOrEmpty(path) {
             return path
         }
-        var normalized = path.Replace('\\', '/')
-        let workdir = NormalizeWorkingDirectoryPrefix(workingDirectory)
+        let workdir = NormalizeWorkingDirectoryPrefix(workingDirectory, windowsPathFlavor)
+        let windows = IsWindowsDirectory(workingDirectory, windowsPathFlavor) || IsWindowsDrivePath(workdir)
+        let unixAbsolute = !windows && path.StartsWith('/')
+        let unixCanonical = !windows && path.StartsWith(ReplayPlaceholders.Workdir + "/", StringComparison.Ordinal)
+        let normalized = if unixAbsolute || unixCanonical { path } else { path.Replace('\\', '/') }
         if workdir.Length == 0 {
             return normalized
         }
@@ -381,7 +398,6 @@ internal shared class ReplayJson {
             }
             return normalized
         }
-        let windows = IsWindowsDrivePath(workdir) || IsUncPath(workingDirectory, workdir, windowsPathFlavor)
         let comparison = if windows { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
         if normalized.StartsWith(workdir, comparison) {
             if normalized.Length == workdir.Length {
@@ -395,7 +411,7 @@ internal shared class ReplayJson {
     }
 
     internal func BuildDirectoryPattern(directory string, windowsPathFlavor bool) Regex? {
-        let canonical = NormalizeWorkingDirectoryPrefix(directory)
+        let canonical = NormalizeWorkingDirectoryPrefix(directory, windowsPathFlavor)
         if canonical.Length == 0 {
             return nil
         }
@@ -411,6 +427,7 @@ internal shared class ReplayJson {
             return Regex("(?<![A-Za-z0-9_\\\\/:])" + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         }
         let segments = canonical.Split('/')
+        let windows = IsWindowsDirectory(directory, windowsPathFlavor)
         let builder = StringBuilder()
         if canonical.StartsWith("//", StringComparison.Ordinal) {
             let _ = builder.Append("(?<![A-Za-z0-9_./\\\\:-])")
@@ -421,18 +438,17 @@ internal shared class ReplayJson {
         }
         for i in 0 ... segments.Length {
             if i > 0 {
-                let _ = builder.Append("[\\\\/]")
+                let _ = builder.Append(if windows { "[\\\\/]" } else { "/" })
             }
             if segments[i].Length > 0 {
                 let _ = builder.Append(Regex.Escape(segments[i]))
             }
         }
-        let windows = IsWindowsDrivePath(canonical) || IsUncPath(directory, canonical, windowsPathFlavor)
         let options = if windows { RegexOptions.CultureInvariant | RegexOptions.IgnoreCase } else { RegexOptions.CultureInvariant }
         return Regex(builder.ToString(), options)
     }
 
-    internal func ReplaceDirectoryInText(text string, pattern Regex?, canonicalDirectory string, placeholder string) string {
+    internal func ReplaceDirectoryInText(text string, pattern Regex?, canonicalDirectory string, placeholder string, windows bool) string {
         if pattern == nil || string.IsNullOrEmpty(text) {
             return text
         }
@@ -446,15 +462,15 @@ internal shared class ReplayJson {
                 break
             }
             let dirEnd = match.Index + match.Length
-            if !isRoot && dirEnd < text.Length && !IsValidAfterWorkdir(text, dirEnd) {
+            if !isRoot && dirEnd < text.Length && !IsValidAfterWorkdir(text, dirEnd, windows) {
                 let _ = output.Append(text, cursor, match.Index + 1 - cursor)
                 cursor = match.Index + 1
                 continue
             }
             let _ = output.Append(text, cursor, match.Index - cursor)
-            let tailEnd = ScanPathTail(text, dirEnd, isRoot)
+            let tailEnd = ScanPathTail(text, dirEnd, isRoot, windows)
             let rawTail = text.Substring(dirEnd, tailEnd - dirEnd)
-            let normalizedTail = rawTail.Replace('\\', '/')
+            let normalizedTail = if windows { rawTail.Replace('\\', '/') } else { rawTail }
             if isRoot {
                 if normalizedTail.Length == 0 {
                     let _ = output.Append(placeholder)
@@ -471,9 +487,9 @@ internal shared class ReplayJson {
         return output.ToString()
     }
 
-    private func IsValidAfterWorkdir(text string, index int32) bool {
+    private func IsValidAfterWorkdir(text string, index int32, windows bool) bool {
         let c = text[index]
-        if c == '/' || c == '\\' || char.IsWhiteSpace(c) {
+        if c == '/' || (windows && c == '\\') || char.IsWhiteSpace(c) {
             return true
         }
         if c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' ||
@@ -486,11 +502,11 @@ internal shared class ReplayJson {
         return false
     }
 
-    private func ScanPathTail(text string, start int32, alreadyAfterSeparator bool) int32 {
+    private func ScanPathTail(text string, start int32, alreadyAfterSeparator bool, windows bool) int32 {
         if start >= text.Length {
             return start
         }
-        if !alreadyAfterSeparator && text[start] != '/' && text[start] != '\\' {
+        if !alreadyAfterSeparator && text[start] != '/' && !(windows && text[start] == '\\') {
             return start
         }
         var i = start

@@ -9,6 +9,115 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
+    public func MultipartRemindersAreRemovedAcrossPartBoundaries() {
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"before <reminder>split\",\"notice</reminder> after\"]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("before  after", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func UnixPathsKeepLiteralBackslashesInTextAndToolArguments() {
+        let opts = ReplayNormalizationOptions(workingDirectory: "/repo")
+        let arguments = JsonValue.Create("{\"paths\":[\"/repo/a\\\\b.gs\",\"/repo/a/b.gs\"]}").ToJsonString()
+        let input = "{\"messages\":[{\"role\":\"user\",\"content\":\"Read /repo/a\\\\b.gs and /repo/a/b.gs\"}," +
+            "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"g\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":$arguments}}]}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input, opts)
+        Assert.Equal("Read ${ReplayPlaceholders.Workdir}/a\\b.gs and ${ReplayPlaceholders.Workdir}/a/b.gs",
+            normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        let args = JsonNode.Parse(normalized.Messages[1]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]())
+        Assert.Equal("${ReplayPlaceholders.Workdir}/a\\b.gs", args!!["paths"]!![0]!!.GetValue[string]())
+        Assert.Equal("${ReplayPlaceholders.Workdir}/a/b.gs", args!!["paths"]!![1]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func NestedArrayDifferencesNameEachIndexAndDistinguishNullFromAbsence() {
+        let expected = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"assistant\",\"content\":{\"items\":[null],\"missing\":null,\"more\":[]}}]}")
+        let actual = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"assistant\",\"content\":{\"items\":[],\"more\":[null]}}]}")
+        let differences = ReplayRequestComparer.Compare(expected, actual).Differences
+        let prefix = "$" + ".messages[0].content"
+        Assert.Equal(5, differences.Count)
+        Assert.Equal(prefix + ".items[0]", differences[1].Path)
+        Assert.Equal(ReplayDifferenceKind.MissingElement, differences[1].Kind)
+        Assert.Equal("null", differences[1].Expected)
+        Assert.Equal("<absent>", differences[1].Actual)
+        Assert.Equal("null", differences[2].Expected)
+        Assert.Equal("<absent>", differences[2].Actual)
+        Assert.Equal(prefix + ".more[0]", differences[4].Path)
+        Assert.Equal(ReplayDifferenceKind.UnexpectedElement, differences[4].Kind)
+        Assert.Equal("<absent>", differences[4].Expected)
+        Assert.Equal("null", differences[4].Actual)
+    }
+
+    @Fact
+    public func InvalidImageFixtureKeepsUnrelatedErrors() {
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"invalid_mcp_image\",\"content\":\"Invalid MCP image payload\"}," +
+            "{\"role\":\"tool\",\"name\":\"invalid_mcp_image\",\"content\":\"Permission denied\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal(ReplayPlaceholders.InvalidMcpImageResult, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("Permission denied", normalized.Messages[1]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func CallbackToolFiltersUseRawShellNamesWithOrWithoutCallIds() {
+        let extra = ReplayToolResultNormalizer.ForTool("redact", "bash", text -> text.Replace("raw", "redacted"))
+        let input = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"raw linked\"}," +
+            "{\"role\":\"tool\",\"name\":\"bash\",\"content\":\"raw direct\"},{\"role\":\"tool\",\"name\":\"powershell\",\"content\":\"raw other\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input, ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{extra}))
+        Assert.Equal("redacted linked", normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        Assert.Equal("redacted direct", normalized.Messages[2]!!["content"]!!.GetValue[string]())
+        Assert.Equal("raw other", normalized.Messages[3]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func McpAliasesFollowOrdinalObjectKeysAndOriginalArrayOrderForBothEncodings() {
+        let a = JsonValue.Create(HashlessMcpBlock("second-by-name")).ToJsonString()
+        let b = JsonValue.Create(HashlessMcpBlock("first-by-name")).ToJsonString()
+        let z = JsonValue.Create(HashlessMcpBlock("last-by-key")).ToJsonString()
+        let forward = "{\"a\":[$a,$b],\"z\":$z}"
+        let reverse = "{\"z\":$z,\"a\":[$a,$b]}"
+        for isEncoded in []bool{false, true} {
+            let first = NormalizeMcpFixture(forward, isEncoded)
+            let second = NormalizeMcpFixture(reverse, isEncoded)
+            Assert.Equal(first.ToJson(), second.ToJson())
+            let content = first.Messages[0]!!["content"]!!
+            let payload = if isEncoded { JsonNode.Parse(content.GetValue[string]())!! } else { content }
+            let firstBlock = payload["a"]!![0]!!.GetValue[string]()
+            Assert.Contains("server-id=\"mcp-server-0\"", firstBlock, StringComparison.Ordinal)
+            Assert.Contains("root-uri=\"mcp://mcp-server-0/work/guide\"", firstBlock, StringComparison.Ordinal)
+            Assert.Contains("uri=\"mcp://mcp-server-0/work/guide/SKILL.md\"", firstBlock, StringComparison.Ordinal)
+            Assert.Contains("server-id=\"mcp-server-1\"", payload["a"]!![1]!!.GetValue[string](), StringComparison.Ordinal)
+            Assert.Contains("server-id=\"mcp-server-2\"", payload["z"]!!.GetValue[string](), StringComparison.Ordinal)
+        }
+        for payload in []string{forward, reverse} {
+            let quoted = JsonValue.Create(payload).ToJsonString()
+            let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":$quoted}]}")
+            Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["second-by-name"])
+            Assert.Equal("mcp-server-2", normalized.Mappings.McpServerIds["last-by-key"])
+        }
+    }
+
+    private func NormalizeMcpFixture(payload string, isEncoded bool) NormalizedReplayRequest {
+        let content = if isEncoded { JsonValue.Create(payload).ToJsonString() } else { payload }
+        return ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"content\":$content}]}")
+    }
+
+    private func HashlessMcpBlock(server string) string ->
+        "<skill-context source=\"mcp\" name=\"docs:guide\" server-id=\"$server\" root-uri=\"mcp://$server/work/guide\" " +
+        "uri=\"mcp://$server/work/guide/SKILL.md\">Instructions</skill-context>"
+
+    @Fact
+    public func NamedAgentBareFieldsRemainIdempotentWithoutTokenizingTheName() {
+        let input = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"Code Reviewer\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"agent_id: ag-1\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("agent_id: Code Reviewer", normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        let second = ReplayRequestNormalizer.NormalizeJson(normalized.ToJson())
+        Assert.Equal(normalized.ToJson(), second.ToJson())
+        Assert.False(second.Mappings.AgentIds.ContainsKey("Code"))
+    }
+
+    @Fact
     public func UndecodableJsonStringTokensSurviveAlongsideNormalizedValues() {
         let payload = "{\"a_bad\":\"\\ud800\",\"z_path\":\"/repo/file.gs\"}"
         let encoded = JsonValue.Create(payload).ToJsonString()

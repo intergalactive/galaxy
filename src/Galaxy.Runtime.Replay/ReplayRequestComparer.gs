@@ -15,7 +15,9 @@ public enum ReplayDifferenceKind {
     UnexpectedProperty,
     ArrayLengthMismatch,
     MissingMessage,
-    UnexpectedMessage
+    UnexpectedMessage,
+    MissingElement,
+    UnexpectedElement
 }
 
 public class ReplayDifference {
@@ -183,6 +185,12 @@ public shared class ReplayRequestComparer {
                 expected.Count.ToString(),
                 actual.Count.ToString()
             ))
+            for i in common ... expected.Count {
+                diffs.Add(ReplayDifference("$path[$i]", ReplayDifferenceKind.MissingElement, FormatPreview(expected[i]), "<absent>"))
+            }
+            for i in common ... actual.Count {
+                diffs.Add(ReplayDifference("$path[$i]", ReplayDifferenceKind.UnexpectedElement, "<absent>", FormatPreview(actual[i])))
+            }
         }
     }
 
@@ -256,10 +264,5 @@ public shared class ReplayRequestComparer {
         return (negative, digits.Substring(start, end - start), exp)
     }
 
-    private func FormatPreview(node JsonNode?) string {
-        if node == nil {
-            return "<absent>"
-        }
-        return ReplayJson.WriteCompact(node)
-    }
+    private func FormatPreview(node JsonNode?) string -> ReplayJson.WriteCompact(node)
 }

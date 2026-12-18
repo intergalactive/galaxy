@@ -115,11 +115,14 @@ public class CatalogRecognizerTests {
             StringSlot("name value", "ghost_tool"), StringSlot("joined names", "server.v2.build, view")
         })
         let quoted = "Log entry: " + dotted
+        let incomplete = dotted.TrimEnd('.')
         let normalized = ReplayRequestNormalizer.NormalizeJson(
-            "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(dotted)}},{\"role\":\"tool\",\"content\":${JsonString(quoted)}}]}"
+            "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(dotted)}},{\"role\":\"tool\",\"content\":${JsonString(quoted)}}," +
+            "{\"role\":\"tool\",\"content\":${JsonString(incomplete)}}]}"
         )
         Assert.Equal(withoutList, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal(quoted, normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        Assert.Equal(incomplete, normalized.Messages[2]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -296,6 +299,9 @@ public class CatalogRecognizerTests {
         "]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(request)
         Assert.Equal(expectedWithSpaceName, normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        let second = ReplayRequestNormalizer.NormalizeJson(normalized.ToJson())
+        Assert.Equal(normalized.ToJson(), second.ToJson())
+        Assert.False(second.Mappings.AgentIds.ContainsKey("Code"))
     }
 
     @Fact

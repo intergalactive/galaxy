@@ -82,7 +82,8 @@ internal shared class MessageBlockHelper {
 
     internal func StripXmlBlock(text string, tagName string) string -> StripXmlBlock(text, tagName, out _)
 
-    internal func StripXmlBlock(text string, tagName string, out scannedPositions int32) string {
+    internal func StripXmlBlock(text string, tagName string, out scannedPositions int32,
+                                edits List[(int32, int32)]? = nil, offset int32 = 0) string {
         let opening = "<" + tagName
         let closing = "</" + tagName + ">"
         var output StringBuilder? = nil
@@ -127,12 +128,84 @@ internal shared class MessageBlockHelper {
                     scannedPositions += 1
                 }
             }
+            if edits != nil {
+                edits.Add((offset + start, offset + retained))
+            }
             search = retained
         }
         if output == nil {
             return text
         }
         return output.Append(text, retained, text.Length - retained).ToString()
+    }
+
+    internal func StripMultipartNotices(parts List[UserPartState], tagName string) List[UserPartState]? {
+        let joined = string.Join("\n", parts.Select(part -> part.Text))
+        let boundaries = UserMemoryRanges(parts)
+        var offset = 0
+        let jsonParts = HashSet[UserPartState]()
+        for part in parts {
+            let isJson = ReplayJson.IsJsonContainer(part.Text)
+            if isJson || part.IsImage {
+                boundaries.Add((offset, offset + part.Text.Length))
+                if isJson {
+                    let _ = jsonParts.Add(part)
+                }
+            }
+            offset += part.Text.Length + 1
+        }
+        boundaries.Sort((a, b) -> a.Item1.CompareTo(b.Item1))
+        let edits = List[(int32, int32)]()
+        var cursor = 0
+        for boundary in boundaries {
+            let (start, end) = boundary
+            if start > cursor {
+                let _ = StripXmlBlock(joined.Substring(cursor, start - cursor), tagName, out _, edits, cursor)
+            }
+            cursor = Math.Max(cursor, end)
+        }
+        if cursor < joined.Length {
+            let _ = StripXmlBlock(joined.Substring(cursor), tagName, out _, edits, cursor)
+        }
+        var changed = edits.Count > 0
+        let updated = List[UserPartState]()
+        offset = 0
+        var editIndex = 0
+        var mergePrevious = false
+        for part in parts {
+            let end = offset + part.Text.Length
+            let output = StringBuilder(part.Text.Length)
+            cursor = offset
+            while editIndex < edits.Count && edits[editIndex].Item2 <= offset {
+                editIndex += 1
+            }
+            while editIndex < edits.Count && edits[editIndex].Item1 < end {
+                let (start, stop) = edits[editIndex]
+                if start > cursor {
+                    let _ = output.Append(joined, cursor, start - cursor)
+                }
+                cursor = Math.Min(stop, end)
+                if stop > end {
+                    break
+                }
+                editIndex += 1
+            }
+            let _ = output.Append(joined, cursor, end - cursor)
+            var text = output.ToString()
+            if jsonParts.Contains(part) {
+                text = ReplayJson.TransformStringValues(text, value ->
+                    OutsideMemories(value, segment -> StripXmlBlock(segment, tagName)))
+                changed = changed || text != part.Text
+            }
+            if mergePrevious {
+                updated[updated.Count - 1].Text += text
+            } else {
+                updated.Add(UserPartState(text, part.IsImage))
+            }
+            mergePrevious = editIndex < edits.Count && edits[editIndex].Item1 <= end && edits[editIndex].Item2 > end
+            offset = end + 1
+        }
+        return if changed { updated } else { nil }
     }
 }
 
@@ -195,7 +268,7 @@ internal class StripCurrentDatetimeRule : IReplayNormalizationRule {
     public prop Order int32 -> 9
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "current_datetime"), true)
+        state.StripUserNotices("current_datetime")
     }
 }
 
@@ -206,7 +279,7 @@ internal class StripReminderRule : IReplayNormalizationRule {
     public prop Order int32 -> 10
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "reminder"), true)
+        state.StripUserNotices("reminder")
     }
 }
 
@@ -217,7 +290,7 @@ internal class StripSystemReminderRule : IReplayNormalizationRule {
     public prop Order int32 -> 11
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "system_reminder"), true)
+        state.StripUserNotices("system_reminder")
     }
 }
 
@@ -228,7 +301,7 @@ internal class StripAgentInstructionsRule : IReplayNormalizationRule {
     public prop Order int32 -> 12
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "agent_instructions"), true)
+        state.StripUserNotices("agent_instructions")
     }
 }
 
@@ -239,7 +312,7 @@ internal class StripModeChangedNoticeRule : IReplayNormalizationRule {
     public prop Order int32 -> 13
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "mode_changed_notice"), true)
+        state.StripUserNotices("mode_changed_notice")
     }
 }
 
@@ -250,7 +323,7 @@ internal class StripGithubStatusRule : IReplayNormalizationRule {
     public prop Order int32 -> 14
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> MessageBlockHelper.StripXmlBlock(text, "github_status"), true)
+        state.StripUserNotices("github_status")
     }
 }
 
@@ -490,12 +563,14 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     }
 
     private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
-        state.TransformUserMessageTexts(msg, text -> NormalizeMcpBlocks(state, text), false)
+        state.TransformUserMessageTexts(msg, text -> NormalizeMcpBlocks(state, text), false,
+            node -> DiscoverMcpAliases(state, node))
     }
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
         if msg.TryGetPropertyValue("content", out let content) && content is JsonObject envelopeObj {
             if !NormalizeSuccessEnvelopeObject(state, envelopeObj) {
+                DiscoverMcpAliases(state, envelopeObj)
                 state.TransformMessageTextParts(msg, text -> NormalizeMcpBlocks(state, text))
             }
             return
@@ -510,7 +585,15 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     }
 
     private func NormalizeMcpText(state ReplayNormalizationState, text string) string {
+        let discover Action[JsonNode?] = node -> { DiscoverMcpAliases(state, node) }
         return ReplayJson.TransformStringValues(text, value ->
+            MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)),
+            nil, discover)
+    }
+
+    private func DiscoverMcpAliases(state ReplayNormalizationState, node JsonNode?) {
+        // Allocate aliases in canonical key order without changing the source text's JSON layout.
+        let _ = ReplayJson.TransformNodeStringValues(ReplayJson.CanonicalizeSorted(node), value ->
             MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)))
     }
 
@@ -595,10 +678,14 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
 
     private func ResolveSkillRoot(value string, server string, name string, hashes Dictionary[string, string]) (string, string) {
         let root = resourceUri.Match(value)
-        if hashes.Count == 0 || !IsServerUri(root, server) {
+        if !IsServerUri(root, server) {
             return ("", "")
         }
         let path = root.Groups["path"].Value
+        if hashes.Count == 0 {
+            let prefix = if path.EndsWith('/') { path } else { path + "/" }
+            return (prefix, prefix)
+        }
         if path.Length <= 1 || !path.EndsWith('/') {
             return ("", "")
         }
@@ -617,7 +704,13 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         }
         // The declared root identifies the skill directory; matching descendants are resource names.
         let path = uri.Groups["path"].Value
-        if rootPath.Length == 0 || !path.StartsWith(rootPath, StringComparison.Ordinal) {
+        if rootPath.Length == 0 {
+            return value
+        }
+        if path == rootPath.TrimEnd('/') {
+            return uri.Groups["scheme"].Value + alias + aliasedRootPath.TrimEnd('/') + uri.Groups["tail"].Value
+        }
+        if !path.StartsWith(rootPath, StringComparison.Ordinal) {
             return value
         }
         return uri.Groups["scheme"].Value + alias + aliasedRootPath + path.Substring(rootPath.Length) + uri.Groups["tail"].Value

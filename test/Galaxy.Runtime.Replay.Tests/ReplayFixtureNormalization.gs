@@ -1,0 +1,38 @@
+package Galaxy.Runtime.Replay.Tests
+
+import Galaxy.Runtime.Replay
+import System.Collections.Generic
+import Xunit
+
+// Keep the production API shape so all fixture entry points exercise this property, not just golden snapshots.
+internal shared class ReplayRequestNormalizer {
+    internal prop Rules IReadOnlyList[IReplayNormalizationRule] -> Galaxy.Runtime.Replay.ReplayRequestNormalizer.Rules
+
+    internal func NormalizeJson(
+        requestJson string,
+        options ReplayNormalizationOptions? = nil,
+        headers IReadOnlyDictionary[string, string]? = nil,
+        endpoint string? = nil
+    ) NormalizedReplayRequest -> Normalize(ReplayRequestInput.Parse(requestJson, headers, endpoint), options)
+
+    internal func Normalize(input ReplayRequestInput, options ReplayNormalizationOptions? = nil) NormalizedReplayRequest {
+        let basis = options ?? ReplayNormalizationOptions.Default
+        for root in []string{"/", "/repo"} {
+            // Arbitrary caller callbacks need not be idempotent and can have observable side effects.
+            let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: basis.SessionDirectory,
+                windowsPathFlavor: basis.WindowsPathFlavor)
+            let first = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, builtIns).ToJson()
+            let second = Galaxy.Runtime.Replay.ReplayRequestNormalizer.NormalizeJson(first, builtIns).ToJson()
+            Assert.True(first == second, "Working directory: $root\nFirst: $first\nSecond: $second")
+        }
+        return Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, options)
+    }
+}
+
+internal shared class ReplayRequestComparer {
+    internal func Compare(expected NormalizedReplayRequest, actual NormalizedReplayRequest) ReplayComparisonResult ->
+        Galaxy.Runtime.Replay.ReplayRequestComparer.Compare(expected, actual)
+
+    internal func CompareRaw(expectedJson string, actualJson string, options ReplayNormalizationOptions? = nil) ReplayComparisonResult ->
+        Compare(ReplayRequestNormalizer.NormalizeJson(expectedJson, options), ReplayRequestNormalizer.NormalizeJson(actualJson, options))
+}

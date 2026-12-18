@@ -61,7 +61,8 @@ reflection.
    - Working-directory and Windows relative-path normalization use pure string
      and invariant regex logic with no OS-dependent `Path` calls. Match
      Windows drive and backslash UNC paths case-insensitively and Unix paths
-     case-sensitively on every host. Treat a `//host/share` prefix as UNC only
+     case-sensitively, with literal backslashes, on every host. Treat a
+     `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
      “case-insensitive” in 19 §3 needs clarification. At a `/` workdir,
@@ -76,20 +77,24 @@ reflection.
      full cause.
    - Per-test tool callbacks receive the whole result after built-in rules.
      Set `decodeJsonStringValues: true` to opt in to decoded value callbacks.
+     Tool filters can match the pre-alias tool name.
      Background-agent aliases are discovered across a result before rewriting
      it; read-agent counters are normalized outside quoted intent text.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
-   - MCP skill aliases only change identity attributes and MCP URIs under the
-     declared skill root on that server, not other resources or instructions.
+   - MCP skill aliases are allocated in ordinal object-key order (including
+     embedded JSON) and array order. They only change identity attributes and
+     MCP URIs under the declared skill root on that server, not other resources
+     or instructions.
      Compaction recognition checks the start of the joined user message, and
      compaction payloads already represented
      by a canonical SHA-256 digest are not hashed again.
    - `ReplayRequestComparer` compares normalized requests by deep JSON equality
      without rounding JSON numbers. It reports exact JSON paths, difference
      kinds, and expected/actual previews on divergence. Property names that
-     are not identifiers use JSON-quoted bracket notation.
+     are not identifiers use JSON-quoted bracket notation. Missing or extra
+     array elements have indexed paths, and an absent value differs from `null`.
 5. **NativeAOT and trim safety.** All JSON parsing, cloning, canonicalization,
    and compact serialization use `JsonDocument`, `System.Text.Json.Nodes`,
    and `Utf8JsonWriter` with reflection JSON disabled. The full-trim probe

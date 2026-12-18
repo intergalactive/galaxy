@@ -33,6 +33,13 @@ func Main() {
             "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":$unknownTool}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"rid=77\\n<shellId: 3 completed with exit code 0>\"}" +
         "]}"
+    for root in []string{"/", "/repo"} {
+        let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: options.SessionDirectory)
+        let first = ReplayRequestNormalizer.NormalizeJson(request, builtIns).ToJson()
+        if first != ReplayRequestNormalizer.NormalizeJson(first, builtIns).ToJson() {
+            throw InvalidOperationException("Native replay fixture is not idempotent for workdir $root.")
+        }
+    }
     let normalized = ReplayRequestNormalizer.NormalizeJson(request, options)
     let cmp = ReplayRequestComparer.Compare(normalized, normalized)
     Console.WriteLine("rules=${ReplayRequestNormalizer.Rules.Count};equal=${cmp.IsEqual}")

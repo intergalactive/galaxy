@@ -28,6 +28,7 @@ public class ReplayNormalizationState {
     internal let UserMessageHadRemovals HashSet[JsonObject] = HashSet[JsonObject]()
     internal let ToolNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let RawToolNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal let RawToolNameByMessage Dictionary[JsonObject, string] = Dictionary[JsonObject, string]()
     internal let TaskConfiguredNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let ToolCallIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -40,6 +41,8 @@ public class ReplayNormalizationState {
     internal let CanonicalSessionDirectory string
     internal let WorkingDirectoryPattern Regex?
     internal let SessionDirectoryPattern Regex?
+    internal let WindowsWorkingDirectory bool
+    internal let WindowsSessionDirectory bool
 
     private var nextToolCallIndex int32 = 0
     private var nextBackgroundAgentIndex int32 = 0
@@ -54,8 +57,12 @@ public class ReplayNormalizationState {
         Headers = input.Headers
         Endpoint = input.Endpoint
         Options = options
-        CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory)
-        CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory)
+        CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
+        CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory, options.WindowsPathFlavor)
+        WindowsWorkingDirectory = ReplayJson.IsWindowsDirectory(CanonicalWorkingDirectory, options.WindowsPathFlavor) ||
+            ReplayJson.IsWindowsDirectory(options.WorkingDirectory, options.WindowsPathFlavor)
+        WindowsSessionDirectory = ReplayJson.IsWindowsDirectory(CanonicalSessionDirectory, options.WindowsPathFlavor) ||
+            ReplayJson.IsWindowsDirectory(options.SessionDirectory, options.WindowsPathFlavor)
         WorkingDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.WorkingDirectory, options.WindowsPathFlavor)
         SessionDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.SessionDirectory, options.WindowsPathFlavor)
     }
@@ -68,9 +75,26 @@ public class ReplayNormalizationState {
         }
     }
 
-    internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool) {
+    internal func StripUserNotices(tagName string) {
+        for item in Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
+                if UserParts.TryGetValue(msg, out let parts) {
+                    let updated = MessageBlockHelper.StripMultipartNotices(parts, tagName)
+                    if updated != nil {
+                        UserParts[msg] = updated
+                        SetUserText(msg, string.Join("\n", updated.Select(part -> part.Text)), true)
+                    }
+                } else {
+                    TransformUserMessageTexts(msg, text -> MessageBlockHelper.StripXmlBlock(text, tagName), true)
+                }
+            }
+        }
+    }
+
+    internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool,
+                                           discoverJson Action[JsonNode?]? = nil) {
         if UserParts.TryGetValue(msg, out let parts) {
-            if TransformUserParts(parts, transform) {
+            if TransformUserParts(parts, transform, discoverJson) {
                 SetUserText(msg, string.Join("\n", parts.Select(p -> p.Text)), markRemovalOnChange)
             }
             return
@@ -79,19 +103,19 @@ public class ReplayNormalizationState {
             let blocks = ReplayJson.SplitStandaloneJsonBlocks(text)
             if blocks != nil {
                 let flattenedParts = blocks.Select(block -> UserPartState(block, false)).ToList()
-                if TransformUserParts(flattenedParts, transform) {
+                if TransformUserParts(flattenedParts, transform, discoverJson) {
                     SetUserText(msg, string.Join("\n", flattenedParts.Select(p -> p.Text)), markRemovalOnChange)
                 }
                 return
             }
-            let updated = TransformDecodedText(text, transform)
+            let updated = TransformDecodedText(text, transform, discoverJson)
             if updated != text {
                 SetUserText(msg, updated, markRemovalOnChange)
             }
         }
     }
 
-    private func TransformUserParts(parts List[UserPartState], transform Func[string, string]) bool {
+    private func TransformUserParts(parts List[UserPartState], transform Func[string, string], discoverJson Action[JsonNode?]?) bool {
         var changed = false
         let ranges = MessageBlockHelper.UserMemoryRanges(parts)
         var offset = 0
@@ -102,7 +126,7 @@ public class ReplayNormalizationState {
                     let (updatedPart, nextRange) = MessageBlockHelper.OutsideMemories(text, transform, ranges, offset, rangeIndex)
                     rangeIndex = nextRange
                     return updatedPart
-                })
+                }, discoverJson)
             }
             offset += part.Text.Length + 1
             if updated != part.Text {
@@ -120,8 +144,8 @@ public class ReplayNormalizationState {
         }
     }
 
-    private func TransformDecodedText(text string, transform Func[string, string]) string ->
-        ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform))
+    private func TransformDecodedText(text string, transform Func[string, string], discoverJson Action[JsonNode?]? = nil) string ->
+        ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform), discoverJson: discoverJson)
 
     internal func CloneMessage(node JsonNode?) JsonNode? {
         let clone = ReplayJson.Clone(node)
@@ -143,6 +167,9 @@ public class ReplayNormalizationState {
             if RawToolNameByCallId.TryGetValue(callId, out let foundRaw) {
                 raw = foundRaw
             }
+        }
+        if raw == nil && RawToolNameByMessage.TryGetValue(toolMsg, out let originalName) {
+            raw = originalName
         }
         let msgName = ReplayJson.GetStringOrEmpty(toolMsg, "name")
         if raw == nil && msgName.Length > 0 {
@@ -263,6 +290,40 @@ public class ReplayNormalizationState {
     }
 
     internal func IsAllocatedAgentName(candidate string) bool -> AllocatedAgentNames.Contains(candidate)
+
+    internal func MatchCanonicalAgentField(text string, start int32, configuredName string?) string? {
+        let value = text.Substring(start)
+        var best string? = nil
+        if configuredName != nil && value.StartsWith(configuredName, StringComparison.Ordinal) {
+            var end = configuredName.Length
+            if end + 1 < value.Length && value[end] == '-' && char.IsAsciiDigit(value[end + 1]) {
+                end += 1
+                while end < value.Length && char.IsAsciiDigit(value[end]) {
+                    end += 1
+                }
+            }
+            if IsAgentFieldBoundary(value, end) {
+                best = value.Substring(0, end)
+            }
+        }
+        for name in AllocatedAgentNames {
+            if (best == nil || name.Length > best.Length) && value.StartsWith(name, StringComparison.Ordinal) &&
+               IsAgentFieldBoundary(value, name.Length) {
+                best = name
+            }
+        }
+        return best
+    }
+
+    private func IsAgentFieldBoundary(value string, length int32) bool {
+        var end = length
+        while end < value.Length && (value[end] == ' ' || value[end] == '\t') {
+            end += 1
+        }
+        return end == value.Length || value[end] == ',' || value[end] == ')' ||
+            value[end] == '\r' || value[end] == '\n' ||
+            (value[end] == '.' && (end + 1 == value.Length || char.IsWhiteSpace(value[end + 1])))
+    }
 
     internal func MapBackgroundAgentId(rawId string, configuredName string?) string {
         if AgentIdMap.TryGetValue(rawId, out let existing) {

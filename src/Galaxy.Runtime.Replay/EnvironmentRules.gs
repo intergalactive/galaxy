@@ -23,14 +23,15 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
         }
         let pattern = state.WorkingDirectoryPattern
         let canonical = state.CanonicalWorkingDirectory
+        let normalizeText Func[string, string] = text ->
+            ReplayJson.ReplaceDirectoryInText(text, pattern, canonical, ReplayPlaceholders.Workdir, state.WindowsWorkingDirectory)
         for item in state.Messages {
             if item is JsonObject msg {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
                 if role == "system" {
                     continue
                 }
-                state.TransformMessageTextParts(msg, text ->
-                    ReplayJson.ReplaceDirectoryInText(text, pattern, canonical, ReplayPlaceholders.Workdir))
+                state.TransformMessageTextParts(msg, normalizeText)
                 if role == "assistant" && msg.TryGetPropertyValue("tool_calls", out let callsNode) && callsNode is JsonArray calls {
                     for callNode in calls {
                         if callNode is JsonObject callObj {
@@ -41,7 +42,7 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
                                 }
                                 let argsText = ReplayJson.GetStringOrEmpty(fnObj, "arguments")
                                 if argsText.Length > 0 && ReplayJson.TryParseJson(argsText, out let parsed) && parsed is JsonObject argsObj {
-                                    if NormalizeNonPathArgs(argsObj, pattern, canonical) {
+                                    if NormalizeNonPathArgs(argsObj, normalizeText) {
                                         fnObj["arguments"] = JsonValue.Create(ReplayJson.WriteCompact(argsObj))
                                     }
                                 }
@@ -53,7 +54,7 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
         }
     }
 
-    private func NormalizeNonPathArgs(obj JsonObject, pattern Regex, canonical string) bool {
+    private func NormalizeNonPathArgs(obj JsonObject, normalizeText Func[string, string]) bool {
         var changed = false
         let keys = List[string]()
         for pair in obj {
@@ -65,25 +66,25 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
             }
             let current = obj[key]
             if ReplayJson.TryGetString(current, out let str) {
-                let updated = ReplayJson.ReplaceDirectoryInText(str, pattern, canonical, ReplayPlaceholders.Workdir)
+                let updated = normalizeText(str)
                 if updated != str {
                     obj[key] = JsonValue.Create(updated)
                     changed = true
                 }
             } else if current is JsonObject nestedObj {
-                if NormalizeNonPathArgs(nestedObj, pattern, canonical) {
+                if NormalizeNonPathArgs(nestedObj, normalizeText) {
                     changed = true
                 }
             } else if current is JsonArray nestedArr {
                 for idx in 0 ... nestedArr.Count {
                     if ReplayJson.TryGetString(nestedArr[idx], out let elem) {
-                        let updated = ReplayJson.ReplaceDirectoryInText(elem, pattern, canonical, ReplayPlaceholders.Workdir)
+                        let updated = normalizeText(elem)
                         if updated != elem {
                             nestedArr[idx] = JsonValue.Create(updated)
                             changed = true
                         }
                     } else if nestedArr[idx] is JsonObject elemObj {
-                        if NormalizeNonPathArgs(elemObj, pattern, canonical) {
+                        if NormalizeNonPathArgs(elemObj, normalizeText) {
                             changed = true
                         }
                     }
@@ -101,15 +102,15 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Order int32 -> 32
 
     private let multiSegmentPath Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\[A-Za-z0-9_.-]+){2,}",
+        "(?<![A-Za-z0-9_.:/\\\\-])(?:\\.{1,2}|[A-Za-z0-9_.-]+)(?:\\\\[A-Za-z0-9_.-]+){2,}",
         RegexOptions.CultureInvariant
     )
     private let dotRelativePath Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])\\.{1,2}\\\\[A-Za-z0-9_.-]+(?:\\\\[A-Za-z0-9_.-]+)*",
+        "(?<![A-Za-z0-9_.:/\\\\-])\\.{1,2}\\\\[A-Za-z0-9_.-]+(?:\\\\[A-Za-z0-9_.-]+)*",
         RegexOptions.CultureInvariant
     )
     private let singleSlashWithExtension Regex = Regex(
-        "(?<![A-Za-z0-9_:\\\\])[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+",
+        "(?<![A-Za-z0-9_.:/\\\\-])[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+",
         RegexOptions.CultureInvariant
     )
 
@@ -174,6 +175,7 @@ internal class ShellToolNameRule : IReplayNormalizationRule {
                 } else if role == "tool" {
                     let name = ReplayJson.GetStringOrEmpty(msg, "name")
                     if name == "bash" || name == "powershell" {
+                        state.RawToolNameByMessage[msg] = name
                         msg["name"] = JsonValue.Create(ReplayPlaceholders.Shell)
                     }
                 }
@@ -226,6 +228,7 @@ internal class ReadShellToolNameRule : IReplayNormalizationRule {
                 } else if role == "tool" {
                     let name = ReplayJson.GetStringOrEmpty(msg, "name")
                     if name == "read_bash" || name == "read_powershell" {
+                        state.RawToolNameByMessage[msg] = name
                         msg["name"] = JsonValue.Create(ReplayPlaceholders.ReadShell)
                     }
                 }
@@ -287,7 +290,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     if isTask || isAgentApi {
                         RegisterStructuredResultIds(msg["content"], register)
                         state.TransformMessageTextParts(msg, text -> {
-                            RegisterIdsFromText(text, register)
+                            RegisterIdsFromText(state, text, configuredName, register)
                             return text
                         })
                     }
@@ -331,13 +334,14 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
         }
     }
 
-    private func RegisterIdsFromText(text string, register Action[string]) {
+    private func RegisterIdsFromText(state ReplayNormalizationState, text string, configuredName string?, register Action[string]) {
         if CatalogRecognizers.TryExtractBackgroundStartAgentId(text, out let startId) {
             register(startId)
             return
         }
         for m in agentIdToken.Matches(text) {
-            register(m.Groups[1].Value)
+            let token = m.Groups[1]
+            register(state.MatchCanonicalAgentField(text, token.Index, configuredName) ?? token.Value)
         }
         for m in quotedAgentId.Matches(text) {
             register(m.Groups[1].Value)

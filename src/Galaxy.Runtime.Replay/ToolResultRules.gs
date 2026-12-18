@@ -271,7 +271,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             return clearedBlock.Replace(text, block -> {
                 var inner = block.Value
                 if sessionPattern != nil {
-                    inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, canonicalSession, "/session-state")
+                    inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, canonicalSession, "/session-state", state.WindowsSessionDirectory)
                 }
                 return NormalizeClearedPathsLinear(inner)
             })
@@ -472,7 +472,9 @@ internal class TestFixtureToolOutputRule : IReplayNormalizationRule {
                     state.TransformMessageTextParts(msg, text ->
                         if CatalogRecognizers.IsLargeOutputSpill(text) { ReplayPlaceholders.LargeOutputConfigResult } else { text })
                 } else if invalidMcpImageToolName.IsMatch(tool) {
-                    state.TransformMessageTextParts(msg, text -> ReplayPlaceholders.InvalidMcpImageResult, decodeJson: false)
+                    state.TransformMessageTextParts(msg, text ->
+                        if text == "Invalid MCP image payload" { ReplayPlaceholders.InvalidMcpImageResult } else { text },
+                        soleText: true)
                 }
             }
         }

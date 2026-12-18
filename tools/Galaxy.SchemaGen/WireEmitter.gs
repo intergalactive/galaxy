@@ -135,7 +135,8 @@ internal partial class WireEmitter {
                 Scalar(name, schema, collection)
             } else {
                 let representation = NumericRepresentation(references, node, anchor, branch, branchAnchor, name)
-                let kind = if representation != "" { representation } else { ComposedValueType(branch, schema, name) }
+                let kind = if representation != "" { representation }
+                           else { ComposedValueType(branch, schema, name, ResolveStringLiteral(references, node, anchor)) }
                 Scalar(name, schema, kind)
             }
         } finally {
@@ -155,12 +156,12 @@ internal partial class WireEmitter {
             }
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
-            let (_, _, literal) = FollowSchema(references, field, anchor, collectStringLiteral: required)
+            let literal = ResolveStringLiteral(references, field, anchor)
             let allowsNull = AllowsNull(references, field, anchor)
             var kind = if shape.ConflictingFields.Contains(wire) {
                 "JsonElement"
             } else {
-                MemberType(root, name + member, wire, field, anchor)
+                MemberType(root, name + member, wire, field, anchor, literal)
             }
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && allowsNull
@@ -191,7 +192,7 @@ internal partial class WireEmitter {
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
             members.Add("    public prop $member $typeName\n")
-            let value = if kind == "string" && literal != nil && literal != "" { Quote(literal) } else { initial }
+            let value = if required && kind == "string" && literal != nil { Quote(literal) } else { initial }
             initializers.Add("        $member = $value")
             order++
         }
@@ -214,7 +215,9 @@ internal partial class WireEmitter {
         source.Line("    }\n}\n")
     }
 
-    private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
+    private func MemberType(
+        root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?, literal string?
+    ) string {
         let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
         let (schema, schemaAnchor, _) = FollowSchema(references, branch, branchAnchor)
         if let choice = projection {
@@ -286,7 +289,7 @@ internal partial class WireEmitter {
             inlineNames.Add(key, suggested)
             return suggested
         }
-        return ComposedValueType(branch, schema, wire)
+        return ComposedValueType(branch, schema, wire, literal)
     }
 
     private func ProjectNullableObject(
@@ -307,7 +310,8 @@ internal partial class WireEmitter {
         let array = SchemaType(schema) == "array"
         let child = if array { Field(schema, "items") } else { shape.Additional }
         let childAnchor = if array { anchor } else { shape.AdditionalAnchor }
-        var item = MemberType(root, suggested + "Item", "", child, childAnchor)
+        let literal = ResolveStringLiteral(references, child, childAnchor)
+        var item = MemberType(root, suggested + "Item", "", child, childAnchor, literal)
         if item != "JsonElement" && AllowsNull(references, child, childAnchor) {
             // gsgen erases reference nullability within generic metadata.
             item = if Primitive(item) && item != "string" { "$item?" } else { OptionalReference(suggested + "NullableItem", item) }
@@ -508,6 +512,10 @@ func FollowSchema(
 
 func ResolveSchema(references ApiReferences, node JsonElement, anchor JsonElement? = nil) JsonElement {
     return FollowSchema(references, node, anchor).Item1
+}
+
+func ResolveStringLiteral(references ApiReferences, node JsonElement, anchor JsonElement?) string? {
+    return FollowSchema(references, node, anchor, collectStringLiteral: true).Item3
 }
 
 func MixedTypeArray(schema JsonElement) bool {
@@ -818,7 +826,7 @@ func ValueType(schema JsonElement, wire string) string {
         return "decimal"
     }
 
-    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || StringLiteral(schema) != "" {
+    if Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array || StringLiteralOrNone(schema) != nil {
         return "string"
     }
     return switch SchemaType(schema) {
@@ -830,7 +838,11 @@ func ValueType(schema JsonElement, wire string) string {
     }
 }
 
-func ComposedValueType(site JsonElement, target JsonElement, wire string) string {
+func ComposedValueType(site JsonElement, target JsonElement, wire string, literal string?) string {
     let authored = ValueType(site, wire)
-    return if authored == "JsonElement" { ValueType(target, wire) } else { authored }
+    if authored != "JsonElement" {
+        return authored
+    }
+    let resolved = ValueType(target, wire)
+    return if resolved == "JsonElement" && literal != nil { "string" } else { resolved }
 }

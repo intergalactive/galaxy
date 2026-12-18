@@ -20,7 +20,7 @@ func Check(ok bool, what string) {
 
 func CheckLiteralDefaults() {
     let wire = JsonSerializer.Serialize(LiteralDefaults(), RpcJsonContext.Default.LiteralDefaults)
-    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
+    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"tag\":\"fixed\",\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
           "required literal reference defaults: $wire")
 }
 
@@ -396,7 +396,11 @@ func CheckUnions() {
           pair.Data.GetProperty("left").GetInt32() == 4 &&
           pair.Data.GetProperty("right").GetString() == "sample" && authored.Left == 5 &&
           JsonSerializer.Serialize(pair, context.SessionEvent) == pairWire,
-          "known tag retains both data declarations without replacing the authored DTO")
+          "scoped alias tag retains both data declarations without replacing the authored DTO")
+    let futurePairWire = prefix + "\"type\":\"session.pair.v2\",\"data\":{\"left\":4,\"right\":\"sample\"}}"
+    let futurePair = JsonSerializer.Deserialize(futurePairWire, context.SessionEvent)
+    Check(futurePair is UnknownSessionEvent && JsonSerializer.Serialize(futurePair, context.SessionEvent) == futurePairWire,
+          "unrecognized alias tag stays unknown")
     let summaryWire = prefix + "\"type\":\"session.summary\",\"data\":{\"ambient\":\"common\",\"detail\":7}}"
     let summary = cast[SessionSummaryEvent](JsonSerializer.Deserialize(summaryWire, context.SessionEvent))
     Check(summary.Type == "session.summary" && summary.Envelope.Type == summary.Type &&

@@ -437,12 +437,10 @@ internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases
 func Discriminator(references ApiReferences, branch JsonElement, name string, anchor JsonElement? = nil) string {
     let shape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
     if !shape.ConflictingAlternatives.Contains(name) && shape.Fields.TryGetValue(name, out let field) {
-        return StringLiteral(ResolveSchema(references, field, shape.Anchors.GetValueOrDefault(name)))
+        return ResolveStringLiteral(references, field, shape.Anchors.GetValueOrDefault(name)) ?? ""
     }
     return ""
 }
-
-func StringLiteral(schema JsonElement) string -> StringLiteralOrNone(schema) ?? ""
 
 func StringLiteralOrNone(schema JsonElement) string? {
     let values = Field(schema, "enum")

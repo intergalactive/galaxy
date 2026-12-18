@@ -266,11 +266,14 @@
       "const": "fixed"
     },
     "FixtureModeEnumAlias": { "$ref": "#/definitions/CallerLabel", "enum": ["fixed"] },
+    "FixtureAny": true,
+    "FixtureAnyTag": { "$ref": "#/definitions/FixtureAny", "const": "fixed" },
     "LiteralDefaults": {
-      "required": ["authored", "inherited", "viaConstAlias", "viaEnumAlias"],
+      "required": ["authored", "inherited", "tag", "viaConstAlias", "viaEnumAlias"],
       "properties": {
         "authored": { "$ref": "#/definitions/CallerLabel", "const": "fixed" },
         "inherited": { "$ref": "#/definitions/FixtureMode" },
+        "tag": { "$ref": "#/definitions/FixtureAnyTag" },
         "viaConstAlias": { "$ref": "#/definitions/FixtureModeConstAlias" },
         "viaEnumAlias": { "$ref": "#/definitions/FixtureModeEnumAlias" }
       }

@@ -31,6 +31,12 @@
     }
   },
   "definitions": {
+    "SessionPairTag": {
+      "$id": "session-pair-tag",
+      "$defs": { "Text": { "type": "string" } },
+      "$ref": "#/$defs/Text",
+      "const": "session.pair"
+    },
     "SessionEvent": {
       "properties": { "data": { "additionalProperties": true } },
       "oneOf": [
@@ -117,7 +123,7 @@
       "type": ["object", "null"], "properties": { "reason": { "type": "string" }, "ambient": { "type": "string" } }
     } } },
     {
-      "properties": { "type": { "const": "session.pair" }, "data": { "$ref": "#/definitions/SessionPairData" } },
+      "properties": { "type": { "$ref": "#/definitions/SessionPairTag" }, "data": { "$ref": "#/definitions/SessionPairData" } },
       "allOf": [{ "properties": { "data": {
         "type": "object", "properties": { "right": { "type": "string" } }
       } } }]

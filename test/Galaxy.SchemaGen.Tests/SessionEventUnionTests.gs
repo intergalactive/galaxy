@@ -553,7 +553,7 @@ public class SessionEventUnionTests {
     }
 
     @Fact
-    public async func GeneratedValidatorDistinguishesOneOfSingleMatchFromAnyOf() Task {
+    public async func GeneratedValidatorsAndBuildersEnforceAuthoredSchemaConstraints() Task {
         let repoRoot = RepoPaths.FindRepoRoot()
         let workRoot = Path.Combine(repoRoot, "artifacts", "oneof-validator-test-${Guid.NewGuid():N}")
         let schemaDir = Path.Combine(workRoot, "schema")
@@ -599,7 +599,20 @@ public class SessionEventUnionTests {
                 "        \"data\": { \"$$ref\": \"#/definitions/UnionCheckData\" }\n" +
                 "      }\n" +
                 "    },\n" +
-                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }] }\n" +
+                "    \"Child\": { \"type\":\"object\", \"required\":[\"amount\"], \"properties\":{\"amount\":{\"type\":\"integer\"}} },\n" +
+                "    \"BuilderCheckData\": {\"type\":\"object\",\"required\":[\"count\",\"child\"],\"properties\":{\n" +
+                "      \"count\":{\"type\":[\"integer\",\"null\"]},\n" +
+                "      \"child\":{\"anyOf\":[{\"$$ref\":\"#/definitions/Child\"},{\"type\":\"null\"}]},\n" +
+                "      \"category\":{\"type\":[\"string\",\"null\"],\"x-extensible-enum\":[\"known\"]},\n" +
+                "      \"groups\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Child\"}}}},\n" +
+                "      \"label\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":2},\n" +
+                "      \"costUsd\":{\"type\":\"number\"},\n" +
+                "      \"nullableCost\":{\"type\":[\"number\",\"null\"],\"x-type\":\"decimal\"}\n" +
+                "    }},\n" +
+                "    \"BuilderCheckRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
+                "      \"type\":{\"type\":\"string\",\"const\":\"test.builder_check\"},\"data\":{\"$$ref\":\"#/definitions/BuilderCheckData\"}\n" +
+                "    }},\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }] }\n" +
                 "  }\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
@@ -623,6 +636,7 @@ public class SessionEventUnionTests {
                 "package UnionProbe\n\n" +
                 "import Galaxy.Contracts\n" +
                 "import System\n" +
+                "import System.Collections.Generic\n" +
                 "import System.Text.Json\n\n" +
                 "func Check(ok bool, msg string) { if !ok { throw InvalidOperationException(msg) } }\n\n" +
                 "func Main() {\n" +
@@ -640,14 +654,35 @@ public class SessionEventUnionTests {
                 "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2}\")).IsValid, \"anyOf accepts integer\")\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2.5}\")).IsValid, \"anyOf accepts float\")\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":\\\"x\\\"}\")).Status == SessionEventPayloadStatus.Invalid, \"anyOf rejects string\")\n" +
-                "    Console.WriteLine(\"oneof-vs-anyof-ok\")\n" +
+                "    let raw = TestBuilderCheckEventBuilder(nil, nil).WithCategory(\"known\").BuildRawData()\n" +
+                "    Check(raw.GetProperty(\"count\").ValueKind == JsonValueKind.Null && raw.GetProperty(\"child\").ValueKind == JsonValueKind.Null, \"required explicit nulls\")\n" +
+                "    Check(raw.GetProperty(\"category\").GetString() == \"known\", \"wrapped enum value\")\n" +
+                "    let nullable = TestBuilderCheckEventBuilder(nil, nil).WithCategory(cast[string?](nil)).BuildRawData()\n" +
+                "    Check(nullable.GetProperty(\"category\").ValueKind == JsonValueKind.Null, \"wrapped enum explicit null\")\n" +
+                "    Check(!TestBuilderCheckEventBuilder(nil, nil).BuildRawData().TryGetProperty(\"category\", out _), \"wrapped enum omission\")\n" +
+                "    let groups = List[Dictionary[string, List[Child]]]{Dictionary[string, List[Child]]{[\"g\"] = List[Child]{Child()}}}\n" +
+                "    try {\n" +
+                "        let _ = TestBuilderCheckEventBuilder(nil, nil).WithGroups(groups).BuildRawData()\n" +
+                "        throw Exception(\"accepted omitted nested required amount\")\n" +
+                "    } catch (e InvalidOperationException) {\n" +
+                "        Check(e.Message.Contains(\"data.groups[0].g[0].amount\", StringComparison.Ordinal), \"nested collection error path\")\n" +
+                "    }\n" +
+                "    groups[0][\"g\"][0].Amount = 0\n" +
+                "    let _ = TestBuilderCheckEventBuilder(nil, nil).WithGroups(groups).BuildRawData()\n" +
+                "    let tag = \"test.builder_check\"\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀x\\\"}\")).IsValid, \"supplementary character counts once\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀\\\"}\")).IsValid, \"minLength counts code points\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀xy\\\"}\")).IsValid, \"maxLength counts code points\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"costUsd\\\":1e100}\")).IsValid, \"inferred decimal rejects overflow\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"nullableCost\\\":1e100}\")).IsValid, \"queued nullable decimal rejects overflow\")\n" +
+                "    Console.WriteLine(\"authored-constraints-ok\")\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)
 
             let outDir = Path.Combine(workRoot, "bin")
             let _ = await RunAsync(host, []string{"build", probeDir, "-c", "Release", "-o", outDir, "-nr:false"})
             let output = await RunAsync(host, []string{Path.Combine(outDir, "UnionProbe.dll")})
-            Assert.Contains("oneof-vs-anyof-ok", output, StringComparison.Ordinal)
+            Assert.Contains("authored-constraints-ok", output, StringComparison.Ordinal)
         } finally {
             if Directory.Exists(workRoot) {
                 Directory.Delete(workRoot, true)

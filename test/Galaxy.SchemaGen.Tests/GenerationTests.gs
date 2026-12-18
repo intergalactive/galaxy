@@ -647,6 +647,10 @@ public class GenerationTests {
     @InlineData("{\"JsonElement\":{\"type\":\"string\"}}", "JsonElement")
     @InlineData("{\"OptionalMoney\":{}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{}}", "ContractRouterTable")
+    @InlineData("{\"SessionEventPayloadStatus\":{}}", "SessionEventPayloadStatus")
+    @InlineData("{\"SessionEventRecordValidator\":{}}", "SessionEventRecordValidator")
+    @InlineData("{\"ModelMetricBuilder\":{}}", "ModelMetricBuilder")
+    @InlineData("{\"SessionStartEventBuilder\":{}}", "SessionStartEventBuilder")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"] = JsonNode.Parse(definitions)
@@ -655,6 +659,27 @@ public class GenerationTests {
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
         Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
         Assert.Contains(symbol, error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func NormalizedEventValidatorNamesCannotCollide() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        let definitions = root["definitions"]!!.AsObject()
+        let branches = definitions["SessionEvent"]!!["oneOf"]!!.AsArray()
+        for (name, tag) in [](string, string){("DashRecord", "test.foo-bar"), ("UnderscoreRecord", "test.foo_bar")} {
+            definitions[name] = JsonNode.Parse(
+                "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"]," +
+                "\"properties\":{\"type\":{\"type\":\"string\",\"const\":\"$tag\"},\"data\":{\"type\":\"object\"}}}"
+            )
+            branches.Add(JsonNode.Parse("{\"$$ref\":\"#/definitions/$name\"}"))
+        }
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Event types 'test.foo-bar' and 'test.foo_bar' generate the same validator 'ValidateEvent_TestFooBar'.", error)
         Assert.False(Directory.Exists(output))
     }
 

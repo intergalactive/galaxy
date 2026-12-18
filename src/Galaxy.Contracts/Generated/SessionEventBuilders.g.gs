@@ -8,20 +8,20 @@ import System.Text.Json
 
 public partial class AccountingSnapshot {
     internal func ValidateRequiredAssigned(path string) string? {
-        if let map_ModelMetrics = ModelMetrics {
-            for key, item in map_ModelMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key) { return err }
+        if let nested0 = ModelMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
             }
         }
-        if let map_AgentMetrics = AgentMetrics {
-            for key, item in map_AgentMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key) { return err }
+        if let nested0 = AgentMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0) { return err }
             }
         }
-        if let nested_CodeChanges = CodeChanges {
-            if let err = nested_CodeChanges.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
+        if let nested0 = CodeChanges {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
         }
         return nil
     }
@@ -29,16 +29,16 @@ public partial class AccountingSnapshot {
 
 public partial class AgentMetric {
     internal func ValidateRequiredAssigned(path string) string? {
-        if let nested_Requests = Requests {
-            if let err = nested_Requests.ValidateRequiredAssigned(path + "." + "requests") { return err }
+        if let nested0 = Requests {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests") { return err }
         }
-        if let nested_Usage = Usage {
-            if let err = nested_Usage.ValidateRequiredAssigned(path + "." + "usage") { return err }
+        if let nested0 = Usage {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage") { return err }
         }
-        if let map_ModelMetrics = ModelMetrics {
-            for key, item in map_ModelMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key) { return err }
+        if let nested0 = ModelMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
             }
         }
         return nil
@@ -59,8 +59,8 @@ public partial class ModelMetric {
         if Requests == nil {
             return "Missing required field '" + path + "." + "requests" + "'."
         }
-        if let nested_Requests = Requests {
-            if let err = nested_Requests.ValidateRequiredAssigned(path + "." + "requests") { return err }
+        if let nested0 = Requests {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "requests") { return err }
         }
         if !_hasUsage {
             return "Missing required field '" + path + "." + "usage" + "'."
@@ -68,8 +68,8 @@ public partial class ModelMetric {
         if Usage == nil {
             return "Missing required field '" + path + "." + "usage" + "'."
         }
-        if let nested_Usage = Usage {
-            if let err = nested_Usage.ValidateRequiredAssigned(path + "." + "usage") { return err }
+        if let nested0 = Usage {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "usage") { return err }
         }
         return nil
     }
@@ -179,8 +179,8 @@ public partial class SessionInfoData {
         if Message == nil {
             return "Missing required field '" + path + "." + "message" + "'."
         }
-        if let nested_ResponsesReasoning = ResponsesReasoning {
-            if let err = nested_ResponsesReasoning.ValidateRequiredAssigned(path + "." + "responsesReasoning") { return err }
+        if let nested0 = ResponsesReasoning {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "responsesReasoning") { return err }
         }
         return nil
     }
@@ -197,8 +197,8 @@ public partial class SessionResumeData {
         if !_hasEventCount {
             return "Missing required field '" + path + "." + "eventCount" + "'."
         }
-        if let nested_Context = Context {
-            if let err = nested_Context.ValidateRequiredAssigned(path + "." + "context") { return err }
+        if let nested0 = Context {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "context") { return err }
         }
         return nil
     }
@@ -248,8 +248,8 @@ public partial class SessionShutdownData {
         if CodeChanges == nil {
             return "Missing required field '" + path + "." + "codeChanges" + "'."
         }
-        if let nested_CodeChanges = CodeChanges {
-            if let err = nested_CodeChanges.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
+        if let nested0 = CodeChanges {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeChanges") { return err }
         }
         if !_hasModelMetrics {
             return "Missing required field '" + path + "." + "modelMetrics" + "'."
@@ -257,25 +257,25 @@ public partial class SessionShutdownData {
         if ModelMetrics == nil {
             return "Missing required field '" + path + "." + "modelMetrics" + "'."
         }
-        if let map_ModelMetrics = ModelMetrics {
-            for key, item in map_ModelMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key) { return err }
+        if let nested0 = ModelMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "modelMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "modelMetrics" + "." + key0) { return err }
             }
         }
-        if let map_AgentMetrics = AgentMetrics {
-            for key, item in map_AgentMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key) { return err }
+        if let nested0 = AgentMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "agentMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "agentMetrics" + "." + key0) { return err }
             }
         }
-        if let nested_AccountingSnapshot = AccountingSnapshot {
-            if let err = nested_AccountingSnapshot.ValidateRequiredAssigned(path + "." + "accountingSnapshot") { return err }
+        if let nested0 = AccountingSnapshot {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "accountingSnapshot") { return err }
         }
-        if let map_ProviderModelMetrics = ProviderModelMetrics {
-            for key, item in map_ProviderModelMetrics {
-                if item == nil { return "Missing required object at '" + path + "." + "providerModelMetrics" + "." + key + "'." }
-                if let err = item.ValidateRequiredAssigned(path + "." + "providerModelMetrics" + "." + key) { return err }
+        if let nested0 = ProviderModelMetrics {
+            for key0, item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "providerModelMetrics" + "." + key0 + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "providerModelMetrics" + "." + key0) { return err }
             }
         }
         return nil
@@ -311,8 +311,8 @@ public partial class SessionStartData {
         if StartTime == nil {
             return "Missing required field '" + path + "." + "startTime" + "'."
         }
-        if let nested_Context = Context {
-            if let err = nested_Context.ValidateRequiredAssigned(path + "." + "context") { return err }
+        if let nested0 = Context {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "context") { return err }
         }
         return nil
     }

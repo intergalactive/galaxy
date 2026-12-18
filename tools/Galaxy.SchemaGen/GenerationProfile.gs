@@ -204,6 +204,7 @@ internal shared class GenerationProfile {
             case "enum": value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
                 value.EnumerateArray().All(member -> member.ValueKind is JsonValueKind.String or JsonValueKind.Null)
             case "items": value.ValueKind == JsonValueKind.Object
+            case "maxLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
             case "additionalProperties": value.ValueKind is JsonValueKind.Object or JsonValueKind.True
             case "stability" or "x-stability": value.ValueKind == JsonValueKind.String && value.GetString() is "stable" or "experimental"
             case "visibility": value.ValueKind == JsonValueKind.String && value.GetString() is "internal" or "public"

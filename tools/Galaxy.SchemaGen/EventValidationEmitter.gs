@@ -3,6 +3,7 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.IO
 import System.Text.Json
 
 // Generates NativeAOT-safe, reflection-free per-type payload checks matching 03 §10.2.
@@ -23,6 +24,16 @@ internal class EventValidationEmitter {
     }
 
     internal func Emit(allCases SortedDictionary[string, PublicEventCase]) string {
+        let names = Dictionary[string, string](StringComparer.Ordinal)
+        let tagsByName = Dictionary[string, string](StringComparer.Ordinal)
+        for tag, _ in allCases {
+            let name = "ValidateEvent_${Identifier(tag)}"
+            if tagsByName.TryGetValue(name, out let other) {
+                throw InvalidDataException("Event types '$other' and '$tag' generate the same validator '$name'.")
+            }
+            tagsByName.Add(name, tag)
+            names.Add(tag, name)
+        }
         source.Line("public shared class SessionEventRecordValidator {")
 
         if allCases.Count > 0 {
@@ -63,7 +74,7 @@ internal class EventValidationEmitter {
         if allCases.Count > 0 {
             source.Line("        return switch tag {")
             for tag, _ in allCases {
-                let fn = "ValidateEvent_${Identifier(tag)}"
+                let fn = names[tag]
                 source.Line("            case ${Quote(tag)}: Wrap($fn(data, \"data\"))")
             }
             source.Line("            default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
@@ -79,7 +90,7 @@ internal class EventValidationEmitter {
         source.Line("    }\n")
 
         for tag, found in allCases {
-            let name = "ValidateEvent_${Identifier(tag)}"
+            let name = names[tag]
             if let parts = found.Declarations {
                 source.Line("    private func $name(value JsonElement, path string) string? {")
                 for (schema, _, anchor) in parts {
@@ -178,7 +189,7 @@ internal class EventValidationEmitter {
         }
         EmitConstCheck(schema)
         EmitClosedEnumCheck(schema)
-        EmitMinLengthCheck(schema)
+        EmitStringLengthChecks(schema)
         EmitObjectChecks(schema)
         EmitArrayChecks(schema)
 
@@ -236,7 +247,8 @@ internal class EventValidationEmitter {
             case "object": "$expr.ValueKind == JsonValueKind.Object"
             case "array": "$expr.ValueKind == JsonValueKind.Array"
             case "string": "$expr.ValueKind == JsonValueKind.String"
-            case "integer": if isUnsigned { "ContractValidation.IsUInt64($expr)" } else { "ContractValidation.IsInt64($expr)" }
+            case "integer": if isDecimal { "$expr.ValueKind == JsonValueKind.Number && ContractValidation.TryIntegralDecimal($expr, out _)" }
+                            else if isUnsigned { "ContractValidation.IsUInt64($expr)" } else { "ContractValidation.IsInt64($expr)" }
             case "number": if isDecimal { "$expr.ValueKind == JsonValueKind.Number && $expr.TryGetDecimal(out _)" }
                            else { "$expr.ValueKind == JsonValueKind.Number" }
             case "boolean": "ContractValidation.IsBoolean($expr)"
@@ -284,13 +296,23 @@ internal class EventValidationEmitter {
         }
     }
 
-    private func EmitMinLengthCheck(schema JsonElement) {
+    private func EmitStringLengthChecks(schema JsonElement) {
         let minLen = Field(schema, "minLength")
-        if minLen.ValueKind == JsonValueKind.Number && minLen.TryGetInt32(out let n) && n > 0 {
-            source.Line("        if value.ValueKind == JsonValueKind.String && value.GetString()!!.Length < ${n.ToString(CultureInfo.InvariantCulture)} {")
-            source.Line("            return \"String shorter than ${n.ToString(CultureInfo.InvariantCulture)} at '\" + path + \"'.\"")
-            source.Line("        }")
+        let maxLen = Field(schema, "maxLength")
+        let min = if minLen.ValueKind == JsonValueKind.Number && minLen.TryGetInt32(out let lower) { lower } else { 0 }
+        let max = if maxLen.ValueKind == JsonValueKind.Number && maxLen.TryGetInt32(out let upper) { upper } else { -1 }
+        if min <= 0 && max < 0 { return }
+        source.Line("        if value.ValueKind == JsonValueKind.String {")
+        source.Line("            let length = ContractValidation.CodePointLength(value.GetString()!!)")
+        if min > 0 {
+            let n = min.ToString(CultureInfo.InvariantCulture)
+            source.Line("            if length < $n { return \"String shorter than $n at '\" + path + \"'.\" }")
         }
+        if max >= 0 {
+            let n = max.ToString(CultureInfo.InvariantCulture)
+            source.Line("            if length > $n { return \"String longer than $n at '\" + path + \"'.\" }")
+        }
+        source.Line("        }")
     }
 
     private func EmitObjectChecks(schema JsonElement) {
@@ -336,7 +358,7 @@ internal class EventValidationEmitter {
             source.Line("                return \"Missing required field '\" + path + \".\" + ${Quote(req)} + \"'.\"")
             source.Line("            }")
             if propMap.TryGetValue(req, out let propSchema) {
-                EmitPropertyCheck(v, "path + \".\" + ${Quote(req)}", propSchema, "            ")
+                EmitPropertyCheck(v, "path + \".\" + ${Quote(req)}", req, propSchema, "            ")
             }
         }
 
@@ -349,7 +371,7 @@ internal class EventValidationEmitter {
             propVar++
             // Per 03 §10.2, explicit null for an optional field is treated as absent.
             source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v) && $v.ValueKind != JsonValueKind.Null {")
-            EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", propSchema, "                ")
+            EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ")
             source.Line("            }")
         }
 
@@ -373,10 +395,12 @@ internal class EventValidationEmitter {
         source.Line("        }")
     }
 
-    private func EmitPropertyCheck(valueVar string, pathExpr string, propSchema JsonElement, indent string) {
+    private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string) {
         if propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0 {
             return
         }
+        let (branch, anchor, _) = ValueBranch(references, propSchema, activeAnchor)
+        let isDecimal = NumericRepresentation(references, propSchema, activeAnchor, branch, anchor, wire) == "decimal"
         // Inline simple leaf primitive checks for concise, fast NativeAOT code.
         if propSchema.ValueKind == JsonValueKind.Object &&
            Text(propSchema, "$$ref") == "" &&
@@ -386,6 +410,7 @@ internal class EventValidationEmitter {
            Field(propSchema, "enum").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "const").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "minLength").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "maxLength").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "properties").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "required").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "additionalProperties").ValueKind == JsonValueKind.Undefined &&
@@ -394,7 +419,7 @@ internal class EventValidationEmitter {
             if typeProp.ValueKind == JsonValueKind.String {
                 let t = typeProp.GetString()!!
                 let isUnsigned = Text(propSchema, "format") == "uint64" || Text(propSchema, "x-type") == "uint64"
-                let pred = TypePredicate(t, valueVar, isUnsigned, Text(propSchema, "x-type") == "decimal")
+                let pred = TypePredicate(t, valueVar, isUnsigned, isDecimal)
                 if pred != "" {
                     source.Line("${indent}if !($pred) { return \"Expected $t at '\" + $pathExpr + \"'.\" }")
                     if Text(propSchema, "format") == "date-time" {
@@ -403,6 +428,9 @@ internal class EventValidationEmitter {
                     return
                 }
             }
+        }
+        if isDecimal {
+            source.Line("${indent}if $valueVar.ValueKind == JsonValueKind.Number && !$valueVar.TryGetDecimal(out _) { return \"Expected decimal at '\" + $pathExpr + \"'.\" }")
         }
         let sub = QueueNode(propSchema)
         source.Line("${indent}if let err = $sub($valueVar, $pathExpr) { return err }")

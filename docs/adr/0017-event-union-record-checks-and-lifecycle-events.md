@@ -89,6 +89,8 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
   representation, or malformed RFC 3339 payload `date-time` values -> `Invalid`;
 - keys that collide after surrogate replacement in a typed map -> `Invalid`;
   distinct opaque members outside typed maps remain in the raw payload;
+- `minLength` and `maxLength` in event payloads count Unicode code points,
+  not UTF-16 code units;
 - exact `oneOf` single-match counting (`matches == 1`) distinct from `anyOf`
   (`matches >= 1`);
 - unified 64-bit integer acceptance via `ContractValidation.IsInt64`/`IsUInt64`
@@ -117,14 +119,17 @@ to emit `SessionEventBuilders.g.gs` containing:
   flags on every generated `SessionEvents` DTO so omitted nested required value
   or string fields (such as `SessionShutdownCodeChanges.linesAdded` or
   `ModelMetricUsage.input`) are rejected instead of silently zero-filled while
-  explicit `0` succeeds;
+  explicit `0` succeeds. Checks follow nested lists and maps. A required
+  nullable field must be assigned, but may be assigned `null`;
 - fluent `<DtoName>Builder` classes for every nested object DTO (such as
   `SessionShutdownCodeChangesBuilder`, `ModelMetricBuilder`,
   `ModelMetricUsageBuilder`, `WorkingDirectoryContextBuilder`);
 - one `<Variant>Builder` per public event (inheriting `SessionEventBuilder`)
   with required-fields constructors, fluent `With*` setters (including nested
   builder and string overloads), full payload validation, and pinned-ephemeral
-  envelope enforcement.
+  envelope enforcement. Generated builder names share the contract type
+  registry; conflicting type names and normalized validator names fail
+  generation with `SG024`.
 
 [`EventEnvelopeWriter`](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)
 validates known event payloads on both raw `Create`/`Bridge` and typed

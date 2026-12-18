@@ -12,7 +12,8 @@ internal class EmittedPropertyInfo {
     internal let BaseKind string
     internal let TypeName string
     internal let Required bool
-    internal let IsExtensibleEnum bool
+    internal let ExtensibleEnumType string?
+    internal let AllowsNull bool
     internal let IsNullableStringElement bool
     internal let IsValueType bool
 
@@ -22,7 +23,8 @@ internal class EmittedPropertyInfo {
         baseKind string,
         typeName string,
         required bool,
-        isExtensibleEnum bool,
+        extensibleEnumType string?,
+        allowsNull bool,
         isNullableStringElement bool,
         isValueType bool
     ) {
@@ -31,7 +33,8 @@ internal class EmittedPropertyInfo {
         BaseKind = baseKind
         TypeName = typeName
         Required = required
-        IsExtensibleEnum = isExtensibleEnum
+        ExtensibleEnumType = extensibleEnumType
+        AllowsNull = allowsNull
         IsNullableStringElement = isNullableStringElement
         IsValueType = isValueType
     }
@@ -77,6 +80,7 @@ internal partial class WireEmitter {
     private let source Source = Source()
     internal let EmittedObjects Dictionary[string, EmittedObjectInfo] = Dictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
     internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal let OptionalReferenceKinds Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let EmittedEvents List[EmittedEventInfo] = List[EmittedEventInfo]()
     internal var EnvelopeShape ObjectShape? = nil
 
@@ -123,7 +127,7 @@ internal partial class WireEmitter {
         return source.Finish()
     }
 
-    private func Reserve(name string) {
+    internal func Reserve(name string) {
         if !names.Add(name) {
             throw InvalidDataException("Duplicate generated type '$name'.")
         }
@@ -246,7 +250,10 @@ internal partial class WireEmitter {
             }
             let origKind = kind
             let (nonNull, branchAnchor, _) = ValueBranch(references, field, anchor)
-            let isExtensibleEnum = Field(ResolveSchema(references, nonNull, branchAnchor), "x-extensible-enum").ValueKind == JsonValueKind.Array
+            let enumType = if origKind != "JsonElement" &&
+                              Field(ResolveSchema(references, nonNull, branchAnchor), "x-extensible-enum").ValueKind == JsonValueKind.Array {
+                origKind
+            } else { nil }
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && allowsNull
             if optionalNull {
@@ -271,7 +278,7 @@ internal partial class WireEmitter {
             let isNullableStringElement = optionalNull && origKind == "string" && kind == "JsonElement"
             let isValueType = raw || optionalNull || (Primitive(kind) && kind != "string")
             objectInfo.Properties.Add(EmittedPropertyInfo(
-                wire, member, kind, typeName, required, isExtensibleEnum, isNullableStringElement, isValueType
+                wire, member, kind, typeName, required, enumType, allowsNull, isNullableStringElement, isValueType
             ))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             let constant = literal.Value
@@ -436,6 +443,7 @@ internal partial class WireEmitter {
     // explicit null. A closed converter keeps gsgen metadata fully static.
     private func OptionalReference(name string, kind string) string {
         Register(name)
+        OptionalReferenceKinds.Add(name, kind)
         Reserve(name + "Converter")
         if kind == "string" || kind.Contains('[') {
             let _ = collections.Add(kind)

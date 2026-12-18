@@ -74,6 +74,16 @@ internal shared class ContractValidation {
     private func TwoDigits(text string, index int32) int32 ->
         int32(text[index] - '0') * 10 + int32(text[index + 1] - '0')
 
+    internal func CodePointLength(text string) int32 {
+        var length = 0
+        var i = 0
+        while i < text.Length {
+            i += if char.IsSurrogatePair(text, i) { 2 } else { 1 }
+            length++
+        }
+        return length
+    }
+
     internal func HasDuplicateMembers(value JsonElement) bool {
         if !(value.ValueKind is JsonValueKind.Object or JsonValueKind.Array) { return false }
         var reader = Utf8JsonReader(Encoding.UTF8.GetBytes(value.GetRawText()))

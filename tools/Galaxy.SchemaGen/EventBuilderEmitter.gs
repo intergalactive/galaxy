@@ -31,13 +31,14 @@ internal class EventBuilderEmitter {
         let nestedBuilders = HashSet[string](StringComparer.Ordinal)
         for name, _ in knownObjects {
             if !eventPayloads.Contains(name) {
+                session.Reserve("${name}Builder")
                 let _ = nestedBuilders.Add(name)
             }
         }
 
         // 1. Emit recursive required-field assignment checks on every emitted SessionEvents DTO.
         for name, info in knownObjects {
-            EmitValidateRequiredAssigned(name, info, knownObjects)
+            EmitValidateRequiredAssigned(name, info, knownObjects, session.OptionalReferenceKinds)
         }
 
         // 2. Emit fluent required-field builders for every nested object DTO.
@@ -51,8 +52,10 @@ internal class EventBuilderEmitter {
         let envelopeShape = session.EnvelopeShape
         for ev in session.EmittedEvents {
             if session.EmittedObjects.TryGetValue(ev.PayloadName, out let objInfo) {
+                session.Reserve("${ev.VariantName}Builder")
                 EmitObjectBuilder(ev, objInfo, envelopeShape, nestedBuilders)
             } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
+                session.Reserve("${ev.VariantName}Builder")
                 EmitScalarBuilder(ev, scalarKind, envelopeShape)
             }
         }
@@ -62,7 +65,8 @@ internal class EventBuilderEmitter {
     private func EmitValidateRequiredAssigned(
         name string,
         info EmittedObjectInfo,
-        knownObjects SortedDictionary[string, EmittedObjectInfo]
+        knownObjects SortedDictionary[string, EmittedObjectInfo],
+        optionalReferences Dictionary[string, string]
     ) {
         source.Line("public partial class $name {")
         source.Line("    internal func ValidateRequiredAssigned(path string) string? {")
@@ -71,84 +75,67 @@ internal class EventBuilderEmitter {
                 source.Line("        if !_has${prop.Member} {")
                 source.Line("            return \"Missing required field '\" + path + \".\" + ${Quote(prop.Wire)} + \"'.\"")
                 source.Line("        }")
-                if !prop.IsValueType {
+                if !prop.IsValueType && !prop.AllowsNull {
                     source.Line("        if ${prop.Member} == nil {")
                     source.Line("            return \"Missing required field '\" + path + \".\" + ${Quote(prop.Wire)} + \"'.\"")
                     source.Line("        }")
                 }
             }
 
-            if knownObjects.ContainsKey(prop.BaseKind) {
-                source.Line("        if let nested_${prop.Member} = ${prop.Member} {")
-                source.Line("            if let err = nested_${prop.Member}.ValidateRequiredAssigned(path + \".\" + ${Quote(prop.Wire)}) { return err }")
-                source.Line("        }")
-            } else if let mapTarget = ExtractDictionaryValueDto(prop.BaseKind, knownObjects) {
-                source.Line("        if let map_${prop.Member} = ${prop.Member} {")
-                source.Line("            for key, item in map_${prop.Member} {")
-                if !mapTarget.Item2 {
-                    source.Line("                if item == nil { return \"Missing required object at '\" + path + \".\" + ${Quote(prop.Wire)} + \".\" + key + \"'.\" }")
-                    source.Line("                if let err = item.ValidateRequiredAssigned(path + \".\" + ${Quote(prop.Wire)} + \".\" + key) { return err }")
-                } else {
-                    source.Line("                if let value = item {")
-                    source.Line("                    if let err = value.ValidateRequiredAssigned(path + \".\" + ${Quote(prop.Wire)} + \".\" + key) { return err }")
-                    source.Line("                }")
-                }
-                source.Line("            }")
-                source.Line("        }")
-            } else if let listTarget = ExtractListItemDto(prop.BaseKind, knownObjects) {
-                source.Line("        if let list_${prop.Member} = ${prop.Member} {")
-                source.Line("            var idx_${prop.Member} = 0")
-                source.Line("            for item in list_${prop.Member} {")
-                if !listTarget.Item2 {
-                    source.Line("                if item == nil { return \"Missing required object at '\" + path + \".\" + ${Quote(prop.Wire)} + \"[\" + idx_${prop.Member}.ToString(CultureInfo.InvariantCulture) + \"]'.\" }")
-                    source.Line("                if let err = item.ValidateRequiredAssigned(path + \".\" + ${Quote(prop.Wire)} + \"[\" + idx_${prop.Member}.ToString(CultureInfo.InvariantCulture) + \"]\") { return err }")
-                } else {
-                    source.Line("                if let value = item {")
-                    source.Line("                    if let err = value.ValidateRequiredAssigned(path + \".\" + ${Quote(prop.Wire)} + \"[\" + idx_${prop.Member}.ToString(CultureInfo.InvariantCulture) + \"]\") { return err }")
-                    source.Line("                }")
-                }
-                source.Line("                idx_${prop.Member}++")
-                source.Line("            }")
-                source.Line("        }")
-            }
+            EmitNestedAssignmentCheck(prop.BaseKind, prop.Member, "path + \".\" + ${Quote(prop.Wire)}",
+                "        ", 0, true, knownObjects, optionalReferences)
         }
         source.Line("        return nil")
         source.Line("    }")
         source.Line("}\n")
     }
 
-    private func ExtractDictionaryValueDto(
-        kind string,
-        knownObjects SortedDictionary[string, EmittedObjectInfo]
-    ) Tuple[string, bool]? {
-        let prefix = "Dictionary[string, "
-        if !kind.StartsWith(prefix, StringComparison.Ordinal) || !kind.EndsWith("]", StringComparison.Ordinal) {
-            return nil
-        }
-        let inner = kind.Substring(prefix.Length, kind.Length - prefix.Length - 1)
-        let nullable = inner.EndsWith("?", StringComparison.Ordinal)
-        let bare = if nullable { inner.Substring(0, inner.Length - 1) } else { inner }
-        if knownObjects.ContainsKey(bare) {
-            return Tuple.Create(bare, nullable)
-        }
-        return nil
+    private func CollectionElement(kind string, prefix string) string? ->
+        if kind.StartsWith(prefix, StringComparison.Ordinal) && kind.EndsWith("]", StringComparison.Ordinal) {
+            kind.Substring(prefix.Length, kind.Length - prefix.Length - 1)
+        } else { nil }
+
+    private func HasNestedDto(kind string, knownObjects SortedDictionary[string, EmittedObjectInfo],
+                              optionalReferences Dictionary[string, string]) bool {
+        let inner = optionalReferences.GetValueOrDefault(kind) ?? CollectionElement(kind, "List[") ??
+                    CollectionElement(kind, "Dictionary[string, ")
+        return if inner == nil { knownObjects.ContainsKey(kind) } else { HasNestedDto(inner, knownObjects, optionalReferences) }
     }
 
-    private func ExtractListItemDto(
-        kind string,
-        knownObjects SortedDictionary[string, EmittedObjectInfo]
-    ) Tuple[string, bool]? {
-        let prefix = "List["
-        if !kind.StartsWith(prefix, StringComparison.Ordinal) || !kind.EndsWith("]", StringComparison.Ordinal) {
-            return nil
+    private func EmitNestedAssignmentCheck(
+        kind string, expr string, path string, indent string, depth int32, nullable bool,
+        knownObjects SortedDictionary[string, EmittedObjectInfo], optionalReferences Dictionary[string, string]
+    ) {
+        if !HasNestedDto(kind, knownObjects, optionalReferences) { return }
+        let suffix = depth.ToString(CultureInfo.InvariantCulture)
+        let value = if nullable { "nested$suffix" } else { expr }
+        let body = if nullable { indent + "    " } else { indent }
+        if optionalReferences.TryGetValue(kind, out let wrapped) {
+            EmitNestedAssignmentCheck(wrapped, "$expr.Value", path, indent, depth, true, knownObjects, optionalReferences)
+            return
         }
-        let inner = kind.Substring(prefix.Length, kind.Length - prefix.Length - 1)
-        let nullable = inner.EndsWith("?", StringComparison.Ordinal)
-        let bare = if nullable { inner.Substring(0, inner.Length - 1) } else { inner }
-        if knownObjects.ContainsKey(bare) {
-            return Tuple.Create(bare, nullable)
+        if nullable {
+            source.Line("${indent}if let $value = $expr {")
+        } else {
+            source.Line("${indent}if $expr == nil { return \"Missing required object at '\" + $path + \"'.\" }")
         }
-        return nil
+        if let item = CollectionElement(kind, "List[") {
+            let index = "index$suffix"
+            source.Line("${body}var $index = 0")
+            source.Line("${body}for item$suffix in $value {")
+            EmitNestedAssignmentCheck(item, "item$suffix", "$path + \"[\" + $index.ToString(CultureInfo.InvariantCulture) + \"]\"",
+                body + "    ", depth + 1, false, knownObjects, optionalReferences)
+            source.Line("${body}    $index++")
+            source.Line("${body}}")
+        } else if let item = CollectionElement(kind, "Dictionary[string, ") {
+            source.Line("${body}for key$suffix, item$suffix in $value {")
+            EmitNestedAssignmentCheck(item, "item$suffix", "$path + \".\" + key$suffix",
+                body + "    ", depth + 1, false, knownObjects, optionalReferences)
+            source.Line("${body}}")
+        } else {
+            source.Line("${body}if let err = $value.ValidateRequiredAssigned($path) { return err }")
+        }
+        if nullable { source.Line("${indent}}") }
     }
 
     private func EmitNestedDtoBuilder(
@@ -279,7 +266,7 @@ internal class EventBuilderEmitter {
         for prop in objInfo.Properties {
             let paramType = BuilderParamType(prop)
             source.Line("    public func With${prop.Member}(value $paramType) $builderName {")
-            if prop.Required && !prop.IsValueType {
+            if prop.Required && !prop.IsValueType && !prop.AllowsNull {
                 source.Line("        ArgumentNullException.ThrowIfNull(value)")
             }
             if prop.BaseKind == "JsonElement" {
@@ -304,15 +291,17 @@ internal class EventBuilderEmitter {
                     source.Line("        return With${prop.Member}(if builder == nil { nil } else { builder.Build() })")
                     source.Line("    }\n")
                 }
-            } else if prop.IsExtensibleEnum {
+            } else if let enumType = prop.ExtensibleEnumType {
                 if prop.Required {
                     source.Line("    public func With${prop.Member}(value string) $builderName {")
                     source.Line("        ArgumentNullException.ThrowIfNull(value)")
-                    source.Line("        return With${prop.Member}(${prop.BaseKind}(value))")
+                    source.Line("        return With${prop.Member}($enumType(value))")
                     source.Line("    }\n")
                 } else {
                     source.Line("    public func With${prop.Member}(value string?) $builderName {")
-                    source.Line("        return With${prop.Member}(if value == nil { nil } else { ${prop.BaseKind}(value) })")
+                    let converted = "if value == nil { nil } else { $enumType(value) }"
+                    let wrapped = if prop.AllowsNull { "${prop.BaseKind}($converted)" } else { converted }
+                    source.Line("        return With${prop.Member}($wrapped)")
                     source.Line("    }\n")
                 }
             } else if prop.IsNullableStringElement {
@@ -397,7 +386,7 @@ internal class EventBuilderEmitter {
     }
 
     private func BuilderParamType(prop EmittedPropertyInfo) string {
-        if prop.Required {
+        if prop.Required && !prop.AllowsNull {
             return prop.BaseKind
         }
         return prop.TypeName

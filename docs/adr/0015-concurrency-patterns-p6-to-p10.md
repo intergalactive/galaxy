@@ -68,10 +68,10 @@ Place the P6–P10 primitives in
    - `LockTimeouts` centralizes canonical budgets including the 30 s session
      lock timeout, 5 s workspace/per-path/client-metadata/outbound-close timeouts,
      and cross-process operation-lock constants.
-   - `RecursiveReadWriteLock` tracks `(LockOwner.Id, ManagedThreadId)` read
-     depths and writer ownership without poisoning on exceptions inside held
-     `IDisposable` guards. Before using `AcquireReadAsync`, `AcquireWriteAsync`,
-     or `OrderedMutex.AcquireAsync`, enter a caller-owned
+   - `RecursiveReadWriteLock` and `OrderedMutex` track the logical async flow,
+     not the OS thread ([#62](https://github.com/intergalactive/galaxy/issues/62)).
+     Ownership, recursion depth, and lock ranks survive thread hops. Before
+     using either an async acquisition or a synchronous try-acquire, enter a caller-owned
      `using let owner = LockOwnerScope.Enter()` and keep the scope active while
      using its guards. The acquisition APIs throw `InvalidOperationException`
      immediately if there is no scope. Open it in the caller before invoking
@@ -83,11 +83,10 @@ Place the P6–P10 primitives in
      likewise cannot close while an acquisition attempt authorized by it or one of its
      descendants is in progress, even before it queues. Once a scope closes, captured execution contexts
      cannot acquire through that frame or enter a nested scope under it.
-     Synchronous try-acquire calls use the scoped owner when present and
-     otherwise keep their thread-affine ownership. Enter the outer scope
-     before acquiring synchronous guards; entering with a live unscoped guard
-     throws without changing ownership. Contended
-     awaits preserve the caller's `SynchronizationContext`/`TaskScheduler`.
+     Contended awaits preserve the caller's `SynchronizationContext`/`TaskScheduler`.
+     P9 guards can be held across awaits and disposed on any thread without
+     transferring ownership to that thread's flow. Actual synchronous locks
+     (such as `Monitor` and `ReaderWriterLockSlim`) remain barred across awaits.
      Acquisitions of different locks share the scoped owner, so rank
      checks apply across held guards. A queued acquisition records its owner
      and mode on that lock. Until it is granted, canceled, or timed out, any
@@ -97,11 +96,11 @@ Place the P6–P10 primitives in
      read recursion starts only after the first read guard is granted. This
      prevents same-flow acquisitions from waiting behind one another when
      writers have priority.
-     Work that needs independent ownership must start in a separate execution
-     context without inheriting the caller's scope and enter a new scope there.
-     For example, suppress `ExecutionContext` flow around `Task.Run` and restore
-     it before awaiting; `Task.Run` alone inherits the scope. See [#62](https://github.com/intergalactive/galaxy/issues/62)
-     for ownership across thread hops. A caller
+     `OwnedTaskScope.Spawn` and `DedicatedThreadFactory` clear inherited lock
+     scopes but preserve other execution-context values. Independent workers
+     enter their own scope before acquiring. For raw `Task.Run`, suppress
+     `ExecutionContext` flow around scheduling and restore it before awaiting;
+     `Task.Run` alone inherits the scope. A flow
      already holding a read lock enters nested reads immediately even while a
      writer is queued; new readers wait behind queued writers. Same-owner write-to-read,
      write-to-write, and read-to-write recursion reject immediately with
@@ -144,7 +143,7 @@ Place the P6–P10 primitives in
 5. **Bounded teardown (`BoundedTeardown`, `TeardownStartupExecutor`,
    `TeardownStep`, `TeardownStepReport`, `BoundedTeardownReport`).** Require an explicit finite, non-negative
    `TimeSpan` budget and an injected `TimeProvider`. `DrainAsync` and
-   `DrainStepsAsync` arm the deadline timer once, using the budget remaining
+   `DrainStepsAsync` arm the deadline timer using the budget remaining
    since the original start, before dispatching delegates on dedicated
    background threads. If the remaining budget is exhausted before arming,
    cancel immediately without creating a timer or starting any delegate.
@@ -161,11 +160,12 @@ Place the P6–P10 primitives in
    Timer delivery and elapsed-time detection share one cancellation path. The
    drain atomically claims cancellation or timeout before signaling the budget
    token, then publishes the decision, so cooperative work cannot convert an
-   already-canceled step into a success. Likewise, a completion or fault already
-   claimed before the deadline is preserved. For an arbitrary returned
-   task, the deadline compares against the worker's observation of completion,
-   not an unavailable task-internal completion timestamp
-   ([#63](https://github.com/intergalactive/galaxy/issues/63)). Observe orphaned
+   already-canceled step into a success. A completion or fault observed by the
+   worker at or before the deadline is on time; an observation strictly after
+   it is late ([#63](https://github.com/intergalactive/galaxy/issues/63)).
+   No producer timestamps are used. Timer expiry is strictly after the inclusive
+   boundary, and a claimed result survives a delayed reporting continuation.
+   Observe orphaned
    background work cleanly (including a prestarted task with zero budget), defer
    `CancellationTokenSource` disposal until orchestrator, steps, and
    cancellation finish, invoke optional over-budget callbacks, and return a
@@ -210,7 +210,3 @@ Place the P6–P10 primitives in
   timeout boundary with virtual time and verify out-of-lock waiter completion
   under a re-entering `SynchronizationContext`. Longer stress and retention
   checks are opt-in: run Base tests with `GALAXY_CONCURRENCY_STRESS=1`.
-- The lock ownership and rank checks are thread-affine: use same-thread
-  recursive entry and do not assume rank/recursion recognition after a thread
-  hop ([#62](https://github.com/intergalactive/galaxy/issues/62)). Guards can be
-  disposed on a different thread.

@@ -46,7 +46,7 @@ public class BoundedTeardownTests {
     }
 
     @Fact
-    public async func OverBudgetDrainStopsWaitingAtExactExpiryAndProducesStructuredReport() Task {
+    public async func OverBudgetDrainStopsWaitingJustAfterDeadlineAndProducesStructuredReport() Task {
         let clock = ManualTimeProvider()
         let orphanRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let stepStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -74,19 +74,21 @@ public class BoundedTeardownTests {
         Assert.False(tokenCanceledTcs.Task.IsCompleted)
 
         clock.Advance(TimeSpan.FromMilliseconds(1))
+        Assert.False(drainTask.IsCompleted)
+        clock.Advance(TimeSpan.FromTicks(1))
         let report = await drainTask
 
         Assert.True(report.TimedOut)
         Assert.False(report.Succeeded)
         Assert.Equal("session-drain", report.OperationName)
         Assert.Equal(TimeSpan.FromSeconds(5), report.Budget)
-        Assert.Equal(TimeSpan.FromSeconds(5), report.Elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(5) + TimeSpan.FromTicks(1), report.Elapsed)
         Assert.Empty(report.CompletedSteps)
         Assert.Empty(report.FaultedSteps)
         Assert.Equal(1, report.IncompleteSteps.Count)
         Assert.Equal("session-drain", report.IncompleteSteps[0].StepName)
         Assert.Equal(TeardownStepStatus.TimedOut, report.IncompleteSteps[0].Status)
-        Assert.Equal(TimeSpan.FromSeconds(5), report.IncompleteSteps[0].Elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(5) + TimeSpan.FromTicks(1), report.IncompleteSteps[0].Elapsed)
         Assert.Equal([]string{"session-drain"}, report.RemainingStepNames)
         Assert.Same(report, reported)
         Assert.Contains("session-drain", report.FormatSummary(), StringComparison.Ordinal)
@@ -132,14 +134,14 @@ public class BoundedTeardownTests {
         clock.Advance(TimeSpan.FromMilliseconds(2999))
         Assert.False(drainTask.IsCompleted)
 
-        clock.Advance(TimeSpan.FromMilliseconds(1))
+        clock.Advance(TimeSpan.FromMilliseconds(1) + TimeSpan.FromTicks(1))
         let report = await drainTask
 
         Assert.True(report.TimedOut)
         Assert.False(report.Succeeded)
         Assert.False(step3Ran)
         Assert.Equal(TimeSpan.FromSeconds(5), report.Budget)
-        Assert.Equal(TimeSpan.FromSeconds(5), report.Elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(5) + TimeSpan.FromTicks(1), report.Elapsed)
 
         Assert.Equal(1, report.CompletedSteps.Count)
         Assert.Equal("flush-events", report.CompletedSteps[0].StepName)
@@ -148,7 +150,7 @@ public class BoundedTeardownTests {
         Assert.Equal(2, report.IncompleteSteps.Count)
         Assert.Equal("stop-lsp", report.IncompleteSteps[0].StepName)
         Assert.Equal(TeardownStepStatus.TimedOut, report.IncompleteSteps[0].Status)
-        Assert.Equal(TimeSpan.FromSeconds(3), report.IncompleteSteps[0].Elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(3) + TimeSpan.FromTicks(1), report.IncompleteSteps[0].Elapsed)
         Assert.Equal("close-db", report.IncompleteSteps[1].StepName)
         Assert.Equal(TeardownStepStatus.Skipped, report.IncompleteSteps[1].Status)
         Assert.Equal(TimeSpan.Zero, report.IncompleteSteps[1].Elapsed)
@@ -215,7 +217,7 @@ public class BoundedTeardownTests {
         var step2Ran = false
         let steps = []TeardownStep{
             TeardownStep("step-1", (_ CancellationToken) -> {
-                clock.Advance(TimeSpan.FromSeconds(5))
+                clock.Advance(TimeSpan.FromSeconds(5) + TimeSpan.FromTicks(1))
                 return Task.CompletedTask
             }),
             TeardownStep("step-2", (_ CancellationToken) -> {
@@ -263,7 +265,7 @@ public class BoundedTeardownTests {
             Assert.False(usedPool)
             Assert.False(drainTask.IsCompleted)
 
-            clock.Advance(TimeSpan.FromSeconds(5))
+            clock.Advance(TimeSpan.FromSeconds(5) + TimeSpan.FromTicks(1))
             let report = await drainTask.WaitAsync(TimeSpan.FromSeconds(10))
 
             Assert.True(report.TimedOut)
@@ -301,7 +303,7 @@ public class BoundedTeardownTests {
         let second = BoundedTeardown.DrainAsync("second", budget, clock, stuck, nil, CancellationToken.None, executor)
         try {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10))
-            clock.Advance(budget)
+            clock.Advance(budget + TimeSpan.FromTicks(1))
             Assert.True((await first).TimedOut)
             Assert.True((await second).TimedOut)
             let steps = []TeardownStep{TeardownStep("at capacity", stuck), TeardownStep("later", stuck)}
@@ -380,7 +382,7 @@ public class BoundedTeardownTests {
         try {
             await clock.WorkerEntered.Task.WaitAsync(watchdog)
             if expire {
-                clock.Inner.Advance(budget)
+                clock.Inner.Advance(budget + TimeSpan.FromTicks(1))
                 let report = await drain.WaitAsync(watchdog)
                 Assert.True(report.TimedOut)
             } else {
@@ -413,7 +415,7 @@ public class BoundedTeardownTests {
         })
         let stepToken = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10))
         clock.OnTimestamp = () -> { let _ = cancellationAtDecision.TrySetResult(stepToken.IsCancellationRequested) }
-        clock.Inner.Advance(budget)
+        clock.Inner.Advance(budget + TimeSpan.FromTicks(1))
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(10))
 
         Assert.False(await cancellationAtDecision.Task.WaitAsync(TimeSpan.FromSeconds(10)))
@@ -425,13 +427,21 @@ public class BoundedTeardownTests {
 
     private class LaggedTimerClock : TimeProvider {
         internal let Timestamps ManualTimeProvider = ManualTimeProvider()
+        internal var AdvanceOnNextRead TimeSpan = TimeSpan.Zero
         private let timers ManualTimeProvider = ManualTimeProvider()
 
         public override prop TimestampFrequency int64 {
             get -> Timestamps.TimestampFrequency
         }
 
-        public override func GetTimestamp() int64 -> Timestamps.GetTimestamp()
+        public override func GetTimestamp() int64 {
+            let advance = AdvanceOnNextRead
+            if advance > TimeSpan.Zero {
+                AdvanceOnNextRead = TimeSpan.Zero
+                Timestamps.Advance(advance)
+            }
+            return Timestamps.GetTimestamp()
+        }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
             timers.CreateTimer(callback, state, dueTime, period)
@@ -445,8 +455,10 @@ public class BoundedTeardownTests {
         let report = await BoundedTeardown.DrainAsync("late worker", TimeSpan.FromSeconds(1), clock,
             (token CancellationToken) -> {
                 registration = token.Register(() -> cancellation.SetResult())
-                clock.Timestamps.Advance(TimeSpan.FromSeconds(1))
-                return Task.CompletedTask
+                let completed = Task.CompletedTask
+                // The task is already complete when the worker's next timestamp crosses the deadline.
+                clock.AdvanceOnNextRead = TimeSpan.FromSeconds(1) + TimeSpan.FromTicks(1)
+                return completed
             }).WaitAsync(TimeSpan.FromSeconds(10))
         try {
             Assert.True(report.TimedOut)
@@ -454,6 +466,20 @@ public class BoundedTeardownTests {
         } finally {
             registration.Dispose()
         }
+    }
+
+    @Fact
+    public async func CompletionObservedAtTheExactDeadlineIsOnTime() Task {
+        let clock = ManualTimeProvider()
+        let budget = TimeSpan.FromSeconds(1)
+        let report = await BoundedTeardown.DrainAsync("at deadline", budget, clock, (token CancellationToken) -> {
+            clock.Advance(budget)
+            Assert.False(token.IsCancellationRequested)
+            return Task.CompletedTask
+        }).WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.True(report.Succeeded)
+        Assert.False(report.TimedOut)
+        Assert.Equal(budget, Assert.Single(report.CompletedSteps).Elapsed)
     }
 
     @Fact
@@ -538,12 +564,12 @@ public class BoundedTeardownTests {
                 Assert.False(started.Task.IsCompleted)
             } else {
                 await started.Task.WaitAsync(TimeSpan.FromSeconds(10))
-                Assert.Equal(TimeSpan.FromSeconds(3), clock.InitialDueTime!!)
-                inner.Advance(TimeSpan.FromSeconds(3))
+                Assert.Equal(TimeSpan.FromSeconds(3) + TimeSpan.FromTicks(1), clock.InitialDueTime!!)
+                inner.Advance(TimeSpan.FromSeconds(3) + TimeSpan.FromTicks(1))
             }
             let report = await drain.WaitAsync(TimeSpan.FromSeconds(10))
             Assert.True(report.TimedOut)
-            Assert.Equal(budget, report.Elapsed)
+            Assert.Equal(budget + TimeSpan.FromTicks(if elapsedSeconds == 5 { 0L } else { 1L }), report.Elapsed)
         } finally {
             let _ = blocked.TrySetResult()
         }
@@ -554,10 +580,10 @@ public class BoundedTeardownTests {
         // Reproduce delayed continuation scheduling: the budget timer fires AFTER the step
         // wins StepCompleted and BEFORE ExecuteStepsAsync disposes the timer and constructs the report.
         // Timestamp reads in ExecuteStepsAsync/RunStepObservedAsync:
-        // The eighth timestamp read builds the report, after the worker's deadline
+        // The seventh timestamp read builds the report, after the worker's deadline
         // check and completion claim but while the budget timer is still armed.
         let baseClock = ManualTimeProvider()
-        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 8, TimeSpan.FromSeconds(4))
+        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 7, TimeSpan.FromSeconds(4))
         let expectedFault = InvalidOperationException("disk full")
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

@@ -506,6 +506,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             installing = true
             activeScopes.Value = frame
             initialized = true
+            using let reset = LockOwnerScope.ResetForIndependentWork()
             let task = work(token)
             if task == nil {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
@@ -558,6 +559,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             installing = true
             activeScopes.Value = frame
             initialized = true
+            using let reset = LockOwnerScope.ResetForIndependentWork()
             let task = work(token)
             if task == nil {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")

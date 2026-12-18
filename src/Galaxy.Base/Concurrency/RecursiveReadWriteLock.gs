@@ -120,28 +120,23 @@ public class UnlockNotification : IDisposable {
 public class ReadLockGuard : IDisposable, IAsyncDisposable {
     private let owner RecursiveReadWriteLock
     private let lockOwner LockOwner
-    private let ownerThreadId int32
     private let orderGuard IDisposable?
     private var released int32 = 0
 
     internal init(
         owner RecursiveReadWriteLock,
         lockOwner LockOwner,
-        ownerThreadId int32,
         orderGuard IDisposable?
     ) {
         this.owner = owner
         this.lockOwner = lockOwner
-        this.ownerThreadId = ownerThreadId
         this.orderGuard = orderGuard
     }
-
-    public prop OwnerThreadId int32 -> ownerThreadId
 
     public func Dispose() {
         if Interlocked.Exchange(ref released, 1) == 0 {
             orderGuard?.Dispose()
-            owner.ReleaseRead(lockOwner.Id, ownerThreadId)
+            owner.ReleaseRead(lockOwner.Id)
             lockOwner.Release()
         }
     }
@@ -155,23 +150,18 @@ public class ReadLockGuard : IDisposable, IAsyncDisposable {
 public class WriteLockGuard : IDisposable, IAsyncDisposable {
     private let owner RecursiveReadWriteLock
     private let lockOwner LockOwner
-    private let ownerThreadId int32
     private let orderGuard IDisposable?
     private var released int32 = 0
 
     internal init(
         owner RecursiveReadWriteLock,
         lockOwner LockOwner,
-        ownerThreadId int32,
         orderGuard IDisposable?
     ) {
         this.owner = owner
         this.lockOwner = lockOwner
-        this.ownerThreadId = ownerThreadId
         this.orderGuard = orderGuard
     }
-
-    public prop OwnerThreadId int32 -> ownerThreadId
 
     public func Dispose() {
         if Interlocked.Exchange(ref released, 1) == 0 {
@@ -188,8 +178,8 @@ public class WriteLockGuard : IDisposable, IAsyncDisposable {
 }
 
 // P9 non-poisoning recursive-read reader/writer lock:
-// - Tracks (LockOwner.Id, ManagedThreadId) read depth and writer ownership so independent async
-//   callers on a single-worker pool never collide while same-owner nested reads proceed even
+// - Tracks logical-owner read depth and writer ownership across thread hops.
+//   Same-owner nested reads proceed even
 //   when a writer is queued and same-owner write->read / upgrade recursion rejects immediately.
 // - Preserves caller SynchronizationContext/TaskScheduler across contended awaits so ownership
 //   is established on the consuming caller's context.
@@ -231,12 +221,11 @@ public class RecursiveReadWriteLock {
     private let rank LockRank?
     private let orderChecker LockOrderChecker
     private let gate object = Object()
-    private let readDepths Dictionary[(int64, int32), int32] = Dictionary[(int64, int32), int32]()
+    private let readDepths Dictionary[int64, int32] = Dictionary[int64, int32]()
     private let unlockWaiters WaiterList = WaiterList()
     private var totalReadDepth int32 = 0
     private var writerHeld bool = false
     private var writerOwnerId int64 = 0L
-    private var writerThreadId int32 = 0
     private var writerOperation string? = nil
     private let pendingLocks PendingLockClaims = PendingLockClaims()
 
@@ -275,9 +264,8 @@ public class RecursiveReadWriteLock {
             if owner == nil {
                 return 0
             }
-            let tid = Environment.CurrentManagedThreadId
             lock gate {
-                return GetReadDepthLocked(owner.Id, tid)
+                return GetReadDepthLocked(owner.Id)
             }
         }
     }
@@ -298,15 +286,14 @@ public class RecursiveReadWriteLock {
         }
     }
 
-    public prop IsWriteLockHeldByCurrentThread bool {
+    public prop IsWriteLockHeldByCurrentFlow bool {
         get {
             let owner = LockOwnerContext.Current
             if owner == nil {
                 return false
             }
-            let tid = Environment.CurrentManagedThreadId
             lock gate {
-                return writerHeld && writerOwnerId == owner.Id && writerThreadId == tid
+                return writerHeld && writerOwnerId == owner.Id
             }
         }
     }
@@ -346,18 +333,17 @@ public class RecursiveReadWriteLock {
     public func TryAcquireRead() ReadLockGuard? -> TryAcquireRead(nil)
 
     public func TryAcquireRead(notification UnlockNotification?) ReadLockGuard? {
-        using let attempt = LockOwnerContext.RetainScopedAttempt(LockMode.Read)
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
-        let tid = Environment.CurrentManagedThreadId
+        using let attempt = LockOwnerContext.BeginAttempt(LockMode.Read)
+        let owner = attempt.Owner
         var violation LockOrderViolation? = nil
         var acquired ReadLockGuard? = nil
 
         lock gate {
-            ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
+            ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
-            violation = DetectOrderViolation(owner.Id, tid, true)
+            violation = DetectOrderViolation(owner, true)
             if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireReadForOwnerLocked(owner, tid)
+                acquired = TryAcquireReadForOwnerLocked(owner)
             }
         }
 
@@ -372,18 +358,17 @@ public class RecursiveReadWriteLock {
         TryAcquireWrite(operationName, nil)
 
     public func TryAcquireWrite(operationName string?, notification UnlockNotification?) WriteLockGuard? {
-        using let attempt = LockOwnerContext.RetainScopedAttempt(LockMode.Write)
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
-        let tid = Environment.CurrentManagedThreadId
+        using let attempt = LockOwnerContext.BeginAttempt(LockMode.Write)
+        let owner = attempt.Owner
         var violation LockOrderViolation? = nil
         var acquired WriteLockGuard? = nil
 
         lock gate {
-            ThrowIfAnyHeldByOwnerLocked(owner.Id, tid, "write")
+            ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
-            violation = DetectOrderViolation(owner.Id, tid, false)
+            violation = DetectOrderViolation(owner, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
+                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
             }
         }
 
@@ -417,7 +402,6 @@ public class RecursiveReadWriteLock {
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired ReadLockGuard? = nil
         var timeoutError TimeoutException? = nil
@@ -429,11 +413,11 @@ public class RecursiveReadWriteLock {
             if timeout > TimeSpan.Zero && timeProvider.GetElapsedTime(startTimestamp) >= timeout {
                 throw CreateTimeoutExceptionLocked("read", timeout)
             }
-            ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
+            ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Read)
-            violation = DetectOrderViolation(owner.Id, tid, true)
+            violation = DetectOrderViolation(owner, true)
             if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireReadForOwnerLocked(owner, tid)
+                acquired = TryAcquireReadForOwnerLocked(owner)
                 if acquired == nil {
                     if timeout == TimeSpan.Zero {
                         timeoutError = CreateTimeoutExceptionLocked("read", timeout)
@@ -483,7 +467,6 @@ public class RecursiveReadWriteLock {
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired WriteLockGuard? = nil
         var timeoutError TimeoutException? = nil
@@ -495,11 +478,11 @@ public class RecursiveReadWriteLock {
             if timeout > TimeSpan.Zero && timeProvider.GetElapsedTime(startTimestamp) >= timeout {
                 throw CreateTimeoutExceptionLocked("write", timeout)
             }
-            ThrowIfAnyHeldByOwnerLocked(owner.Id, tid, "write")
+            ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Write)
-            violation = DetectOrderViolation(owner.Id, tid, false)
+            violation = DetectOrderViolation(owner, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
-                acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
+                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
                 if acquired == nil {
                     if timeout == TimeSpan.Zero {
                         timeoutError = CreateTimeoutExceptionLocked("write", timeout)
@@ -549,11 +532,10 @@ public class RecursiveReadWriteLock {
                         }
 
                         if timeoutError == nil {
-                            let tid = Environment.CurrentManagedThreadId
-                            ThrowIfWriteHeldByOwnerLocked(owner.Id, tid, "read")
-                            violation = DetectOrderViolation(owner.Id, tid, true)
+                            ThrowIfWriteHeldByOwnerLocked(owner.Id, "read")
+                            violation = DetectOrderViolation(owner, true)
                             if violation == nil || !orderChecker.ThrowsOnViolation {
-                                acquired = TryAcquireReadForOwnerLocked(owner, tid)
+                                acquired = TryAcquireReadForOwnerLocked(owner)
                                 if acquired != nil {
                                     let _ = pendingLocks.RemoveLocked(claim)
                                 } else {
@@ -626,11 +608,10 @@ public class RecursiveReadWriteLock {
                         }
 
                         if timeoutError == nil {
-                            let tid = Environment.CurrentManagedThreadId
-                            ThrowIfAnyHeldByOwnerLocked(owner.Id, tid, "write")
-                            violation = DetectOrderViolation(owner.Id, tid, false)
+                            ThrowIfAnyHeldByOwnerLocked(owner.Id, "write")
+                            violation = DetectOrderViolation(owner, false)
                             if violation == nil || !orderChecker.ThrowsOnViolation {
-                                acquired = TryAcquireWriteForOwnerLocked(owner, tid, operationName)
+                                acquired = TryAcquireWriteForOwnerLocked(owner, operationName)
                                 if acquired != nil {
                                     let _ = pendingLocks.RemoveLocked(claim)
                                 } else {
@@ -716,10 +697,10 @@ public class RecursiveReadWriteLock {
         }
     }
 
-    internal func ReleaseRead(ownerId int64, ownerThreadId int32) {
+    internal func ReleaseRead(ownerId int64) {
         var detached WaiterNode? = nil
         lock gate {
-            let key = (ownerId, ownerThreadId)
+            let key = ownerId
             if readDepths.TryGetValue(key, out let depth) {
                 if depth <= 1 {
                     let _ = readDepths.Remove(key)
@@ -743,7 +724,6 @@ public class RecursiveReadWriteLock {
         lock gate {
             writerHeld = false
             writerOwnerId = 0L
-            writerThreadId = 0
             writerOperation = nil
             detached = unlockWaiters.DetachAllLocked()
         }
@@ -751,74 +731,73 @@ public class RecursiveReadWriteLock {
         WaiterList.SignalAll(detached)
     }
 
-    private func TryAcquireReadForOwnerLocked(owner LockOwner, tid int32) ReadLockGuard? {
+    private func TryAcquireReadForOwnerLocked(owner LockOwner) ReadLockGuard? {
         if writerHeld {
             return nil
         }
-        let key = (owner.Id, tid)
-        let existingDepth = GetReadDepthLocked(owner.Id, tid)
-        // Recursive reads by the same owner/thread proceed immediately even when a writer is queued.
+        let key = owner.Id
+        let existingDepth = GetReadDepthLocked(owner.Id)
+        // Recursive reads by the same flow proceed immediately even when a writer is queued.
         if existingDepth == 0 && pendingLocks.WriterCount > 0 {
             return nil
         }
         owner.Retain()
         readDepths[key] = existingDepth + 1
         totalReadDepth += 1
-        let orderGuard = TrackOrder(owner.Id, tid, true)
-        return ReadLockGuard(this, owner, tid, orderGuard)
+        let orderGuard = TrackOrder(owner, true)
+        return ReadLockGuard(this, owner, orderGuard)
     }
 
-    private func TryAcquireWriteForOwnerLocked(owner LockOwner, tid int32, operationName string?) WriteLockGuard? {
+    private func TryAcquireWriteForOwnerLocked(owner LockOwner, operationName string?) WriteLockGuard? {
         if writerHeld || totalReadDepth > 0 {
             return nil
         }
         owner.Retain()
         writerHeld = true
         writerOwnerId = owner.Id
-        writerThreadId = tid
         writerOperation = operationName
-        let orderGuard = TrackOrder(owner.Id, tid, false)
-        return WriteLockGuard(this, owner, tid, orderGuard)
+        let orderGuard = TrackOrder(owner, false)
+        return WriteLockGuard(this, owner, orderGuard)
     }
 
-    private func GetReadDepthLocked(ownerId int64, tid int32) int32 {
-        if readDepths.TryGetValue((ownerId, tid), out let depth) {
+    private func GetReadDepthLocked(ownerId int64) int32 {
+        if readDepths.TryGetValue(ownerId, out let depth) {
             return depth
         }
         return 0
     }
 
-    private func ThrowIfWriteHeldByOwnerLocked(ownerId int64, tid int32, requestedMode string) {
-        if writerHeld && writerOwnerId == ownerId && writerThreadId == tid {
+    private func ThrowIfWriteHeldByOwnerLocked(ownerId int64, requestedMode string) {
+        if writerHeld && writerOwnerId == ownerId {
             throw LockRecursionException(
-                "Cannot acquire $requestedMode lock on '$lockName' while the same thread holds the write lock."
+                "Cannot acquire $requestedMode lock on '$lockName' while the same flow holds the write lock."
             )
         }
     }
 
-    private func ThrowIfAnyHeldByOwnerLocked(ownerId int64, tid int32, requestedMode string) {
-        if writerHeld && writerOwnerId == ownerId && writerThreadId == tid {
+    private func ThrowIfAnyHeldByOwnerLocked(ownerId int64, requestedMode string) {
+        if writerHeld && writerOwnerId == ownerId {
             throw LockRecursionException(
-                "Cannot acquire $requestedMode lock on '$lockName' while the same thread holds the write lock."
+                "Cannot acquire $requestedMode lock on '$lockName' while the same flow holds the write lock."
             )
         }
-        if GetReadDepthLocked(ownerId, tid) > 0 {
+        if GetReadDepthLocked(ownerId) > 0 {
             throw LockRecursionException(
-                "Cannot acquire $requestedMode lock on '$lockName' while the same thread holds a read lock."
+                "Cannot acquire $requestedMode lock on '$lockName' while the same flow holds a read lock."
             )
         }
     }
 
-    private func DetectOrderViolation(ownerId int64, tid int32, isRead bool) LockOrderViolation? {
+    private func DetectOrderViolation(owner LockOwner, isRead bool) LockOrderViolation? {
         if let lockRank = rank {
-            return orderChecker.DetectViolation(ownerId, tid, lockRank, this, lockName, isRead)
+            return orderChecker.DetectViolation(owner, lockRank, this, lockName, isRead)
         }
         return nil
     }
 
-    private func TrackOrder(ownerId int64, tid int32, isRead bool) IDisposable? {
+    private func TrackOrder(owner LockOwner, isRead bool) IDisposable? {
         if let lockRank = rank {
-            return orderChecker.TrackAcquired(ownerId, tid, lockRank, this, lockName, isRead)
+            return orderChecker.TrackAcquired(owner, lockRank, this, lockName, isRead)
         }
         return nil
     }
@@ -911,7 +890,6 @@ public class OrderedMutex {
     private var held bool = false
     private let pendingLocks PendingLockClaims = PendingLockClaims()
     private var ownerId int64 = 0L
-    private var ownerThreadId int32 = 0
 
     public init(
         name string,
@@ -962,24 +940,22 @@ public class OrderedMutex {
     public func TryAcquire() MutexLockGuard? -> TryAcquire(nil)
 
     public func TryAcquire(notification UnlockNotification?) MutexLockGuard? {
-        using let attempt = LockOwnerContext.RetainScopedAttempt(LockMode.Mutex)
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
-        let tid = Environment.CurrentManagedThreadId
+        using let attempt = LockOwnerContext.BeginAttempt(LockMode.Mutex)
+        let owner = attempt.Owner
         var violation LockOrderViolation? = nil
         var acquired MutexLockGuard? = nil
 
         lock gate {
-            if held && ownerId == owner.Id && ownerThreadId == tid {
-                throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
+            if held && ownerId == owner.Id {
+                throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
             }
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
-            violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
+            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
             if (violation == nil || !orderChecker.ThrowsOnViolation) && !held {
                 owner.Retain()
                 held = true
                 ownerId = owner.Id
-                ownerThreadId = tid
-                let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
+                let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
                 acquired = MutexLockGuard(this, owner, orderGuard)
             }
         }
@@ -1016,7 +992,6 @@ public class OrderedMutex {
         }
 
         let startTimestamp = timeProvider.GetTimestamp()
-        let tid = Environment.CurrentManagedThreadId
         var violation LockOrderViolation? = nil
         var acquired MutexLockGuard? = nil
 
@@ -1027,18 +1002,17 @@ public class OrderedMutex {
             if timeout > TimeSpan.Zero && timeProvider.GetElapsedTime(startTimestamp) >= timeout {
                 throw TimeoutException("Timed out acquiring mutex '$lockName' after $timeout.")
             }
-            if held && ownerId == owner.Id && ownerThreadId == tid {
-                throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
+            if held && ownerId == owner.Id {
+                throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
             }
             pendingLocks.ThrowIfPendingLocked(owner.Id, lockName, LockMode.Mutex)
-            violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
+            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
             if violation == nil || !orderChecker.ThrowsOnViolation {
                 if !held {
                     owner.Retain()
                     held = true
                     ownerId = owner.Id
-                    ownerThreadId = tid
-                    let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
+                    let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
                     acquired = MutexLockGuard(this, owner, orderGuard)
                 } else if timeout != TimeSpan.Zero {
                     pendingLocks.AddLocked(claim)
@@ -1084,18 +1058,16 @@ public class OrderedMutex {
                         }
 
                         if !timedOut {
-                            let tid = Environment.CurrentManagedThreadId
-                            if held && ownerId == owner.Id && ownerThreadId == tid {
-                                throw LockRecursionException("Cannot re-enter mutex '$lockName' on the same thread.")
+                            if held && ownerId == owner.Id {
+                                throw LockRecursionException("Cannot re-enter mutex '$lockName' in the same flow.")
                             }
-                            violation = orderChecker.DetectViolation(owner.Id, tid, rank, this, lockName, false)
+                            violation = orderChecker.DetectViolation(owner, rank, this, lockName, false)
                             if violation == nil || !orderChecker.ThrowsOnViolation {
                                 if !held {
                                     owner.Retain()
                                     held = true
                                     ownerId = owner.Id
-                                    ownerThreadId = tid
-                                    let orderGuard = orderChecker.TrackAcquired(owner.Id, tid, rank, this, lockName, false)
+                                    let orderGuard = orderChecker.TrackAcquired(owner, rank, this, lockName, false)
                                     acquired = MutexLockGuard(this, owner, orderGuard)
                                     let _ = pendingLocks.RemoveLocked(claim)
                                 } else {
@@ -1169,7 +1141,6 @@ public class OrderedMutex {
         lock gate {
             held = false
             ownerId = 0L
-            ownerThreadId = 0
             detached = unlockWaiters.DetachAllLocked()
         }
         WaiterList.SignalAll(detached)

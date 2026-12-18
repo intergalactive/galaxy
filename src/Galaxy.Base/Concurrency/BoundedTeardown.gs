@@ -258,6 +258,17 @@ public shared class BoundedTeardown {
             }
         }
 
+        internal func ObserveCompletion(step StepExecution, operationStart int64, budget TimeSpan, fault Exception?) {
+            lock Gate {
+                let observed = TimeProvider.GetTimestamp()
+                if TimeProvider.GetElapsedTime(operationStart, observed) <= budget {
+                    let _ = step.TryClaimCompletion(TimeProvider.GetElapsedTime(step.StartTimestamp, observed), fault)
+                    return
+                }
+            }
+            TriggerCancellation(true)
+        }
+
         private async func RunCancelAsync() Task {
             try {
                 await BudgetCts.CancelAsync().ConfigureAwait(false)
@@ -268,6 +279,7 @@ public shared class BoundedTeardown {
                     CancelDone = true
                     disposeCts = TryClaimCtsDisposalLocked()
                 }
+
                 if disposeCts {
                     BudgetCts.Dispose()
                 }
@@ -280,6 +292,47 @@ public shared class BoundedTeardown {
                 return true
             }
             return false
+        }
+    }
+
+    private class BudgetDeadline(state BudgetState, operationStart int64, budget TimeSpan) : IDisposable {
+        private let gate object = Object()
+        private var timer ITimer? = nil
+
+        internal func Arm() {
+            lock gate {
+                let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
+                if remaining > TimeSpan.Zero {
+                    let due = if remaining == TimeSpan.MaxValue { remaining } else { remaining + TimeSpan.FromTicks(1) }
+                    timer = state.TimeProvider.CreateTimer((_) -> OnTimer(), nil, due, Timeout.InfiniteTimeSpan)
+                    return
+                }
+            }
+            state.TriggerCancellation(true)
+        }
+
+        private func OnTimer() {
+            lock gate {
+                if let active = timer {
+                    let remaining = budget - state.TimeProvider.GetElapsedTime(operationStart)
+                    if remaining >= TimeSpan.Zero {
+                        // Timer resolution can round down to the inclusive boundary.
+                        let due = if remaining < TimeSpan.FromMilliseconds(1) { TimeSpan.FromMilliseconds(1) } else { remaining }
+                        let _ = active.Change(due, Timeout.InfiniteTimeSpan)
+                        return
+                    }
+                } else {
+                    return
+                }
+            }
+            state.TriggerCancellation(true)
+        }
+
+        public func Dispose() {
+            lock gate {
+                timer?.Dispose()
+                timer = nil
+            }
         }
     }
 
@@ -495,24 +548,14 @@ public shared class BoundedTeardown {
 
         let state = BudgetState(timeProvider)
         // Arm the budget deadline timer BEFORE starting any step delegate.
-        var timer ITimer? = nil
+        let deadline = BudgetDeadline(state, startTimestamp, budget)
         var callerReg = default(CancellationTokenRegistration)
         var currentStep StepExecution? = nil
         try {
             if cancellationToken.CanBeCanceled {
                 callerReg = cancellationToken.Register(() -> state.TriggerCancellation(false))
             }
-            let remaining = budget - timeProvider.GetElapsedTime(startTimestamp)
-            if remaining <= TimeSpan.Zero {
-                state.TriggerCancellation(true)
-            } else {
-                timer = timeProvider.CreateTimer(
-                    (_) -> state.TriggerCancellation(true),
-                    nil,
-                    remaining,
-                    Timeout.InfiniteTimeSpan
-                )
-            }
+            deadline.Arm()
             var timedOut = false
             var startupRejected = false
             for i in 0 ... steps.Count {
@@ -585,7 +628,7 @@ public shared class BoundedTeardown {
             if let active = currentStep {
                 state.ClearCurrentStep(active)
             }
-            timer?.Dispose()
+            deadline.Dispose()
             callerReg.Dispose()
             state.OnOrchestratorFinished()
         }
@@ -634,24 +677,22 @@ public shared class BoundedTeardown {
         budget TimeSpan,
         slot TeardownStartupExecutor.Slot?
     ) Task {
-        let timeProvider = state.TimeProvider
         var stepFault Exception? = nil
+        var observed = false
         try {
             let task = InvokeStartup(work, state, execution, operationStartTimestamp, budget, slot)
             if task == nil {
                 return
             }
+            observed = true
             await task.ConfigureAwait(false)
         } catch (ex Exception) {
+            observed = true
             stepFault = ex
         } finally {
             try {
-                let stepElapsed = timeProvider.GetElapsedTime(execution.StartTimestamp)
-                let totalElapsed = timeProvider.GetElapsedTime(operationStartTimestamp)
-                if Volatile.Read(in state.TimedOutFlag) != 0 || totalElapsed >= budget {
-                    state.TriggerCancellation(true)
-                } else {
-                    let _ = execution.TryClaimCompletion(stepElapsed, stepFault)
+                if observed {
+                    state.ObserveCompletion(execution, operationStartTimestamp, budget, stepFault)
                 }
             } catch (ex Exception) {
                 let _ = execution.TryClaimCompletion(TimeSpan.Zero, ex)
@@ -670,8 +711,11 @@ public shared class BoundedTeardown {
         slot TeardownStartupExecutor.Slot?
     ) Task? {
         try {
-            if Volatile.Read(in execution.Winner) != StepPending ||
-               state.TimeProvider.GetElapsedTime(operationStartTimestamp) >= budget {
+            if Volatile.Read(in execution.Winner) != StepPending {
+                return nil
+            }
+            if state.TimeProvider.GetElapsedTime(operationStartTimestamp) >= budget {
+                state.TriggerCancellation(true)
                 return nil
             }
             if !execution.TryClaimStartup() {

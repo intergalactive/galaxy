@@ -2,11 +2,12 @@ package Galaxy.Base.Concurrency
 
 import System
 import System.Collections.Generic
+import System.Runtime.CompilerServices
 import System.Threading
 
 // Canonical P9 lock hierarchy (01 §8.6 P9, 04 §8.1).
-// Locks must be acquired in strictly increasing rank order for a given logical owner on a thread,
-// except wait-free recursive reads on a lock instance already held for read by that same owner/thread
+// Locks must be acquired in strictly increasing rank order for a given logical owner,
+// except wait-free recursive reads on a lock instance already held for read by that same owner
 // (e.g. RegistryMap read -> SessionLock read -> recursive RegistryMap read during listener re-entry).
 // In particular:
 // - ManagedSettingsCommitGate (10) cannot be acquired while holding any state lock.
@@ -40,23 +41,17 @@ public class LockOrderViolationException : InvalidOperationException {
 
 public class LockOrderChecker {
     private class HeldEntry {
-        internal let OwnerId int64
-        internal let ThreadId int32
         internal let Rank LockRank
         internal let LockInstance object
         internal let LockName string
         internal let IsRead bool
 
         internal init(
-            ownerId int64,
-            threadId int32,
             rank LockRank,
             lockInstance object,
             lockName string,
             isRead bool
         ) {
-            OwnerId = ownerId
-            ThreadId = threadId
             Rank = rank
             LockInstance = lockInstance
             LockName = lockName
@@ -64,13 +59,11 @@ public class LockOrderChecker {
         }
     }
 
-    private class ThreadLockStack {
+    private class HeldLocks {
         private let gate object = Object()
         private let entries List[HeldEntry] = List[HeldEntry]()
 
         internal func FindViolation(
-            ownerId int64,
-            threadId int32,
             requestedRank LockRank,
             lockInstance object,
             lockName string,
@@ -78,13 +71,11 @@ public class LockOrderChecker {
         ) LockOrderViolation? {
             lock gate {
                 // Recognize an existing same-instance recursive read FIRST: re-entering a read
-                // lock already held by this owner/thread is wait-free and can never deadlock,
+                // lock already held by this flow is wait-free and can never deadlock,
                 // even when higher-ranked locks (e.g. SessionLock) are held in between.
                 if isRead {
                     for held in entries {
-                        if held.OwnerId == ownerId &&
-                           held.ThreadId == threadId &&
-                           held.IsRead &&
+                        if held.IsRead &&
                            Object.ReferenceEquals(lockInstance, held.LockInstance) {
                             return nil
                         }
@@ -94,9 +85,6 @@ public class LockOrderChecker {
                 var highestViolation HeldEntry? = nil
                 for var i = entries.Count - 1; i >= 0; i-- {
                     let held = entries[i]
-                    if held.OwnerId != ownerId || held.ThreadId != threadId {
-                        continue
-                    }
                     if int32(requestedRank) > int32(held.Rank) {
                         continue
                     }
@@ -105,7 +93,8 @@ public class LockOrderChecker {
                     }
                 }
                 if let held = highestViolation {
-                    let message = "Lock order violation on thread $threadId: attempted to acquire '$lockName' ($requestedRank, rank ${int32(requestedRank)}) while holding '${held.LockName}' (${held.Rank}, rank ${int32(held.Rank)})."
+                    let threadId = Environment.CurrentManagedThreadId
+                    let message = "Lock order violation in the current flow (thread $threadId): attempted to acquire '$lockName' ($requestedRank, rank ${int32(requestedRank)}) while holding '${held.LockName}' (${held.Rank}, rank ${int32(held.Rank)})."
                     return LockOrderViolation(held.Rank, held.LockName, requestedRank, lockName, threadId, message)
                 }
                 return nil
@@ -129,13 +118,11 @@ public class LockOrderChecker {
             }
         }
 
-        internal func SnapshotNames(ownerId int64, threadId int32) []string {
+        internal func SnapshotNames() []string {
             lock gate {
                 let result = List[string]()
                 for entry in entries {
-                    if entry.OwnerId == ownerId && entry.ThreadId == threadId {
-                        result.Add(entry.LockName)
-                    }
+                    result.Add(entry.LockName)
                 }
                 return result.ToArray()
             }
@@ -151,12 +138,12 @@ public class LockOrderChecker {
     }
 
     private class LockOrderGuard : IDisposable {
-        private let stack ThreadLockStack
+        private let stack HeldLocks
         private let entry HeldEntry
         private let ownedContextOwner LockOwner?
         private var disposed int32 = 0
 
-        internal init(stack ThreadLockStack, entry HeldEntry, ownedContextOwner LockOwner?) {
+        internal init(stack HeldLocks, entry HeldEntry, ownedContextOwner LockOwner?) {
             this.stack = stack
             this.entry = entry
             this.ownedContextOwner = ownedContextOwner
@@ -203,7 +190,7 @@ public class LockOrderChecker {
     private var baseEnabled int32
     private let throwOnViolation bool
     private let onViolation Action[LockOrderViolation]?
-    private let stacks ThreadLocal[ThreadLockStack] = ThreadLocal[ThreadLockStack](() -> ThreadLockStack())
+    private let stacks ConditionalWeakTable[LockOwner, HeldLocks] = ConditionalWeakTable[LockOwner, HeldLocks]()
     private let threadOverride ThreadLocal[bool?] = ThreadLocal[bool?](() -> nil)
 
     public init(enabled bool = true) {
@@ -246,8 +233,7 @@ public class LockOrderChecker {
     // Pure violation detection: never invokes user callbacks or throws, so callers may
     // evaluate ordering safely and report violations strictly outside internal monitors.
     internal func DetectViolation(
-        ownerId int64,
-        threadId int32,
+        owner LockOwner,
         rank LockRank,
         lockInstance object,
         lockName string,
@@ -256,8 +242,10 @@ public class LockOrderChecker {
         if !IsEnabled {
             return nil
         }
-        let stack = stacks.Value
-        return stack.FindViolation(ownerId, threadId, rank, lockInstance, lockName, isRead)
+        if stacks.TryGetValue(owner, out let stack) {
+            return stack.FindViolation(rank, lockInstance, lockName, isRead)
+        }
+        return nil
     }
 
     // Must always be invoked strictly outside every primitive's internal bookkeeping monitor.
@@ -280,8 +268,7 @@ public class LockOrderChecker {
         if owner == nil {
             return
         }
-        let tid = Environment.CurrentManagedThreadId
-        let violation = DetectViolation(owner.Id, tid, rank, lockInstance, lockName, isRead)
+        let violation = DetectViolation(owner, rank, lockInstance, lockName, isRead)
         ReportViolation(violation)
     }
 
@@ -291,21 +278,19 @@ public class LockOrderChecker {
         if !IsEnabled {
             return NoOpDisposable.Instance
         }
-        using let attempt = LockOwnerContext.RetainScopedAttempt(if isRead { LockMode.Read } else { LockMode.Write })
-        let owner = LockOwnerContext.GetOrCreateForAcquire()
-        let tid = Environment.CurrentManagedThreadId
-        let violation = DetectViolation(owner.Id, tid, rank, lockInstance, lockName, isRead)
+        using let attempt = LockOwnerContext.BeginAttempt(if isRead { LockMode.Read } else { LockMode.Write })
+        let owner = attempt.Owner
+        let violation = DetectViolation(owner, rank, lockInstance, lockName, isRead)
         ReportViolation(violation)
         owner.Retain()
-        let stack = stacks.Value
-        let entry = HeldEntry(owner.Id, tid, rank, lockInstance, lockName, isRead)
+        let stack = stacks.GetValue(owner, (_) -> HeldLocks())
+        let entry = HeldEntry(rank, lockInstance, lockName, isRead)
         stack.Push(entry)
         return LockOrderGuard(stack, entry, owner)
     }
 
     internal func TrackAcquired(
-        ownerId int64,
-        threadId int32,
+        owner LockOwner,
         rank LockRank,
         lockInstance object,
         lockName string,
@@ -314,19 +299,20 @@ public class LockOrderChecker {
         if !IsEnabled {
             return NoOpDisposable.Instance
         }
-        let stack = stacks.Value
-        let entry = HeldEntry(ownerId, threadId, rank, lockInstance, lockName, isRead)
+        let stack = stacks.GetValue(owner, (_) -> HeldLocks())
+        let entry = HeldEntry(rank, lockInstance, lockName, isRead)
         stack.Push(entry)
         return LockOrderGuard(stack, entry, nil)
     }
 
-    public func GetHeldLocksForCurrentThread() IReadOnlyList[string] {
+    public func GetHeldLocksForCurrentFlow() IReadOnlyList[string] {
         let owner = LockOwnerContext.Current
         if owner == nil {
             return Array.AsReadOnly(Array.Empty[string]())
         }
-        let stack = stacks.Value
-        let tid = Environment.CurrentManagedThreadId
-        return Array.AsReadOnly(stack.SnapshotNames(owner.Id, tid))
+        if stacks.TryGetValue(owner, out let stack) {
+            return Array.AsReadOnly(stack.SnapshotNames())
+        }
+        return Array.AsReadOnly(Array.Empty[string]())
     }
 }

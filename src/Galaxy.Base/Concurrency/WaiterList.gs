@@ -116,23 +116,19 @@ internal class WaiterList {
 }
 
 // Logical lock-owner identity propagated via AsyncLocal for synchronous and async callers.
-// Pairing Owner.Id with ManagedThreadId isolates independent tasks sharing a single-worker
-// scheduler while keeping recursive reads and lock-order checks accurate across captured contexts.
+// Ownership follows an execution context, regardless of the threads it runs on.
 internal class LockOwner {
     shared {
         private var nextId int64 = 0L
     }
 
     internal let Id int64
-    internal let OriginThreadId int32 = Environment.CurrentManagedThreadId
     // Both queued acquisitions and granted guards retain the identity; -1 is closed.
     private var acquisitions int32 = 0
 
     internal init() {
         Id = Interlocked.Increment(ref nextId)
     }
-
-    internal prop HasAcquisitions bool -> Volatile.Read(in acquisitions) > 0
 
     internal prop IsClosed bool -> Volatile.Read(in acquisitions) < 0
 
@@ -230,7 +226,7 @@ internal class PendingLockClaims {
     }
 }
 
-/// Establishes a logical lock owner before calling async acquisition helpers.
+/// Establishes a logical lock owner before acquiring locks or calling acquisition helpers.
 /// A scope cannot close during an acquisition it authorizes; the outer scope also rejects live guards.
 public class LockOwnerScope : IDisposable {
     shared {
@@ -260,10 +256,22 @@ public class LockOwnerScope : IDisposable {
 
         public func Enter() LockOwnerScope {
             let previous = ambient.Value
-            let owner = CurrentOwner ?? LockOwnerContext.CreateRootOwner()
+            let owner = CurrentOwner ?? LockOwner()
             let frame = LockOwnerScope(owner, previous)
             ambient.Value = frame
             return frame
+        }
+
+        internal func ResetForIndependentWork() IDisposable {
+            let reset = ResetFrame(ambient.Value)
+            ambient.Value = nil
+            return reset
+        }
+    }
+
+    private class ResetFrame(previous LockOwnerScope?) : IDisposable {
+        public func Dispose() {
+            ambient.Value = previous
         }
     }
 
@@ -342,61 +350,14 @@ public class LockOwnerScope : IDisposable {
 }
 
 internal shared class LockOwnerContext {
-    private let synchronousOwner AsyncLocal[LockOwner?] = AsyncLocal[LockOwner?]()
-
-    internal prop Current LockOwner? -> LockOwnerScope.CurrentOwner ?? CurrentSynchronousOwner
-
-    private prop CurrentSynchronousOwner LockOwner? {
-        get {
-            let existing = synchronousOwner.Value
-            if existing != nil && existing.OriginThreadId == Environment.CurrentManagedThreadId {
-                return existing
-            }
-            return nil
-        }
-    }
+    internal prop Current LockOwner? -> LockOwnerScope.CurrentOwner
 
     internal func BeginAttempt(mode LockMode) PendingLockClaim {
         if let frame = LockOwnerScope.CurrentFrame {
-            return ClaimFrame(frame, mode)
+            let claim = PendingLockClaim(frame, mode)
+            frame.RetainAttempt()
+            return claim
         }
-
-        throw InvalidOperationException("Async lock acquisition requires a caller-owned LockOwnerScope. Call LockOwnerScope.Enter() before acquiring or calling a helper that acquires.")
-    }
-
-    internal func RetainScopedAttempt(mode LockMode) PendingLockClaim? {
-        if let frame = LockOwnerScope.CurrentFrame {
-            return ClaimFrame(frame, mode)
-        }
-        return nil
-    }
-
-    private func ClaimFrame(frame LockOwnerScope, mode LockMode) PendingLockClaim {
-        let claim = PendingLockClaim(frame, mode)
-        frame.RetainAttempt()
-        return claim
-    }
-
-    internal func CreateRootOwner() LockOwner {
-        if let existing = CurrentSynchronousOwner {
-            if existing.HasAcquisitions {
-                throw InvalidOperationException("Call LockOwnerScope.Enter() before acquiring synchronous lock guards.")
-            }
-        }
-        return LockOwner()
-    }
-
-    internal func GetOrCreateForAcquire() LockOwner {
-        if let scoped = LockOwnerScope.CurrentOwner {
-            return scoped
-        }
-        if let existing = CurrentSynchronousOwner {
-            if existing.HasAcquisitions {
-                return existing
-            }
-        }
-        let fresh = LockOwner()
-        synchronousOwner.Value = fresh
-        return fresh
+        throw InvalidOperationException("Lock acquisition requires a caller-owned LockOwnerScope. Call LockOwnerScope.Enter() before acquiring or calling a helper that acquires.")
     }
 }

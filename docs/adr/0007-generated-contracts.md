@@ -19,8 +19,9 @@ preserves authored property order with `JsonPropertyOrder`. Output is UTF-8
 without BOM, with LF and no timestamps. SG024 reports generation ambiguities
 such as duplicate method keys across scopes, generated type names or callback
 identifiers after converting wire names to G# identifiers. Generated helper
-types and the unqualified framework names used by generated code are reserved
-in the same collision registry as schema-derived types.
+types and unqualified framework names used without type arguments are reserved
+in the same collision registry as schema-derived types. Generic-only uses,
+such as `Func[...]`, do not reserve the non-generic name.
 The [library build](../../src/Galaxy.Contracts/Galaxy.Contracts.gsproj) uses
 the bundle's existing build-only host-tool reference to generate sources in
 the per-build intermediate tree before `gsgen`. The generator is not a

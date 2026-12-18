@@ -127,6 +127,24 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
+    @Fact
+    public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
+        using let schema = SchemaFixture()
+        let names = []string{"Func", "Dictionary", "IReadOnlyList", "JsonTypeInfo", "List", "InvalidOperationException"}
+        let definitions = JsonObject()
+        for name in names {
+            definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")
+        }
+        schema.Api["$$defs"] = definitions
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        for name in names {
+            Assert.Contains("public partial class $name {", types, StringComparison.Ordinal)
+        }
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)

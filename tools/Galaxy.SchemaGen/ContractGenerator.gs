@@ -22,15 +22,15 @@ public shared class ContractGenerator {
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
                 "IContractRpcTransport", "OptionalMoney",
-                // Unqualified framework names used by the emitters or ContractSupport.gs.
-                "Array", "CancellationToken", "Dictionary", "Encoding", "Experimental", "ExperimentalAttribute",
-                "Func", "Guid", "IReadOnlyList", "JsonConverter", "JsonConverterAttribute", "JsonElement",
+                // Unqualified non-generic framework names used by the emitters or ContractSupport.gs.
+                "Array", "CancellationToken", "Encoding", "Experimental", "ExperimentalAttribute",
+                "Guid", "JsonConverter", "JsonConverterAttribute", "JsonElement",
                 "JsonEncodedText", "JsonException", "JsonExtensionData", "JsonExtensionDataAttribute", "JsonIgnore",
                 "JsonIgnoreAttribute", "JsonIgnoreCondition", "JsonPropertyName", "JsonPropertyNameAttribute",
                 "JsonPropertyOrder", "JsonPropertyOrderAttribute", "JsonSerializable", "JsonSerializableAttribute",
                 "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
                 "JsonSourceGenerationOptions", "JsonSourceGenerationOptionsAttribute", "JsonTokenType",
-                "JsonTypeInfo", "JsonValueKind", "List", "MemoryStream", "Stream", "StringComparer", "Task", "Type",
+                "JsonValueKind", "MemoryStream", "Stream", "StringComparer", "Task", "Type",
                 "Utf8JsonReader", "Utf8JsonWriter"
             }, StringComparer.Ordinal)
             let rpc = WireEmitter("RpcJsonContext", types, references)

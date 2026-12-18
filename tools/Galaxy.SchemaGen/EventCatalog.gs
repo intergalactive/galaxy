@@ -75,15 +75,19 @@ internal class EventCatalog {
             index++
             let tag = EventTag(references, container, branch, "type").Value
             let anchor = references.UpdateDynamicAnchor(container, nil)
-            let shape = ObjectShape(references, branch, anchor)
-            if tag == nil || tag == "" || !shape.Fields.TryGetValue("data", out let payload) {
+            let shape = ObjectShape(references, container, unconditionalOnly: true)
+            shape.Include(branch, anchor)
+            let branchShape = ObjectShape(references, branch, anchor)
+            let payloadShape = if shape.Fields.ContainsKey("data") { shape } else { branchShape }
+            if tag == nil || tag == "" || !payloadShape.Fields.TryGetValue("data", out let payload) {
                 errors.Add("SG031 $here: session event branches require an unambiguous type discriminator and data.")
                 continue
             }
             CheckNames(shape, here, errors)
-            let found = PublicEventCase(payload, shape.Anchors.GetValueOrDefault("data"), container,
-                shape.RequiresRawField("data"))
-            CheckCase(references, tag, branch, found, ObjectShape(references, branch, anchor, unconditionalOnly: true), here, errors)
+            CheckNames(branchShape, here, errors)
+            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), container,
+                shape.RequiresRawField("data") || branchShape.RequiresRawField("data"))
+            CheckCase(references, tag, branch, found, shape, here, errors)
         }
     }
 
@@ -198,26 +202,43 @@ internal class EventCatalog {
     }
 
     private func CheckVariants(references ApiReferences, tag string, node JsonElement, anchor JsonElement?, path string, errors List[string]) {
+        CheckVariant(references, tag, node, anchor, path, errors, List[(JsonElement, JsonElement?)](),
+            HashSet[(JsonElement, JsonElement?)]())
+    }
+
+    private func CheckVariant(references ApiReferences, tag string, node JsonElement, anchor JsonElement?, path string,
+                              errors List[string], ancestors List[(JsonElement, JsonElement?)],
+                              active HashSet[(JsonElement, JsonElement?)]) {
+        if !active.Add((node, anchor)) { return }
+        ancestors.Add((node, anchor))
+        var hasVariants = false
         for (site, binding) in EventSites(references, node, anchor) {
             for keyword in []string{"oneOf", "anyOf"} {
                 let branches = Field(site, keyword)
                 if branches.ValueKind != JsonValueKind.Array { continue }
                 for branch in branches.EnumerateArray() {
-                    let shape = ObjectShape(references, branch, binding, unconditionalOnly: true)
-                    let name = if tag == "user.message" { "type" } else { "kind" }
-                    let value = ResolveDiscriminator(references, ObjectShape(references, site, binding, unconditionalOnly: true),
-                        shape, name).Value ?? ""
-                    if tag == "user.message" {
-                        if EventProtocolV1.ExperimentalAttachment(value) &&
-                           !ExperimentalMarker(references, [](JsonElement, JsonElement?){(branch, binding)}) {
-                            errors.Add("SG030 $path/$value/x-stability: attachment requires x-stability: 'experimental'.")
-                        }
-                    } else if EventProtocolV1.PermissionFields.TryGetValue(value, out let fields) {
-                        CheckFields(references, tag, shape, fields, "$path/$value", errors)
-                    }
+                    hasVariants = true
+                    CheckVariant(references, tag, branch, binding, path, errors, ancestors, active)
                 }
             }
         }
+        if !hasVariants {
+            let shape = ObjectShape(references, default(JsonElement), unconditionalOnly: true)
+            for (schema, binding) in ancestors {
+                shape.Include(schema, binding)
+            }
+            let name = if tag == "user.message" { "type" } else { "kind" }
+            let value = IntersectStringLiterals(references, DiscriminatorSites(name, shape), requireLiteral: true).Value ?? ""
+            if tag == "user.message" {
+                if EventProtocolV1.ExperimentalAttachment(value) && !ExperimentalMarker(references, ancestors) {
+                    errors.Add("SG030 $path/$value/x-stability: attachment requires x-stability: 'experimental'.")
+                }
+            } else if EventProtocolV1.PermissionFields.TryGetValue(value, out let fields) {
+                CheckFields(references, tag, shape, fields, "$path/$value", errors)
+            }
+        }
+        ancestors.RemoveAt(ancestors.Count - 1)
+        let _ = active.Remove((node, anchor))
     }
 
     internal func PersistenceSource() string {

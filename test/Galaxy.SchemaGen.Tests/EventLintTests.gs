@@ -39,6 +39,28 @@ public class EventLintTests {
         fixture.Reject("SG029", "ephemeral")
     }
 
+    @Fact
+    public func EventBranchesIncludeTheCommonEnvelopePin() {
+        using let fixture = SchemaFixture()
+        let common = "\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true},\"data\":{}},"
+        let branch = "\"oneOf\":[{\"stability\":\"stable\",\"properties\":{\"type\":{\"const\":\"session.idle\"}}}]"
+        Write(fixture, common + branch)
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Write(fixture, common + branch.Replace("\"type\":", "\"ephemeral\":{\"const\":false},\"type\":"))
+        fixture.Reject("SG029", "session.idle")
+    }
+
+    @Fact
+    public func EventBranchesCheckNarrowedFieldsInCommonData() {
+        using let fixture = SchemaFixture()
+        let schema = "\"properties\":{\"data\":{\"properties\":{\"encryptedContent\":{}}}}," +
+            "\"oneOf\":[{\"stability\":\"stable\",\"properties\":{\"type\":{\"const\":\"assistant.message\"},\"data\":{}}}]"
+        Write(fixture, schema)
+        fixture.Reject("SG030", "encryptedContent")
+        Write(fixture, schema.Replace("\"encryptedContent\":{}", "\"encryptedContent\":{\"x-stability\":\"experimental\"}"))
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
     @Theory
     @InlineData("assistant.message", "encryptedContent")
     @InlineData("session.error", "url")
@@ -72,6 +94,32 @@ public class EventLintTests {
         Write(fixture, "\"events\":{\"user.message\":{\"stability\":\"stable\",\"properties\":{" +
             "\"attachments\":{\"items\":{\"oneOf\":[{\"properties\":{\"type\":{\"const\":\"github_file\"}}}]}}}}}")
         fixture.Reject("SG030", "github_file")
+    }
+
+    @Theory
+    @InlineData("permission.requested", "\"permissionRequest\":{\"properties\":{\"kind\":{\"const\":\"shell\"},\"stdinFor\":MARKER}}", "shell/stdinFor")
+    @InlineData("user.message", "\"attachments\":{\"items\":{\"allOf\":[MARKER,{\"properties\":{\"type\":{\"const\":\"github_file\"}}}]}}", "github_file")
+    public func DirectDiscriminatorsRequireExperimentalMarkers(tag string, payload string, member string) {
+        using let fixture = SchemaFixture()
+        let schema = "\"events\":{\"$tag\":{\"stability\":\"stable\",\"properties\":{$payload}}}"
+        Write(fixture, schema.Replace("MARKER", "{}"))
+        fixture.Reject("SG030", member)
+        Write(fixture, schema.Replace("MARKER", "{\"x-stability\":\"experimental\"}"))
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
+    @InlineData("oneOf")
+    @InlineData("anyOf")
+    public func PermissionVariantsCheckFieldsBesideTheChoice(keyword string) {
+        using let fixture = SchemaFixture()
+        let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
+            "\"permissionRequest\":{\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
+            "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\"}}}]}]}}}}"
+        Write(fixture, schema)
+        fixture.Reject("SG030", "shell/stdinFor")
+        Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
 
     @Fact

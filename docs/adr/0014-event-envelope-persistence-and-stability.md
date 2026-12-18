@@ -68,6 +68,10 @@ envelope declarations for both lint and generation:
   of the same name is unrelated. New pins and receipts join the generated
   persistence lookup. Emission-site overrides do not become schema pins.
 
+Lint evaluates each branch together with the enclosing envelope's unconditional
+rules. It checks stability markers on directly discriminated payloads and on
+choice arms, including fields inherited from beside the choice.
+
 ### Per-log state
 
 Call [EventEnvelopeWriter](../../src/Galaxy.Runtime.Core/Events/EventEnvelopeWriter.gs)

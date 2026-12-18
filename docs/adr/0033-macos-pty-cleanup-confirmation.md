@@ -39,14 +39,17 @@ candidate. A root exit status is not a cleanup result.
     parent query reported the PID, but current metadata did not corroborate
     ownership. Keep the PID and bind a readable start token only in a scan
     with a fresh membership report. Retiring an old identity does not discard
-    a fresh report for the same PID. Pending entries authorize no signals.
+    a fresh report for the same PID. Full BSD `ESRCH` clears all pending reports
+    for that PID; a token mismatch retires only the old token. Pending entries
+    authorize no signals.
     A bound pending entry blocks even when later queries omit it; full BSD
     `ESRCH`, a different token, verified zombie state, or corroboration
     resolves it. For a tokenless entry, any readable token resolves the old
     report; without a new report or independent identity evidence, the
-    occupant is not attributed to the PTY. The independent reserved-group
-    emptiness check still applies to zombies. An unverified parent query
-    makes only that scan unconfirmed.
+    occupant is not attributed to the PTY. Current group or session metadata
+    can corroborate membership even when the listings missed the PID. The
+    independent reserved-group emptiness check still applies to zombies. An
+    unverified parent query makes only that scan unconfirmed.
   - **Capture history:** retain confirmed identities for reporting after
     retirement; history neither authorizes signaling nor blocks confirmation.
     Confirmed identities retire on full BSD `ESRCH` or a different start token.

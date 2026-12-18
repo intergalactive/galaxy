@@ -977,6 +977,65 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinMetadataCorroboratesWithoutFreshListing() {
+        for byGroup in []bool{false, true} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            let member = DescendantEntry(20, 1, "20")
+            for step in 0 ... 3 {
+                let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                    if pid == 10 {
+                        return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+                    }
+                    if step == 0 {
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(
+                        20, 1, if byGroup && step == 1 { 10 } else { 20 }, -1, "20"), false)
+                }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+                if step == 0 { []int32{20} } else { Array.Empty[int32]() },
+                (_ int32) -> if !byGroup && step == 1 { 10 } else { 20 },
+                unresolved)
+                let expectedSource = if byGroup { DarwinMembershipSource.ProcessGroup } else { DarwinMembershipSource.Session }
+                if complete != (step != 0) || unresolved.ContainsKey(20) != (step == 0) ||
+                    tracker.IsActive(member) != (step != 0) ||
+                    (step != 0 && evidence[20].Source != expectedSource) {
+                    throw InvalidOperationException("Current group or session metadata must corroborate ownership even without a fresh listing.")
+                }
+            }
+        }
+    }
+
+    public func VerifyDarwinRetirementDistinguishesDisappearanceFromReuse() {
+        for (disappeared, pendingToken) in [](bool, string?){(true, nil), (false, nil), (false, "40"), (false, "20")} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            let captured = DescendantEntry(20, 1, "20")
+            tracker.Record(captured)
+            evidence[20] = DarwinMembershipEvidence(DarwinMembershipSource.ProcessGroup, "20")
+            unresolved[20] = pendingToken
+
+            let replacement = ProcessSnapshotEntry(20, 1, 20, 20, "40")
+            let state = ProcessTreeScanner.ClassifyCapturedProcess(captured,
+                if disappeared { ProcessReadState.Disappeared } else { ProcessReadState.Present },
+                if disappeared { nil } else { replacement }, false)
+            ProcessTreeScanner.RetireObservedIdentity(captured, state, tracker, evidence, unresolved)
+
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> if pid == 10 {
+                (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+            } else {
+                (ProcessReadState.Failed, nil, false)
+            }, (_ DescendantEntry) -> (true, Array.Empty[int32]()), nil, nil, unresolved)
+            let keepPending = !disappeared && pendingToken != "20"
+            if complete == keepPending || unresolved.ContainsKey(20) != keepPending ||
+                tracker.IsActive(captured) || tracker.History().Length != 1 || evidence.Count != 0 {
+                throw InvalidOperationException("BSD ESRCH must clear the PID's pending reports; replacement must retire only the old token.")
+            }
+        }
+    }
+
     public func VerifyDarwinPendingZombieDoesNotBlock() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
@@ -1039,8 +1098,8 @@ public shared class SpikeS3AcceptanceChecks {
             (ProcessReadState, ProcessSnapshotEntry?, bool, CapturedProcessState){
                 (ProcessReadState.Present, owned, false, CapturedProcessState.Live),
                 (ProcessReadState.Present, owned, true, CapturedProcessState.Zombie),
-                (ProcessReadState.Present, replacement, false, CapturedProcessState.Gone),
-                (ProcessReadState.Disappeared, nil, false, CapturedProcessState.Gone),
+                (ProcessReadState.Present, replacement, false, CapturedProcessState.Replaced),
+                (ProcessReadState.Disappeared, nil, false, CapturedProcessState.Disappeared),
                 (ProcessReadState.Failed, nil, false, CapturedProcessState.Unknown)
             } {
             if ProcessTreeScanner.ClassifyCapturedProcess(captured, state, row, zombie) != expected {

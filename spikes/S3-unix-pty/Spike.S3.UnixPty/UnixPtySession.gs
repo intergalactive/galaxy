@@ -525,7 +525,7 @@ public class UnixPtySession : IDisposable {
                 darwinMembership,
                 darwinPending,
                 (pid int32, token string?) -> descendantTracker.ObserveIdentity(pid, token),
-                (entry DescendantEntry) -> RetireDescendantLocked(entry)
+                (entry DescendantEntry, state CapturedProcessState) -> RetireDescendantLocked(entry, state)
             )
             if reserved && !HasReservationLocked() {
                 // Discard observations made while ownership could have changed.
@@ -545,25 +545,20 @@ public class UnixPtySession : IDisposable {
         }
     }
 
-    private func RetireDescendantLocked(entry DescendantEntry) {
+    private func RetireDescendantLocked(entry DescendantEntry, state CapturedProcessState) {
         if entry.Pid == rootPid {
             return
         }
-        descendantTracker.Retire(entry)
-        if darwinMembership.TryGetValue(entry.Pid, out let evidence) && evidence.StartTimeToken == entry.StartTimeToken {
-            let _ = darwinMembership.Remove(entry.Pid)
-        }
+        ProcessTreeScanner.RetireObservedIdentity(entry, state, descendantTracker, darwinMembership, darwinPending)
     }
 
     private func ObserveActiveDescendant(entry DescendantEntry) CapturedProcessState {
         lock signalLock {
             if !descendantTracker.IsActive(entry) {
-                return CapturedProcessState.Gone
+                return CapturedProcessState.Disappeared
             }
             let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
-            if state == CapturedProcessState.Gone {
-                RetireDescendantLocked(entry)
-            }
+            RetireDescendantLocked(entry, state)
             return state
         }
     }
@@ -608,10 +603,10 @@ public class UnixPtySession : IDisposable {
         }
         try {
             let state = ProcessTreeScanner.ObserveCapturedProcess(entry)
-            if state == CapturedProcessState.Gone {
+            if state == CapturedProcessState.Disappeared || state == CapturedProcessState.Replaced {
                 lock signalLock {
                     if descendantTracker.IsActive(entry) {
-                        RetireDescendantLocked(entry)
+                        RetireDescendantLocked(entry, state)
                     }
                 }
             }

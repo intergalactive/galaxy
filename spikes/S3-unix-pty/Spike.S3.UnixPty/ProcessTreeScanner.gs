@@ -39,7 +39,8 @@ internal enum ProcessReadState {
 }
 
 internal enum CapturedProcessState {
-    Gone,
+    Disappeared,
+    Replaced,
     Zombie,
     Unknown,
     Live
@@ -116,7 +117,7 @@ public shared class ProcessTreeScanner {
         darwinMembership Dictionary[int32, DarwinMembershipEvidence]? = nil,
         darwinPending Dictionary[int32, string?]? = nil,
         observeIdentity Action[int32, string?]? = nil,
-        retireIdentity Action[DescendantEntry]? = nil
+        retireIdentity Action[DescendantEntry, CapturedProcessState]? = nil
     ) []DescendantEntry {
         let snapshot = if OperatingSystem.IsMacOS() {
             ReadProcessSnapshotMacOS(
@@ -372,7 +373,7 @@ public shared class ProcessTreeScanner {
         rootPid int32, pgid int32, sid int32?, tracked []DescendantEntry,
         evidence Dictionary[int32, DarwinMembershipEvidence], unresolved Dictionary[int32, string?],
         observeIdentity Action[int32, string?]?,
-        retireIdentity Action[DescendantEntry]?
+        retireIdentity Action[DescendantEntry, CapturedProcessState]?
     ) ProcessSnapshot {
         let pending = HashSet[int32]()
         var complete = true
@@ -514,18 +515,14 @@ public shared class ProcessTreeScanner {
                 source = previous.Source
             }
             let isTracked = tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken)
-            // A later read can resolve a tokenless report, but cannot attribute
-            // its occupant without a new report or an independently bound identity.
-            if pid != rootPid && !freshReport && !matchesPending && source == DarwinMembershipSource.None && !isTracked {
-                let _ = evidence.Remove(pid)
-                let _ = entries.Remove(pid)
-                continue
-            }
+            // Metadata can show membership that started after the PID lists
+            // were read; it corroborates ownership independently of a stale hit.
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
             var observedSid = entry.SessionId
             if sid != nil && !zombie && readSessionId != nil {
                 observedSid = readSessionId(pid)
-                if observedSid < 0 {
+                if observedSid < 0 && (pid == rootPid || freshReport || matchesPending ||
+                    source != DarwinMembershipSource.None || isTracked || inGroup) {
                     // This is missing membership evidence, not a missing identity.
                     complete = false
                 }
@@ -633,12 +630,31 @@ public shared class ProcessTreeScanner {
         return ClassifyCapturedProcess(entry, state, observed, zombie)
     }
 
-    private func VerifyCapturedIdentity(entry DescendantEntry, retireIdentity Action[DescendantEntry]?) bool {
+    private func VerifyCapturedIdentity(
+        entry DescendantEntry, retireIdentity Action[DescendantEntry, CapturedProcessState]?
+    ) bool {
         let state = ObserveCapturedProcess(entry)
-        if state == CapturedProcessState.Gone {
-            retireIdentity?.Invoke(entry)
+        if state == CapturedProcessState.Disappeared || state == CapturedProcessState.Replaced {
+            retireIdentity?.Invoke(entry, state)
         }
         return state == CapturedProcessState.Live || state == CapturedProcessState.Zombie
+    }
+
+    internal func RetireObservedIdentity(
+        entry DescendantEntry, state CapturedProcessState, tracker DescendantTracker,
+        evidence Dictionary[int32, DarwinMembershipEvidence], pending Dictionary[int32, string?]
+    ) {
+        if state != CapturedProcessState.Disappeared && state != CapturedProcessState.Replaced {
+            return
+        }
+        tracker.Retire(entry)
+        if evidence.TryGetValue(entry.Pid, out let owned) && owned.StartTimeToken == entry.StartTimeToken {
+            let _ = evidence.Remove(entry.Pid)
+        }
+        if state == CapturedProcessState.Disappeared ||
+            (pending.TryGetValue(entry.Pid, out let token) && token == entry.StartTimeToken) {
+            let _ = pending.Remove(entry.Pid)
+        }
     }
 
     internal func ClassifyCapturedProcess(
@@ -648,13 +664,13 @@ public shared class ProcessTreeScanner {
         zombie bool
     ) CapturedProcessState {
         if state == ProcessReadState.Disappeared {
-            return CapturedProcessState.Gone
+            return CapturedProcessState.Disappeared
         }
         if state == ProcessReadState.Failed || observed == nil {
             return CapturedProcessState.Unknown
         }
         if observed.Pid != entry.Pid || observed.StartTimeToken != entry.StartTimeToken {
-            return CapturedProcessState.Gone
+            return CapturedProcessState.Replaced
         }
         return if zombie { CapturedProcessState.Zombie } else { CapturedProcessState.Live }
     }

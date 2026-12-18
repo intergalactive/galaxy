@@ -515,6 +515,16 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
+    public func ProcessTreeScanner_DarwinMetadataCorroboratesWithoutFreshListing() {
+        SpikeS3AcceptanceChecks.VerifyDarwinMetadataCorroboratesWithoutFreshListing()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinRetirementDistinguishesDisappearanceFromReuse() {
+        SpikeS3AcceptanceChecks.VerifyDarwinRetirementDistinguishesDisappearanceFromReuse()
+    }
+
+    @Fact
     public func ProcessTreeScanner_DarwinPendingZombieDoesNotBlock() {
         SpikeS3AcceptanceChecks.VerifyDarwinPendingZombieDoesNotBlock()
     }

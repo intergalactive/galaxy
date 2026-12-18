@@ -24,6 +24,7 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       # Skipped (non-PR), missing, or failed classification always means full CI.
       run_product_matrix: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
@@ -52,6 +53,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
     env:
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
     strategy:
@@ -186,12 +188,14 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
 
-      - name: Upload TRX test results
+      - name: Upload TRX and test hang diagnostics
         if: ${{ always() && matrix.runner_mode == 'native' }}
         uses: actions/upload-artifact@v4
         with:
           name: trx-${{ matrix.rid }}
-          path: artifacts/trx/${{ matrix.rid }}/*.trx
+          path: |
+            artifacts/trx/${{ matrix.rid }}/*.trx
+            artifacts/trx/${{ matrix.rid }}/*Sequence_*.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -221,6 +225,7 @@ jobs:
     needs: [changes, build-and-test]
     if: ${{ !cancelled() && needs.changes.outputs.run_product_matrix == 'true' && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -244,6 +249,7 @@ jobs:
   spikecheck:
     name: spikecheck
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

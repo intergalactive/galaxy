@@ -114,6 +114,19 @@ func Field(schema JsonElement, key string) JsonElement {
     return default(JsonElement)
 }
 
+func HasApplicableConditional(schema JsonElement) bool ->
+    Field(schema, "if").ValueKind != JsonValueKind.Undefined &&
+    (Field(schema, "then").ValueKind != JsonValueKind.Undefined || Field(schema, "else").ValueKind != JsonValueKind.Undefined)
+
+func IsNonAssertingSchemaKeyword(schema JsonElement, name string) bool {
+    return switch name {
+        case "if" or "then" or "else": !HasApplicableConditional(schema)
+        case "$$comment" or "title" or "description" or "examples" or "default" or "deprecated" or "readOnly" or "writeOnly" or
+             "contentEncoding" or "contentMediaType" or "contentSchema" or "x-secret" or "x-stability" or "x-feature": true
+        default: false
+    }
+}
+
 func HasPatternProperties(schema JsonElement) bool {
     let type = Field(schema, "type")
     if (type.ValueKind == JsonValueKind.String && type.GetString() != "object") ||
@@ -293,8 +306,10 @@ internal class ObjectShape {
             }
         }
         if !unconditionalOnly {
-            for key in []string{"then", "else"} {
-                let _ = Collect(Field(schema, key), anchor, false, true, true)
+            if HasApplicableConditional(schema) {
+                for key in []string{"then", "else"} {
+                    let _ = Collect(Field(schema, key), anchor, false, true, true)
+                }
             }
             for key in []string{"dependentSchemas", "dependencies"} {
                 let branches = Field(schema, key)

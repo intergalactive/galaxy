@@ -442,11 +442,11 @@ internal partial class WireEmitter {
 }
 
 func HasShapeSiblings(schema JsonElement, except string = "") bool {
-    if HasPatternProperties(schema) {
+    if HasPatternProperties(schema) || HasApplicableConditional(schema) {
         return true
     }
     for key in []string{"type", "properties", "required", "additionalProperties", "allOf", "oneOf", "anyOf",
-                       "then", "else", "dependentSchemas", "dependencies",
+                       "dependentSchemas", "dependencies",
                        "items", "const", "enum", "format", "x-type", "x-extensible-enum", "x-money", "money"} {
         if key != except && Field(schema, key).ValueKind != JsonValueKind.Undefined {
             return true

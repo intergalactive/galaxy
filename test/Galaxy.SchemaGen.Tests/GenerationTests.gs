@@ -33,6 +33,9 @@ public class GenerationTests {
             "\"NestedChoice\":{\"$$ref\":\"#/$$defs/Absent\",\"const\":\"only-one-arm\"}," +
             "\"ObjectHints\":{\"const\":\"fixed\",\"properties\":{\"label\":{\"type\":\"string\"}}}," +
             "\"Negation\":{\"const\":\"fixed\",\"not\":{\"const\":\"other\"}}," +
+            "\"InertIf\":{\"const\":\"fixed\",\"if\":{\"type\":\"integer\"}}," +
+            "\"OrphanElse\":{\"const\":\"fixed\",\"else\":false}," +
+            "\"ActiveIf\":{\"const\":\"fixed\",\"if\":false,\"else\":{\"type\":\"integer\"}}," +
             "\"RecursiveTarget\":{\"$$id\":\"recursive-target\",\"$$recursiveAnchor\":true,\"const\":\"other\"}," +
             "\"DualRef\":{\"const\":\"fixed\",\"$$ref\":\"#/$$defs/Single\",\"$$recursiveRef\":\"#/$$defs/RecursiveTarget\"}," +
             "\"DualRefBare\":{\"$$ref\":\"#/$$defs/Single\",\"$$recursiveRef\":\"#/$$defs/RecursiveTarget\"}," +
@@ -58,6 +61,9 @@ public class GenerationTests {
             ("NestedChoice", StringLiteralState.Unsupported, nil, false),
             ("ObjectHints", StringLiteralState.Unsupported, nil, false),
             ("Negation", StringLiteralState.Unsupported, nil, false),
+            ("InertIf", StringLiteralState.Literal, "fixed", false),
+            ("OrphanElse", StringLiteralState.Literal, "fixed", false),
+            ("ActiveIf", StringLiteralState.Unsupported, nil, false),
             ("DualRef", StringLiteralState.Unsupported, nil, false),
             ("DualRefBare", StringLiteralState.Unsupported, nil, false)
         } {
@@ -160,6 +166,13 @@ public class GenerationTests {
     @InlineData("\"additionalProperties\":{},", "")
     @InlineData("\"patternProperties\":{\"^type$\":{\"description\":\"Event tag\",\"deprecated\":false}},", "")
     @InlineData("\"additionalProperties\":{\"title\":\"Any member\",\"examples\":[\"sample\"]},", "")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":{\"type\":\"integer\"}}},", "")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"then\":false}},", "")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"if\":true,\"then\":false}},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":false},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"not\":{}}},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"type\":\"string\"}},", "unsupported discriminator 'type'")
+    @InlineData("\"patternProperties\":{\"^type$\":{\"$$ref\":\"#/$$defs/Missing\"}},", "unsupported discriminator 'type'")
     @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},", "")
     @InlineData("\"if\":{\"$$ref\":\"#/$$defs/Missing\"},\"else\":false,", "Unresolved schema reference '#/$$defs/Missing'")
     public func EventDispatchIgnoresInertTagScopes(enclosing string, errorText string) {

@@ -523,14 +523,10 @@ func HasDiscriminatorMapConstraint(
                 }
             }
         }
-        let condition = Field(schema, "if")
-        let thenCase = Field(schema, "then")
-        let elseCase = Field(schema, "else")
-        if condition.ValueKind != JsonValueKind.Undefined &&
-           (thenCase.ValueKind != JsonValueKind.Undefined || elseCase.ValueKind != JsonValueKind.Undefined) {
-            pending.Push((condition, anchor))
-            pending.Push((thenCase, anchor))
-            pending.Push((elseCase, anchor))
+        if HasApplicableConditional(schema) {
+            for keyword in []string{"if", "then", "else"} {
+                pending.Push((Field(schema, keyword), anchor))
+            }
         }
         pending.Push((Field(schema, "not"), anchor))
         for keyword in []string{"dependentSchemas", "dependencies"} {
@@ -547,8 +543,7 @@ func HasDiscriminatorMapConstraint(
 
 func AllowsAllPropertyValues(schema JsonElement) bool ->
     (schema.ValueKind is JsonValueKind.True or JsonValueKind.Undefined) ||
-    (schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().All(entry ->
-        IsSchemaAnnotation(entry.Name) || (entry.Name is "contentEncoding" or "contentMediaType" or "contentSchema")))
+    (schema.ValueKind == JsonValueKind.Object && schema.EnumerateObject().All(entry -> IsNonAssertingSchemaKeyword(schema, entry.Name)))
 
 func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement, JsonElement?)] {
     if shape.Declarations.TryGetValue(name, out let declarations) {

@@ -29,10 +29,12 @@ constraining `patternProperties` rule that may match `kind`, or a
 constraining `additionalProperties` rule at a schema site that does not
 name `kind`, prevents dispatch. A named field at another site does not
 exempt it from that rule. Allow-all rules (`true`, empty schemas, and
-annotation-only schemas) and standalone `if` without `then` or `else`
-do not restrict the tag. Unproved choices, including references unresolved
-only by the inference scan, use the existing DTO or raw JSON representation
-instead of failing generation.
+schemas containing only annotations or inactive conditionals) do not
+restrict the tag. Payload projection and tag analysis use the same test:
+`if` applies only when accompanied by `then` or `else`, and an orphan
+`then` or `else` applies nothing. Unproved choices, including references
+unresolved only by the inference scan, use the existing DTO or raw JSON
+representation instead of failing generation.
 
 The explicit session-event container still diagnoses ambiguous, unsupported,
 or conflicting tags at the authored branch. This does not change how a

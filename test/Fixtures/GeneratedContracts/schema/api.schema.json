@@ -55,6 +55,19 @@
         "then": { "required": ["kind"], "properties": { "kind": { "const": "labelled" } } }
       }]
     },
+    "OrphanConditionalChoice": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["kind"],
+          "properties": { "kind": { "const": "first" } },
+          "additionalProperties": true,
+          "then": { "properties": { "value": { "type": "integer" } } },
+          "else": { "properties": { "other": { "type": "integer" } } }
+        },
+        { "required": ["kind"], "properties": { "kind": { "const": "second" } } }
+      ]
+    },
     "ConditionalContainer": {
       "properties": {
         "variant": {

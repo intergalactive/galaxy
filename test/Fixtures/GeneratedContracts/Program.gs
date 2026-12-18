@@ -161,6 +161,10 @@ func CheckConditionalTags() {
     let data = JsonSerializer.Deserialize(wire, rpc.ConditionalTag)
     Check(data.Kind == "labelled" && data.Note == "sample" && JsonSerializer.Serialize(data, rpc.ConditionalTag) == wire,
           "conditional kind remains a projected field")
+    let orphanWire = "{\"kind\":\"first\",\"value\":\"text\",\"other\":\"also text\"}"
+    let orphan = JsonSerializer.Deserialize(orphanWire, rpc.OrphanConditionalChoice)
+    Check(orphan is OrphanConditionalChoiceFirst && JsonSerializer.Serialize(orphan, rpc.OrphanConditionalChoice) == orphanWire,
+          "orphan then and else do not project fields into a typed arm")
     for nested in []string{"{\"variant\":{}}", "{\"variant\":$wire}"} {
         let value = JsonSerializer.Deserialize(nested, rpc.ConditionalContainer)
         Check(value.Variant != nil && JsonSerializer.Serialize(value, rpc.ConditionalContainer) == nested,

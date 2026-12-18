@@ -117,7 +117,9 @@ public class ProcessContainment : IAsyncDisposable {
             await release
         } catch (ex Exception) {
             if let original = terminationFailure {
-                throw AggregateException("Process containment termination and release both failed.", original, ex)
+                if !Object.ReferenceEquals(original, ex) {
+                    throw AggregateException("Process containment termination and release both failed.", original, ex)
+                }
             }
             rethrow
         }

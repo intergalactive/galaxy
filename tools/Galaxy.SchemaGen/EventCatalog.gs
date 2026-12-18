@@ -20,6 +20,29 @@ func EventEnvelopeDefaults() JsonElement -> JsonElement.Parse(
     "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true}," +
     "\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}}")
 
+func HasEventDispatch(root JsonElement, dispatch JsonElement, envelope JsonElement) bool ->
+    []JsonElement{root, dispatch, envelope}.Any(container ->
+        !IsRawJson(container) && Field(container, "oneOf").ValueKind == JsonValueKind.Array)
+
+func EventVariantProperties(references ApiReferences, variant JsonElement, envelope JsonElement) JsonElement {
+    if IsRawJson(variant) { return default(JsonElement) }
+    let parts = Field(variant, "allOf")
+    if parts.ValueKind != JsonValueKind.Array || envelope.ValueKind == JsonValueKind.Undefined {
+        return default(JsonElement)
+    }
+    let outer = Field(variant, "properties").ValueKind == JsonValueKind.Object
+    let count = parts.GetArrayLength()
+    if count != (if outer { 1 } else { 2 }) { return default(JsonElement) }
+    for i in Enumerable.Range(0, count) {
+        let part = parts[i]
+        if part.ValueKind == JsonValueKind.Object && part.GetPropertyCount() == 1 &&
+           references.Resolve(part, Field(part, "$$ref"))?.Equals(envelope) == true {
+            return if outer { variant } else { parts[1 - i] }
+        }
+    }
+    return default(JsonElement)
+}
+
 func EventTag(references ApiReferences, container JsonElement, branch JsonElement, name string) StringLiteralResolution {
     let anchor = references.UpdateDynamicAnchor(container, nil)
     if HasDiscriminatorMapConstraint(references, container, nil, name, skipChoice: true) ||
@@ -53,25 +76,26 @@ internal class EventCatalog {
         } else if events.ValueKind != JsonValueKind.Undefined {
             errors.Add("SG031 $path/events: expected an event payload map.")
         }
+        let (envelope, _, _) = SpecialEventDefinition(root, "SessionEventEnvelope")
         for name in []string{"SessionEvent", "SessionEventEnvelope"} {
             let (container, location, duplicate) = SpecialEventDefinition(root, name)
             if duplicate {
                 errors.Add("SG024: Duplicate generated type '$name'.")
                 continue
             }
-            CheckContainer(references, container, "$path$location", errors)
+            CheckContainer(references, container, envelope, "$path$location", errors)
         }
         let (writer, writerLocation, _) = SpecialEventDefinition(root, "SessionEventWriterEnvelope")
         CheckNames(ObjectShape(references, writer), "$path$writerLocation", errors)
-        CheckContainer(references, root, path, errors)
+        CheckContainer(references, root, envelope, path, errors)
     }
 
-    private func CheckContainer(references ApiReferences, container JsonElement, path string, errors List[string]) {
-        CheckBranches(references, container, path, errors)
+    private func CheckContainer(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
+        CheckBranches(references, container, envelope, path, errors)
         CheckNames(ObjectShape(references, container), path, errors)
     }
 
-    private func CheckBranches(references ApiReferences, container JsonElement, path string, errors List[string]) {
+    private func CheckBranches(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
         if IsRawJson(container) { return }
         let alternatives = Field(container, "oneOf")
         if alternatives.ValueKind != JsonValueKind.Array { return }
@@ -91,7 +115,15 @@ internal class EventCatalog {
             }
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
-            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch)
+            let declaration = ResolveSchema(references, branch, anchor)
+            let own = EventVariantProperties(references, declaration, envelope)
+            let ownPayload = Field(Field(own, "properties"), "data")
+            let found = if ownPayload.ValueKind != JsonValueKind.Undefined {
+                let declarationAnchor = references.UpdateDynamicAnchor(declaration, anchor)
+                PublicEventCase(ownPayload, references.UpdateDynamicAnchor(own, declarationAnchor), branch)
+            } else {
+                PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch)
+            }
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
     }

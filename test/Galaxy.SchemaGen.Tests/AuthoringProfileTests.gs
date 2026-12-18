@@ -8,7 +8,7 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class AuthoringProfileTests {
-    private const EventRequired string = "\"id\",\"timestamp\",\"parentId\",\"type\",\"data\""
+    private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
 
     @Fact
     public func SharedRootEventDataCannotBypassTheNamedDispatch() {
@@ -17,7 +17,7 @@ public class AuthoringProfileTests {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"allOf\":[$EventBase]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\",\"properties\":{\"notice\":{\"type\":\"string\"}}}}}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
@@ -57,58 +57,57 @@ public class AuthoringProfileTests {
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
-    @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public func EventVariantCannotChangeTheSharedEnvelopeMemberType(authored bool) {
+    @Fact
+    public func EventVariantMustInheritTheWireSchemaNotJustListRequiredNames() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(path))!!
-        let definitions = root["definitions"]!!.AsObject()
-        if !authored {
-            let _ = definitions.Remove("SessionEventEnvelope")
-        }
+        let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
-            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"},\"agentId\":{\"type\":\"integer\"}}}")
+        let variant = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\"," +
+            "\"required\":[\"id\",\"timestamp\",\"parentId\",\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}}}")!!
+        definitions["Case"] = variant
         File.WriteAllText(path, root.ToJsonString())
-        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/properties/agentId:",
-            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+        let error = Assert.Single(SchemaLint.Check(fixture.Dir))
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case:", error, StringComparison.Ordinal)
+        Assert.Contains("compose SessionEventEnvelope", error, StringComparison.Ordinal)
 
-        definitions["Case"]!!["properties"]!!["agentId"] = JsonNode.Parse("{\"type\":\"string\",\"description\":\"Assigned agent\"}")
+        definitions["PretendEnvelope"] = JsonNode.Parse("{\"type\":\"object\"}")
+        variant["allOf"] = JsonNode.Parse("[{\"$$ref\":\"#/definitions/PretendEnvelope\"}]")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Equal(error, Assert.Single(SchemaLint.Check(fixture.Dir)))
+
+        variant["allOf"] = JsonNode.Parse("[$EventBase]")
+        let _ = variant.AsObject().Remove("required")
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        variant["required"] = JsonNode.Parse("[\"undefined\"]")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Contains("no inherited or own schema: undefined",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
-    @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public func EventVariantMustRequireSharedOpaqueFieldsEvenWithoutRedeclaringThem(redeclared bool) {
+    @Fact
+    public func DispatchEnvelopeMustRequireDataEvenWhenTheVariantDeclaresIt() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!
         let envelope = definitions["SessionEventEnvelope"]!!
-        envelope["required"]!!.AsArray().Add("metadata")
-        envelope["properties"]!!["metadata"] = JsonNode.Parse("{\"x-raw-json\":true}")
+        let required = envelope["required"]!!.DeepClone()
+        envelope["required"] = JsonNode.Parse("[\"id\",\"timestamp\",\"parentId\",\"type\"]")
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        let variant = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
-            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}}}")!!
-        definitions["Case"] = variant
-        if redeclared {
-            variant["properties"]!!["metadata"] = JsonNode.Parse("{\"x-raw-json\":true}")
-        }
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"allOf\":[$EventBase]," +
+            "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}}}")
         File.WriteAllText(path, root.ToJsonString())
         let error = Assert.Single(SchemaLint.Check(fixture.Dir))
-        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/required:", error, StringComparison.Ordinal)
-        Assert.Contains("metadata", error, StringComparison.Ordinal)
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/SessionEventEnvelope/required:", error, StringComparison.Ordinal)
+        Assert.Contains("require 'data'", error, StringComparison.Ordinal)
+        Assert.Contains(error, ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
 
-        if redeclared {
-            variant["required"]!!.AsArray().Add("metadata")
-        } else {
-            definitions["RequiresMetadata"] = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"metadata\"]}")
-            variant["allOf"] = JsonNode.Parse("[{\"$$ref\":\"#/definitions/RequiresMetadata\"}]")
-        }
+        envelope["required"] = required
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }
@@ -123,7 +122,7 @@ public class AuthoringProfileTests {
         definitions["SessionEventEnvelope"]!!["properties"]!!["metrics"] =
             JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"label\":{\"type\":\"string\"}}}")
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
-        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[$EventRequired]," +
+        definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"allOf\":[$EventBase]," +
             "\"properties\":{\"type\":{\"const\":\"fixture.notice\"},\"data\":{\"type\":\"object\"}," +
             "\"metrics\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"x-raw-json\":true}}}}}")
         File.WriteAllText(path, root.ToJsonString())
@@ -133,7 +132,8 @@ public class AuthoringProfileTests {
         definitions["Case"]!!["properties"]!!["metrics"]!!["properties"]!!["count"] =
             JsonNode.Parse("{\"$$ref\":\"#/definitions/Count\"}")
         File.WriteAllText(path, root.ToJsonString())
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Contains("property also declared by the shared event envelope",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Theory
@@ -178,21 +178,28 @@ public class AuthoringProfileTests {
         let owner = if key == "kind" { "Decision" } else { "SessionEvent" }
         let first = if literal == "const" { "\"const\":\"first\"" } else { "\"enum\":[\"first\"]" }
         let marker = if key == "kind" { "" } else { "\"stability\":\"experimental\"," }
-        let required = if key == "type" { EventRequired } else { "\"$key\"" }
-        definitions["BaseCase"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"object\"}}}")
+        let required = if key == "type" { "" } else { "\"$key\"" }
+        let baseArm = if key == "type" { EventBase } else { "{\"$$ref\":\"#/definitions/BaseCase\"}" }
+        let firstData = if key == "type" { ",\"data\":{\"type\":\"object\"}" } else { "" }
+        let secondBase = if key == "type" { "\"allOf\":[$EventBase]," } else { "" }
+        if key == "kind" {
+            definitions["BaseCase"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"object\"}}}")
+        }
         definitions["FirstCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[$required],\"allOf\":[" +
-            "{\"type\":\"object\",\"properties\":{\"$key\":{$first,\"maxLength\":20}}}," +
-            "{\"$$ref\":\"#/definitions/BaseCase\"}]}")
-        definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[$required]," +
+            "{\"type\":\"object\",\"properties\":{\"$key\":{$first,\"maxLength\":20}$firstData}}," +
+            "$baseArm]}")
+        definitions["SecondCase"] = JsonNode.Parse("{$marker\"type\":\"object\",\"required\":[$required],$secondBase" +
             "\"properties\":{\"$key\":{\"const\":\"second\"},\"data\":{\"type\":\"object\"}}}")
         definitions[owner] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/FirstCase\"},{\"$$ref\":\"#/definitions/SecondCase\"}]}")
         File.WriteAllText(path, root.ToJsonString())
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.True(errors.Length == 0, string.Join("\n", errors))
 
         let output = Path.Combine(fixture.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(fixture.Dir, output))
         let generated = File.ReadAllText(Path.Combine(output, if key == "kind" { "RpcTypes.g.gs" } else { "SessionEvents.g.gs" }))
         Assert.Contains("case \"first\":", generated, StringComparison.Ordinal)
+        if key == "type" { Assert.Contains("public let Data FirstData", generated, StringComparison.Ordinal) }
 
         let second = definitions["SecondCase"]!!["properties"]!!
         let pointer = "$file#/definitions/$owner/oneOf/1:"

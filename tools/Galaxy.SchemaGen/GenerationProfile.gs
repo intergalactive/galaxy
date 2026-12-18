@@ -35,6 +35,20 @@ internal shared class GenerationProfile {
         let visible = HashSet[JsonElement](sites.Select(site -> site.Item1))
         let references = inputs.References
         let document = inputs.Documents["session-events.schema.json"]
+        let (envelope, _, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
+        let (dispatch, _, _) = SpecialEventDefinition(document, "SessionEvent")
+        let variants = HashSet[JsonElement]()
+        for container in []JsonElement{document, dispatch, envelope} {
+            let arms = Field(container, "oneOf")
+            if arms.ValueKind != JsonValueKind.Array || IsRawJson(container) { continue }
+            for arm in arms.EnumerateArray() {
+                if RefArm(arm) {
+                    if let variant = references.Resolve(arm, Field(arm, "$$ref")) {
+                        let _ = variants.Add(variant)
+                    }
+                }
+            }
+        }
         CheckWriter(document, inputs.Errors)
         for (node, path) in sites {
             if IsRawJson(node) {
@@ -60,10 +74,11 @@ internal shared class GenerationProfile {
                 }
             }
             if Field(node, "allOf").ValueKind == JsonValueKind.Array {
-                CheckComposition(references, node, path, inputs.Errors)
+                CheckComposition(references, node, path, inputs.Errors,
+                    variants.Contains(node) && EventVariantProperties(references, node, envelope).ValueKind == JsonValueKind.Object)
             }
             if Field(node, "oneOf").ValueKind == JsonValueKind.Array {
-                CheckUnion(references, node, path, inputs.Errors)
+                CheckUnion(references, node, path, inputs.Errors, envelope)
             }
         }
         if inputs.Errors.Count == 0 {
@@ -110,7 +125,7 @@ internal shared class GenerationProfile {
         if dispatch.ValueKind == JsonValueKind.Object && Field(dispatch, "oneOf").ValueKind != JsonValueKind.Array {
             Error(errors, "session-events.schema.json#$dispatchLocation", "SessionEvent must declare its dispatch choice directly")
         }
-        let (envelope, _, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
+        let (envelope, envelopeLocation, _) = SpecialEventDefinition(document, "SessionEventEnvelope")
         if envelope.ValueKind != JsonValueKind.Undefined {
             let resolved = ResolveSchema(references, envelope)
             if IsRawJson(resolved) || DeclaredTypes.ForWire(references, envelope, nil) != DeclaredTypes.Object ||
@@ -120,6 +135,17 @@ internal shared class GenerationProfile {
             }
         }
         let common = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
+        if HasEventDispatch(document, dispatch, envelope) {
+            for wire in []string{"type", "data"} {
+                if !common.Fields.ContainsKey(wire) || !common.Required.Contains(wire) {
+                    let owner = ResolveSchema(references, envelope)
+                    let path = if owner.ValueKind == JsonValueKind.Undefined {
+                        "session-events.schema.json#$envelopeLocation"
+                    } else { references.PathOf(owner) }
+                    Error(errors, "$path/required", "the shared event envelope must declare and require '$wire'")
+                }
+            }
+        }
         let rootShape = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
         if rootShape.Fields.TryGetValue("data", out let rootData) &&
            !rootData.Equals(common.Fields.GetValueOrDefault("data")) {
@@ -141,7 +167,6 @@ internal shared class GenerationProfile {
 
     private func CheckVariantEnvelopes(document JsonElement, dispatch JsonElement, envelope JsonElement,
                                        common ObjectShape, references ApiReferences, errors List[string]) {
-        let defaults = EventEnvelopeDefaults()
         let reported = HashSet[JsonElement]()
         let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
         for container in []JsonElement{document, dispatch, envelope} {
@@ -149,31 +174,31 @@ internal shared class GenerationProfile {
             if arms.ValueKind != JsonValueKind.Array { continue }
             let anchor = references.UpdateDynamicAnchor(container, nil)
             for arm in arms.EnumerateArray() {
+                let declaration = ResolveSchema(references, arm, anchor)
+                let own = EventVariantProperties(references, declaration, envelope)
+                let properties = Field(own, "properties")
+                if properties.ValueKind != JsonValueKind.Object { continue }
                 let variant = ObjectShape(references, arm, anchor, unconditionalOnly: true, opaqueRaw: true)
-                let missing = common.Required.Where(wire -> !variant.Required.Contains(wire)).Order(StringComparer.Ordinal).ToArray()
-                if missing.Length > 0 {
-                    let declaration = ResolveSchema(references, arm, anchor)
-                    let path = references.PathOf(declaration)
-                    let suffix = if Field(declaration, "required").ValueKind == JsonValueKind.Array { "/required" } else { "" }
-                    Error(errors, "$path$suffix", "variant must require shared envelope fields: ${string.Join(", ", missing)}")
+                let undeclared = variant.Required.Where(wire -> !variant.Fields.ContainsKey(wire)).Order(StringComparer.Ordinal).ToArray()
+                if undeclared.Length > 0 {
+                    Error(errors, references.PathOf(declaration), "event variant requires fields with no inherited or own schema: ${string.Join(", ", undeclared)}")
                 }
-                for wire, field in variant.Fields {
+                for property in properties.EnumerateObject() {
+                    let wire = property.Name
+                    let field = property.Value
                     if wire is "type" or "data" { continue }
-                    let sharedField = common.Fields.GetValueOrDefault(wire, Field(defaults, wire))
-                    if sharedField.ValueKind == JsonValueKind.Undefined { continue }
+                    if !common.Fields.TryGetValue(wire, out let sharedField) { continue }
                     let sharedAnchor = common.Anchors.GetValueOrDefault(wire)
                     let variantAnchor = variant.Anchors.GetValueOrDefault(wire)
                     let pin = wire == "ephemeral" &&
                               DeclaredTypes.ForWire(references, sharedField, sharedAnchor, opaqueRaw: true) == DeclaredTypes.Boolean &&
                               IsBooleanPin(references, field, variantAnchor)
-                    let sharedRequired = common.Required.Contains(wire)
-                    let variantRequired = variant.Required.Contains(wire)
-                    if sharedRequired && !variantRequired { continue }
-                    if (!sharedRequired && variantRequired && !pin) ||
-                       (!pin && !emitter.SameMemberRepresentation(document, wire, sharedField, sharedAnchor, field, variantAnchor)) {
-                        if reported.Add(field) {
-                            Error(errors, references.PathOf(field), "variant field must match the shared envelope's generated representation and requiredness")
-                        }
+                    if pin || !reported.Add(field) { continue }
+                    if common.Required.Contains(wire) != variant.Required.Contains(wire) ||
+                       !emitter.SameMemberRepresentation(document, wire, sharedField, sharedAnchor, field, variantAnchor) {
+                        Error(errors, references.PathOf(field), "variant field must match the shared envelope's generated representation and requiredness")
+                    } else {
+                        Error(errors, references.PathOf(field), "property also declared by the shared event envelope")
                     }
                 }
             }
@@ -181,7 +206,6 @@ internal shared class GenerationProfile {
     }
 
     private func IsBooleanPin(references ApiReferences, field JsonElement, anchor JsonElement?) bool ->
-        DeclaredTypes.ForWire(references, field, anchor) == DeclaredTypes.Boolean ||
         EventSites(references, field, anchor, requireReferences: false)
             .Any(site -> SchemaRules.IsBoolean(Field(site.Item1, "const")))
 
@@ -405,7 +429,7 @@ internal shared class GenerationProfile {
         return false
     }
 
-    private func CheckComposition(references ApiReferences, node JsonElement, path string, errors List[string]) {
+    private func CheckComposition(references ApiReferences, node JsonElement, path string, errors List[string], eventVariant bool) {
         let parts = Field(node, "allOf")
         let hasOwn = Field(node, "properties").ValueKind == JsonValueKind.Object
         let baseIndex = if !hasOwn && parts.GetArrayLength() == 2 && RefArm(parts[1]) { 1 } else { 0 }
@@ -431,6 +455,7 @@ internal shared class GenerationProfile {
         } else {
             return
         }
+        if eventVariant { return } // The dispatch profile checks its protocol refinements and shared fields.
         for field in Field(own, "properties").EnumerateObject() {
             if fields.Contains(field.Name) {
                 let suffix = if hasOwn { "" } else { "/allOf/$ownIndex" }
@@ -445,7 +470,8 @@ internal shared class GenerationProfile {
     }
 
     private func CollectObject(references ApiReferences, node JsonElement, fields HashSet[string],
-                               required HashSet[string], literals Dictionary[string, string?], seen HashSet[JsonElement]) bool {
+                               required HashSet[string], literals Dictionary[string, string?], seen HashSet[JsonElement],
+                               eventVariant bool = false) bool {
         if !seen.Add(node) || IsRawJson(node) || Field(node, "oneOf").ValueKind != JsonValueKind.Undefined ||
            Field(node, "anyOf").ValueKind != JsonValueKind.Undefined {
             return false
@@ -453,13 +479,13 @@ internal shared class GenerationProfile {
         let parts = Field(node, "allOf")
         if parts.ValueKind == JsonValueKind.Array {
             for part in parts.EnumerateArray() {
-                if !CollectObject(references, part, fields, required, literals, seen) {
+                if !CollectObject(references, part, fields, required, literals, seen, eventVariant) {
                     return false
                 }
             }
         } else if Field(node, "$$ref").ValueKind == JsonValueKind.String {
             if let target = references.Resolve(node, Field(node, "$$ref")) {
-                return CollectObject(references, target, fields, required, literals, seen)
+                return CollectObject(references, target, fields, required, literals, seen, eventVariant)
             }
             return false
         } else if Text(node, "type") != "object" {
@@ -468,16 +494,16 @@ internal shared class GenerationProfile {
         let properties = Field(node, "properties")
         if properties.ValueKind == JsonValueKind.Object {
             for member in properties.EnumerateObject() {
-                if !fields.Add(member.Name) {
+                if !fields.Add(member.Name) && !eventVariant {
                     return false
                 }
                 let value = Field(member.Value, "const")
                 let values = Field(member.Value, "enum")
                 if !IsRawJson(member.Value) && value.ValueKind == JsonValueKind.String {
-                    literals.Add(member.Name, value.GetString())
+                    if !literals.TryAdd(member.Name, value.GetString()) { return false }
                 } else if !IsRawJson(member.Value) && values.ValueKind == JsonValueKind.Array &&
                           values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.String {
-                    literals.Add(member.Name, values[0].GetString())
+                    if !literals.TryAdd(member.Name, values[0].GetString()) { return false }
                 }
             }
         }
@@ -490,7 +516,7 @@ internal shared class GenerationProfile {
         return true
     }
 
-    private func CheckUnion(references ApiReferences, node JsonElement, path string, errors List[string]) {
+    private func CheckUnion(references ApiReferences, node JsonElement, path string, errors List[string], envelope JsonElement) {
         let eventUnion = path is "session-events.schema.json#" or
             "session-events.schema.json#/definitions/SessionEvent" or "session-events.schema.json#/$$defs/SessionEvent" or
             "session-events.schema.json#/definitions/SessionEventEnvelope" or "session-events.schema.json#/$$defs/SessionEventEnvelope"
@@ -508,10 +534,18 @@ internal shared class GenerationProfile {
             let required = HashSet[string](StringComparer.Ordinal)
             let literals = Dictionary[string, string?](StringComparer.Ordinal)
             if let target = references.Resolve(arm, Field(arm, "$$ref")) {
-                if target.ValueKind != JsonValueKind.Object || !IsDefinition(references.PathOf(target)) ||
-                   Field(target, "$$ref").ValueKind != JsonValueKind.Undefined ||
-                   !CollectObject(references, target, fields, required, literals, HashSet[JsonElement]()) ||
-                   !required.Contains(discriminator) || !literals.TryGetValue(discriminator, out let tag) || string.IsNullOrEmpty(tag) {
+                if eventUnion && EventVariantProperties(references, target, envelope).ValueKind == JsonValueKind.Undefined {
+                    Error(errors, references.PathOf(target), "event dispatch variant must compose SessionEventEnvelope through its single allOf base reference")
+                    continue
+                }
+                let valid = target.ValueKind == JsonValueKind.Object && IsDefinition(references.PathOf(target)) &&
+                    Field(target, "$$ref").ValueKind == JsonValueKind.Undefined &&
+                    CollectObject(references, target, fields, required, literals, HashSet[JsonElement](), eventUnion)
+                let effectiveRequired = if valid && eventUnion {
+                    ObjectShape(references, target, unconditionalOnly: true, opaqueRaw: true).Required
+                } else { required }
+                if !valid ||
+                   !effectiveRequired.Contains(discriminator) || !literals.TryGetValue(discriminator, out let tag) || string.IsNullOrEmpty(tag) {
                     Error(errors, here, "variant must declare one required '$discriminator' string literal in its object shape")
                 } else if !seen.Add(tag) {
                     Error(errors, here, "duplicate '$discriminator' discriminator '$tag'")

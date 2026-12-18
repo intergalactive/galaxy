@@ -53,9 +53,11 @@ public class EventLintTests {
     @Fact
     public func OpaqueBooleanPinStillAppliesToTheProtocol() {
         using let fixture = SchemaFixture()
-        let schema = "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"properties\":{\"ephemeral\":{\"type\":\"boolean\"}}}," +
+        let schema = "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true},\"ephemeral\":{\"type\":\"boolean\"}}}," +
             "\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/Idle\"}]}," +
-            "\"Idle\":{\"type\":\"object\",\"stability\":\"stable\",\"required\":[\"type\",\"ephemeral\"],\"properties\":{" +
+            "\"Idle\":{\"type\":\"object\",\"stability\":\"stable\",\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}]," +
+            "\"required\":[\"ephemeral\"],\"properties\":{" +
             "\"type\":{\"const\":\"session.idle\"},\"data\":{\"type\":\"object\"}," +
             "\"ephemeral\":{\"x-raw-json\":true,\"allOf\":[{\"const\":true}]}}}}"
         Write(fixture, schema)

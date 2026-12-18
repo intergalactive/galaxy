@@ -43,17 +43,22 @@ internal partial class WireEmitter {
         }
         Register("SessionEventEnvelope")
         let shape = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
-        // Earlier schema versions declared only type/data. Supply the common
-        // envelope members for these documents without making them mandatory.
+        // Historical payload maps have no dispatch schema; retain their envelope defaults.
+        let (dispatch, _, _) = SpecialEventDefinition(root, "SessionEvent")
         let defaults = EventEnvelopeDefaults()
-        for field in defaults.EnumerateObject() {
-            let _ = shape.Fields.TryAdd(field.Name, field.Value)
+        let hasDispatch = HasEventDispatch(root, dispatch, envelope)
+        if !hasDispatch {
+            for field in defaults.EnumerateObject() {
+                let _ = shape.Fields.TryAdd(field.Name, field.Value)
+            }
         }
         for field in []string{"type", "data"} {
             shape.Fields[field] = defaults.GetProperty(field)
             let _ = shape.ConflictingFields.Remove(field)
             let _ = shape.Anchors.Remove(field)
-            let _ = shape.Required.Add(field)
+            if !hasDispatch {
+                let _ = shape.Required.Add(field)
+            }
         }
         // The live writer's canonical order is independent of historical schema member order.
         let fields = Dictionary[string, JsonElement](shape.Fields, StringComparer.Ordinal)
@@ -88,7 +93,10 @@ internal partial class WireEmitter {
                         own.Anchors.Add(wire, declared.Anchors.GetValueOrDefault(wire))
                     }
                 }
-                let extras = declared.Additional.ValueKind is JsonValueKind.True or JsonValueKind.Object
+                let variant = ResolveSchema(references, found.Envelope)
+                let ownSite = EventVariantProperties(references, variant, envelope)
+                let extras = (Field(variant, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object) ||
+                             (Field(ownSite, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object)
                 if own.Fields.Count > 0 || extras {
                     own.Required.UnionWith(declared.Required)
                     variantFields.Add(tag, EventVariantEnvelope(own, extras))

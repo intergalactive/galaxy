@@ -45,16 +45,18 @@ The shared event `data` marker belongs on `SessionEventEnvelope`; a separate
 document-root `data` declaration is not generated. Declare payload constraints
 on the variants themselves.
 
-Known union branches are emitted from their declared shapes, including
-typed fields and explicitly allowed extra keys that appear only on a particular
-event envelope. Every dispatch branch must require all fields required by the
-shared envelope, directly or through its base, even when the branch does not
-redeclare their schemas. Except for the `type` discriminator, variant-specific
-`data`, and boolean `ephemeral` pins, a variant may repeat a shared envelope field
-only with the same resolved generated representation and requiredness.
-Nested members are compared by wire name, not declaration order, including
-their nullability, opacity and requiredness. Incompatible redeclarations fail
-lint at the variant property. An explicitly open variant owns its extension
+Every event dispatch branch must use `SessionEventEnvelope` as its single
+`allOf` base reference. The envelope must declare and require `type` and
+`data`. Lint and generation use the composed object's effective required set:
+the envelope's required fields plus the branch's own requirements. Merely
+listing a field as required does not define its wire type; each required field
+must have an inherited or own declaration.
+
+Branches add their own fields. Only the `type` discriminator, variant-specific
+`data`, and boolean `ephemeral` pins may refine inherited properties.
+Lint checks other redeclarations against the shared field's resolved generated
+representation and requiredness before rejecting them at the variant property.
+An explicitly open variant owns its extension
 data even if the shared envelope is also open. Runtime unknown tags still
 preserve the original payload, and explicitly open DTOs can still
 preserve unrecognized keys as extension data. Neither is an inference fallback

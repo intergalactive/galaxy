@@ -8,7 +8,8 @@
       "type": "object",
       "stability": "experimental",
       "additionalProperties": true,
-      "required": ["id", "timestamp", "parentId", "type", "data", "origin"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["origin"],
       "properties": {
         "type": { "const": "fixture.notice" },
         "origin": { "type": "string" },

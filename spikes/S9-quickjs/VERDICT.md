@@ -48,5 +48,8 @@ was 3,082,440 bytes (3.08 MB, or 2.94 MiB); the
 Zero blocking toolchain gaps. G# 0.6.85 rejects implicit conversion of
 `&Method` to an unmanaged Cdecl function pointer (`GS0154`/`GS0156`).
 Passing `nint(&Method)` for each `@UnmanagedCallersOnly` callback through
-a `nint` parameter on `@DllImport` works in both hosts. This non-blocking
-workaround is tracked in [intergalactive/galaxy#7](https://github.com/intergalactive/galaxy/issues/7#issuecomment-7803735425).
+a `nint` parameter on `@DllImport` works in both hosts.
+
+| Gap | Upstream issue | First waiting slice |
+| --- | --- | --- |
+| Implicit conversion of `&Method` to an unmanaged Cdecl function pointer. | [DavidObando/gsharp#6578](https://github.com/DavidObando/gsharp/issues/6578) | `P07.22` |

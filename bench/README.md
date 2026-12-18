@@ -114,3 +114,13 @@ the same native RIDs, separate from the nightly echo fixture. See the
 current evidence and the open build-form and packaging decision.
 Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;
 the v1 benchmark report records timings and memory, not package bytes.
+
+The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
+`galaxy-spikecheck --p00-exit` before the full CI and smoke benchmark matrices
+on the same `main` commit. It uses the
+[JSON verdict files](../spikes/README.md) to check acceptance and blockers
+and cross-checks target coverage against the verdict tables.
+
+The draft is manual-only and is not configured as a required check. It does
+not collect S7 measurements or verify that linked upstream issues are fixed;
+confirm those separately before recording exit.

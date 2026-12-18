@@ -83,10 +83,12 @@ first commit so reflection-based patterns never take root.
   assemblies (verified by SHA-256 comparison in tests). Note that `gsc`
   `0.6.85` currently writes the absolute PDB path into the PE CodeView debug
   directory even under `ContinuousIntegrationBuild=true`, so cross-directory
-  path-independent reproducibility will require upstream `PathMap` / CodeView
-  filename normalization in `gsc` before reproducible release builds ship.
+  path-independent reproducibility requires upstream `PathMap` / CodeView
+  filename normalization in `gsc` ([DavidObando/gsharp#6577](https://github.com/DavidObando/gsharp/issues/6577))
+  before the reproducible release build in `P25.02`.
 - Reflection-based `System.Text.Json` serialization fails both runtime execution
   (`InvalidOperationException`) and IL trim/AOT analysis (`IL2026` and `IL3050`).
 - Upstream G# SDK support for build-time trim/AOT diagnostic analysis (equivalent
   to `ILLink.RoslynAnalyzer`) remains desirable so `dotnet build` catches
-  `IL2026`/`IL3050` prior to `IlcCompile` or publish.
+  `IL2026`/`IL3050` prior to `IlcCompile` or publish
+  ([DavidObando/gsharp#6576](https://github.com/DavidObando/gsharp/issues/6576), first dependent slice `P01.02`).

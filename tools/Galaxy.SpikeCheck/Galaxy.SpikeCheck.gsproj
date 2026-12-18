@@ -6,4 +6,9 @@
     <RootNamespace>Galaxy.Tools.SpikeCheck</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="plan-ids.txt" LogicalName="plan-ids.txt" />
+    <PackageReference Include="Markdig" />
+  </ItemGroup>
+
 </Project>

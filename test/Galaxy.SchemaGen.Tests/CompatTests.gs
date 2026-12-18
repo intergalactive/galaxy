@@ -573,6 +573,44 @@ public class CompatTests {
         }
     }
 
+    @Fact
+    public func AddingEventTagIsNotAdditiveThroughAnIncomingNegation() {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"first\"}}}"
+        let added = branch.Replace("\"first\"", "\"second\"")
+        let before = "{\"definitions\":{\"SessionEvent\":{\"oneOf\":[$branch]}},\"events\":{" +
+            "\"receipt\":{\"visibility\":\"internal\",\"not\":{\"$$ref\":\"#/definitions/SessionEvent\"}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$branch,$added]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.Equal("/definitions/SessionEvent/oneOf", finding.Path)
+        Assert.False(finding.Waivable)
+    }
+
+    @Theory
+    @InlineData("", ",\"minLength\":3", true)
+    @InlineData("", "", false)
+    @InlineData(",\"minLength\":3", ",\"minLength\":1", false)
+    public func RetainedEventBranchCannotNarrowAnExistingEnvelopeProperty(common string, local string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"}}}"
+        let updated = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"agentId\":{\"type\":\"string\"$local}}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"$common}}," +
+            "\"oneOf\":[$branch]}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$updated]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/agentId", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
     @Theory
     @InlineData("/properties/data", "value", true)
     @InlineData("/properties/data/properties/value", "value", true)

@@ -76,8 +76,9 @@ public class EventEnvelopeWriter {
         if !emissions.TryGetValue(event, out let occurrence) { return event }
         if occurrence.Omitted { return nil }
         let parent = occurrence.Parent?.Id
-        if event.Type == "system.message" && omissionCount < LinkLimit {
-            let slot = Tuple.Create(event.AgentId, SlotField(event.Data, "role"), SlotField(event.Data, "name"))
+        if event.Type == "system.message" && omissionCount < LinkLimit &&
+           TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
+            let slot = Tuple.Create(event.AgentId, role, name)
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))
             if prompts.TryGetValue(slot, out let last) && last == digest {
                 occurrence.Link.Id = parent
@@ -97,9 +98,16 @@ public class EventEnvelopeWriter {
     private func NeverPersist(tag string) bool ->
         SessionEventPersistence.IsAlwaysEphemeral(tag) || tag == "assistant.reasoning"
 
-    private func SlotField(data JsonElement, key string) string? {
-        if data.TryGetProperty(key, out let value) && value.ValueKind == JsonValueKind.String { return value.GetString() }
-        return nil
+    private func TrySlotField(data JsonElement, key string, out slot string?) bool {
+        slot = nil
+        try {
+            if data.TryGetProperty(key, out let value) && value.ValueKind == JsonValueKind.String {
+                slot = value.GetString()
+            }
+            return true
+        } catch (InvalidOperationException) {
+            return false
+        }
     }
 
     internal class EventParentLink {

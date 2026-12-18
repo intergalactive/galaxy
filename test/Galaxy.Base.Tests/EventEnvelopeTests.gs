@@ -137,6 +137,22 @@ public class EventEnvelopeTests {
         Assert.Equal(queued.Id, writer.Create("assistant.message", Json("{}")).ParentId)
     }
 
+    @Theory
+    @InlineData("role")
+    @InlineData("name")
+    public func UndecodablePromptSlotPersistsOriginalPayload(stringField string) {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let raw = "{\"$stringField\":\"\\ud800\",\"content\":\"hello\"}"
+        let first = writer.Create("system.message", Json(raw))
+        let repeat = writer.Create("system.message", Json(raw))
+        Assert.Same(first, writer.PrepareForPersistence(first))
+        let persisted = writer.PrepareForPersistence(repeat)!!
+        Assert.Equal(first.Id, persisted.ParentId)
+        Assert.Equal(raw, persisted.Data.GetRawText())
+        Assert.Contains(raw, JsonSerializer.Serialize(persisted, SessionEventsJsonContext.Default.SessionEventEnvelope),
+            StringComparison.Ordinal)
+    }
+
     @Fact
     public func ReusedUuidDoesNotInheritAnEarlierOccurrenceOmission() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())

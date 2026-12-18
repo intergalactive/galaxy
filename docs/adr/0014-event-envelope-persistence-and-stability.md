@@ -78,7 +78,8 @@ parent from the receiving log, never the child log.
 
 Pass the original live envelope instances to `PrepareForPersistence` in order. It returns no record
 for ephemeral events or a repeat of the last persisted prompt bytes in the
-same `(agentId, role, name)` slot. A SHA-256 fingerprint avoids retaining
+same `(agentId, role, name)` slot. If a slot string cannot be decoded, persist
+the original payload without deduplication. A SHA-256 fingerprint avoids retaining
 prompt bodies. Each omission updates the parent link for that emission
 occurrence, not for the UUID. Queued children of the omitted occurrence
 use the resolved durable parent; children of a later occurrence that
@@ -112,4 +113,6 @@ these boundaries. Compatibility still rejects unproved composed edits; it
 does not infer an ephemeral waiver from an opaque or referenced pin.
 Only the recognized tagged event unions seed each branch with its declared
 stability; other compositions and incoming references still use the
-strictest applicable stability.
+strictest applicable stability. An opaque incoming use blocks the tagged
+union shortcut. A newly declared branch property cannot narrow the
+enclosing envelope's existing rule for that property.

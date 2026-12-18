@@ -1,6 +1,6 @@
 # ADR-0001: .NET 11, G# SDK Toolchain, Layering, and Trim/AOT Discipline
 
-- **Status:** Accepted
+- **Status:** Accepted; Tier 2 dependency list superseded by [ADR-0014](0014-event-envelope-persistence-and-stability.md).
 - **Date:** 2026-12-16
 
 ## Context

@@ -12,6 +12,7 @@ internal class CompatUseSites {
     private let directions HashSet[(JsonElement, CompatDirection)] = HashSet[(JsonElement, CompatDirection)]()
     private let seen HashSet[(JsonElement, bool, bool, bool, CompatDirection)] =
         HashSet[(JsonElement, bool, bool, bool, CompatDirection)]()
+    private let eventUnions HashSet[JsonElement] = HashSet[JsonElement]()
 
     shared {
         private let referenceKeywords []string = []string{"$$ref", "$$recursiveRef"}
@@ -24,7 +25,17 @@ internal class CompatUseSites {
     internal func Stable(node JsonElement) bool -> stable.Contains(node)
     internal func Opaque(node JsonElement) bool -> opaque.Contains(node)
     internal func HasDirection(node JsonElement, direction CompatDirection) bool -> directions.Contains((node, direction))
+    internal func IsReferenced(node JsonElement) bool ->
+        index.IsReferenceTarget(node) || HasDirection(node, CompatDirection.Invariant)
+    internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
+        index.HasReferenceInto(node, positionalOnly)
     internal func HasStableUse(node JsonElement) bool -> HasStableUse(node, HashSet[JsonElement]())
+
+    internal func RegisterEventUnion(node JsonElement) {
+        if DocumentProof.TaggedBranches(node) != nil {
+            let _ = eventUnions.Add(node)
+        }
+    }
 
     private func HasStableUse(node JsonElement, visited HashSet[JsonElement]) bool {
         if !visited.Add(node) {
@@ -103,7 +114,14 @@ internal class CompatUseSites {
             if (field.Name is "definitions" or "$$defs") || excluded?.Contains(field.Name) == true {
                 continue
             }
-            if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
+            if field.Name == "oneOf" && eventUnions.Contains(node) && !referenced && !underOpaque && declared != "stable" &&
+               !node.EnumerateObject().Any(p -> SchemaDiffEngine.IsRef(p.Name)) &&
+               !SchemaDiffEngine.OpaqueShape(node, ignoreOneOf: true) {
+                // The event proof understands this discriminator; all other choices remain opaque.
+                for branch in field.Value.EnumerateArray() {
+                    Walk(branch, DocumentProof.ExperimentalEvent(branch), false, false, direction)
+                }
+            } else if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
                 for property in field.Value.EnumerateObject() {
                     Walk(property.Value, isExperimental, referenced, opaqueShape, direction)
                 }

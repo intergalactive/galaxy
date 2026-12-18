@@ -527,6 +527,180 @@ public class CompatTests {
         return "{\"type\":\"object\",\"x-stability\":\"experimental\",$extra,\"properties\":{$properties}}"
     }
 
+    @Theory
+    @InlineData(true, false, true)
+    @InlineData(false, false, false)
+    @InlineData(true, true, false)
+    public func NamedEventUnionWaivesOnlyExclusiveExperimentalEphemeralChanges(pinned bool, referenced bool, waivable bool) {
+        using let pair = CompatFixturePair()
+        let pinField = if pinned { ",\"ephemeral\":{\"const\":true}" } else { "" }
+        let pinRequired = if pinned { ",\"ephemeral\"" } else { "" }
+        let branch = "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"$pinRequired]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}$pinField,\"data\":{\"type\":\"string\"}}}"
+        let use = if referenced { ",\"Durable\":{\"$$ref\":\"#/$$defs/SessionEvent/oneOf/0\"}" } else { "" }
+        let before = "{\"$$defs\":{\"SessionEvent\":{\"oneOf\":[$branch]}$use}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"string\"", "\"integer\""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(waivable, !report.HasBlocking)
+        if waivable { Assert.Single(report.WaivedFindings) }
+    }
+
+    @Theory
+    @InlineData("", "swap", false)
+    @InlineData("#/oneOf/0/properties/data", "swap", true)
+    @InlineData("#%2FoneOf%2F0%2Fproperties%2Fdata", "replace", true)
+    @InlineData("#/oneOf/0/properties/data", "append", false)
+    public func PositionalReferencesKeepTheirEventTag(pointer string, edit string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let first = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"first\"},\"data\":{\"type\":\"string\"}}}"
+        let second = first.Replace("\"first\"", "\"second\"").Replace("\"string\"", "\"integer\"")
+        let third = first.Replace("\"first\"", "\"third\"")
+        let use = if pointer == "" { "" } else { ",\"definitions\":{\"Use\":{\"$$ref\":\"$pointer\"}}" }
+        let after = switch edit {
+            case "swap": "$second,$first"
+            case "replace": "$third,$second"
+            default: "$first,$second,$third"
+        }
+        pair.Change("session-events.schema.json", "{\"oneOf\":[$first,$second]$use}", "{\"oneOf\":[$after]$use}")
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("event-branch-position-changed", finding.Kind)
+            Assert.False(finding.Waivable)
+        }
+    }
+
+    @Fact
+    public func AddingEventTagIsNotAdditiveThroughAnIncomingNegation() {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"first\"}}}"
+        let added = branch.Replace("\"first\"", "\"second\"")
+        let before = "{\"definitions\":{\"SessionEvent\":{\"oneOf\":[$branch]}},\"events\":{" +
+            "\"receipt\":{\"visibility\":\"internal\",\"not\":{\"$$ref\":\"#/definitions/SessionEvent\"}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$branch,$added]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.Equal("/definitions/SessionEvent/oneOf", finding.Path)
+        Assert.False(finding.Waivable)
+    }
+
+    @Theory
+    @InlineData("", ",\"minLength\":3", true)
+    @InlineData("", "", false)
+    @InlineData(",\"minLength\":3", ",\"minLength\":1", false)
+    public func RetainedEventBranchCannotNarrowAnExistingEnvelopeProperty(common string, local string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"}}}"
+        let updated = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"agentId\":{\"type\":\"string\"$local}}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"$common}}," +
+            "\"oneOf\":[$branch]}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$updated]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/agentId", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
+    @Theory
+    @InlineData(false, false, "integer", true)
+    @InlineData(false, false, "string", false)
+    @InlineData(true, false, "integer", true)
+    @InlineData(true, false, "string", false)
+    @InlineData(true, true, "integer", true)
+    public func RetainedEventBranchChecksTheCommonRuleAtEachNestedProperty(deeper bool, opaque bool,
+                                                                          localType string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let commonObject = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}"
+        let localBefore = "{\"type\":\"object\"}"
+        let localAfter = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"$localType\"}}}"
+        let commonData = if deeper {
+            if opaque {
+                "{\"allOf\":[{\"type\":\"object\",\"properties\":{\"details\":$commonObject}}]}"
+            } else { "{\"type\":\"object\",\"additionalProperties\":$commonObject}" }
+        } else { commonObject }
+        let branchData = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localBefore}}"
+        } else { localBefore }
+        let replacement = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localAfter}}"
+        } else { localAfter }
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"data\":$branchData}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":$commonData},\"oneOf\":[$branch]}}}"
+        let after = before.Replace("[$branch]", "[${branch.Replace("\"data\":$branchData", "\"data\":$replacement")}]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            let nested = if deeper { "/properties/details" } else { "" }
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/data$nested/properties/value", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
+    @Theory
+    @InlineData("/properties/data", "value", true)
+    @InlineData("/properties/data/properties/value", "value", true)
+    @InlineData("/properties/data/properties/value", "local", false)
+    public func ReferencesToExperimentalPersistedDataBlockOnlySharedEdits(target string, edited string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":true}," +
+            "\"data\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"},\"local\":{\"type\":\"string\"}}}}}"
+        let before = "{\"oneOf\":[$branch],\"events\":{\"receipt\":{\"x-stability\":\"experimental\",\"$$ref\":\"#/oneOf/0$target\"}}}"
+        let after = before.Replace("\"$edited\":{\"type\":\"string\"}", "\"$edited\":{\"type\":\"integer\"}")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.False(finding.Waivable)
+            Assert.Contains("/properties/$edited/", finding.Path, StringComparison.Ordinal)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+            Assert.Single(report.WaivedFindings)
+        }
+    }
+
+    @Fact
+    public func CannotDemoteStableEventsOrMakePinnedEventsDurable() {
+        using let pair = CompatFixturePair()
+        let before = "{\"oneOf\":[{\"type\":\"object\",\"stability\":\"stable\",\"required\":[\"type\",\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"session.idle\"},\"ephemeral\":{\"const\":true},\"data\":{}}}]}"
+        let after = before.Replace("\"stable\"", "\"experimental\"").Replace("[\"type\",\"ephemeral\"]", "[\"type\"]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Contains(report.BlockingFindings, f -> f.Kind == "stability-lowered")
+        Assert.Contains(report.BlockingFindings, f -> f.Kind == "event-persistence-changed")
+        Assert.Empty(report.WaivedFindings)
+    }
+
+    @Fact
+    public func PersistedReceiptCanAddAnOptionalFieldButCannotWidenOne() {
+        using let pair = CompatFixturePair()
+        let before = Event("{\"type\":\"object\",\"visibility\":\"internal\",\"properties\":{\"id\":{\"type\":\"string\"}}}")
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"checkpoint\":{\"type\":\"boolean\"},\"id\":"))
+        Assert.False(pair.Check().HasBlocking)
+        pair.Change("session-events.schema.json", before, before.Replace("\"string\"", "[\"string\",\"null\"]"))
+        let report = pair.Check("schema-break-ok")
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.False(finding.Waivable)
+        Assert.Equal("experimental", finding.Stability)
+    }
+
     private func ExperimentalParent(childStability string, referenced bool) (string, string) {
         let cycle = if referenced { "\"loop\":{\"$$ref\":\"#/definitions/Record\"}," } else { "" }
         let record = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"required\":[\"id\"]," +

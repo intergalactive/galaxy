@@ -105,10 +105,12 @@ internal class ContainmentSupervisor : ContainmentBackend {
         input.Dispose()
         output.Dispose()
         error.Dispose()
-        return WaitForSupervisorAsync(host, true)
+        return ConfirmReleaseAsync(WaitForSupervisorAsync(host))
     }
 
     shared {
+        internal const PreLaunchFailure int32 = 20
+
         internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
                                       token CancellationToken) Task[ContainmentBackend] {
             let pipeName = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
@@ -149,6 +151,9 @@ internal class ContainmentSupervisor : ContainmentBackend {
             await pipes.Input.WaitForConnectionAsync(token)
             await pipes.Output.WaitForConnectionAsync(token)
             await pipes.Error.WaitForConnectionAsync(token)
+            token.ThrowIfCancellationRequested()
+            // A cancelled write can still deliver the complete command.
+            pipes.StartMayHaveBeenSent = true
             await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
             return ContainmentSupervisor(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
@@ -166,25 +171,48 @@ internal class ContainmentSupervisor : ContainmentBackend {
             }
             // EOF forces cleanup if cancellation raced the actual driver spawn.
             pipes.Dispose()
-            await WaitForSupervisorAsync(host, false)
+            let exit = WaitForSupervisorAsync(host)
+            return await RecoverStartAsync(failure, exit, pipes.StartMayHaveBeenSent)
+        }
+
+        internal async func RecoverStartAsync(failure Exception, exit Task[int32], launchPossible bool) Task[ContainmentBackend] {
+            var code int32
+            try {
+                code = await exit
+            } catch (ex Exception) {
+                throw AggregateException(if launchPossible { "Containment startup failed and cleanup could not be confirmed." }
+                                         else { "Containment startup failed and the supervisor exit could not be observed." },
+                                         failure, ex)
+            }
+            if launchPossible && code != 0 && code != PreLaunchFailure {
+                throw AggregateException("Containment startup failed and cleanup could not be confirmed.", failure,
+                                         CleanupFailure(code))
+            }
             ExceptionDispatchInfo.Throw(failure)
             throw UnreachableException()
         }
 
-        private func WaitForSupervisorAsync(host SupervisorHost, confirm bool) Task {
+        private func WaitForSupervisorAsync(host SupervisorHost) Task[int32] {
             let timeout = CancellationTokenSource(TimeSpan.FromSeconds(6))
-            return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), host, timeout, confirm)
+            return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), host, timeout)
         }
 
-        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost, timeout CancellationTokenSource,
-                                                     confirm bool) Task {
+        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost,
+                                                     timeout CancellationTokenSource) Task[int32] {
             using let process = host
             using let deadline = timeout
+            return await exit
+        }
+
+        private async func ConfirmReleaseAsync(exit Task[int32]) Task {
             let code = await exit
-            if confirm && code != 0 {
-                throw IOException("The containment supervisor could not confirm cleanup.")
+            if code != 0 {
+                throw CleanupFailure(code)
             }
         }
+
+        private func CleanupFailure(code int32) IOException ->
+            IOException("The containment supervisor could not confirm cleanup (exit code $code).")
 
         internal func Client(name string, direction PipeDirection) NamedPipeClientStream {
             return NamedPipeClientStream(".", name, direction, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
@@ -262,7 +290,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 try {
                     writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
                 } catch (IOException) { }
-                return (nil, 1)
+                return (nil, PreLaunchFailure)
             }
             try {
                 // The driver owns the only remaining write endpoints for stdout/stderr.
@@ -275,7 +303,9 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 try {
                     writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
                 } catch (IOException) { }
-                return (tree, 1)
+                // The command error travels over the pipe; the process exit now
+                // reports whether the owned tree's cleanup completed.
+                return (tree, 0)
             }
         }
 
@@ -441,6 +471,7 @@ internal class SupervisorChannels : IDisposable {
     internal let Input NamedPipeServerStream
     internal let Output NamedPipeServerStream
     internal let Error NamedPipeServerStream
+    internal var StartMayHaveBeenSent bool
 
     private init(control NamedPipeServerStream, input NamedPipeServerStream,
                  output NamedPipeServerStream, error NamedPipeServerStream) {

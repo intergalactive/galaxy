@@ -5,9 +5,37 @@ import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.IO
+import System.Threading.Tasks
 import Xunit
 
 public class ContainmentDecisionsTests {
+    @Theory
+    @InlineData(false, 1)
+    @InlineData(true, 0)
+    @InlineData(true, ContainmentSupervisor.PreLaunchFailure)
+    public async func StartupCancellationIsPreservedIfTheDriverDidNotLaunchOrCleanupWasConfirmed(
+        launchPossible bool, exitCode int32) Task {
+        let cancellation = OperationCanceledException()
+        let error = await Assert.ThrowsAsync[OperationCanceledException](
+            () -> ContainmentSupervisor.RecoverStartAsync(cancellation, Task.FromResult(exitCode), launchPossible))
+        Assert.Same(cancellation, error)
+    }
+
+    @Fact
+    public async func StartupCancellationAfterStartReportsUnconfirmedCleanup() Task {
+        let cancellation = OperationCanceledException()
+        let error = await Assert.ThrowsAsync[AggregateException](
+            () -> ContainmentSupervisor.RecoverStartAsync(cancellation, Task.FromResult(1), true))
+        Assert.Same(cancellation, error.InnerExceptions[0])
+        Assert.Contains("exit code 1", Assert.IsType[IOException](error.InnerExceptions[1]).Message, StringComparison.Ordinal)
+
+        let timeout = TimeoutException("Supervisor did not exit.")
+        let timedOut = await Assert.ThrowsAsync[AggregateException](
+            () -> ContainmentSupervisor.RecoverStartAsync(cancellation, Task.FromException[int32](timeout), true))
+        Assert.Same(cancellation, timedOut.InnerExceptions[0])
+        Assert.Same(timeout, timedOut.InnerExceptions[1])
+    }
+
     @Theory
     @InlineData("/proc/657", "NStgid:\t656\nNSpid:\t656\n")
     @InlineData(nil, "NStgid:\t656\nNSpid:\t656\n")

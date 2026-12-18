@@ -62,7 +62,8 @@ The supervisor uses current-user-only control and stdio channels. It starts
 the driver only after the owner acknowledges the stdio connections, so
 even a driver that exits immediately cannot race connection setup. Cold
 startup has a separate bounded handshake; caller cancellation may end it
-earlier. EOF on the control channel
+earlier. Once the launch command may have reached the supervisor, a startup
+failure also reports any unconfirmed cleanup. EOF on the control channel
 triggers hard cleanup if the owner disconnects. The supervisor is not a
 security sandbox and must remain alive; Linux also needs visible procfs
 and permission to signal the tree. Hard termination has a separate bounded

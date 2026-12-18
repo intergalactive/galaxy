@@ -67,6 +67,7 @@ internal shared class WindowsContainment {
         if request == nil {
             return 0
         }
+        var launched = false
         try {
             using let job = WindowsNative.CreateJob(0, 0)
             if job.IsInvalid {
@@ -82,6 +83,7 @@ internal shared class WindowsContainment {
                 return 0
             }
             let child = started.Value
+            launched = true
             using let thread = SafeFileHandle(child.Thread, true)
             using let process = SafeFileHandle(child.Process, true)
             writer.WriteLine(child.Pid.ToString(CultureInfo.InvariantCulture))
@@ -91,7 +93,7 @@ internal shared class WindowsContainment {
             try {
                 writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
             } catch (IOException) { }
-            return 1
+            return if launched { 1 } else { ContainmentSupervisor.PreLaunchFailure }
         }
     }
 

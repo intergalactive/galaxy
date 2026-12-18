@@ -630,6 +630,16 @@
     }
   },
   "session": {
+    "bareNullable": {
+      "rpcMethod": "session.bareNullable", "description": "Bare nullable params", "stability": "experimental", "feature": "session",
+      "params": {
+        "anyOf": [
+          { "type": "object", "required": ["sessionId"], "properties": { "sessionId": { "type": "string" }, "note": { "type": "string" } } },
+          { "type": "null", "properties": { "sessionId": { "type": "string" }, "phantom": { "type": "string" } } }
+        ]
+      },
+      "result": { "type": "object" }
+    },
     "choose": {
       "rpcMethod": "session.choose", "description": "Choose", "stability": "experimental", "feature": "session",
       "params": {

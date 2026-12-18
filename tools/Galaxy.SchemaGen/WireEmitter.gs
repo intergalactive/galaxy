@@ -15,7 +15,7 @@ internal partial class WireEmitter {
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
-    private let projectedDtos Dictionary[string, ObjectShape] = Dictionary[string, ObjectShape](StringComparer.Ordinal)
+    private let dtoShapes Dictionary[string, ObjectShape] = Dictionary[string, ObjectShape](StringComparer.Ordinal)
     private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let rawSessionIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
@@ -86,7 +86,7 @@ internal partial class WireEmitter {
 
     internal func BindsSerializedSession(name string) bool -> bindSerialized.Contains(name)
     internal func HasRawSessionId(name string) bool -> rawSessionIds.Contains(name)
-    internal func ProjectedDtoShape(name string) ObjectShape? -> projectedDtos.GetValueOrDefault(name)
+    internal func DtoShape(name string) ObjectShape -> dtoShapes[name]
 
     internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false, anchor JsonElement? = nil) {
         if allowDefinitionReuse && registered.Contains(name) && ReferenceName(root, node) == name {
@@ -112,10 +112,6 @@ internal partial class WireEmitter {
                     Scalar(name, schema, representation)
                 } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
-                    projectedDtos.Add(name, shape)
-                    if !shape.Fields.ContainsKey("sessionId") {
-                        let _ = bindSerialized.Add(name)
-                    }
                 } else {
                     Scalar(name, schema, ProjectedLiteralType(branch, schema, name, literal.Value))
                 }
@@ -150,6 +146,10 @@ internal partial class WireEmitter {
     }
 
     private func ObjectDto(root JsonElement, name string, shape ObjectShape) {
+        dtoShapes.Add(name, shape)
+        if !shape.Fields.ContainsKey("sessionId") {
+            let _ = bindSerialized.Add(name)
+        }
         let members = List[string]()
         let initializers = List[string]()
         let unique = HashSet[string](StringComparer.Ordinal)

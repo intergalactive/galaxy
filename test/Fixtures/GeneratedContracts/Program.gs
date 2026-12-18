@@ -824,6 +824,14 @@ func CheckProjectedSessionBinding() {
           transport.Parameters.GetProperty("extra").GetInt32() == 7 &&
           !transport.Parameters.TryGetProperty("phantom", out _) &&
           JsonSerializer.Serialize(parameters, info) == wire, "projected params bind only emitted fields without mutating caller data")
+
+    let bare = SessionBareNullableParams{SessionId: "before", Note: "sample"}
+    let _ = SessionRpcProxy(transport, "bound").BareNullableAsync(bare, CancellationToken.None).GetAwaiter().GetResult()
+    Check(transport.LastMethod == "session.bareNullable" &&
+          transport.Parameters.GetProperty("sessionId").GetString() == "bound" &&
+          transport.Parameters.GetProperty("note").GetString() == "sample" &&
+          !transport.Parameters.TryGetProperty("phantom", out _) &&
+          bare.SessionId == "before", "bare nullable params bind from the emitted object arm")
 }
 
 func CheckProjectedRawSessionBinding() {

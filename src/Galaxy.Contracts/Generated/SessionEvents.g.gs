@@ -1205,6 +1205,11 @@ public partial class SessionInfoData {
 
 public partial class SessionEventEnvelope {
     internal var persistenceOrigin SessionEventEnvelope? = nil
+    internal func CopyForRecord(tag string, data JsonElement) SessionEventEnvelope {
+        let copy = SessionEventEnvelope{Type: tag, Data: data, Ephemeral: this.Ephemeral, AgentId: this.AgentId, Id: this.Id, Timestamp: this.Timestamp, ParentId: this.ParentId, Checkpoint: this.Checkpoint}
+        copy.persistenceOrigin = persistenceOrigin
+        return copy
+    }
     @JsonPropertyName("type")
     @JsonPropertyOrder(0)
     public prop Type string
@@ -1307,8 +1312,7 @@ public sealed partial class SessionEvent {
             ContractValidation.RequireWriterPayload(Type, rawData, "rawData")
         }
         let cloned = rawData.Clone()
-        let nextEnvelope = SessionEventEnvelope{Type: Type, Data: cloned, Ephemeral: Envelope.Ephemeral, AgentId: Envelope.AgentId, Id: Envelope.Id, Timestamp: Envelope.Timestamp, ParentId: Envelope.ParentId, Checkpoint: Envelope.Checkpoint}
-        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin
+        let nextEnvelope = Envelope.CopyForRecord(Type, cloned)
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)

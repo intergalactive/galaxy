@@ -156,18 +156,50 @@ public class EventEnvelopeTests {
         }
     }
 
-    @Fact
-    public func AdmittedKnownEventCannotLoseARequiredFieldInATransform() {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func AdmittedKnownEventCannotLoseARequiredFieldInATransform(repairParent bool) {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
+        var expectedParent string? = nil
+        var duplicate SessionEventEnvelope? = nil
+        if repairParent {
+            let prompt = Json("{\"content\":\"prompt\"}")
+            let first = writer.Create("system.message", prompt)
+            Assert.NotNull(writer.PrepareForPersistence(first))
+            duplicate = writer.Create("system.message", prompt)
+            expectedParent = first.Id
+        }
         let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
         let next = writer.Create("user.message", Json("{}"))
-        let error = Assert.Throws[ArgumentException](() -> original.TransformDataObject(obj -> {
+        if let omitted = duplicate {
+            Assert.Equal(omitted.Id, original.Envelope.ParentId)
+            Assert.Null(writer.PrepareForPersistence(omitted))
+        }
+        let persisted = writer.PrepareForPersistence(original.Envelope)!!
+        Assert.Equal(expectedParent, persisted.ParentId)
+        if repairParent { Assert.NotSame(original.Envelope, persisted) }
+        let event = SessionEvent.FromEnvelope(persisted)
+        let error = Assert.Throws[ArgumentException](() -> event.TransformDataObject(obj -> {
             let _ = obj.Remove("message")
         }))
         Assert.Contains("data.message", error.Message, StringComparison.Ordinal)
-        let persisted = writer.PrepareForPersistence(original.Envelope)!!
         Assert.Equal("before", persisted.Data.GetProperty("message").GetString())
         Assert.Equal(original.Envelope.Id, writer.PrepareForPersistence(next)!!.ParentId)
+    }
+
+    @Fact
+    public func RepreparingARepairedPromptDoesNotDeduplicateAgainstItself() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let prompt = Json("{\"content\":\"first\"}")
+        let first = writer.Create("system.message", prompt)
+        Assert.NotNull(writer.PrepareForPersistence(first))
+        let duplicate = writer.Create("system.message", prompt)
+        let queued = writer.Create("system.message", Json("{\"content\":\"changed\"}"))
+        Assert.Null(writer.PrepareForPersistence(duplicate))
+        let repaired = writer.PrepareForPersistence(queued)!!
+        Assert.Equal(first.Id, repaired.ParentId)
+        Assert.Same(repaired, writer.PrepareForPersistence(repaired))
     }
 
     @Fact

@@ -124,7 +124,6 @@ internal partial class WireEmitter {
         for (field, schema) in fields {
             let _ = shape.Fields.TryAdd(field, schema)
         }
-        EnvelopeShape = shape
         ObjectDto(root, "SessionEventEnvelope", shape, eventEnvelope: true)
 
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
@@ -338,7 +337,7 @@ internal partial class WireEmitter {
         }
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public sealed partial class $name {")
-        if let shape = envelopeShape {
+        if events {
             source.Line("    public let Envelope SessionEventEnvelope")
             source.Line("    public let Type string")
             source.Line("    internal let hasRawData bool")
@@ -369,26 +368,12 @@ internal partial class WireEmitter {
             source.Line("            transform(node.AsObject())")
             source.Line("            return node")
             source.Line("        })\n    }")
-            let copy = List[string]()
-            for wire in shape.Fields.Keys {
-                let member = Identifier(wire)
-                let expression = switch wire {
-                    case "type": "Type"
-                    case "data": "cloned"
-                    default: "Envelope.$member"
-                }
-                copy.Add("$member: $expression")
-            }
-            if shape.HasExtensionData {
-                copy.Add("AdditionalProperties: Envelope.AdditionalProperties")
-            }
             source.Line("    public func WithRawData(rawData JsonElement) $name {")
             source.Line("        if Envelope.persistenceOrigin != nil {")
             source.Line("            ContractValidation.RequireWriterPayload(Type, rawData, \"rawData\")")
             source.Line("        }")
             source.Line("        let cloned = rawData.Clone()")
-            source.Line("        let nextEnvelope = SessionEventEnvelope{${string.Join(", ", copy)}}")
-            source.Line("        nextEnvelope.persistenceOrigin = Envelope.persistenceOrigin")
+            source.Line("        let nextEnvelope = Envelope.CopyForRecord(Type, cloned)")
             source.Line("        return switch this {")
             for tag, variant in variants {
                 let read = if rawPayloads?.Contains(tag) == true { "cloned" }

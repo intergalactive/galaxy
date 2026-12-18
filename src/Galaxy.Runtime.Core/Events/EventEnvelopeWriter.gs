@@ -18,7 +18,8 @@ public class EventEnvelopeWriter {
     private var omissionCount int32 = 0
     private let emissions ConditionalWeakTable[SessionEventEnvelope, EventOccurrence] =
         ConditionalWeakTable[SessionEventEnvelope, EventOccurrence]()
-    private let prompts Dictionary[Tuple[string?, string?, string?], string] = Dictionary[Tuple[string?, string?, string?], string]()
+    private let prompts Dictionary[Tuple[string?, string?, string?], (string, EventParentLink)] =
+        Dictionary[Tuple[string?, string?, string?], (string, EventParentLink)]()
 
     public init(clock TimeProvider) {
         ArgumentNullException.ThrowIfNull(clock)
@@ -95,7 +96,7 @@ public class EventEnvelopeWriter {
         if !emissions.TryGetValue(origin, out let occurrence) { return event }
         if occurrence.Omitted { return nil }
         if !Object.ReferenceEquals(event, origin) {
-            // The public envelope can be changed after the transform validated it.
+            // Copies expose mutable properties even after validation.
             ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
         }
         let parent = occurrence.Parent?.Id
@@ -103,19 +104,18 @@ public class EventEnvelopeWriter {
            TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
             let slot = Tuple.Create(event.AgentId, role, name)
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))
-            if prompts.TryGetValue(slot, out let last) && last == digest {
+            if prompts.TryGetValue(slot, out let last) && last.Item1 == digest && !Object.ReferenceEquals(last.Item2, occurrence.Link) {
                 occurrence.Link.Id = parent
                 occurrence.Omitted = true
                 omissionCount++
                 return nil
             }
-            prompts[slot] = digest
+            prompts[slot] = (digest, occurrence.Link)
         }
         if parent == event.ParentId { return event }
-        return SessionEventEnvelope{
-            Type: event.Type, Data: event.Data, Ephemeral: event.Ephemeral, AgentId: event.AgentId,
-            Id: event.Id, Timestamp: event.Timestamp, ParentId: parent, Checkpoint: event.Checkpoint
-        }
+        let repaired = event.CopyForRecord(event.Type, event.Data)
+        repaired.ParentId = parent
+        return repaired
     }
 
     private func NeverPersist(tag string) bool ->

@@ -74,8 +74,9 @@ whole-record `RawElement` (`JsonElement`):
   untouched members keep their wire spelling, and opaque members follow
   their original object even when it moves. Replacing an object does not
   inherit its opaque members. `WithDataNode` explicitly replaces the entire
-  payload. Edits retain the original envelope's admission identity (not its
-  UUID) so the admitting writer can repair queued parent links after deduplication.
+  payload. Edits and parent repairs retain the original envelope's admission
+  identity (not its UUID), so the admitting writer can still resolve the
+  occurrence and validate its payload.
   Edits to admitted events must pass the writer's object and payload checks
   before replacing the original. The writer rechecks mutable copies before
   persistence.

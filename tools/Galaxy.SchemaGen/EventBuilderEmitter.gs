@@ -49,14 +49,13 @@ internal class EventBuilderEmitter {
         }
 
         // 3. Emit per-event writer builders.
-        let envelopeShape = session.EnvelopeShape
         for ev in session.EmittedEvents {
             if session.EmittedObjects.TryGetValue(ev.PayloadName, out let objInfo) {
                 session.Reserve("${ev.VariantName}Builder")
-                EmitObjectBuilder(ev, objInfo, envelopeShape, nestedBuilders)
+                EmitObjectBuilder(ev, objInfo, nestedBuilders)
             } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
                 session.Reserve("${ev.VariantName}Builder")
-                EmitScalarBuilder(ev, scalarKind, envelopeShape, knownObjects, session.OptionalReferenceKinds)
+                EmitScalarBuilder(ev, scalarKind, knownObjects, session.OptionalReferenceKinds)
             }
         }
         return source.Finish().TrimEnd('\n') + "\n"
@@ -194,7 +193,6 @@ internal class EventBuilderEmitter {
     private func EmitObjectBuilder(
         ev EmittedEventInfo,
         objInfo EmittedObjectInfo,
-        envelopeShape ObjectShape?,
         nestedBuilders HashSet[string]
     ) {
         let builderName = "${ev.VariantName}Builder"
@@ -254,7 +252,7 @@ internal class EventBuilderEmitter {
         source.Line("        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
         source.Line("    }\n")
 
-        EmitBuildEnvelope(ev, envelopeShape)
+        EmitBuildEnvelope(ev)
         source.Line("}\n")
     }
 
@@ -314,7 +312,7 @@ internal class EventBuilderEmitter {
     }
 
     private func EmitScalarBuilder(
-        ev EmittedEventInfo, scalarKind string, envelopeShape ObjectShape?,
+        ev EmittedEventInfo, scalarKind string,
         knownObjects SortedDictionary[string, EmittedObjectInfo], optionalReferences Dictionary[string, string]
     ) {
         let builderName = "${ev.VariantName}Builder"
@@ -359,11 +357,11 @@ internal class EventBuilderEmitter {
         source.Line("        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
         source.Line("    }\n")
 
-        EmitBuildEnvelope(ev, envelopeShape)
+        EmitBuildEnvelope(ev)
         source.Line("}\n")
     }
 
-    private func EmitBuildEnvelope(ev EmittedEventInfo, envelopeShape ObjectShape?) {
+    private func EmitBuildEnvelope(ev EmittedEventInfo) {
         source.Line("    public func Build(envelope SessionEventEnvelope) ${ev.VariantName} {")
         source.Line("        ArgumentNullException.ThrowIfNull(envelope)")
         source.Line("        if envelope.Type != ${Quote(ev.Tag)} {")
@@ -376,24 +374,7 @@ internal class EventBuilderEmitter {
         }
         source.Line("        let built = BuildData()")
         source.Line("        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
-        if let shape = envelopeShape {
-            let copy = List[string]()
-            for wire in shape.Fields.Keys {
-                let member = Identifier(wire)
-                let expression = switch wire {
-                    case "type": Quote(ev.Tag)
-                    case "data": "raw"
-                    default: "envelope.$member"
-                }
-                copy.Add("$member: $expression")
-            }
-            if shape.HasExtensionData {
-                copy.Add("AdditionalProperties: envelope.AdditionalProperties")
-            }
-            source.Line("        let wireEnvelope = SessionEventEnvelope{${string.Join(", ", copy)}}")
-        } else {
-            source.Line("        let wireEnvelope = envelope")
-        }
+        source.Line("        let wireEnvelope = envelope.CopyForRecord(${Quote(ev.Tag)}, raw)")
         source.Line("        return ${ev.VariantName}(wireEnvelope, built, raw)")
         source.Line("    }\n")
         source.Line("    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)")

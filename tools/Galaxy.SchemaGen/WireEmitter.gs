@@ -82,7 +82,6 @@ internal partial class WireEmitter {
     internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let OptionalReferenceKinds Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let EmittedEvents List[EmittedEventInfo] = List[EmittedEventInfo]()
-    internal var EnvelopeShape ObjectShape? = nil
 
     internal init(context string, names HashSet[string], references ApiReferences) {
         this.context = context
@@ -231,6 +230,7 @@ internal partial class WireEmitter {
         let members = List[string]()
         let initializers = List[string]()
         let unique = HashSet[string](StringComparer.Ordinal)
+        if eventEnvelope { let _ = unique.Add("CopyForRecord") }
         var order = 0
         for wire, field in shape.Fields {
             let member = Identifier(wire)
@@ -316,6 +316,24 @@ internal partial class WireEmitter {
         source.Line("public partial class $name {")
         if eventEnvelope {
             source.Line("    internal var persistenceOrigin SessionEventEnvelope? = nil")
+            let copy = List[string]()
+            for wire in shape.Fields.Keys {
+                let member = Identifier(wire)
+                let value = switch wire {
+                    case "type": "tag"
+                    case "data": "data"
+                    default: "this.$member"
+                }
+                copy.Add("$member: $value")
+            }
+            if shape.HasExtensionData {
+                let member = shape.ExtensionDataMember()
+                copy.Add("$member: this.$member")
+            }
+            source.Line("    internal func CopyForRecord(tag string, data JsonElement) SessionEventEnvelope {")
+            source.Line("        let copy = SessionEventEnvelope{${string.Join(", ", copy)}}")
+            source.Line("        copy.persistenceOrigin = persistenceOrigin")
+            source.Line("        return copy\n    }")
         }
         for line in members {
             source.Line(line)

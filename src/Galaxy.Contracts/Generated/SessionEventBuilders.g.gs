@@ -788,7 +788,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIdleData)
-        let wireEnvelope = SessionEventEnvelope{Type: "assistant.idle", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("assistant.idle", raw)
         return AssistantIdleEvent(wireEnvelope, built, raw)
     }
 
@@ -910,7 +910,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionErrorData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.error", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.error", raw)
         return SessionErrorEvent(wireEnvelope, built, raw)
     }
 
@@ -972,7 +972,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.holder_registered", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.holder_registered", raw)
         return SessionHolderRegisteredEvent(wireEnvelope, built, raw)
     }
 
@@ -1021,7 +1021,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionIdleData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.idle", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.idle", raw)
         return SessionIdleEvent(wireEnvelope, built, raw)
     }
 
@@ -1108,7 +1108,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionInfoData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.info", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.info", raw)
         return SessionInfoEvent(wireEnvelope, built, raw)
     }
 
@@ -1254,7 +1254,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionResumeData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.resume", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.resume", raw)
         return SessionResumeEvent(wireEnvelope, built, raw)
     }
 
@@ -1305,7 +1305,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionRunSettledData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.run_settled", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.run_settled", raw)
         return SessionRunSettledEvent(wireEnvelope, built, raw)
     }
 
@@ -1476,7 +1476,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionShutdownData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.shutdown", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.shutdown", raw)
         return SessionShutdownEvent(wireEnvelope, built, raw)
     }
 
@@ -1648,7 +1648,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionStartData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.start", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.start", raw)
         return SessionStartEvent(wireEnvelope, built, raw)
     }
 
@@ -1735,7 +1735,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionWarningData)
-        let wireEnvelope = SessionEventEnvelope{Type: "session.warning", Data: raw, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
+        let wireEnvelope = envelope.CopyForRecord("session.warning", raw)
         return SessionWarningEvent(wireEnvelope, built, raw)
     }
 

@@ -1,0 +1,737 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Architecture.Metadata
+import System
+import System.Collections.Generic
+import System.Reflection.Metadata
+
+internal class DiscardedTaskAnalyzer {
+    private const MaxPathsPerInstruction int32 = 64
+
+    private class FlowState {
+        internal let Stack List[HashSet[int32]]
+        internal let Slots Dictionary[string, HashSet[int32]]
+        internal let Pending HashSet[int32]
+        internal var Unwind []IlDestination = Array.Empty[IlDestination]()
+
+        internal init(stack List[HashSet[int32]], slots Dictionary[string, HashSet[int32]], pending HashSet[int32]) {
+            Stack = stack
+            Slots = slots
+            Pending = pending
+        }
+
+        internal init() {
+            Stack = List[HashSet[int32]]()
+            Slots = Dictionary[string, HashSet[int32]](StringComparer.Ordinal)
+            Pending = HashSet[int32]()
+        }
+
+        internal func Clone() FlowState {
+            let stackCopy = List[HashSet[int32]](Stack.Count)
+            for item in Stack {
+                stackCopy.Add(HashSet[int32](item))
+            }
+            let slotsCopy = Dictionary[string, HashSet[int32]](Slots.Count, StringComparer.Ordinal)
+            for kv in Slots {
+                slotsCopy[kv.Key] = HashSet[int32](kv.Value)
+            }
+            let copy = FlowState(stackCopy, slotsCopy, HashSet[int32](Pending))
+            copy.Unwind = Unwind
+            return copy
+        }
+
+        internal func Equivalent(other FlowState) bool {
+            if Stack.Count != other.Stack.Count || Slots.Count != other.Slots.Count ||
+               !Pending.SetEquals(other.Pending) || Unwind.Length != other.Unwind.Length {
+                return false
+            }
+            for i in 0 ... Unwind.Length {
+                if Unwind[i].Index != other.Unwind[i].Index || Unwind[i].HasException != other.Unwind[i].HasException {
+                    return false
+                }
+            }
+            for i in 0 ... Stack.Count {
+                if !Stack[i].SetEquals(other.Stack[i]) {
+                    return false
+                }
+            }
+            for kv in Slots {
+                if !other.Slots.TryGetValue(kv.Key, out let value) || !kv.Value.SetEquals(value) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        internal func Push(set HashSet[int32]) {
+            Stack.Add(set)
+        }
+
+        internal func PushEmpty() {
+            Stack.Add(HashSet[int32]())
+        }
+
+        internal func Pop() HashSet[int32] {
+            if Stack.Count == 0 {
+                return HashSet[int32]()
+            }
+            let last = Stack.Count - 1
+            let value = Stack[last]
+            Stack.RemoveAt(last)
+            return value
+        }
+
+        internal func Peek() HashSet[int32] {
+            if Stack.Count == 0 {
+                return HashSet[int32]()
+            }
+            return HashSet[int32](Stack[Stack.Count - 1])
+        }
+
+        internal func RemoveProdFromAllSlots(prod int32) {
+            for item in Stack {
+                let _ = item.Remove(prod)
+            }
+            let emptyKeys = List[string]()
+            for kv in Slots {
+                let _ = kv.Value.Remove(prod)
+                if kv.Value.Count == 0 {
+                    emptyKeys.Add(kv.Key)
+                }
+            }
+            for key in emptyKeys {
+                let _ = Slots.Remove(key)
+            }
+        }
+
+        internal func IsProdAliasedOutsideSlot(prod int32, excludedSlot string) bool {
+            for item in Stack {
+                if item.Contains(prod) {
+                    return true
+                }
+            }
+            for kv in Slots {
+                if kv.Key != excludedSlot && kv.Value.Contains(prod) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    private let typeNames UninstantiatedTypeNames
+    private let rawTypeName string
+    private let isMoveNext bool
+    private let siteKey string
+    private var exceeded bool = false
+
+    internal init(
+        typeNames UninstantiatedTypeNames,
+        rawTypeName string,
+        isMoveNext bool,
+        siteKey string
+    ) {
+        this.typeNames = typeNames
+        this.rawTypeName = rawTypeName
+        this.isMoveNext = isMoveNext
+        this.siteKey = siteKey
+    }
+
+    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, awaits CompilerAwaits, violations List[string]) {
+        let ins = body.Instructions
+        let count = ins.Length
+        if count == 0 {
+            return
+        }
+
+        // Identify all tracked Task / ValueTask / OwnedTaskHandle production instructions first.
+        let prodTargets = Dictionary[int32, CallTarget]()
+        let callInfos = [count]CallInfo?
+        for i in 0 ... count {
+            let inst = ins[i]
+            if !inst.IsCall {
+                continue
+            }
+            let info = typeNames.ResolveCallInfo(inst.OpCode, inst.Token)
+            callInfos[i] = info
+            if info == nil {
+                continue
+            }
+            if IsTrackedProduction(inst.OpCode, info) {
+                prodTargets[i] = info.Target
+            }
+        }
+
+        if prodTargets.Count == 0 {
+            return
+        }
+
+        let offsetToIndex = flow.Offsets
+
+        let inStates = [count]List[FlowState]?
+        let queue = Queue[(int32, FlowState)]()
+        let builderHandlers = HashSet[int32]()
+
+        let unconsumed = HashSet[int32]()
+        let overwrittenProds = HashSet[int32]()
+        let uncertainCleanup = HashSet[int32]()
+        let uncertainFilters = HashSet[int32]()
+        SeedState(0, FlowState(), inStates, queue, unconsumed)
+        for region in body.ExceptionRegions {
+            if IsBuilderExceptionHandler(region, ins, callInfos, offsetToIndex) {
+                let _ = builderHandlers.Add(region.HandlerOffset)
+            }
+        }
+
+        while queue.Count > 0 {
+            let (i, snapshot) = queue.Dequeue()
+            let inst = ins[i]
+            if flow.FilterOffsets.Contains(inst.Offset) {
+                let _ = uncertainFilters.Add(inst.Offset)
+            }
+            let state = snapshot.Clone()
+            let op = inst.OpCode
+            let explicitThrow = op == ILOpCode.Throw || op == ILOpCode.Rethrow
+            if flow.MayThrow(inst) && !IsCompilerStorage(inst) {
+                for route in flow.Raise(inst.Offset, flow.ThrownType(i), explicitThrow, builderHandlers) {
+                    let (exitsCleanup, staysInCleanup) = flow.CleanupExit(inst.Offset, route)
+                    if exitsCleanup && staysInCleanup && snapshot.Unwind.Length > 0 {
+                        let _ = uncertainCleanup.Add(inst.Offset)
+                    }
+                    let tail = if !exitsCleanup && staysInCleanup { snapshot.Unwind } else { Array.Empty[IlDestination]() }
+                    // Dispatch can throw before the callee accepts its operands.
+                    Follow(snapshot, route, tail, flow, inStates, queue, unconsumed)
+                }
+            }
+            if explicitThrow {
+                continue
+            }
+            let nullComparison = if IsBooleanBranch(op) && i >= 2 &&
+               ins[i - 1].OpCode == ILOpCode.Ceq && ins[i - 2].OpCode == ILOpCode.Ldnull {
+                state.Peek()
+            } else {
+                HashSet[int32]()
+            }
+            if op == ILOpCode.Ceq && i > 0 && ins[i - 1].OpCode == ILOpCode.Ldnull &&
+               i + 1 < count && IsBooleanBranch(ins[i + 1].OpCode) {
+                let _ = state.Pop()
+                let compared = state.Pop()
+                state.Push(compared)
+            } else {
+                StepInstruction(i, inst, callInfos[i], prodTargets, state, unconsumed, overwrittenProds)
+            }
+
+            if awaits.Continuations.TryGetValue(i, out let continuation) {
+                let resume = FlowState()
+                resume.Unwind = state.Unwind
+                resume.Pending.UnionWith(state.Pending)
+                for kv in state.Slots {
+                    if kv.Key.StartsWith("F:", StringComparison.Ordinal) {
+                        resume.Slots[kv.Key] = kv.Value
+                    }
+                }
+                SeedState(continuation, resume, inStates, queue, unconsumed)
+                continue
+            }
+            if op == ILOpCode.Endfinally || op == ILOpCode.Endfilter {
+                if state.Unwind.Length > 0 {
+                    Follow(state, state.Unwind, Array.Empty[IlDestination](), flow, inStates, queue, unconsumed)
+                }
+                continue
+            }
+            if op == ILOpCode.Ret || op == ILOpCode.Jmp {
+                unconsumed.UnionWith(state.Pending)
+                continue
+            }
+
+            if op == ILOpCode.Leave || op == ILOpCode.Leave_s {
+                Follow(state, flow.Leave(inst.Offset, inst.BranchTarget), state.Unwind, flow, inStates, queue, unconsumed)
+                continue
+            }
+
+            if op == ILOpCode.Br || op == ILOpCode.Br_s {
+                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
+                    SeedState(targetIdx, state, inStates, queue, unconsumed)
+                }
+                continue
+            }
+
+            if op == ILOpCode.Switch {
+                for targetOffset in inst.SwitchTargets {
+                    if offsetToIndex.TryGetValue(targetOffset, out let targetIdx) {
+                        SeedState(targetIdx, state, inStates, queue, unconsumed)
+                    }
+                }
+                if i + 1 < count {
+                    SeedState(i + 1, state, inStates, queue, unconsumed)
+                }
+                continue
+            }
+
+            if inst.BranchTarget >= 0 {
+                let branchOnTrue = op == ILOpCode.Brtrue || op == ILOpCode.Brtrue_s
+                let nullPath = StateWithoutNullProductions(state, nullComparison)
+                if offsetToIndex.TryGetValue(inst.BranchTarget, out let targetIdx) {
+                    SeedState(targetIdx, if branchOnTrue { nullPath } else { state }, inStates, queue, unconsumed)
+                }
+                if i + 1 < count {
+                    SeedState(i + 1, if branchOnTrue { state } else { nullPath }, inStates, queue, unconsumed)
+                }
+                continue
+            }
+
+            if i + 1 < count {
+                SeedState(i + 1, state, inStates, queue, unconsumed)
+            }
+        }
+
+        let orderedProds = List[int32](prodTargets.Keys)
+        orderedProds.Sort()
+        for prodIdx in orderedProds {
+            let target = prodTargets[prodIdx]
+            let offset = ins[prodIdx].Offset
+            if overwrittenProds.Contains(prodIdx) {
+                violations.Add(
+                    "DiscardedTask: $siteKey overwrites unconsumed ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}"
+                )
+            } else if unconsumed.Contains(prodIdx) {
+                violations.Add(
+                    "DiscardedTask: $siteKey discards ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}"
+                )
+            }
+        }
+        if exceeded {
+            violations.Add("DiscardedTask: $siteKey exceeded the task-path analysis limit")
+        }
+        for offset in uncertainCleanup {
+            violations.Add("DiscardedTask: $siteKey cannot prove task ownership after nested exceptional cleanup at IL_${offset:X4}")
+        }
+        for offset in uncertainFilters {
+            violations.Add("DiscardedTask: $siteKey cannot prove task ownership after exception filter rejection at IL_${offset:X4}")
+        }
+    }
+
+    private func StepInstruction(
+        index int32,
+        inst ILInstruction,
+        callInfo CallInfo?,
+        prodTargets Dictionary[int32, CallTarget],
+        state FlowState,
+        unconsumed HashSet[int32],
+        overwrittenProds HashSet[int32]
+    ) {
+        let op = inst.OpCode
+
+        if inst.IsCall {
+            if let info = callInfo {
+                let forwards = info.HasReceiver && ForwardsTask(info.Target)
+                let observes = info.HasReceiver && ObservesTask(info.Target)
+                var forwarded HashSet[int32]? = nil
+                for operand in 0 ... info.PopCount {
+                    let values = state.Pop()
+                    if operand == info.PopCount - 1 && (forwards || observes) {
+                        if forwards {
+                            forwarded = values
+                        }
+                    } else {
+                        MarkConsumed(values, state)
+                    }
+                }
+                if forwarded != nil && forwarded.Count > 0 {
+                    // The original task no longer discharges the result's obligation.
+                    for production in forwarded {
+                        state.RemoveProdFromAllSlots(production)
+                    }
+                    state.Push(forwarded)
+                } else if prodTargets.ContainsKey(index) {
+                    if !state.Pending.Add(index) {
+                        let _ = overwrittenProds.Add(index)
+                    }
+                    let set = HashSet[int32]()
+                    let _ = set.Add(index)
+                    state.Push(set)
+                } else if info.PushesResult {
+                    state.PushEmpty()
+                }
+            } else {
+                state.Stack.Clear()
+            }
+            return
+        }
+
+        if op == ILOpCode.Pop {
+            let popped = state.Pop()
+            for prod in popped {
+                if state.Pending.Contains(prod) && !state.IsProdAliasedOutsideSlot(prod, "") {
+                    let _ = unconsumed.Add(prod)
+                }
+            }
+            return
+        }
+
+        if inst.IsLocalStore && inst.LocalOrArgIndex >= 0 {
+            let value = state.Pop()
+            StoreSlot("L:${inst.LocalOrArgIndex}", value, state, overwrittenProds)
+            return
+        }
+
+        if (inst.IsLocalLoad || inst.IsLocalAddressLoad) && inst.LocalOrArgIndex >= 0 {
+            if state.Slots.TryGetValue("L:${inst.LocalOrArgIndex}", out let existing) {
+                state.Push(HashSet[int32](existing))
+            } else {
+                state.PushEmpty()
+            }
+            return
+        }
+
+        if op == ILOpCode.Stfld {
+            let value = state.Pop()
+            let _ = state.Pop()
+            if let field = typeNames.ResolveFieldTarget(inst.Token) {
+                if isMoveNext && field.OwnerType == rawTypeName {
+                    StoreSlot("F:${field.FieldName}", value, state, overwrittenProds)
+                    return
+                }
+            }
+            MarkConsumed(value, state)
+            return
+        }
+
+        if op == ILOpCode.Ldfld || op == ILOpCode.Ldflda {
+            let _ = state.Pop()
+            if let field = typeNames.ResolveFieldTarget(inst.Token) {
+                if isMoveNext && field.OwnerType == rawTypeName {
+                    if state.Slots.TryGetValue("F:${field.FieldName}", out let existing) {
+                        state.Push(HashSet[int32](existing))
+                        return
+                    }
+                }
+            }
+            state.PushEmpty()
+            return
+        }
+
+        if op == ILOpCode.Dup {
+            state.Push(state.Peek())
+            return
+        }
+
+        if op == ILOpCode.Box || op == ILOpCode.Castclass || op == ILOpCode.Isinst ||
+           op == ILOpCode.Unbox || op == ILOpCode.Unbox_any {
+            let v = state.Pop()
+            state.Push(v)
+            return
+        }
+
+        if op == ILOpCode.Ret {
+            if state.Stack.Count > 0 {
+                MarkConsumed(state.Pop(), state)
+            }
+            return
+        }
+
+        if op == ILOpCode.Stsfld || op == ILOpCode.Starg || op == ILOpCode.Starg_s {
+            MarkConsumed(state.Pop(), state)
+            return
+        }
+
+        if op == ILOpCode.Stind_ref || op == ILOpCode.Stind_i1 || op == ILOpCode.Stind_i2 ||
+           op == ILOpCode.Stind_i4 || op == ILOpCode.Stind_i8 || op == ILOpCode.Stind_r4 ||
+           op == ILOpCode.Stind_r8 || op == ILOpCode.Stind_i || op == ILOpCode.Stobj {
+            MarkConsumed(state.Pop(), state)
+            let _ = state.Pop()
+            return
+        }
+
+        if op == ILOpCode.Stelem || op == ILOpCode.Stelem_ref || op == ILOpCode.Stelem_i ||
+           op == ILOpCode.Stelem_i1 || op == ILOpCode.Stelem_i2 || op == ILOpCode.Stelem_i4 ||
+           op == ILOpCode.Stelem_i8 || op == ILOpCode.Stelem_r4 || op == ILOpCode.Stelem_r8 {
+            MarkConsumed(state.Pop(), state)
+            let _ = state.Pop()
+            let _ = state.Pop()
+            return
+        }
+
+        if op == ILOpCode.Calli {
+            while state.Stack.Count > 0 {
+                MarkConsumed(state.Pop(), state)
+            }
+            return
+        }
+
+        // Remaining standard CIL stack effects.
+        switch op {
+            case ILOpCode.Nop or ILOpCode.Break or ILOpCode.Br or ILOpCode.Br_s or
+                 ILOpCode.Leave or ILOpCode.Leave_s or ILOpCode.Endfinally or ILOpCode.Rethrow or
+                 ILOpCode.Volatile or ILOpCode.Tail or ILOpCode.Unaligned or
+                 ILOpCode.Constrained or ILOpCode.Readonly {
+            }
+            case ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or
+                 ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Ldarga_s or ILOpCode.Ldarga or
+                 ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or
+                 ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3 or
+                 ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 or
+                 ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4 or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or
+                 ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldstr or ILOpCode.Ldtoken or
+                 ILOpCode.Ldftn or ILOpCode.Arglist or ILOpCode.Sizeof {
+                state.PushEmpty()
+            }
+            case ILOpCode.Brfalse or ILOpCode.Brfalse_s or ILOpCode.Brtrue or ILOpCode.Brtrue_s or
+                 ILOpCode.Switch or ILOpCode.Throw or ILOpCode.Endfilter or ILOpCode.Initobj {
+                let _ = state.Pop()
+            }
+            case ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bge or ILOpCode.Bge_s or
+                 ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Ble or ILOpCode.Ble_s or
+                 ILOpCode.Blt or ILOpCode.Blt_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s or
+                 ILOpCode.Bge_un or ILOpCode.Bge_un_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s or
+                 ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s or
+                 ILOpCode.Cpobj {
+                let _ = state.Pop()
+                let _ = state.Pop()
+            }
+            case ILOpCode.Cpblk or ILOpCode.Initblk {
+                let _ = state.Pop()
+                let _ = state.Pop()
+                let _ = state.Pop()
+            }
+            case ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or
+                 ILOpCode.Rem or ILOpCode.Rem_un or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or
+                 ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un or
+                 ILOpCode.Add_ovf or ILOpCode.Add_ovf_un or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un or
+                 ILOpCode.Sub_ovf or ILOpCode.Sub_ovf_un or
+                 ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un or
+                 ILOpCode.Ldelem or ILOpCode.Ldelema or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or
+                 ILOpCode.Ldelem_i2 or ILOpCode.Ldelem_u2 or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or
+                 ILOpCode.Ldelem_i8 or ILOpCode.Ldelem_i or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or
+                 ILOpCode.Ldelem_ref {
+                let _ = state.Pop()
+                let _ = state.Pop()
+                state.PushEmpty()
+            }
+            default {
+                // Unary operations: Neg, Not, Conv_*, Ldind_*, Ldobj, Ldlen, Newarr, Ckfinite, Localloc, Refany*, Mkrefany, Ldvirtftn.
+                let _ = state.Pop()
+                state.PushEmpty()
+            }
+        }
+    }
+
+    private func StoreSlot(
+        slotKey string,
+        incoming HashSet[int32],
+        state FlowState,
+        overwrittenProds HashSet[int32]
+    ) {
+        if state.Slots.TryGetValue(slotKey, out let existing) {
+            for oldProd in existing {
+                if !incoming.Contains(oldProd) && !state.IsProdAliasedOutsideSlot(oldProd, slotKey) {
+                    let _ = overwrittenProds.Add(oldProd)
+                }
+            }
+        }
+        if incoming.Count > 0 {
+            state.Slots[slotKey] = HashSet[int32](incoming)
+        } else {
+            let _ = state.Slots.Remove(slotKey)
+        }
+    }
+
+    private func MarkConsumed(values HashSet[int32], state FlowState) {
+        for prod in values {
+            let _ = state.Pending.Remove(prod)
+            state.RemoveProdFromAllSlots(prod)
+        }
+    }
+
+    private func StateWithoutNullProductions(state FlowState, nullComparison HashSet[int32]) FlowState {
+        if nullComparison.Count == 0 {
+            return state
+        }
+        let nullPath = state.Clone()
+        MarkConsumed(nullComparison, nullPath)
+        return nullPath
+    }
+
+    private func IsBooleanBranch(op ILOpCode) bool ->
+        op == ILOpCode.Brfalse || op == ILOpCode.Brfalse_s || op == ILOpCode.Brtrue || op == ILOpCode.Brtrue_s
+
+    private func IsCompilerStorage(inst ILInstruction) bool {
+        // G# accesses fields of its inaccessible generated machine through MoveNext's non-null this.
+        return isMoveNext && rawTypeName.Contains("+<", StringComparison.Ordinal) &&
+               (inst.OpCode == ILOpCode.Ldfld || inst.OpCode == ILOpCode.Ldflda || inst.OpCode == ILOpCode.Stfld) &&
+               typeNames.ResolveFieldTarget(inst.Token)?.OwnerType == rawTypeName
+    }
+
+    private func Follow(
+        state FlowState, route []IlDestination, tail []IlDestination, flow IlExceptionFlow,
+        inStates []List[FlowState]?, queue Queue[(int32, FlowState)], unconsumed HashSet[int32]
+    ) {
+        let first = route[0]
+        if first.Index < 0 {
+            unconsumed.UnionWith(state.Pending)
+            return
+        }
+        if route.Length + tail.Length >= MaxPathsPerInstruction {
+            exceeded = true
+            return
+        }
+        let transferred = state.Clone()
+        transferred.Unwind = flow.ContinueRoute(route, tail)
+        transferred.Stack.Clear()
+        if first.HasException {
+            transferred.PushEmpty()
+        }
+        SeedState(first.Index, transferred, inStates, queue, unconsumed)
+    }
+
+    private func IsBuilderExceptionHandler(
+        region ExceptionRegion, ins []ILInstruction, calls []CallInfo?, offsets Dictionary[int32, int32]
+    ) bool {
+        if !isMoveNext || region.Kind != ExceptionRegionKind.Catch {
+            return false
+        }
+        for i in offsets[region.HandlerOffset] ... ins.Length {
+            if ins[i].Offset >= region.HandlerOffset + region.HandlerLength {
+                break
+            }
+            if let call = calls[i] {
+                let target = call.Target
+                if i >= 3 && ins[i - 1].IsLocalLoad &&
+                   ins[i - 2].OpCode == ILOpCode.Ldflda && ins[i - 3].OpCode == ILOpCode.Ldarg_0 &&
+                   typeNames.ResolveFieldName(ins[i - 2].Token) == "$rawTypeName::<>t__builder" &&
+                   target.MethodName == "SetException" &&
+                   target.DeclaringType.StartsWith("System.Runtime.CompilerServices.Async", StringComparison.Ordinal) &&
+                   target.DeclaringType.Contains("MethodBuilder", StringComparison.Ordinal) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func SeedState(
+        index int32,
+        candidate FlowState,
+        inStates []List[FlowState]?,
+        queue Queue[(int32, FlowState)],
+        unconsumed HashSet[int32]
+    ) {
+        if inStates[index] == nil {
+            inStates[index] = List[FlowState]()
+        }
+        let existing = inStates[index]!!
+        for state in existing {
+            if state.Equivalent(candidate) {
+                return
+            }
+        }
+        if existing.Count >= MaxPathsPerInstruction {
+            exceeded = true
+            unconsumed.UnionWith(candidate.Pending)
+            return
+        }
+        existing.Add(candidate)
+        queue.Enqueue((index, candidate))
+    }
+
+    private func IsTrackedProduction(opCode ILOpCode, info CallInfo) bool {
+        if IsSpawnTarget(info.Target) {
+            return true
+        }
+        if let produced = info.ProducedType {
+            if IsTaskLikeType(produced.Name) {
+                if opCode == ILOpCode.Newobj {
+                    return true
+                }
+                return !IsSentinelTaskPropertyGetter(info.Target)
+            }
+        }
+        return false
+    }
+
+    private func IsSpawnTarget(target CallTarget) bool {
+        if target.MethodName == "Run" && target.DeclaringType == "System.Threading.Tasks.Task" {
+            return true
+        }
+        if target.MethodName == "StartNew" &&
+           (target.DeclaringType == "System.Threading.Tasks.TaskFactory" ||
+            target.DeclaringType == "System.Threading.Tasks.TaskFactory`1") {
+            return true
+        }
+        if target.MethodName == "Spawn" && target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskScope" {
+            return true
+        }
+        return false
+    }
+
+    private func IsTaskLikeType(typeName string) bool {
+        return switch typeName {
+            case "System.Threading.Tasks.Task" or
+                 "System.Threading.Tasks.Task`1" or
+                 "System.Threading.Tasks.ValueTask" or
+                 "System.Threading.Tasks.ValueTask`1" or
+                 "Galaxy.Base.Concurrency.OwnedTaskHandle" or
+                 "Galaxy.Base.Concurrency.OwnedTaskHandle`1": true
+            default: false
+        }
+    }
+
+    private func IsFrameworkTask(typeName string) bool ->
+        typeName == "System.Threading.Tasks.Task" || typeName == "System.Threading.Tasks.Task`1" ||
+        typeName == "System.Threading.Tasks.ValueTask" || typeName == "System.Threading.Tasks.ValueTask`1"
+
+    private func ForwardsTask(target CallTarget) bool {
+        let name = target.MethodName
+        if IsFrameworkTask(target.DeclaringType) {
+            return name == "ConfigureAwait" || name == "AsTask" || name == "GetAwaiter"
+        }
+        return name == "GetAwaiter" && (target.DeclaringType == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1")
+    }
+
+    private func ObservesTask(target CallTarget) bool {
+        if IsFrameworkTask(target.DeclaringType) && target.MethodName == "WaitAsync" {
+            // The new wait is tracked independently; the receiver can outlive it.
+            return true
+        }
+        if !target.MethodName.StartsWith("get_", StringComparison.Ordinal) {
+            return false
+        }
+        return IsFrameworkTask(target.DeclaringType) || (switch target.DeclaringType {
+            case "System.Runtime.CompilerServices.TaskAwaiter" or
+                 "System.Runtime.CompilerServices.TaskAwaiter`1" or
+                 "System.Runtime.CompilerServices.ValueTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ValueTaskAwaiter`1" or
+                 "System.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable+ConfiguredValueTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter": true
+            default: false
+        })
+    }
+
+    private func IsSentinelTaskPropertyGetter(target CallTarget) bool {
+        if target.MethodName == "get_CompletedTask" &&
+           (target.DeclaringType == "System.Threading.Tasks.Task" ||
+            target.DeclaringType == "System.Threading.Tasks.ValueTask") {
+            return true
+        }
+        if target.MethodName == "get_Task" &&
+           (target.DeclaringType == "System.Threading.Tasks.TaskCompletionSource" ||
+            target.DeclaringType == "System.Threading.Tasks.TaskCompletionSource`1" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder" ||
+            target.DeclaringType == "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1") {
+            return true
+        }
+        if target.MethodName == "get_Completion" &&
+           (target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskHandle" ||
+            target.DeclaringType == "Galaxy.Base.Concurrency.OwnedTaskHandle`1") {
+            return true
+        }
+        return false
+    }
+}

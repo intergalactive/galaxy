@@ -7,9 +7,11 @@ import System.Reflection.Metadata
 // Resolve tokens to names: private metadata row numbers can change between builds.
 public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttributeTypeProvider[string] {
     private let assembly ManagedAssembly
+    private let fullIdentity bool
 
-    public init(assembly ManagedAssembly) {
+    public init(assembly ManagedAssembly, fullIdentity bool = false) {
         this.assembly = assembly
+        this.fullIdentity = fullIdentity
     }
 
     public func TypeName(handle EntityHandle) string {
@@ -37,7 +39,15 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
         let qualified = if ns.Length == 0 { name } else { "$ns.$name" }
         if parent.Kind == HandleKind.AssemblyReference {
             let owner = reader.GetAssemblyReference(AssemblyReferenceHandle(parent))
+            if fullIdentity {
+                let culture = reader.GetString(owner.Culture)
+                let key = Convert.ToHexString(reader.GetBlobBytes(owner.PublicKeyOrToken))
+                return "[${reader.GetString(owner.Name)}@${owner.Version};culture=$culture;key=$key]$qualified"
+            }
             return "[${reader.GetString(owner.Name)}]$qualified"
+        }
+        if fullIdentity && parent.Kind == HandleKind.ModuleReference {
+            return "[module:${reader.GetString(reader.GetModuleReference(ModuleReferenceHandle(parent)).Name)}]$qualified"
         }
         return qualified
     }
@@ -50,6 +60,12 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
         let arity = if signature.GenericParameterCount == 0 { "" } else { "``${signature.GenericParameterCount}" }
         return "$arity(${string.Join(", ", signature.ParameterTypes)}):${signature.ReturnType}"
     }
+
+    public func FullMethod(method MethodDefinition) string ->
+        FullSignature(method.DecodeSignature[string, int32](this, 0))
+
+    private func FullSignature(signature MethodSignature[string]) string ->
+        "[${signature.Header.RawValue:X2};required=${signature.RequiredParameterCount}]${Method(signature)}"
 
     public func GetPrimitiveType(code PrimitiveTypeCode) string -> code.ToString()
     public func GetSystemType() string -> "[System.Runtime]System.Type"
@@ -72,7 +88,7 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
     public func GetPointerType(element string) string -> "$element*"
     public func GetPinnedType(element string) string -> "pinned $element"
     public func GetFunctionPointerType(signature MethodSignature[string]) string ->
-        "fnptr ${signature.Header.CallingConvention}${Method(signature)}"
+        if fullIdentity { "fnptr ${FullSignature(signature)}" } else { "fnptr ${signature.Header.CallingConvention}${Method(signature)}" }
     public func GetModifiedType(modifier string, element string, required bool) string {
         let kind = if required { "modreq" } else { "modopt" }
         return "$kind($modifier) $element"

@@ -1,0 +1,348 @@
+package Galaxy.Architecture.Metadata
+
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Reflection.Metadata
+
+public class ResolvedType {
+    public let Name string
+    public let GenericArgs ImmutableArray[ResolvedType]
+
+    public init(name string, genericArgs ImmutableArray[ResolvedType]) {
+        Name = name
+        GenericArgs = genericArgs
+    }
+
+    public init(name string) {
+        Name = name
+        GenericArgs = ImmutableArray[ResolvedType].Empty
+    }
+
+    public func Format() string {
+        if GenericArgs.Length == 0 {
+            return Name
+        }
+        let parts = [GenericArgs.Length]string
+        for i in 0 ... GenericArgs.Length {
+            parts[i] = GenericArgs[i].Format()
+        }
+        return "$Name<${string.Join(", ", parts)}>"
+    }
+}
+
+public class GenericTypeContext {
+    public let TypeArgs ImmutableArray[ResolvedType]
+    public let MethodArgs ImmutableArray[ResolvedType]
+
+    public init(typeArgs ImmutableArray[ResolvedType], methodArgs ImmutableArray[ResolvedType]) {
+        TypeArgs = typeArgs
+        MethodArgs = methodArgs
+    }
+
+    shared {
+        public let Empty GenericTypeContext = GenericTypeContext(
+            ImmutableArray[ResolvedType].Empty,
+            ImmutableArray[ResolvedType].Empty
+        )
+    }
+}
+
+public data class CallTarget(DeclaringType string, MethodName string, Signature string) {
+    public func FullKey() string -> "$DeclaringType::$MethodName$Signature"
+}
+
+public data class MethodOrigin(TypeName string, MethodName string, Signature string, FullSignature string?) {
+    public func MethodKey() string -> "$MethodName$Signature"
+}
+
+public data class FieldTarget(OwnerType string, FieldName string) {
+    public func FullKey() string -> "$OwnerType::$FieldName"
+}
+
+public class CallInfo {
+    public let Target CallTarget
+    public let ProducedType ResolvedType?
+    public let PopCount int32
+    public let PushesResult bool
+    public let HasReceiver bool
+
+    public init(target CallTarget, producedType ResolvedType?, popCount int32, pushesResult bool, hasReceiver bool) {
+        Target = target
+        ProducedType = producedType
+        PopCount = popCount
+        PushesResult = pushesResult
+        HasReceiver = hasReceiver
+    }
+}
+
+// Resolves TypeDefinition, TypeReference, TypeSpecification, and MethodSpecification handles
+// with concrete generic argument substitution and without assembly-name prefixes.
+public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, GenericTypeContext] {
+    private let assembly ManagedAssembly
+
+    public init(assembly ManagedAssembly) {
+        this.assembly = assembly
+    }
+
+    public func ResolveType(handle EntityHandle) ResolvedType {
+        let reader = assembly.Metadata
+        return switch handle.Kind {
+            case HandleKind.TypeDefinition: GetTypeFromDefinition(reader, TypeDefinitionHandle(handle), 0)
+            case HandleKind.TypeReference: GetTypeFromReference(reader, TypeReferenceHandle(handle), 0)
+            case HandleKind.TypeSpecification: GetTypeFromSpecification(reader, GenericTypeContext.Empty, TypeSpecificationHandle(handle), 0)
+            default: ResolvedType("")
+        }
+    }
+
+    public func TypeName(handle EntityHandle) string -> ResolveType(handle).Name
+
+    public func FormatMethodSignature(method MethodDefinition) string {
+        let sig = method.DecodeSignature[ResolvedType, GenericTypeContext](this, GenericTypeContext.Empty)
+        return FormatSignature(sig)
+    }
+
+    public func ResolveCallInfo(opCode ILOpCode, handle EntityHandle) CallInfo? {
+        if handle.IsNil {
+            return nil
+        }
+        let reader = assembly.Metadata
+        var innerHandle = handle
+        var methodArgs = ImmutableArray[ResolvedType].Empty
+        if innerHandle.Kind == HandleKind.MethodSpecification {
+            let spec = reader.GetMethodSpecification(MethodSpecificationHandle(innerHandle))
+            methodArgs = spec.DecodeSignature[ResolvedType, GenericTypeContext](this, GenericTypeContext.Empty)
+            innerHandle = spec.Method
+        }
+
+        if innerHandle.Kind == HandleKind.MethodDefinition {
+            let method = reader.GetMethodDefinition(MethodDefinitionHandle(innerHandle))
+            let owner = assembly.TypeName(reader.GetTypeDefinition(method.GetDeclaringType()))
+            let methodName = reader.GetString(method.Name)
+            let sig = method.DecodeSignature[ResolvedType, GenericTypeContext](
+                this,
+                GenericTypeContext(ImmutableArray[ResolvedType].Empty, methodArgs)
+            )
+            let target = CallTarget(owner, methodName, FormatSignature(sig))
+            return BuildCallInfo(opCode, target, ResolvedType(owner), sig)
+        }
+
+        if innerHandle.Kind == HandleKind.MemberReference {
+            let member = reader.GetMemberReference(MemberReferenceHandle(innerHandle))
+            if member.GetKind() != MemberReferenceKind.Method {
+                return nil
+            }
+            let ownerResolved = ResolveParentResolvedType(member.Parent)
+            if ownerResolved.Name.Length == 0 {
+                return nil
+            }
+            let methodName = reader.GetString(member.Name)
+            let sig = member.DecodeMethodSignature[ResolvedType, GenericTypeContext](
+                this,
+                GenericTypeContext(ownerResolved.GenericArgs, methodArgs)
+            )
+            let target = CallTarget(ownerResolved.Name, methodName, FormatSignature(sig))
+            return BuildCallInfo(opCode, target, ownerResolved, sig)
+        }
+
+        return nil
+    }
+
+    public func ResolveCallTarget(handle EntityHandle) CallTarget? {
+        return ResolveCallInfo(ILOpCode.Call, handle)?.Target
+    }
+
+    public func ResolveProducedType(opCode ILOpCode, handle EntityHandle) ResolvedType? {
+        return ResolveCallInfo(opCode, handle)?.ProducedType
+    }
+
+    public func ResolveFieldTarget(handle EntityHandle) FieldTarget? {
+        if handle.IsNil {
+            return nil
+        }
+        let reader = assembly.Metadata
+        if handle.Kind == HandleKind.FieldDefinition {
+            let field = reader.GetFieldDefinition(FieldDefinitionHandle(handle))
+            let owner = assembly.TypeName(reader.GetTypeDefinition(field.GetDeclaringType()))
+            return FieldTarget(owner, reader.GetString(field.Name))
+        }
+        if handle.Kind == HandleKind.MemberReference {
+            let member = reader.GetMemberReference(MemberReferenceHandle(handle))
+            let owner = ResolveParentResolvedType(member.Parent).Name
+            if owner.Length == 0 {
+                return nil
+            }
+            return FieldTarget(owner, reader.GetString(member.Name))
+        }
+        return nil
+    }
+
+    public func ResolveFieldName(handle EntityHandle) string? -> ResolveFieldTarget(handle)?.FullKey()
+
+    public func IsReadOnlyField(field FieldTarget) bool {
+        let reader = assembly.Metadata
+        for typeHandle in reader.TypeDefinitions {
+            let typeDef = reader.GetTypeDefinition(typeHandle)
+            if assembly.TypeName(typeDef) != field.OwnerType {
+                continue
+            }
+            for fieldHandle in typeDef.GetFields() {
+                let def = reader.GetFieldDefinition(fieldHandle)
+                if reader.GetString(def.Name) == field.FieldName {
+                    return (def.Attributes & System.Reflection.FieldAttributes.InitOnly) != 0
+                }
+            }
+        }
+        return false
+    }
+
+    public func MapAsyncStateMachines(signatures SignatureNames) Dictionary[string, MethodOrigin] {
+        let reader = assembly.Metadata
+        let origins = Dictionary[string, MethodOrigin](StringComparer.Ordinal)
+        for typeHandle in reader.TypeDefinitions {
+            let typeDef = reader.GetTypeDefinition(typeHandle)
+            let ownerType = assembly.TypeName(typeDef)
+            for methodHandle in typeDef.GetMethods() {
+                let method = reader.GetMethodDefinition(methodHandle)
+                for attrHandle in method.GetCustomAttributes() {
+                    let attr = reader.GetCustomAttribute(attrHandle)
+                    if assembly.AttributeName(attr) != "System.Runtime.CompilerServices.AsyncStateMachineAttribute" {
+                        continue
+                    }
+                    var blob = reader.GetBlobReader(attr.Value)
+                    if blob.RemainingBytes < 3 || blob.ReadUInt16() != 1 {
+                        continue
+                    }
+                    if let rawName = blob.ReadSerializedString() {
+                        let normalized = NormalizeSerializedTypeName(rawName)
+                        if normalized.Length > 0 {
+                            origins[normalized] = MethodOrigin(
+                                ownerType,
+                                reader.GetString(method.Name),
+                                FormatMethodSignature(method),
+                                signatures.FullMethod(method)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return origins
+    }
+
+    public func ImplementsInterface(definition TypeDefinition, interfaceFullName string) bool {
+        let reader = assembly.Metadata
+        for handle in definition.GetInterfaceImplementations() {
+            let iface = reader.GetInterfaceImplementation(handle).Interface
+            if TypeName(iface) == interfaceFullName {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func BuildCallInfo(
+        opCode ILOpCode,
+        target CallTarget,
+        ownerType ResolvedType,
+        sig MethodSignature[ResolvedType]
+    ) CallInfo {
+        if opCode == ILOpCode.Newobj {
+            return CallInfo(target, ownerType, sig.ParameterTypes.Length, true, false)
+        }
+        let hasThis = sig.Header.IsInstance && !sig.Header.HasExplicitThis
+        let popCount = sig.ParameterTypes.Length + (if hasThis { 1 } else { 0 })
+        let pushes = sig.ReturnType.Name != "Void"
+        let produced = if pushes { sig.ReturnType } else { nil }
+        return CallInfo(target, produced, popCount, pushes, hasThis)
+    }
+
+    private func FormatSignature(signature MethodSignature[ResolvedType]) string {
+        let arity = if signature.GenericParameterCount == 0 { "" } else { "``${signature.GenericParameterCount}" }
+        let paramCount = signature.ParameterTypes.Length
+        let params = [paramCount]string
+        for i in 0 ... paramCount {
+            params[i] = signature.ParameterTypes[i].Format()
+        }
+        return "$arity(${string.Join(", ", params)}):${signature.ReturnType.Format()}"
+    }
+
+    private func ResolveParentResolvedType(parent EntityHandle) ResolvedType {
+        if parent.Kind == HandleKind.MethodDefinition {
+            let method = assembly.Metadata.GetMethodDefinition(MethodDefinitionHandle(parent))
+            return ResolvedType(assembly.TypeName(assembly.Metadata.GetTypeDefinition(method.GetDeclaringType())))
+        }
+        return ResolveType(parent)
+    }
+
+    private func NormalizeSerializedTypeName(raw string) string {
+        var name = raw
+        let comma = name.IndexOf(',')
+        if comma >= 0 {
+            name = name.Substring(0, comma)
+        }
+        return name.Replace("\\+", "+").Trim()
+    }
+
+    public func GetTypeFromDefinition(reader MetadataReader, handle TypeDefinitionHandle, rawTypeKind uint8) ResolvedType {
+        return ResolvedType(assembly.TypeName(reader.GetTypeDefinition(handle)))
+    }
+
+    public func GetTypeFromReference(reader MetadataReader, handle TypeReferenceHandle, rawTypeKind uint8) ResolvedType {
+        let reference = reader.GetTypeReference(handle)
+        let name = reader.GetString(reference.Name)
+        let parent = reference.ResolutionScope
+        if parent.Kind == HandleKind.TypeReference {
+            return ResolvedType("${TypeName(parent)}+$name")
+        }
+        let ns = reader.GetString(reference.Namespace)
+        return ResolvedType(if ns.Length == 0 { name } else { "$ns.$name" })
+    }
+
+    public func GetTypeFromSpecification(
+        reader MetadataReader,
+        context GenericTypeContext,
+        handle TypeSpecificationHandle,
+        rawTypeKind uint8
+    ) ResolvedType {
+        return reader.GetTypeSpecification(handle).DecodeSignature[ResolvedType, GenericTypeContext](this, context)
+    }
+
+    public func GetPrimitiveType(code PrimitiveTypeCode) ResolvedType -> ResolvedType(code.ToString())
+
+    public func GetGenericTypeParameter(context GenericTypeContext, index int32) ResolvedType {
+        if index >= 0 && index < context.TypeArgs.Length {
+            return context.TypeArgs[index]
+        }
+        return ResolvedType("!$index")
+    }
+
+    public func GetGenericMethodParameter(context GenericTypeContext, index int32) ResolvedType {
+        if index >= 0 && index < context.MethodArgs.Length {
+            return context.MethodArgs[index]
+        }
+        return ResolvedType("!!$index")
+    }
+
+    public func GetGenericInstantiation(genericType ResolvedType, arguments ImmutableArray[ResolvedType]) ResolvedType ->
+        ResolvedType(genericType.Name, arguments)
+
+    public func GetArrayType(element ResolvedType, shape ArrayShape) ResolvedType ->
+        ResolvedType("${element.Format()}[]")
+
+    public func GetSZArrayType(element ResolvedType) ResolvedType ->
+        ResolvedType("${element.Format()}[]")
+
+    public func GetByReferenceType(element ResolvedType) ResolvedType ->
+        ResolvedType("${element.Format()}&")
+
+    public func GetPointerType(element ResolvedType) ResolvedType ->
+        ResolvedType("${element.Format()}*")
+
+    public func GetPinnedType(element ResolvedType) ResolvedType -> element
+
+    public func GetFunctionPointerType(signature MethodSignature[ResolvedType]) ResolvedType ->
+        ResolvedType("fnptr")
+
+    public func GetModifiedType(modifier ResolvedType, element ResolvedType, required bool) ResolvedType -> element
+}

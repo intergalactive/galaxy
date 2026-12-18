@@ -1,0 +1,282 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Architecture.Metadata
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Reflection.Metadata
+
+internal data class BlockingAllowlistEntry(
+    Assembly string,
+    TypeName string,
+    MethodSignature string,
+    CallTarget string,
+    Rationale string
+) {
+    internal func Key() string -> "$Assembly|$TypeName|$MethodSignature|$CallTarget"
+}
+
+internal class BlockingAllowlist {
+    internal let Entries Dictionary[string, BlockingAllowlistEntry]
+    internal let FormatErrors []string
+
+    internal init(entries Dictionary[string, BlockingAllowlistEntry], formatErrors []string) {
+        Entries = entries
+        FormatErrors = formatErrors
+    }
+
+    shared {
+        internal func Empty() BlockingAllowlist ->
+            BlockingAllowlist(Dictionary[string, BlockingAllowlistEntry](StringComparer.Ordinal), Array.Empty[string]())
+
+        internal func Parse(lines []string) BlockingAllowlist {
+            let entries = Dictionary[string, BlockingAllowlistEntry](StringComparer.Ordinal)
+            let errors = List[string]()
+            for i in 0 ... lines.Length {
+                let raw = lines[i].Trim()
+                if raw.Length == 0 || raw.StartsWith("#", StringComparison.Ordinal) {
+                    continue
+                }
+                let parts = raw.Split('|', 5)
+                if parts.Length != 5 {
+                    errors.Add("Allowlist line ${i + 1}: expected '<Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>'")
+                    continue
+                }
+                let asm = parts[0].Trim()
+                let typeName = parts[1].Trim()
+                let methodSig = parts[2].Trim()
+                let callTarget = parts[3].Trim()
+                let rationale = parts[4].Trim()
+                if asm.Length == 0 || typeName.Length == 0 || methodSig.Length == 0 || callTarget.Length == 0 || rationale.Length == 0 {
+                    errors.Add("Allowlist line ${i + 1}: assembly, type, method signature, call target, and rationale must all be non-empty")
+                    continue
+                }
+                if !methodSig.Contains('(') || !methodSig.Contains("):") {
+                    errors.Add("Allowlist line ${i + 1}: method entry '$methodSig' must include full signature '<Name>(<Params>):<Return>'")
+                    continue
+                }
+                if !callTarget.Contains("::") || !callTarget.Contains('(') || !callTarget.Contains("):") {
+                    errors.Add("Allowlist line ${i + 1}: call target '$callTarget' must include '<DeclaringType>::<MethodName>(<Params>):<Return>'")
+                    continue
+                }
+                let entry = BlockingAllowlistEntry(asm, typeName, methodSig, callTarget, rationale)
+                let key = entry.Key()
+                if !entries.TryAdd(key, entry) {
+                    errors.Add("Allowlist line ${i + 1}: duplicate entry '$key'")
+                }
+            }
+            return BlockingAllowlist(entries, errors.ToArray())
+        }
+    }
+}
+
+internal data class AsyncDiagnostic(Text string, Key string?) {
+    internal func Report() string -> if Key == nil { Text } else { "$Text [suppression key: $Key]" }
+}
+
+internal class AsyncDiscipline {
+    shared {
+        internal func CheckDiagnostics(assemblies []ManagedAssembly, allowlist BlockingAllowlist) []AsyncDiagnostic {
+            let violations = List[AsyncDiagnostic]()
+            for error in allowlist.FormatErrors {
+                violations.Add(AsyncDiagnostic(error, nil))
+            }
+            let matchedKeys = HashSet[string](StringComparer.Ordinal)
+            for assembly in assemblies {
+                let checker = AsyncDiscipline(assembly, allowlist, matchedKeys)
+                violations.AddRange(checker.Run())
+            }
+            let staleKeys = List[string]()
+            for kv in allowlist.Entries {
+                if !matchedKeys.Contains(kv.Key) {
+                    staleKeys.Add(kv.Key)
+                }
+            }
+            staleKeys.Sort(StringComparer.Ordinal)
+            for key in staleKeys {
+                violations.Add(AsyncDiagnostic("StaleBlockingAllowlist: $key", nil))
+            }
+            return violations.ToArray()
+        }
+
+        internal func CheckAssembly(assembly ManagedAssembly, allowlist BlockingAllowlist) []string {
+            return CheckDiagnostics([]ManagedAssembly{assembly}, allowlist).Select(v -> v.Text).ToArray()
+        }
+    }
+
+    private let assembly ManagedAssembly
+    private let reader MetadataReader
+    private let typeNames UninstantiatedTypeNames
+    private let signatures SignatureNames
+    private let stateMachines Dictionary[string, MethodOrigin]
+    private let allowlist BlockingAllowlist
+    private let matchedAllowlistKeys HashSet[string]
+
+    private init(assembly ManagedAssembly, allowlist BlockingAllowlist, matchedAllowlistKeys HashSet[string]) {
+        this.assembly = assembly
+        reader = assembly.Metadata
+        typeNames = UninstantiatedTypeNames(assembly)
+        signatures = SignatureNames(assembly, true)
+        stateMachines = typeNames.MapAsyncStateMachines(signatures)
+        this.allowlist = allowlist
+        this.matchedAllowlistKeys = matchedAllowlistKeys
+    }
+
+    private func Run() []AsyncDiagnostic {
+        let findings = List[AsyncDiagnostic]()
+        for typeHandle in reader.TypeDefinitions {
+            let typeDef = reader.GetTypeDefinition(typeHandle)
+            let rawTypeName = assembly.TypeName(typeDef)
+            let isAsyncStateMachine = typeNames.ImplementsInterface(
+                typeDef,
+                "System.Runtime.CompilerServices.IAsyncStateMachine"
+            )
+            for methodHandle in typeDef.GetMethods() {
+                let methodDef = reader.GetMethodDefinition(methodHandle)
+                let body = ILDecoder.Decode(assembly, methodDef)
+                if body == nil {
+                    continue
+                }
+                let rawMethodName = reader.GetString(methodDef.Name)
+                let rawSignature = typeNames.FormatMethodSignature(methodDef)
+                let isMoveNext = isAsyncStateMachine &&
+                    (rawMethodName == "MoveNext" || rawMethodName.EndsWith(".MoveNext", StringComparison.Ordinal))
+                let site = ResolveLogicalSite(rawTypeName, rawMethodName, rawSignature, isMoveNext)
+                let siteKey = SiteKey(site)
+                let violations = List[string]()
+                if isMoveNext && IsAsyncVoid(typeDef) {
+                    violations.Add("AsyncVoid: $siteKey has no task for its owner to await")
+                }
+                let awaits = if isMoveNext { CompilerAwaits(body, typeNames, rawTypeName) } else { CompilerAwaits() }
+                let flow = IlExceptionFlow(body, reader)
+
+                let discardAnalyzer = DiscardedTaskAnalyzer(typeNames, rawTypeName, isMoveNext, siteKey)
+                discardAnalyzer.Analyze(body, flow, awaits, violations)
+
+                CheckBlockingWaits(siteKey, body, awaits, violations)
+
+                let pollingAnalyzer = PollingLoopAnalyzer(typeNames, awaits.Readiness, siteKey, allowlist, matchedAllowlistKeys)
+                pollingAnalyzer.Analyze(body, violations)
+
+                if isMoveNext {
+                    let lockAnalyzer = SyncLockAnalyzer(typeNames, siteKey, rawTypeName)
+                    lockAnalyzer.Analyze(body, flow, violations)
+                }
+                if violations.Count > 0 {
+                    AddDiagnostics(violations, findings, site, methodDef, isMoveNext)
+                }
+            }
+        }
+        return findings.ToArray()
+    }
+
+    private func AddDiagnostics(
+        violations List[string], findings List[AsyncDiagnostic], site MethodOrigin, method MethodDefinition, isMoveNext bool
+    ) {
+        let signature = site.FullSignature ?? signatures.FullMethod(method)
+        let body = if isMoveNext { "async" } else { "body" }
+        let discriminator = Dictionary[string, int32](StringComparer.Ordinal)
+        // Ordinals only disambiguate findings of the same kind at the same site.
+        violations.Sort(StringComparer.Ordinal)
+        for violation in violations {
+            let id = violation.Substring(0, violation.IndexOf(':'))
+            let offset = violation.LastIndexOf(" at IL_", StringComparison.Ordinal)
+            let location = if offset < 0 { "method" } else { violation.Substring(offset + 4) }
+            let diagnosticSite = "$id:$location"
+            let _ = discriminator.TryGetValue(diagnosticSite, out let previous)
+            let ordinal = previous + 1
+            discriminator[diagnosticSite] = ordinal
+            let key = "$id|${assembly.Name}|${site.TypeName}|${site.MethodName}$signature|$body:$location:$ordinal"
+            findings.Add(AsyncDiagnostic(violation, key))
+        }
+    }
+
+    private func IsAsyncVoid(typeDef TypeDefinition) bool {
+        for fieldHandle in typeDef.GetFields() {
+            let field = reader.GetFieldDefinition(fieldHandle)
+            let fieldType = field.DecodeSignature[ResolvedType, GenericTypeContext](typeNames, GenericTypeContext.Empty)
+            if fieldType.Name == "System.Runtime.CompilerServices.AsyncVoidMethodBuilder" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func ResolveLogicalSite(
+        rawTypeName string,
+        rawMethodName string,
+        rawSignature string,
+        isMoveNext bool
+    ) MethodOrigin {
+        if isMoveNext {
+            if stateMachines.TryGetValue(rawTypeName, out let origin) {
+                return origin
+            }
+        }
+        return MethodOrigin(rawTypeName, rawMethodName, rawSignature, nil)
+    }
+
+    private func SiteKey(site MethodOrigin) string -> "${assembly.Name}|${site.TypeName}|${site.MethodKey()}"
+
+    private func CheckBlockingWaits(
+        siteKey string,
+        body DecodedMethodBody,
+        awaits CompilerAwaits,
+        violations List[string]
+    ) {
+        let ins = body.Instructions
+        for i in 0 ... ins.Length {
+            let inst = ins[i]
+            if !inst.IsCall {
+                continue
+            }
+            let target = typeNames.ResolveCallTarget(inst.Token)
+            if target == nil {
+                continue
+            }
+            if !IsAlwaysBlockingTarget(target) && (!IsAwaiterGetResultTarget(target) || awaits.Results.Contains(i)) {
+                continue
+            }
+            let targetKey = target.FullKey()
+            let allowKey = "$siteKey|$targetKey"
+            if allowlist.Entries.ContainsKey(allowKey) {
+                let _ = matchedAllowlistKeys.Add(allowKey)
+            } else {
+                violations.Add("BlockingWait: $siteKey calls $targetKey at IL_${inst.Offset:X4}")
+            }
+        }
+    }
+
+    private func IsAlwaysBlockingTarget(target CallTarget) bool {
+        if target.DeclaringType == "System.Threading.Tasks.Task" &&
+           (target.MethodName == "Wait" || target.MethodName == "WaitAll" || target.MethodName == "WaitAny") {
+            return true
+        }
+        if target.MethodName == "get_Result" &&
+           (target.DeclaringType == "System.Threading.Tasks.Task`1" ||
+            target.DeclaringType == "System.Threading.Tasks.ValueTask`1") {
+            return true
+        }
+        if target.DeclaringType == "System.Threading.Thread" && target.MethodName == "Sleep" {
+            return true
+        }
+        return false
+    }
+
+    private func IsAwaiterGetResultTarget(target CallTarget) bool {
+        if target.MethodName != "GetResult" {
+            return false
+        }
+        return switch target.DeclaringType {
+            case "System.Runtime.CompilerServices.TaskAwaiter" or
+                 "System.Runtime.CompilerServices.TaskAwaiter`1" or
+                 "System.Runtime.CompilerServices.ValueTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ValueTaskAwaiter`1" or
+                 "System.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable+ConfiguredValueTaskAwaiter" or
+                 "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter": true
+            default: false
+        }
+    }
+}

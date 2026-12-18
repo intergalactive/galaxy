@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+public static class RethrowFixture
+{
+#if INSERT_UNRELATED
+    public static int Unrelated() => 23;
+#endif
+
+    public static async Task RefAliasClearsLockTakenAsync(object gate, bool selectGuard)
+    {
+        bool lockTaken = false;
+        bool other = false;
+        Monitor.Enter(gate, ref lockTaken);
+        {
+            ref bool alias = ref (selectGuard ? ref lockTaken : ref other);
+            alias = false;
+        }
+        if (lockTaken)
+            Monitor.Exit(gate);
+        await Task.Yield();
+    }
+
+    public static async Task UnaliasedLockTakenAsync(object gate)
+    {
+        bool lockTaken = false;
+        Monitor.Enter(gate, ref lockTaken);
+        if (lockTaken)
+            Monitor.Exit(gate);
+        await Task.Yield();
+    }
+
+    public static bool DropsObservedTask() => Task.Delay(1).IsCompleted;
+
+    public static void DropsConfiguredTask() => _ = Task.Delay(1).ConfigureAwait(false);
+
+    public static bool DropsWaitAsyncTask() => Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(1)).IsCompleted;
+
+    public static Task ReturnsOnlyOriginalTask()
+    {
+        Task work = Task.Delay(1);
+        _ = work.WaitAsync(TimeSpan.FromSeconds(1));
+        return work;
+    }
+
+    public static bool DropsValueTaskAsTask() => new ValueTask(Task.Delay(1)).AsTask().IsCompleted;
+
+    public static void DropsAwaiter() => _ = Task.Delay(1).GetAwaiter();
+
+    public static async Task AwaitsObservedTask()
+    {
+        Task work = Task.Delay(1);
+        _ = work.IsCompleted;
+        await work.ConfigureAwait(false);
+    }
+
+    public static Task ReturnsProxyOnly() => Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1));
+
+    public static async Task AwaitsProxyOnly()
+        => await Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+
+    public static Task ReturnsProxyAndTransfersOriginal(Action<Task> owner)
+    {
+        Task work = Task.Run(static () => { });
+        owner(work);
+        return work.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    public static Task ReturnsConvertedTask() => new ValueTask(Task.Delay(1)).AsTask();
+
+    private sealed class Failure<T> : Exception;
+
+    public static void RethrowPastDifferentInstantiation(Action operation)
+    {
+        Task pending = Task.Delay(1);
+        try
+        {
+            try
+            {
+                operation();
+            }
+            catch (Failure<int>)
+            {
+                throw;
+            }
+        }
+        catch (Failure<string>)
+        {
+        }
+        GC.KeepAlive(pending);
+    }
+
+    public static void Work(int[,] array) => _ = Task.Delay(1);
+
+    public static void Work(int[,,] array) => _ = Task.Delay(1);
+
+    public static class GenericOwner<T> where T : notnull
+    {
+        public static class Nested<U>
+        {
+            public static ref readonly Dictionary<T, U[,]> Signature<UUnused>(ref Dictionary<T, U[,]> value)
+            {
+                _ = Task.Delay(1);
+                return ref value;
+            }
+        }
+    }
+
+    public static void NullDispatchLosesTask()
+    {
+        Task pending = Task.Delay(1);
+        Action<Task> sink = null!;
+        try
+        {
+            sink(pending);
+        }
+        catch (NullReferenceException)
+        {
+        }
+    }
+
+    public static Task TaskReturnedAfterFilter(Action action, Func<bool> filter)
+    {
+        Task pending = Task.Delay(1);
+        try
+        {
+            action();
+        }
+        catch (InvalidOperationException) when (filter())
+        {
+        }
+        return pending;
+    }
+
+    public static Task TaskReturnedAfterTypedRethrow()
+    {
+        Task pending = Task.Delay(1);
+        try
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            return pending;
+        }
+    }
+}

@@ -107,3 +107,9 @@ fences in `spikes/S7-build-form/VERDICT.md`:
 - `Recommended Form`: exactly `aot` or `r2r`.
 
 The S7 decision remains pending S11 measurements.
+
+The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) checks the
+verdict inventory, then runs the full CI matrix and this smoke benchmark
+matrix on the same `main` commit. It is manual-only and is not configured as
+a required check. It does not collect S7 measurements or verify that linked
+upstream issues are fixed; confirm those separately before recording exit.

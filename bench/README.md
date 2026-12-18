@@ -113,8 +113,10 @@ The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
 on the same `main` commit. Every native target in scope must have run (S3:
 Unix, S4: Windows, all others: all targets). `not-run` is allowed only outside
 the scope or on a cross-build-only target. Record open acceptance as `P00
-Acceptance: open`. A failed verdict needs an `Owner Decision` and `Blocked
-Phases` listing only later phase or slice IDs (e.g. `P07.22, P18`).
+Acceptance: open`. Declare each exit metadata field only once; aliases count
+as the same field. A failed verdict needs an `Owner Decision` and `Blocked
+Phases` listing only known later phase or slice IDs (e.g. `P07.22, P18`).
+The inventory is in [`plan-ids.txt`](../tools/Galaxy.SpikeCheck/plan-ids.txt).
 
 The draft is manual-only and is not configured as a required check. It does
 not collect S7 measurements or verify that linked upstream issues are fixed;

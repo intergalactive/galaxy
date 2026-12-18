@@ -1049,18 +1049,28 @@ public class SpikeCheckTests {
     }
 
     @Theory
-    @InlineData("S3", "fail", "P00.06 macOS acceptance", "", "Blocked Phases includes P00")
-    @InlineData("S3", "fail", "`P07.22`, `P18`", "", "")
-    @InlineData("S3", "fail", "P07.22 and unresolved acceptance", "", "listing only later phase or slice IDs")
-    @InlineData("S3", "pass", "", "open", "P00 acceptance is unresolved")
-    @InlineData("S3", "not-run", "", "", "native 'osx-arm64' in OS scope 'unix'")
-    @InlineData("S1", "not-run", "", "", "native 'osx-arm64' in OS scope 'all'")
-    @InlineData("S3", "pass", "", "", "")
+    @InlineData("S3", "fail", "P00.06 macOS acceptance", "", "", "Blocked Phases includes P00")
+    @InlineData("S3", "fail", "`P07.22`, `P18`", "", "", "")
+    @InlineData("S3", "fail", "P07.22 and unresolved acceptance", "", "", "must list only later phase or slice IDs")
+    @InlineData("S3", "pass", "", "open", "", "P00 acceptance is unresolved")
+    @InlineData("S3", "not-run", "", "", "", "native 'osx-arm64' in OS scope 'unix'")
+    @InlineData("S1", "not-run", "", "", "", "native 'osx-arm64' in OS scope 'all'")
+    @InlineData("S3", "pass", "", "", "", "")
+    @InlineData("S3", "fail", "P00.06", "", "- **Blocked Slices:** P22.10", "duplicate blocked phases")
+    @InlineData("S3", "pass", "", "open", "- **P00 Acceptance:** pass", "duplicate p00 acceptance")
+    @InlineData("S3", "pass", "", "open", "## Acceptance status\npass", "duplicate p00 acceptance")
+    @InlineData("S3", "fail", "P22.10,\n  P00.06", "", "", "Blocked Phases includes P00")
+    @InlineData("S3", "fail", "P22.10\n  P00: macOS pending", "", "", "Blocked Phases includes P00")
+    @InlineData("S3", "pass", "", "pass\n  open", "", "P00 acceptance is unresolved")
+    @InlineData("S3", "fail", "P99.99", "", "", "unknown phase or slice ID 'P99.99'")
+    @InlineData("S3", "fail", "P22.99", "", "", "unknown phase or slice ID 'P22.99'")
+    @InlineData("S3", "fail", "P22.10,\n  P03.100", "", "", "")
     public async func P00Exit_EnforcesAcceptanceAndScope(
         spikeId string,
         macVerdict string,
         blocked string,
         acceptance string,
+        extraMetadata string,
         expectedError string
     ) Task {
         using let temp = TestTempDirectory("p00-exit")
@@ -1082,6 +1092,9 @@ public class SpikeCheckTests {
             }
             if id == spikeId {
                 verdict = ChangeFixturePass(verdict, "osx-arm64", macVerdict)
+                if extraMetadata != "" {
+                    verdict += "\n$extraMetadata\n"
+                }
                 if blocked != "" {
                     verdict += "\n- **Owner Decision:** Retain current support until the listed work is complete.\n" +
                                "- **Blocked Phases:** $blocked\n"

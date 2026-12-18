@@ -1,10 +1,11 @@
 package Galaxy.Base.Concurrency
 
+import Galaxy.Base.Protocol
 import System
 
 public shared class LockTimeouts {
     // 04 §8.1, 01 §8.6 P9: per-session reader/writer lock acquisition timeout.
-    public prop SessionLock TimeSpan -> TimeSpan.FromSeconds(30)
+    public prop SessionLock TimeSpan -> Limits.SessionLockAcquisitionTimeout
 
     // 04 §8.1: workspace creation mutex acquisition timeout.
     public prop WorkspaceLock TimeSpan -> TimeSpan.FromSeconds(5)
@@ -21,5 +22,5 @@ public shared class LockTimeouts {
     public prop ClientMetadataRetryInterval TimeSpan -> TimeSpan.FromMilliseconds(50)
 
     // 01 §5.5, §9.3: C ABI outbound callback quiesce budget per close call.
-    public prop OutboundClose TimeSpan -> TimeSpan.FromSeconds(5)
+    public prop OutboundClose TimeSpan -> Limits.CAbiCloseQuiesceTimeout
 }

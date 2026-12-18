@@ -48,7 +48,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   set +e
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
-  dotnet test Galaxy.slnx -c Release --no-build \
+  dotnet test Galaxy.slnx -c Release --no-build -m:1 \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo
   test_rc=$?

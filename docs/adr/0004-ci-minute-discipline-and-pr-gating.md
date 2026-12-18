@@ -35,7 +35,10 @@ checkout or classification failure, and empty diffs default to full CI.
   spike callers matching `^\.github/workflows/spike-s[0-9]+[^/]*\.yml$`.
   Shared workflows such as `spike-target.yml` run the product matrix,
   including `Galaxy.Tools.Tests`. The Markdown exception does not apply to
-  `ci/runners.md` or root `license*.md` files (case-insensitive), so the
+  `ci/runners.md`, `.github/pull_request_template.md` or root `license*.md`
+  files (case-insensitive). Editing or deleting the template runs the
+  [R3 checklist test](../../test/Galaxy.Architecture.Tests/RepositoryTests.gs)
+  without enabling publishing. The
   [root license check](../../test/Galaxy.Base.Tests/NoticeAndLayoutTests.gs)
   still runs when a PR adds `LICENSE.md`.
 - Within that matrix, any change to `ci/**`, root `Directory.Build.*`,

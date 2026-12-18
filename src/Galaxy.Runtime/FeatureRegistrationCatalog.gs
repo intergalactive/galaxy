@@ -1,0 +1,21 @@
+package Galaxy.Runtime
+
+import Galaxy.Runtime.Core
+
+public shared class FeatureRegistrationCatalog {
+    public func CreateRegistry() SeamRegistry {
+        let registry = SeamRegistry()
+        let sessions = SessionHooks()
+        registry.SessionConstruction.Register(sessions)
+        registry.SessionControl.Register(sessions)
+        registry.NativeSessionExecution.Register(sessions)
+        registry.MethodInvocation.Register(sessions)
+        registry.LifecycleProvider.Register(sessions)
+        registry.Build()
+        return registry
+    }
+}
+
+internal class SessionHooks : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation, ILifecycleProvider {
+    public prop FeatureId string -> "sessions"
+}

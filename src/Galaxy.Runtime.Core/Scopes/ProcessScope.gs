@@ -2,10 +2,12 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base
 import Galaxy.Base.Ids
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
 
 // The composition root publishes one process per loaded runtime. Separate
 // instances let tests exercise the same registries without resetting globals.
@@ -33,10 +35,16 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngine(launch ILaunchConfiguration) EngineScope {
+    internal func OpenEngine(launch ILaunchConfiguration,
+                             contract IReadOnlyList[NativeContractRoute]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
+        let registry = NativeHandlerRegistry()
+        for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
+            registrar.RegisterNativeHandlers(registry)
+        }
+        let router = NativeRouter(contract ?? NativeRouterTable.All, registry)
         lock gate {
-            return EngineScope(this, launch, servers, hosts)
+            return EngineScope(this, launch, router, servers, hosts)
         }
     }
 
@@ -59,7 +67,7 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenConnection(engine EngineScope) ConnectionScope {
+    internal func OpenConnection(engine EngineScope, authenticated bool, extension bool) ConnectionScope {
         lock gate {
             if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
@@ -78,7 +86,7 @@ public class ProcessScope {
             while connections.ContainsKey(id) {
                 id = ids.Next()
             }
-            let connection = ConnectionScope(engine, id)
+            let connection = ConnectionScope(engine, id, authenticated, extension)
             connections.Add(id, WeakReference[ConnectionScope](connection))
             return connection
         }

@@ -8,6 +8,10 @@ import System.Text.Json
 
 func Main(args []string) int32 {
     if args.Length != 0 {
+        if args.Length == 1 && args[0] == "--router" {
+            RouterProbe.RunAsync().GetAwaiter().GetResult()
+            return 0
+        }
         if args.Length == 1 && args[0] == "--dispatch" {
             DispatchProbe.Run()
             return 0

@@ -13,6 +13,23 @@ public class LintTests {
         Assert.Empty(SchemaLint.Check(Path.Combine(RepoPaths.FindRepoRoot(), "schema")))
     }
 
+    @Fact
+    public func InProcessOnlyMethodsCannotBeWireLeaves() {
+        using let fixture = SchemaFixture()
+        let _ = fixture.Leaf("session", "mcp.getAgentTools", "session.mcp.getAgentTools", "experimental", "session.mcp")
+        fixture.Reject("SG005", "in-process-only method 'session.mcp.getAgentTools'")
+    }
+
+    @Theory
+    @InlineData("true")
+    @InlineData("\" \"")
+    public func WireImplementationOverrideMustBeNonEmptyText(value string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
+        leaf["implName"] = JsonNode.Parse(value)
+        fixture.Reject("SG005", "/server/preview/implName")
+    }
+
     @Theory
     @InlineData("lifecycle-diagnostics.schema.json", "{", "SG001")
     @InlineData("lifecycle-diagnostics.schema.json", "{\"title\":\"\\uD800\"}", "SG001")

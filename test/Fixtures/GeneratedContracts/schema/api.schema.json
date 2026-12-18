@@ -44,12 +44,19 @@
   "session": {
     "send": {
       "rpcMethod": "session.send", "description": "Send", "stability": "stable", "feature": "core",
+      "implName": "sendNative",
       "access": { "ownerOnly": true, "localAuthority": true, "noExtension": true },
       "params": {
         "type": "object", "required": ["sessionId", "prompt"],
         "properties": { "sessionId": { "type": "string" }, "prompt": { "type": "string" } }
       },
       "result": { "type": "object", "properties": { "messageId": { "type": "string" } } }
+    },
+    "mcp.reloadWithConfig": {
+      "rpcMethod": "session.mcp.reloadWithConfig", "description": "Internal reload fixture", "stability": "experimental",
+      "feature": "session.mcp", "visibility": "internal",
+      "params": { "type": "object", "required": ["sessionId"], "properties": { "sessionId": { "type": "string" } } },
+      "result": { "type": "object" }
     }
   },
   "clientSession": {},

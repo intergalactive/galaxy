@@ -3,6 +3,8 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
+import System.Text.Json
+import System.Threading
 import System.Threading.Tasks
 
 internal class SessionAttachment : IDisposable {
@@ -22,6 +24,10 @@ internal class SessionAttachment : IDisposable {
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
+    internal prop IsDirect bool -> ConnectionId == 0U
+    internal let Authenticated bool
+    internal let IsExtension bool
+    internal let Registry ConnectionRegistry = ConnectionRegistry()
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
@@ -30,18 +36,28 @@ internal class ConnectionScope : IDisposable {
     private let closeDrain Task
     private var closed bool = false
 
-    internal init(engine EngineScope, id uint32) {
-        if id == 0U {
-            throw ArgumentOutOfRangeException("id")
-        }
+    internal init(engine EngineScope, id uint32, authenticated bool, extension bool) {
         Engine = engine
         ConnectionId = id
+        Authenticated = authenticated
+        IsExtension = extension
         Tasks = engine.CreateOwnedTaskScope()
         closeDrain = drained.Task.Unwrap()
     }
 
+    // Both front doors converge here after the caller has resolved the session.
+    internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken) NativeDispatch {
+        if let route = Engine.Router.Resolve(this, method, session) {
+            return route.Invoke(session, args, token)
+        }
+        return NativeUnknown(-32601)
+    }
+
     internal func AttachSession(session SessionScope) SessionAttachment {
         ArgumentNullException.ThrowIfNull(session)
+        if IsDirect {
+            throw InvalidOperationException("The direct connection does not attach to sessions.")
+        }
         lock Engine.SessionGate {
             if closed {
                 throw ObjectDisposedException("ConnectionScope")
@@ -81,7 +97,9 @@ internal class ConnectionScope : IDisposable {
         }
         try {
             let completion = Tasks.RequestDisposal()
-            Engine.Process.CloseConnection(this)
+            if !IsDirect {
+                Engine.Process.CloseConnection(this)
+            }
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()

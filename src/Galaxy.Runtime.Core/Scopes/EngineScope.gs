@@ -5,6 +5,7 @@ import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -28,6 +29,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let ServerId uint32
     internal let HostId uint32
     internal let LaunchConfiguration ILaunchConfiguration
+    internal let Router NativeRouter
+    internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
@@ -37,11 +40,14 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let connectionClose TaskCompletionSource[[]Task] =
         TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
+    private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
-    internal init(process ProcessScope, launch ILaunchConfiguration, servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
+    internal init(process ProcessScope, launch ILaunchConfiguration, router NativeRouter,
+                  servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
         Process = process
         LaunchConfiguration = launch
+        Router = router
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
@@ -53,21 +59,39 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
-    internal func OpenConnection() ConnectionScope {
+    internal func OpenConnection(authenticated bool = false, extension bool = false) ConnectionScope {
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            return Process.OpenConnection(this)
+            return Process.OpenConnection(this, authenticated, extension)
         }
     }
 
-    internal func OpenSession(caller CancellationToken) SessionScope {
+    internal func OpenDirectConnection() ConnectionScope {
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            let session = SessionScope(this, caller)
+            if let connection = direct {
+                return connection
+            }
+            let connection = ConnectionScope(this, 0U, true, false)
+            direct = connection
+            return connection
+        }
+    }
+
+    internal func OpenSession(caller CancellationToken, owner ConnectionScope? = nil,
+                              mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil) SessionScope {
+        lock SessionGate {
+            if closed {
+                throw ObjectDisposedException("EngineScope")
+            }
+            if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
+                throw ArgumentException("Connection belongs to another engine.", "owner")
+            }
+            let session = SessionScope(this, caller, owner, mirroredState, localContext)
             let _ = sessions.Add(session)
             return session
         }
@@ -108,13 +132,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
+        var directConnection ConnectionScope?
         lock SessionGate {
             first = !closed
             closed = true
+            directConnection = direct
+            direct = nil
             closing.AddRange(sessions)
         }
         if first {
             try {
+                directConnection?.Dispose()
                 Process.CloseEngine(this)
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {

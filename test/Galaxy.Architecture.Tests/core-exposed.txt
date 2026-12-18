@@ -1,6 +1,8 @@
 field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::Envelope:[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
 field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::ForwardCursor:[System.Runtime]System.Nullable`1<Int64>
 field Public, InitOnly Galaxy.Runtime.Core.Events.EnvelopeReadResult::Reason:String
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::PathStyle:Galaxy.Runtime.Core.SessionPathStyle
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::StatePath:String
 field Public, InitOnly Galaxy.Runtime.Core.ProcessScope::FeatureHooks:Galaxy.Runtime.Core.SeamRegistry
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
@@ -33,8 +35,11 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Telemetry:Galaxy.Runtim
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::ToolHandlers:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IToolHandlers>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Vcs:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IVcs>
 field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.Events.EnvelopeStatus::value__:Int32
+field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.SessionPathStyle::value__:Int32
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Invalid:Galaxy.Runtime.Core.Events.EnvelopeStatus
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Valid:Galaxy.Runtime.Core.Events.EnvelopeStatus
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Posix:Galaxy.Runtime.Core.SessionPathStyle
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Windows:Galaxy.Runtime.Core.SessionPathStyle
 method Public Galaxy.Runtime.Core.Events.EnvelopeReadResult::get_Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::.ctor():Void
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::Read([System.Text.Json]System.Text.Json.JsonElement, Int64):Galaxy.Runtime.Core.Events.EnvelopeReadResult
@@ -46,8 +51,14 @@ method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::Create(String, [Sy
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::PrepareForPersistence([Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
 method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
+method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandlers(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::DeclareLeafProvided(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterOutbound(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterServer(String, [System.Runtime]System.Func`3<[System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSession(String, [System.Runtime]System.Func`4<[System.Text.Json]System.Text.Json.JsonElement, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSessionWithContext(String, [System.Runtime]System.Func`5<[System.Text.Json]System.Text.Json.JsonElement, Galaxy.Runtime.Core.LocalSessionContext, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
 method Public Galaxy.Runtime.Core.ProcessScope::.ctor(Galaxy.Runtime.Core.SeamRegistry):Void
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_IsCompiledOut():Boolean
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_Provider():!0
@@ -99,11 +110,14 @@ type Public Galaxy.Runtime.Core.ISubagentOrchestration : Galaxy.Runtime.Core.IFe
 type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.LocalSessionContext : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
+type Public Galaxy.Runtime.Core.NativeHandlerRegistry : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object where !0: [None]
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SessionPathStyle : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook

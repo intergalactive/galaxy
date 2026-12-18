@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import System
 import System.Runtime.ExceptionServices
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -10,17 +11,29 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
+    internal let MirroredState JsonElement
+    internal let LocalContext LocalSessionContext?
+    private let owner WeakReference[ConnectionScope]?
     private let registration CancellationTokenRegistration
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
-    internal init(engine EngineScope, caller CancellationToken) {
+    internal init(engine EngineScope, caller CancellationToken, ownerConnection ConnectionScope?,
+                  mirroredState JsonElement, localContext LocalSessionContext?) {
         Engine = engine
+        MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
+        LocalContext = localContext
+        owner = if ownerConnection != nil { WeakReference[ConnectionScope](ownerConnection) } else { nil }
         Tasks = engine.CreateOwnedTaskScope()
         // A linked CTS can wait for a running parent callback during disposal.
         // RequestShutdown dispatches callbacks asynchronously on our own source.
         registration = caller.Register(() -> Tasks.RequestShutdown())
+    }
+
+    internal func IsOwnedBy(connection ConnectionScope) bool {
+        return connection.Authenticated && !connection.IsExtension && owner != nil &&
+            owner.TryGetTarget(out let current) && object.ReferenceEquals(current, connection)
     }
 
     public func Dispose() {

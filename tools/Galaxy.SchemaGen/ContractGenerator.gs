@@ -40,7 +40,8 @@ public shared class ContractGenerator {
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
-                "IContractRpcTransport", "OptionalMoney", "SessionEventPersistence",
+                "IContractRpcTransport", "NativeContractRoute", "NativeRouterTable",
+                "OptionalMoney", "SessionEventPersistence",
                 // Unqualified non-generic framework names used by the emitters or ContractSupport.gs.
                 "Array", "CancellationToken", "Encoding", "Experimental", "ExperimentalAttribute",
                 "Guid", "JsonConverter", "JsonConverterAttribute", "JsonElement",
@@ -74,6 +75,7 @@ public shared class ContractGenerator {
                 ["SessionEvents.g.gs"] = session.Finish(),
                 ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
                 ["ContractTables.g.gs"] = sdk.Tables(),
+                ["NativeRouter.g.gs"] = NativeRouterEmitter.Emit(methods),
                 ["RpcProxies.g.gs"] = sdk.Proxies(),
                 ["ClientHandlers.g.gs"] = sdk.Handlers()
             }

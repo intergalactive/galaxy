@@ -47,6 +47,11 @@ public class NativeCatalogTests {
         Assert.Equal("event envelope passed" + Environment.NewLine, eventJit)
         Assert.Equal(eventJit, eventNative)
 
+        let routerJit = await FixtureTools.Run(sdk, []string{image, "--router"})
+        let routerNative = await FixtureTools.Run(nativePath, []string{"--router"})
+        Assert.Equal("native router passed" + Environment.NewLine, routerJit)
+        Assert.Equal(routerJit, routerNative)
+
         await CompareDispatch(image, nativePath, sdk)
     }
 

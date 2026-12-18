@@ -28,50 +28,38 @@ public class IdleEpochsTests {
     @Fact
     public func RaisingTheFloorInvalidatesAllOlderPlansAndCannotBeUndone() {
         let epochs = IdleEpochs()
-        let first = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(first))
-        let second = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(second))
-        epochs.RaiseMinClaimEpoch(4UL)
-        epochs.RaiseMinClaimEpoch(1UL)
-        Assert.False(epochs.TryClaim(first))
-        Assert.False(epochs.TryClaim(second))
-        let third = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(third))
-        Assert.False(epochs.TryClaim(third))
-        let fourth = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(fourth))
-        Assert.True(epochs.TryClaim(fourth))
+        let current = epochs.BeginActivity()
+        Assert.True(epochs.TryFinalize(current))
+        epochs.RaiseMinClaimEpoch(current + 1UL)
+        epochs.RaiseMinClaimEpoch(current)
+        Assert.False(epochs.TryClaim(current))
+        Assert.False(epochs.TryClaim(current + 1UL))
+        let next = epochs.BeginActivity()
+        Assert.True(epochs.TryFinalize(next))
+        Assert.True(epochs.TryClaim(next))
     }
 
     @Fact
-    public func ClaimsBeforeAtAndAfterWrapTreatZeroAsAnOrdinaryEpoch() {
+    public func FloorAboveTheNextEpochIsRejectedWithoutBlockingTheCurrentPlan() {
+        let epochs = IdleEpochs()
+        let current = epochs.Epoch
+        let _ = Assert.Throws[ArgumentOutOfRangeException](() -> epochs.RaiseMinClaimEpoch(current + 2UL))
+        let _ = Assert.Throws[ArgumentOutOfRangeException](() -> epochs.RaiseMinClaimEpoch(uint64.MaxValue))
+        Assert.True(epochs.TryFinalize(current))
+        Assert.True(epochs.TryClaim(current))
+    }
+
+    @Fact
+    public func ExhaustedEpochCannotAdvanceOrReuseAClaim() {
         let epochs = IdleEpochs(uint64.MaxValue - 1UL)
-        for expected in []uint64{uint64.MaxValue, 0UL, 1UL} {
-            let previous = epochs.Epoch
-            let current = epochs.BeginActivity()
-            Assert.Equal(expected, current)
-            Assert.False(epochs.TryClaim(current))
-            Assert.True(epochs.TryFinalize(current))
-            Assert.False(epochs.TryClaim(previous))
-            Assert.True(epochs.TryClaim(current))
-            Assert.False(epochs.TryClaim(current))
-        }
-    }
-
-    @Fact
-    public func FloorCanAdvanceThroughZeroButCannotMoveBackAcrossWrap() {
-        let epochs = IdleEpochs(uint64.MaxValue)
-        Assert.True(epochs.TryFinalize(uint64.MaxValue))
-        epochs.RaiseMinClaimEpoch(1UL)
         epochs.RaiseMinClaimEpoch(uint64.MaxValue)
+        Assert.Equal(uint64.MaxValue, epochs.BeginActivity())
+        epochs.RaiseMinClaimEpoch(uint64.MaxValue)
+        Assert.True(epochs.TryFinalize(uint64.MaxValue))
+        Assert.True(epochs.TryClaim(uint64.MaxValue))
+        let _ = Assert.Throws[OverflowException](() -> epochs.BeginActivity())
+        Assert.Equal(uint64.MaxValue, epochs.Epoch)
         Assert.False(epochs.TryClaim(uint64.MaxValue))
-        let zero = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(zero))
-        Assert.False(epochs.TryClaim(zero))
-        let one = epochs.BeginActivity()
-        Assert.True(epochs.TryFinalize(one))
-        Assert.True(epochs.TryClaim(one))
     }
 
     @Fact
@@ -90,7 +78,7 @@ public class IdleEpochsTests {
             })
             workers.Add(worker.Completion)
         }
-        await Task.WhenAll(workers)
+        await Task.WhenAll(workers).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(1, claims)
     }
 }

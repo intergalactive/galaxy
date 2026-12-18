@@ -43,6 +43,10 @@ func CheckSerialization() {
     let record = JsonSerializer.Deserialize(wire, rpc.FixtureRecord)
     Check(record.Sequence == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
           "typed and raw integers remain exact")
+    let withoutStatus = "{\"sequence\":9007199254740993,\"data\":{\"count\":18446744073709551615}}"
+    let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)
+    Check(JsonSerializer.Serialize(omitted, rpc.FixtureRecord) == withoutStatus,
+          "an absent status stays absent instead of being emitted as null")
 
     let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
     let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)

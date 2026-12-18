@@ -1,0 +1,109 @@
+package Galaxy.Tools.SchemaGen
+
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+
+internal class CompatUseSites {
+    private let index CompatSchemaIndex
+    private let stable HashSet[JsonElement] = HashSet[JsonElement]()
+    private let opaque HashSet[JsonElement] = HashSet[JsonElement]()
+    private let directions HashSet[(JsonElement, CompatDirection)] = HashSet[(JsonElement, CompatDirection)]()
+    private let seen HashSet[(JsonElement, bool, bool, bool, CompatDirection)] =
+        HashSet[(JsonElement, bool, bool, bool, CompatDirection)]()
+
+    internal init(index CompatSchemaIndex) {
+        this.index = index
+    }
+
+    internal func Stable(node JsonElement) bool -> stable.Contains(node)
+    internal func Opaque(node JsonElement) bool -> opaque.Contains(node)
+    internal func HasDirection(node JsonElement, direction CompatDirection) bool -> directions.Contains((node, direction))
+    internal func HasStableUse(node JsonElement) bool {
+        return Stable(node) ||
+            (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(p -> HasStableUse(p.Value))) ||
+            (node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(p -> HasStableUse(p)))
+    }
+
+    internal func AddDeclarationUses(node JsonElement) {
+        if node.ValueKind == JsonValueKind.Array {
+            for entry in node.EnumerateArray() {
+                AddDeclarationUses(entry)
+            }
+        } else if node.ValueKind == JsonValueKind.Object {
+            for entry in node.EnumerateObject() {
+                if (entry.Name is "definitions" or "$$defs") && index.SiteKey(node) != "" &&
+                   entry.Value.ValueKind == JsonValueKind.Object {
+                    for declaration in entry.Value.EnumerateObject() {
+                        AddRoot(declaration.Value, false, CompatDirection.Invariant)
+                    }
+                }
+                AddDeclarationUses(entry.Value)
+            }
+        }
+    }
+
+    internal func AddRoot(node JsonElement, experimental bool, direction CompatDirection, excluded HashSet[string]? = nil) {
+        Walk(node, experimental, false, false, direction, excluded)
+    }
+
+    private func Walk(node JsonElement, experimental bool, referenced bool, underOpaque bool, direction CompatDirection,
+                      excluded HashSet[string]? = nil) {
+        if (node.ValueKind != JsonValueKind.Object && !SchemaRules.IsBoolean(node)) ||
+           !seen.Add((node, experimental, referenced, underOpaque, direction)) {
+            return
+        }
+        let declared = Text(node, "x-stability")
+        let isExperimental = if referenced || underOpaque {
+            // A target or opaque arm cannot relax an incoming stable use.
+            experimental && declared != "stable"
+        } else {
+            SchemaDiffEngine.Experimental(node, experimental)
+        }
+        if declared == "stable" || (referenced && !isExperimental) {
+            let _ = stable.Add(node)
+        }
+        if referenced {
+            if underOpaque {
+                let _ = opaque.Add(node)
+            }
+            let _ = directions.Add((node, direction))
+        }
+        if node.ValueKind != JsonValueKind.Object {
+            return
+        }
+        let opaqueShape = underOpaque || SchemaDiffEngine.OpaqueShape(node)
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if let target = index.Resolve(node, keyword) {
+                Walk(target, isExperimental, true, opaqueShape || SchemaDiffEngine.HasReferenceSiblings(node), direction)
+            }
+        }
+        for field in node.EnumerateObject() {
+            if (field.Name is "definitions" or "$$defs") || excluded?.Contains(field.Name) == true {
+                continue
+            }
+            if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
+                for property in field.Value.EnumerateObject() {
+                    Walk(property.Value, isExperimental, referenced, opaqueShape, direction)
+                }
+            } else {
+                WalkChildren(field.Value, isExperimental, referenced, direction)
+            }
+        }
+    }
+
+    private func WalkChildren(value JsonElement, experimental bool, referenced bool, direction CompatDirection) {
+        if index.SiteKey(value) != "" {
+            Walk(value, experimental, referenced, true, direction)
+        } else if value.ValueKind == JsonValueKind.Object {
+            for entry in value.EnumerateObject() {
+                WalkChildren(entry.Value, experimental, referenced, direction)
+            }
+        } else if value.ValueKind == JsonValueKind.Array {
+            for item in value.EnumerateArray() {
+                WalkChildren(item, experimental, referenced, direction)
+            }
+        }
+    }
+}

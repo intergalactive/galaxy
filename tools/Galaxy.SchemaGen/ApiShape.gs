@@ -107,6 +107,35 @@ internal class ApiReferences {
         }
     }
 
+    internal func IndexedPath(node JsonElement) string ->
+        if schemas.TryGetValue(node, out let position) { position.Path } else { "" }
+
+    internal func CheckCompatTargets(file string, errors List[string]) {
+        for entry in schemas {
+            if Field(entry.Key, "$$dynamicRef").ValueKind != JsonValueKind.Undefined {
+                errors.Add("COMPAT $file${entry.Value.Path}/$$dynamicRef: dynamic references are unsupported.")
+            }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                let reference = Field(entry.Key, keyword)
+                if reference.ValueKind != JsonValueKind.String {
+                    continue
+                }
+                let text = reference.GetString()!!
+                let location = "$file${entry.Value.Path}/$keyword"
+                if !IsLocalReference(text) {
+                    errors.Add("COMPAT $location: external references are unsupported.")
+                } else if let target = Resolve(entry.Key, reference) {
+                    // A dynamic binding can change when a reusable fragment is reached from another resource.
+                    if keyword == "$$recursiveRef" && HasRecursiveAnchor(target) {
+                        errors.Add("COMPAT $location: dynamic recursive references cannot establish compatibility.")
+                    }
+                } else {
+                    errors.Add("COMPAT $location: unresolved scoped schema reference '$text'.")
+                }
+            }
+        }
+    }
+
     internal func SameResource(first JsonElement, second JsonElement) bool {
         return schemas.TryGetValue(first, out let left) && schemas.TryGetValue(second, out let right) &&
             left.Resource == right.Resource

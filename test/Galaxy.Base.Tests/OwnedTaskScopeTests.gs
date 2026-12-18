@@ -9,22 +9,42 @@ import System.Threading.Tasks
 import Xunit
 
 public class OwnedTaskScopeTests {
+    private class ScopeCleanup : IAsyncDisposable {
+        private let taskScope OwnedTaskScope
+        private let release TaskCompletionSource?
+
+        internal init(taskScope OwnedTaskScope, release TaskCompletionSource? = nil) {
+            this.taskScope = taskScope
+            this.release = release
+        }
+
+        public func DisposeAsync() ValueTask {
+            // Assertions can fail before the test releases its worker.
+            let _ = release?.TrySetResult()
+            return ValueTask(taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog))
+        }
+    }
+
     private class ThrowingSpawnScheduler : TaskScheduler {
-        private let workerEntered ManualResetEventSlim?
+        private let publishBeforeThrow bool
         internal let Failure InvalidOperationException = InvalidOperationException("injected scheduling failure")
 
-        internal init(workerEntered ManualResetEventSlim?) {
-            this.workerEntered = workerEntered
+        internal init(publishBeforeThrow bool) {
+            this.publishBeforeThrow = publishBeforeThrow
         }
 
         protected override func QueueTask(task Task) {
-            if let entered = workerEntered {
+            if publishBeforeThrow {
+                var executed = false
                 let thread = Thread(() -> {
-                    let _ = TryExecuteTask(task)
+                    executed = TryExecuteTask(task)
                 })
                 thread.IsBackground = true
                 thread.Start()
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "The published worker never entered.")
+                // Let the outer Task finish before Start handles the injected scheduler exception.
+                // The worker has claimed the reservation but its inner Task still awaits release.
+                Assert.True(thread.Join(TestLiveness.Watchdog), "The published worker never returned its inner task.")
+                Assert.True(executed)
             }
             throw Failure
         }
@@ -33,39 +53,47 @@ public class OwnedTaskScopeTests {
         protected override func GetScheduledTasks() IEnumerable[Task] -> Array.Empty[Task]()
     }
 
+    @Fact
+    public async func ScopeCleanup_ReleasesGatedWorkerDuringFailureUnwind() Task {
+        let taskScope = OwnedTaskScope()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let expected = InvalidOperationException("test body failed before releasing the worker")
+        let actual = await Assert.ThrowsAsync[InvalidOperationException](async () -> {
+            await using let cleanup = ScopeCleanup(taskScope, release)
+            let _ = taskScope.Spawn((_) -> release.Task)
+            throw expected
+        }).WaitAsync(TestLiveness.Watchdog)
+        Assert.Same(expected, actual)
+        Assert.Equal(0, taskScope.ActiveTaskCount)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
     public async func Spawn_PublishThenThrowLetsClaimedWorkerKeepReservation(generic bool) Task {
-        using let entered = ManualResetEventSlim(false)
         let release = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
-        let scheduler = ThrowingSpawnScheduler(entered)
+        let scheduler = ThrowingSpawnScheduler(true)
         let taskScope = OwnedTaskScope(scheduler, nil)
         try {
-            let completion Task = if generic {
-                taskScope.Spawn[int32]((_) -> {
-                    entered.Set()
-                    return release.Task
-                }).Completion
-            } else {
-                taskScope.Spawn((_) -> {
-                    entered.Set()
-                    return Task(release.Task)
-                }).Completion
-            }
+            let completion = await TestLiveness.RunDedicated[Task](() -> {
+                if generic {
+                    return taskScope.Spawn[int32]((_) -> release.Task).Completion
+                }
+                return taskScope.Spawn((_) -> Task(release.Task)).Completion
+            }).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(1, taskScope.ActiveTaskCount)
             let drained = taskScope.ShutdownAsync()
             Assert.False(drained.IsCompleted)
             release.SetResult(42)
-            await completion.WaitAsync(TimeSpan.FromSeconds(5))
-            await drained.WaitAsync(TimeSpan.FromSeconds(5))
+            await completion.WaitAsync(TestLiveness.Watchdog)
+            await drained.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(0, taskScope.ActiveTaskCount)
             if generic {
                 Assert.Equal(42, Task[int32](completion).Result)
             }
         } finally {
             let _ = release.TrySetResult(42)
-            await taskScope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+            await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         }
     }
 
@@ -73,7 +101,7 @@ public class OwnedTaskScopeTests {
     @InlineData(false)
     @InlineData(true)
     public async func Spawn_StartFailureBeforeClaimRollsBackReservation(generic bool) Task {
-        let scheduler = ThrowingSpawnScheduler(nil)
+        let scheduler = ThrowingSpawnScheduler(false)
         let taskScope = OwnedTaskScope(scheduler, nil)
         try {
             let failure = Assert.Throws[TaskSchedulerException](() -> {
@@ -86,7 +114,7 @@ public class OwnedTaskScopeTests {
             Assert.Same(scheduler.Failure, failure.InnerException)
             Assert.Equal(0, taskScope.ActiveTaskCount)
         } finally {
-            await taskScope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+            await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         }
     }
 
@@ -111,23 +139,24 @@ public class OwnedTaskScopeTests {
                     return Task.CompletedTask
                 }).Completion
             }
-            let observed = await Assert.ThrowsAsync[InvalidOperationException](() -> completion).WaitAsync(TimeSpan.FromSeconds(5))
+            let observed = await Assert.ThrowsAsync[InvalidOperationException](() -> completion).WaitAsync(TestLiveness.Watchdog)
             Assert.Same(failure, observed)
-            await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.False(invoked.Task.IsCompleted)
             Assert.Same(failure, Assert.Single(taskScope.GetFaults()))
             Assert.Equal(0, taskScope.ActiveTaskCount)
         } finally {
-            await taskScope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+            await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         }
     }
 
     @Fact
     public async func ShutdownAsync_CancelsAndAwaitsRunningOwnedTaskBeforeReturning() Task {
-        await using let taskScope = OwnedTaskScope()
+        let taskScope = OwnedTaskScope()
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
         var cleanupCompleted = false
 
         let handle = taskScope.Spawn(async (ct) -> {
@@ -141,11 +170,11 @@ public class OwnedTaskScopeTests {
             cleanupCompleted = true
         })
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(1, taskScope.ActiveTaskCount)
 
         let shutdownTask = taskScope.ShutdownAsync()
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await cancelled.Task.WaitAsync(TestLiveness.Watchdog)
 
         // Shutdown must NOT complete while the owned task is still draining cleanup work.
         Assert.False(shutdownTask.IsCompleted)
@@ -153,7 +182,7 @@ public class OwnedTaskScopeTests {
         Assert.True(taskScope.IsShuttingDown)
 
         let _ = allowExit.TrySetResult()
-        await shutdownTask.WaitAsync(TimeSpan.FromSeconds(5))
+        await shutdownTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.True(cleanupCompleted)
         Assert.True(handle.IsCompleted)
@@ -164,12 +193,13 @@ public class OwnedTaskScopeTests {
     @Fact
     public async func SpawnGeneric_ReturnsResultAndDisposeAsyncDrainsRunningTasks() Task {
         let taskScope = OwnedTaskScope()
+        let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
         let valueHandle = taskScope.Spawn[int32]((ct) -> Task.FromResult(42))
-        let result = await valueHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        let result = await valueHandle.Completion.WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(42, result)
 
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let backgroundHandle = taskScope.Spawn[int32](async (ct) -> {
             let _ = started.TrySetResult()
             await allowExit.Task
@@ -177,12 +207,12 @@ public class OwnedTaskScopeTests {
             return 99
         })
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
         let disposeTask = taskScope.DisposeAsync().AsTask()
         Assert.False(disposeTask.IsCompleted)
 
         let _ = allowExit.TrySetResult()
-        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5))
+        await disposeTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.True(backgroundHandle.IsCanceled)
         Assert.False(backgroundHandle.IsFaulted)
@@ -192,8 +222,9 @@ public class OwnedTaskScopeTests {
 
     @Fact
     public async func Spawn_LinksScopeTokenWithCallerCancellationToken() Task {
-        await using let taskScope = OwnedTaskScope()
         using let callerCts = CancellationTokenSource()
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
         let callerStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let siblingStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let siblingCancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -213,11 +244,11 @@ public class OwnedTaskScopeTests {
             }
         })
 
-        await callerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        await siblingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await callerStarted.Task.WaitAsync(TestLiveness.Watchdog)
+        await siblingStarted.Task.WaitAsync(TestLiveness.Watchdog)
 
         callerCts.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> callerHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> callerHandle.Completion).WaitAsync(TestLiveness.Watchdog)
         Assert.True(callerHandle.IsCanceled)
 
         // Cancelling the caller token must NOT cancel the scope or sibling tasks.
@@ -225,8 +256,8 @@ public class OwnedTaskScopeTests {
         Assert.False(taskScope.Token.IsCancellationRequested)
         Assert.False(siblingHandle.IsCompleted)
 
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
-        await siblingCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
+        await siblingCancelled.Task.WaitAsync(TestLiveness.Watchdog)
         Assert.True(siblingHandle.IsCanceled)
     }
 
@@ -235,12 +266,13 @@ public class OwnedTaskScopeTests {
         let taskScope = OwnedTaskScope()
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
 
         let _ = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
             await allowExit.Task
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
         let shutdownTask = taskScope.ShutdownAsync()
         // Reject spawns immediately once shutdown has latched, even while tasks are still draining.
@@ -248,8 +280,8 @@ public class OwnedTaskScopeTests {
         let _ = Assert.Throws[ObjectDisposedException](() -> taskScope.Spawn((ct) -> Task.FromResult(1)))
 
         let _ = allowExit.TrySetResult()
-        await shutdownTask.WaitAsync(TimeSpan.FromSeconds(5))
-        await taskScope.DisposeAsync()
+        await shutdownTask.WaitAsync(TestLiveness.Watchdog)
+        await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
 
         let _ = Assert.Throws[ObjectDisposedException](() -> taskScope.Spawn((ct) -> Task.CompletedTask))
         let _ = Assert.Throws[ObjectDisposedException](() -> taskScope.Spawn((ct) -> Task.FromResult(1)))
@@ -281,13 +313,16 @@ public class OwnedTaskScopeTests {
             Assert.Contains(recordedFaults, ex -> ex.Message == sentinelVoid)
             Assert.Contains(recordedFaults, ex -> ex.Message == sentinelResult)
 
-            let collected = SpinWait.SpinUntil(() -> {
+            let collected = await TestLiveness.RunDedicated[bool](() -> {
+                let finalized = SpinWait.SpinUntil(() -> {
+                    GC.Collect()
+                    GC.WaitForPendingFinalizers()
+                    return !voidCompletion.IsAlive && !resultCompletion.IsAlive
+                }, TestLiveness.Watchdog)
                 GC.Collect()
                 GC.WaitForPendingFinalizers()
-                return !voidCompletion.IsAlive && !resultCompletion.IsAlive
-            }, TimeSpan.FromSeconds(5))
-            GC.Collect()
-            GC.WaitForPendingFinalizers()
+                return finalized
+            }).WaitAsync(TestLiveness.Watchdog)
             Assert.True(collected, "Both faulted completions must be collected for this test to exercise finalization.")
 
             lock gate {
@@ -300,17 +335,12 @@ public class OwnedTaskScopeTests {
 
     private async func RunUnawaitedFaultingScopeAsync(sentinelVoid string, sentinelResult string)
         Task[(IReadOnlyList[Exception], WeakReference, WeakReference)] {
-        await using let taskScope = OwnedTaskScope()
-        let voidHandle = taskScope.Spawn(async (ct) -> {
-            await Task.Yield()
-            throw InvalidOperationException(sentinelVoid)
-        })
-        let resultHandle = taskScope.Spawn[int32](async (ct) -> {
-            await Task.Yield()
-            throw InvalidOperationException(sentinelResult)
-        })
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
+        let voidHandle = taskScope.Spawn((_) -> Task.FromException(InvalidOperationException(sentinelVoid)))
+        let resultHandle = taskScope.Spawn[int32]((_) -> Task.FromException[int32](InvalidOperationException(sentinelResult)))
 
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.True(voidHandle.IsFaulted)
         Assert.True(resultHandle.IsFaulted)
         // Reading Fault or awaiting Completion would observe the exception and mask a regression.
@@ -319,25 +349,27 @@ public class OwnedTaskScopeTests {
 
     @Fact
     public async func FaultedHandle_PreservesOriginalExceptionWhenAwaited() Task {
-        await using let taskScope = OwnedTaskScope()
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
         let handle = taskScope.Spawn[int32](async (ct) -> {
             await Task.Yield()
             throw InvalidOperationException("expected-boom")
         })
 
-        let ex = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        let ex = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal("expected-boom", ex.Message)
         Assert.Same(ex, handle.Fault)
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.Single(taskScope.GetFaults())
     }
 
     @Fact
     public async func VoidFaultGetterReturnsOriginalException() Task {
-        await using let taskScope = OwnedTaskScope()
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
         let expected = InvalidOperationException("expected void fault")
         let handle = taskScope.Spawn((_) -> Task.FromException(expected))
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.Same(expected, handle.Fault)
     }
 
@@ -348,42 +380,44 @@ public class OwnedTaskScopeTests {
         let decisionContended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let publish = ManualResetEventSlim(false)
-        await using let taskScope = OwnedTaskScope(clock, () -> {
+        let taskScope = OwnedTaskScope(clock, () -> {
             let _ = timeoutEntered.TrySetResult()
-            Assert.True(publish.Wait(TimeSpan.FromSeconds(5)))
+            Assert.True(publish.Wait(TestLiveness.Watchdog))
         }, () -> {
             let _ = decisionContended.TrySetResult()
         })
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
         let _ = taskScope.Spawn((_) -> allowExit.Task)
         let budget = TimeSpan.FromSeconds(1)
         let shutdown = taskScope.ShutdownAsync(budget)
         let advance = Task.Factory.StartNew(() -> clock.Advance(budget), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default)
         try {
-            await timeoutEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await timeoutEntered.Task.WaitAsync(TestLiveness.Watchdog)
             let _ = allowExit.TrySetResult()
-            await decisionContended.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await decisionContended.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(shutdown.IsCompleted)
         } finally {
             let _ = allowExit.TrySetResult()
             publish.Set()
-            await advance.WaitAsync(TimeSpan.FromSeconds(5))
+            await advance.WaitAsync(TestLiveness.Watchdog)
         }
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown).WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown).WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
     public async func ShutdownAsync_TimeoutBudget_UsesInjectedManualTimeProvider() Task {
         let clock = ManualTimeProvider()
-        await using let taskScope = OwnedTaskScope(clock)
+        let taskScope = OwnedTaskScope(clock)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
 
         let _ = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
             await allowExit.Task
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
         let shutdownTask = taskScope.ShutdownAsync(TimeSpan.FromSeconds(5))
         clock.Advance(TimeSpan.FromSeconds(4))
@@ -391,12 +425,12 @@ public class OwnedTaskScopeTests {
         Assert.False(shutdownTask.IsCompleted)
 
         clock.Advance(TimeSpan.FromSeconds(1))
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(1, taskScope.ActiveTaskCount)
 
         // Subsequent unbounded shutdown waits cleanly once the task finishes.
         let _ = allowExit.TrySetResult()
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, taskScope.ActiveTaskCount)
     }
 
@@ -406,23 +440,24 @@ public class OwnedTaskScopeTests {
 
         let _ = await Assert.ThrowsAsync[ArgumentOutOfRangeException](() -> taskScope.ShutdownAsync(TimeSpan.MaxValue))
         Assert.True(taskScope.Token.IsCancellationRequested)
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
     public async func ParentCancellationToken_CancelsOwnedTasks() Task {
         using let parentCts = CancellationTokenSource()
-        await using let taskScope = OwnedTaskScope(ManualTimeProvider(), parentCts.Token)
+        let taskScope = OwnedTaskScope(ManualTimeProvider(), parentCts.Token)
+        await using let cleanup = ScopeCleanup(taskScope)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         let handle = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
             await Task.Delay(Timeout.InfiniteTimeSpan, ct)
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
         parentCts.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> handle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> handle.Completion).WaitAsync(TestLiveness.Watchdog)
         Assert.True(handle.IsCanceled)
         Assert.True(taskScope.Token.IsCancellationRequested)
     }
@@ -431,27 +466,28 @@ public class OwnedTaskScopeTests {
     public async func ParentCancellation_UsesTheSameTrackedNonblockingDrain() Task {
         using let parent = CancellationTokenSource()
         using let taskScope = OwnedTaskScope(parent.Token)
-        let callbackEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let callbackEntered = ManualResetEventSlim(false)
         let callbackExited = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let releaseCallback = ManualResetEventSlim(false)
         using let registration = taskScope.Token.Register(() -> {
-            let _ = callbackEntered.TrySetResult()
+            callbackEntered.Set()
             releaseCallback.Wait()
             let _ = callbackExited.TrySetResult()
         })
 
-        let parentCancel = Task.Run(() -> parent.Cancel())
         try {
-            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            let shutdown = taskScope.ShutdownAsync()
-            Assert.False(shutdown.IsCompleted)
-            Assert.True(taskScope.IsShuttingDown)
-            await parentCancel.WaitAsync(TimeSpan.FromSeconds(5))
-            await Task.Run(() -> taskScope.Dispose()).WaitAsync(TimeSpan.FromSeconds(5))
-            Assert.False(shutdown.IsCompleted)
-
+            let shutdown = await TestLiveness.RunDedicated[Task](() -> {
+                parent.Cancel()
+                Assert.True(callbackEntered.Wait(TestLiveness.Watchdog))
+                let drain = taskScope.ShutdownAsync()
+                Assert.False(drain.IsCompleted)
+                Assert.True(taskScope.IsShuttingDown)
+                taskScope.Dispose()
+                Assert.False(drain.IsCompleted)
+                return drain
+            }).WaitAsync(TestLiveness.Watchdog)
             releaseCallback.Set()
-            await shutdown.WaitAsync(TimeSpan.FromSeconds(5))
+            await shutdown.WaitAsync(TestLiveness.Watchdog)
             Assert.True(callbackExited.Task.IsCompletedSuccessfully)
         } finally {
             releaseCallback.Set()
@@ -464,6 +500,7 @@ public class OwnedTaskScopeTests {
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
 
         let handle = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
@@ -474,18 +511,18 @@ public class OwnedTaskScopeTests {
             }
             await allowExit.Task
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
         // Dispose must return immediately without blocking on allowExit.
         taskScope.Dispose()
         Assert.True(taskScope.IsShuttingDown)
         Assert.True(taskScope.Token.IsCancellationRequested)
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await cancelled.Task.WaitAsync(TestLiveness.Watchdog)
         let _ = Assert.Throws[ObjectDisposedException](() -> taskScope.Spawn((ct) -> Task.CompletedTask))
 
         let _ = allowExit.TrySetResult()
-        await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
-        await taskScope.DisposeAsync()
+        await handle.Completion.WaitAsync(TestLiveness.Watchdog)
+        await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, taskScope.ActiveTaskCount)
     }
 
@@ -498,7 +535,8 @@ public class OwnedTaskScopeTests {
         let _ = Assert.Throws[ArgumentNullException](() -> OwnedTaskScope(nullProvider))
         let _ = Assert.Throws[ArgumentNullException](() -> OwnedTaskScope(nullProvider, CancellationToken.None))
 
-        await using let taskScope = OwnedTaskScope()
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
         let _ = Assert.Throws[ArgumentNullException](() -> taskScope.Spawn(nullVoidWork))
         let _ = Assert.Throws[ArgumentNullException](() -> taskScope.Spawn[int32](nullResultWork))
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> OwnedTaskScope(ManualTimeProvider(), CancellationToken.None, -1))
@@ -511,19 +549,14 @@ public class OwnedTaskScopeTests {
         // dispose the CancellationTokenSource before cancellation is triggered.
         for _ in 0 ... 500 {
             let taskScope = OwnedTaskScope()
-            using let gate = ManualResetEventSlim(false)
-            let handle = taskScope.Spawn((ct) -> {
-                gate.Wait()
-                return Task.CompletedTask
-            })
+            let gate = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let handle = taskScope.Spawn((_) -> gate.Task)
 
-            let disposeTask = Task.Run(async () -> {
-                gate.Set()
-                await taskScope.DisposeAsync()
-            })
+            gate.SetResult()
+            let disposeTask = taskScope.DisposeAsync().AsTask()
 
-            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5))
-            await handle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+            await disposeTask.WaitAsync(TestLiveness.Watchdog)
+            await handle.Completion.WaitAsync(TestLiveness.Watchdog)
             Assert.True(taskScope.Token.IsCancellationRequested)
             Assert.True(taskScope.IsShuttingDown)
         }
@@ -534,25 +567,26 @@ public class OwnedTaskScopeTests {
         // Regression test for Issue #2: TimeProvider deadline must be armed before cancellation
         // callbacks run so a callback advancing the clock consumes the shutdown budget.
         let clock = ManualTimeProvider()
-        await using let taskScope = OwnedTaskScope(clock)
+        let taskScope = OwnedTaskScope(clock)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         let _ = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
             await allowExit.Task
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
-        using let reg = taskScope.Token.Register(() -> {
+        let _ = taskScope.Token.Register(() -> {
             clock.Advance(TimeSpan.FromSeconds(5))
         })
 
         let shutdownTask = taskScope.ShutdownAsync(TimeSpan.FromSeconds(5))
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask).WaitAsync(TestLiveness.Watchdog)
 
         let _ = allowExit.TrySetResult()
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -561,43 +595,47 @@ public class OwnedTaskScopeTests {
         // the caller thread and be bounded by the same TimeProvider shutdown budget.
         let clock = ManualTimeProvider()
         let taskScope = OwnedTaskScope(clock)
-        let callbackEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let callbackEntered = ManualResetEventSlim(false)
         using let releaseCallback = ManualResetEventSlim(false)
 
         using let reg = taskScope.Token.Register(() -> {
-            let _ = callbackEntered.TrySetResult()
+            callbackEntered.Set()
             releaseCallback.Wait()
         })
 
         try {
-            // StartNew preserves the outer task: the watchdog checks that the call itself returns.
-            let firstInvocation = Task.Factory.StartNew[Task](
-                () -> taskScope.ShutdownAsync(TimeSpan.FromSeconds(3)),
-                CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
-            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            let firstShutdown = await firstInvocation.WaitAsync(TimeSpan.FromSeconds(5))
-            let secondInvocation = Task.Factory.StartNew[Task](
-                () -> taskScope.ShutdownAsync(TimeSpan.FromSeconds(5)),
-                CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
-            let secondShutdown = await secondInvocation.WaitAsync(TimeSpan.FromSeconds(5))
-            Assert.True(taskScope.Token.IsCancellationRequested)
-            Assert.False(firstShutdown.IsCompleted)
-            Assert.False(secondShutdown.IsCompleted)
+            await TestLiveness.RunDedicated(() -> {
+                try {
+                    let firstShutdown = taskScope.ShutdownAsync(TimeSpan.FromSeconds(3))
+                    Assert.True(callbackEntered.Wait(TestLiveness.Watchdog))
+                    let secondShutdown = taskScope.ShutdownAsync(TimeSpan.FromSeconds(5))
+                    Assert.True(taskScope.Token.IsCancellationRequested)
+                    Assert.False(firstShutdown.IsCompleted)
+                    Assert.False(secondShutdown.IsCompleted)
 
-            // Synchronous Dispose must also return immediately without blocking on the stuck callback.
-            let syncDisposeCompleted = Task.Run(() -> taskScope.Dispose())
-            await syncDisposeCompleted.WaitAsync(TimeSpan.FromSeconds(2))
+                    // This call must return even while the callback is held.
+                    taskScope.Dispose()
+                    clock.Advance(TimeSpan.FromSeconds(3))
+                    AssertBudgetExpired(firstShutdown)
+                    Assert.False(secondShutdown.IsCompleted)
 
-            clock.Advance(TimeSpan.FromSeconds(3))
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> firstShutdown).WaitAsync(TimeSpan.FromSeconds(5))
-            Assert.False(secondShutdown.IsCompleted)
-
-            clock.Advance(TimeSpan.FromSeconds(2))
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> secondShutdown).WaitAsync(TimeSpan.FromSeconds(5))
+                    clock.Advance(TimeSpan.FromSeconds(2))
+                    AssertBudgetExpired(secondShutdown)
+                } finally {
+                    releaseCallback.Set()
+                }
+            }).WaitAsync(TestLiveness.Watchdog)
         } finally {
             releaseCallback.Set()
         }
-        await taskScope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+        await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+    }
+
+    private func AssertBudgetExpired(shutdown Task) {
+        let failure = Assert.Throws[AggregateException](() -> {
+            Assert.True(shutdown.Wait(TestLiveness.Watchdog), "The manual clock did not complete shutdown.")
+        })
+        let _ = Assert.IsType[TimeoutException](Assert.Single(failure.InnerExceptions))
     }
 
     @Fact
@@ -611,22 +649,23 @@ public class OwnedTaskScopeTests {
             releaseCallback.Wait()
         })
 
-        let disposal = Task.Factory.StartNew[Task](() -> {
-            taskScope.Dispose()
-            return taskScope.DisposeAsync().AsTask()
-        }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
-        var drain Task? = nil
         try {
-            // Neither the caller nor the watchdog may need a pool worker while the callback is held.
-            Assert.True(disposal.Wait(TimeSpan.FromSeconds(2)), "Synchronous disposal blocked on cancellation.")
-            Assert.True(taskScope.Token.IsCancellationRequested)
-            drain = disposal.Result
-            Assert.False(drain.IsCompleted)
+            let drain = await TestLiveness.RunDedicated[Task](() -> {
+                try {
+                    taskScope.Dispose()
+                    let shutdown = taskScope.DisposeAsync().AsTask()
+                    Assert.True(taskScope.Token.IsCancellationRequested)
+                    Assert.False(shutdown.IsCompleted)
+                    return shutdown
+                } finally {
+                    releaseCallback.Set()
+                }
+            }).WaitAsync(TestLiveness.Watchdog)
+            await drain.WaitAsync(TestLiveness.Watchdog)
+            Assert.True(callbackInvoked.Task.IsCompletedSuccessfully)
         } finally {
             releaseCallback.Set()
         }
-        await drain.WaitAsync(TimeSpan.FromSeconds(5))
-        Assert.True(callbackInvoked.Task.IsCompletedSuccessfully)
     }
 
     @Fact
@@ -634,38 +673,41 @@ public class OwnedTaskScopeTests {
         // Regression test for Issue #3: once the shutdown budget expires while work is incomplete,
         // late completion immediately afterward must not erase the TimeoutException.
         let clock = ManualTimeProvider()
-        await using let taskScope = OwnedTaskScope(clock)
+        let taskScope = OwnedTaskScope(clock)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, allowExit)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         let _ = taskScope.Spawn(async (ct) -> {
             let _ = started.TrySetResult()
             await allowExit.Task
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        await started.Task.WaitAsync(TestLiveness.Watchdog)
 
         let shutdownTask = taskScope.ShutdownAsync(TimeSpan.FromSeconds(5))
         clock.Advance(TimeSpan.FromSeconds(5))
         // Immediately release the worker right after advancing past the deadline.
         let _ = allowExit.TrySetResult()
 
-        // Assert on shutdownTask directly (not wrapped in WaitAsync) so TimeoutException comes from ShutdownAsync itself.
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask)
-        await taskScope.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        // Put the watchdog outside ThrowsAsync so it cannot satisfy the timeout assertion.
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdownTask).WaitAsync(TestLiveness.Watchdog)
+        await taskScope.ShutdownAsync().WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
     public async func ReentrantShutdownFromOwnedTask_ThrowsInvalidOperationExceptionWithoutDeadlock() Task {
         // Regression test for Issue #4: an owned worker awaiting ShutdownAsync or DisposeAsync on
         // its own scope (including nested scopes) must be rejected immediately rather than deadlocking.
-        await using let outerScope = OwnedTaskScope()
-        await using let innerScope = OwnedTaskScope()
+        let outerScope = OwnedTaskScope()
+        await using let outerCleanup = ScopeCleanup(outerScope)
+        let innerScope = OwnedTaskScope()
+        await using let innerCleanup = ScopeCleanup(innerScope)
 
         let selfShutdownHandle = outerScope.Spawn(async (ct) -> {
             let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> outerScope.ShutdownAsync())
             let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> outerScope.DisposeAsync().AsTask())
         })
-        await selfShutdownHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        await selfShutdownHandle.Completion.WaitAsync(TestLiveness.Watchdog)
 
         // Nested scope worker must reject draining either innerScope or outerScope.
         let nestedHandle = outerScope.Spawn(async (outerCt) -> {
@@ -674,40 +716,41 @@ public class OwnedTaskScopeTests {
                 let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> outerScope.ShutdownAsync())
                 let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> outerScope.DisposeAsync().AsTask())
             })
-            await innerHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+            await innerHandle.Completion.WaitAsync(TestLiveness.Watchdog)
         })
-        await nestedHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        await nestedHandle.Completion.WaitAsync(TestLiveness.Watchdog)
 
         // Non-blocking RequestShutdown() from inside an owned task must succeed without deadlocking.
         let requestShutdownScope = OwnedTaskScope()
+        await using let requestCleanup = ScopeCleanup(requestShutdownScope)
         let requestHandle = requestShutdownScope.Spawn(async (ct) -> {
             await Task.Yield()
             requestShutdownScope.RequestShutdown()
             Assert.True(requestShutdownScope.IsShuttingDown)
             Assert.True(ct.IsCancellationRequested)
         })
-        await requestHandle.Completion.WaitAsync(TimeSpan.FromSeconds(5))
-        await requestShutdownScope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+        await requestHandle.Completion.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
     public async func FaultRetention_IsBoundedTracksOverflowAndSupportsDrainFaults() Task {
         // Regression test for Issue #5: long-lived scopes cap retained faults, track total/dropped
         // counts, and allow callers to DrainFaults() to release references immediately.
-        await using let taskScope = OwnedTaskScope(ManualTimeProvider(), CancellationToken.None, 3)
+        let taskScope = OwnedTaskScope(ManualTimeProvider(), CancellationToken.None, 3)
+        await using let cleanup = ScopeCleanup(taskScope)
         Assert.Equal(3, taskScope.MaxRetainedFaults)
 
         let handles = List[OwnedTaskHandle]()
         for i in 0 ... 10 {
-            let index = i
-            handles.Add(taskScope.Spawn(async (ct) -> {
-                await Task.Yield()
-                throw InvalidOperationException("fault-$index")
-            }))
+            let fault = InvalidOperationException("fault-$i")
+            handles.Add(taskScope.Spawn((_) -> Task.FromException(fault)))
         }
 
-        for handle in handles {
-            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        // Completion is published after recording the fault; pool latency is not part of this test.
+        for i in 0 ... handles.Count {
+            let handle = handles[i]
+            let fault = await Assert.ThrowsAsync[InvalidOperationException](() -> handle.Completion).WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal("fault-$i", fault.Message)
         }
 
         Assert.Equal(10L, taskScope.TotalFaultCount)

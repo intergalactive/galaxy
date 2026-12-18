@@ -32,6 +32,7 @@ jobs:
   spike:
     name: S5 / ${{ matrix.rid }} (${{ matrix.runner_mode }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +135,7 @@ jobs:
             rm -f "$trx_file"
             set +e
             dotnet test "$PROJECT_PATH" -c Release \
+              --blame-hang-timeout 10m --blame-hang-dump-type none \
               --results-directory artifacts/spike-trx \
               --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
               --logger "console;verbosity=normal" \
@@ -238,6 +240,7 @@ jobs:
             rm -f "$trx_file"
             set +e
             dotnet test "$PROJECT_PATH" -c Release \
+              --blame-hang-timeout 10m --blame-hang-dump-type none \
               --results-directory artifacts/spike-trx \
               --logger "trx;LogFileName=spike-${SPIKE_ID}-${TARGET_RID}.trx" \
               --logger "console;verbosity=normal" \
@@ -315,6 +318,7 @@ jobs:
               $trxFile = Join-Path "artifacts\spike-trx" $trxName
               if (Test-Path $trxFile) { Remove-Item -Force $trxFile }
               dotnet test $env:PROJECT_PATH -c Release `
+                  --blame-hang-timeout 10m --blame-hang-dump-type none `
                   --results-directory "artifacts\spike-trx" `
                   --logger "trx;LogFileName=$trxName" `
                   --logger "console;verbosity=normal" `
@@ -365,7 +369,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spike-S5-${{ matrix.rid }}
-          path: artifacts/spike-results/spike-S5-${{ matrix.rid }}.json
+          path: |
+            artifacts/spike-results/spike-S5-${{ matrix.rid }}.json
+            artifacts/spike-trx/*.trx
+            artifacts/spike-trx/**/Sequence_*.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -375,6 +382,7 @@ jobs:
     needs: [spike]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -1,0 +1,777 @@
+package Galaxy.SchemaGen.Tests
+
+import Galaxy.Testing.Common
+import Galaxy.Tools.SchemaGen
+import System
+import System.IO
+import System.Linq
+import System.Text.Json
+import System.Threading.Tasks
+import Xunit
+
+public class CompatTests {
+    @Fact
+    public async func GitBaselineCannotBeShadowedByDirectoryNamedAfterCommit() Task {
+        using let repo = TestTempDirectory("compat-git")
+        let schema = repo.ChildPath("schema")
+        let added = Directory.CreateDirectory(schema)
+        File.WriteAllText(Path.Combine(schema, "protocol-version.json"), "{\"version\":1}")
+        File.WriteAllText(Path.Combine(schema, "session-events.schema.json"), "{}")
+        File.WriteAllText(Path.Combine(schema, "lifecycle-diagnostics.schema.json"), "{}")
+        File.WriteAllText(Path.Combine(schema, "api.schema.json"), Api("{\"type\":\"array\"}", "false"))
+        let _ = await Git(repo.Path, []string{"init", "--quiet"})
+        let _ = await Git(repo.Path, []string{"add", "schema"})
+        let _ = await Git(repo.Path, []string{"-c", "user.name=Schema Test", "-c", "user.email=schema@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Seed baseline"})
+        let commit = (await Git(repo.Path, []string{"rev-parse", "HEAD"})).Trim()
+
+        File.WriteAllText(Path.Combine(schema, "api.schema.json"), Api("", "false"))
+        let shadow = repo.ChildPath(commit)
+        let _ = Directory.CreateDirectory(shadow)
+        for input in added.EnumerateFiles() {
+            let _ = input.CopyTo(Path.Combine(shadow, input.Name))
+        }
+
+        let pinned = await RunCompat(repo.Path, []string{"--base-git", commit, "--candidate", "schema"})
+        Assert.Equal(1, pinned.ExitCode)
+        Assert.Contains("params-changed", pinned.StderrUtf8, StringComparison.Ordinal)
+        let explicitDirectory = await RunCompat(repo.Path, []string{"--base-dir", commit, "--candidate", "schema"})
+        Assert.Equal(0, explicitDirectory.ExitCode)
+        let ambiguous = await RunCompat(repo.Path, []string{"--base-git", commit, "--base-dir", commit})
+        Assert.Equal(2, ambiguous.ExitCode)
+    }
+
+    @Theory
+    @InlineData(false, "stable", false)
+    @InlineData(false, "experimental", true)
+    @InlineData(true, "stable", false)
+    public func BooleanExtraPropertyRulesInheritStability(allowsExtras bool, parentStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let rule = if allowsExtras { "true" } else { "false" }
+        let before = ExtraRuleObject(false, rule, "")
+            .Replace("\"x-stability\":\"experimental\"", "\"x-stability\":\"$parentStability\"")
+        let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\",\"x-stability\":\"experimental\"}}")
+        pair.Change("api.schema.json", Api("", before), Api("", after))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if allowsExtras {
+            Assert.Empty(report.Findings)
+        } else {
+            let finding = Assert.Single(report.Findings)
+            Assert.Equal("/server/ping/result/properties/count", finding.Path)
+            Assert.Equal(canWaive, finding.Waivable)
+            Assert.Equal(canWaive, finding.Waived)
+        }
+    }
+
+    @Fact
+    public func BooleanSchemaSitesExcludeBooleanAnnotationsAndInstanceData() {
+        using let doc = JsonDocument.Parse("{\"type\":\"object\",\"additionalProperties\":false,\"propertyNames\":true," +
+            "\"readOnly\":true,\"examples\":[false],\"const\":false}")
+        let schema = doc.RootElement
+        let index = CompatSchemaIndex(schema)
+        let uses = CompatUseSites(index)
+        uses.AddRoot(schema, false, CompatDirection.Response)
+        Assert.True(uses.Stable(schema.GetProperty("additionalProperties")))
+        Assert.True(uses.Stable(schema.GetProperty("propertyNames")))
+        Assert.False(uses.Stable(schema.GetProperty("readOnly")))
+        Assert.False(uses.Stable(schema.GetProperty("const")))
+        Assert.False(uses.Stable(schema.GetProperty("examples")[0]))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func DualWriteReplacementCannotBeRequiredForHistoricalEvents(required bool) {
+        using let pair = CompatFixturePair()
+        let before = "{\"type\":\"object\",\"required\":[\"text\"],\"properties\":{\"text\":{\"type\":\"string\"}}}"
+        let newRequired = if required { "\"required\":[\"message\"]," } else { "" }
+        let after = "{\"type\":\"object\",${newRequired}\"properties\":{" +
+            "\"text\":{\"type\":\"string\",\"deprecated\":true,\"x-replaced-by\":\"message\"}," +
+            "\"message\":{\"type\":\"string\"}}}"
+        pair.Change("session-events.schema.json", Event(before), Event(after))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(required, report.HasBlocking)
+        if required {
+            Assert.Contains(report.BlockingFindings, f -> f.Path == "/events/example/properties/message" && !f.Waivable)
+        }
+    }
+
+    @Theory
+    @InlineData("stable", "stable")
+    @InlineData("stable", "experimental")
+    @InlineData("experimental", "stable")
+    @InlineData("experimental", "experimental")
+    public func ReferenceChangesUseTheStrictestCallerAcrossBothRevisions(baseCaller string, candCaller string) {
+        using let pair = CompatFixturePair()
+        let template = "{\"definitions\":{\"Value\":{\"x-stability\":\"experimental\",\"type\":WIRE_TYPE}," +
+            "\"Alias\":{\"x-stability\":\"experimental\",\"$$ref\":\"#/definitions/Value\"}}," +
+            "\"server\":{\"preview\":{\"rpcMethod\":\"preview\",\"stability\":\"experimental\",\"result\":{\"$$ref\":\"#/definitions/Value\"}}," +
+            "\"ping\":{\"rpcMethod\":\"ping\",\"stability\":\"CALLER\",\"result\":{\"type\":\"object\"," +
+            "\"properties\":{\"member\":{\"$$ref\":\"#/definitions/Alias\"}}}}}}"
+        pair.Change("api.schema.json", template.Replace("WIRE_TYPE", "\"string\"").Replace("CALLER", baseCaller),
+            template.Replace("WIRE_TYPE", "\"boolean\"").Replace("CALLER", candCaller))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings.Where(f -> f.Path == "/definitions/Value/type"))
+        let allExperimental = baseCaller == "experimental" && candCaller == "experimental"
+        Assert.Equal(allExperimental, finding.Waived)
+        Assert.Equal(allExperimental, finding.Waivable)
+    }
+
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(false, false)
+    public func ScalarProofAccountsForResponseReferencesInEitherRevision(baseResponse bool, candidateResponse bool) {
+        using let pair = CompatFixturePair()
+        let parameters = "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"maximum\":5}}}"
+        let reference = "{\"$$ref\":\"#/server/ping/params/properties/limit\"}"
+        let before = Api(parameters, if baseResponse { reference } else { "{}" })
+        let after = Api(parameters.Replace("\"maximum\":5", "\"maximum\":10"),
+            if candidateResponse { reference } else { "{}" })
+        pair.Change("api.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let scalarPath = "/server/ping/params/properties/limit/maximum"
+        if baseResponse || candidateResponse {
+            Assert.Contains(report.BlockingFindings, f -> f.Path == scalarPath)
+        } else {
+            Assert.Empty(report.Findings)
+        }
+    }
+
+    @Fact
+    public func NamedDefinitionAliasesMakeTheirRequestTargetInvariant() {
+        using let pair = CompatFixturePair()
+        let parameters = "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"maximum\":10}}}"
+        let aliases = "{\"Published\":{\"$$ref\":\"#/definitions/Alias\"}," +
+            "\"Alias\":{\"$$ref\":\"#/server/ping/params/properties/limit\"}}"
+        let before = Api(parameters, "{}", aliases)
+        pair.Change("api.schema.json", before, before.Replace("\"maximum\":10", "\"maximum\":20"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal("/server/ping/params/properties/limit/maximum", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Fact
+    public func StableReferenceToBooleanSchemaCannotBeWaived() {
+        using let pair = CompatFixturePair()
+        let before = Api("", "{\"$$ref\":\"#/definitions/Preview/properties/value\"}",
+            "{\"Preview\":{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{\"value\":true}}}")
+        pair.Change("api.schema.json", before, before.Replace("\"value\":true", "\"value\":false"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.Equal("/definitions/Preview/properties/value", finding.Path)
+        Assert.False(finding.Waivable)
+    }
+
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(true, true)
+    @InlineData(false, true)
+    public func ReplacingOrRemovingExperimentalParentKeepsItsStableDescendantProtected(remove bool, referenced bool) {
+        using let pair = CompatFixturePair()
+        let (parent, definitions) = ExperimentalParent("stable", referenced)
+        let before = "{\"type\":\"object\",\"properties\":{\"parent\":$parent}}"
+        let after = if remove { "{\"type\":\"object\",\"properties\":{}}" } else {
+            "{\"type\":\"object\",\"properties\":{\"parent\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}}"
+        }
+        pair.Change("api.schema.json", Api("", before, definitions), Api("", after, definitions))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.NotEmpty(report.Findings)
+        Assert.All(report.Findings, finding -> {
+            Assert.StartsWith("/server/ping/result/properties/parent", finding.Path, StringComparison.Ordinal)
+            Assert.False(finding.Waivable)
+        })
+    }
+
+    @Theory
+    @InlineData("stable", false, false)
+    @InlineData("experimental", false, true)
+    @InlineData("stable", true, false)
+    @InlineData("experimental", true, true)
+    public func MakingParentOptionalCannotWaiveLossOfAStableChild(childStability string, referenced bool, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let (record, definitions) = ExperimentalParent(childStability, referenced)
+        let result = "{\"type\":\"object\",\"required\":[\"record\"],\"properties\":{\"record\":$record}}"
+        let before = Api("", result, definitions)
+        pair.Change("api.schema.json", before, before.Replace("\"required\":[\"record\"],", ""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings)
+        Assert.Equal("field-made-optional", finding.Kind)
+        Assert.Equal("/server/ping/result/properties/record", finding.Path)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Fact
+    public func RemovingStablePositionalParametersIsNotAdditive() {
+        using let pair = CompatFixturePair()
+        pair.Change("api.schema.json", Api("{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}", "{}"), Api("", "{}"))
+        let f = Assert.Single(pair.Check("schema-break-ok").BlockingFindings)
+        Assert.Equal("/server/ping/params", f.Path)
+    }
+
+    @Fact
+    public func AddingTypeBesideRefCannotSilentlyTightenNullability() {
+        using let pair = CompatFixturePair()
+        let before = Api("{\"$$ref\":\"#/definitions/Text\"}", "{}", "{\"Text\":{\"type\":[\"null\",\"string\"]}}")
+        pair.Change("api.schema.json", before, before.Replace("\"$$ref\":\"#/definitions/Text\"",
+            "\"$$ref\":\"#/definitions/Text\",\"type\":\"string\""))
+        Assert.Equal("/server/ping/params/type", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Theory
+    @InlineData("{\"allOf\":[{\"anyOf\":[{\"type\":\"integer\"}]},{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\"}]}]}",
+        "{\"allOf\":[{\"anyOf\":[{\"type\":\"integer\"}]},{\"anyOf\":[{\"type\":\"string\"}]}]}")
+    @InlineData("{\"oneOf\":[{\"type\":\"number\"}]}", "{\"oneOf\":[{\"type\":\"number\"},{\"type\":\"integer\"}]}")
+    public func AChangeToAnyComposedUnionIsUnproven(before string, after string) {
+        using let pair = CompatFixturePair()
+        pair.Change("api.schema.json", Api(before, "{}"), Api(after, "{}"))
+        Assert.StartsWith("/server/ping/params/", Assert.Single(pair.Check().BlockingFindings).Path, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ADefinitionUsedByAUnionCannotWidenThroughAnUnchangedRef() {
+        using let pair = CompatFixturePair()
+        let use = "{\"oneOf\":[{\"$$ref\":\"#/definitions/Choice\"},{\"type\":\"integer\"}]}"
+        pair.Change("api.schema.json", Api(use, "{}", "{\"Choice\":{\"type\":\"object\",\"properties\":{}}}"),
+            Api(use, "{}", "{\"Choice\":{\"type\":\"object\",\"properties\":{\"new\":{\"type\":\"string\"}}}}"))
+        Assert.Equal("/definitions/Choice/properties", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Fact
+    public func RemoteScalarBoundsCannotTightenForExistingRequests() {
+        using let pair = CompatFixturePair()
+        pair.Change("remote.schema.json", Api("{\"type\":\"integer\",\"maximum\":10}", "{}"),
+            Api("{\"type\":\"integer\",\"maximum\":5}", "{}"))
+        let finding = Assert.Single(pair.Check("schema-break-ok").BlockingFindings)
+        Assert.Equal("remote.schema.json", finding.File)
+        Assert.Equal("/server/ping/params/maximum", finding.Path)
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public func RemoteHandshakeVersionIncreaseOnlyExemptsTheRecognizedLiteral(singletonEnum bool, referenced bool) {
+        using let pair = CompatFixturePair()
+        let version = if singletonEnum { "\"enum\":[1]" } else { "\"const\":1" }
+        let increased = if singletonEnum { "\"enum\":[2]" } else { "\"const\":2" }
+        let shape = "{\"type\":\"object\",\"properties\":{\"protocolVersion\":{\"type\":\"integer\",$version}," +
+            "\"other\":{\"type\":\"integer\",\"const\":7}}}"
+        let result = if referenced { "{\"$$ref\":\"#/definitions/Handshake\"}" } else { shape }
+        let method = "{\"rpcMethod\":\"remote.hello\",\"stability\":\"stable\",\"result\":$result}"
+        let before = if referenced {
+            "{\"definitions\":{\"Handshake\":$shape},\"server\":{\"remote\":{\"hello\":$method}}}"
+        } else { "{\"server\":{\"remote.hello\":$method}}" }
+        let after = before.Replace(version, increased)
+        pair.Change("remote.schema.json", before, after)
+        Assert.False(pair.Check().HasBlocking)
+
+        pair.WriteCandidate("remote.schema.json", after.Replace("\"const\":7", "\"const\":8"))
+        Assert.EndsWith("/properties/other/const", Assert.Single(pair.Check().BlockingFindings).Path, StringComparison.Ordinal)
+
+        pair.Change("remote.schema.json", after, before)
+        Assert.Contains("remote protocol version decreased from 2 to 1", Assert.Single(pair.Check().Errors), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func RemoteRootVersionIncreaseDoesNotExemptASecondaryMarker() {
+        using let pair = CompatFixturePair()
+        let before = "{\"x-protocol-version\":1,\"protocolVersion\":1}"
+        let after = "{\"x-protocol-version\":2,\"protocolVersion\":1}"
+        pair.Change("remote.schema.json", before, after)
+        Assert.False(pair.Check().HasBlocking)
+        pair.WriteCandidate("remote.schema.json", "{\"x-protocol-version\":2,\"protocolVersion\":2}")
+        Assert.Equal("/protocolVersion", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Fact
+    public func UnchangedExternalUsePreventsAProofForAnEditedContractSet() {
+        using let pair = CompatFixturePair()
+        let external = "{\"definitions\":{\"Value\":{\"$$ref\":\"api.schema.json#/definitions/Value\"}}}"
+        pair.Change("remote.schema.json", external, external)
+        Assert.False(pair.Check().HasBlocking)
+        pair.Change("api.schema.json", Api("", "{}", "{\"Value\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}"),
+            Api("", "{}", "{\"Value\":{\"x-stability\":\"experimental\",\"type\":\"integer\"}}"))
+        Assert.Contains(pair.Check("schema-break-ok").Errors, error -> error.Contains("external references are unsupported"))
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"integer\",\"maximum\":5}", "{\"type\":\"integer\",\"maximum\":10}")
+    @InlineData("{\"type\":\"string\",\"enum\":[\"x\"]}", "{\"type\":\"string\",\"enum\":[\"x\",\"y\"]}")
+    @InlineData("{\"type\":\"string\"}", "{\"type\":[\"string\",\"null\"]}")
+    public func SimpleScalarRequestWideningAndResponseNarrowingAreProved(narrow string, wide string) {
+        using let pair = CompatFixturePair()
+        pair.Change("api.schema.json", Api(narrow, wide), Api(wide, narrow))
+        Assert.Empty(pair.Check().Findings)
+        pair.Change("api.schema.json", Api(wide, narrow), Api(narrow, wide))
+        Assert.Equal(2, pair.Check().BlockingFindings.Length)
+    }
+
+    @Fact
+    public func AdditiveNamedSurfacesOptionalPropertiesAndAnnotationsPass() {
+        using let pair = CompatFixturePair()
+        pair.Change("api.schema.json", Api("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}", "{}"),
+            Api("{\"type\":\"object\",\"description\":\"Updated\",\"properties\":{\"text\":{\"type\":\"string\",\"examples\":[\"a\"]}," +
+                "\"note\":{\"type\":\"string\"}}}", "{}", "{\"New\":{\"type\":\"boolean\"}}")
+                .Replace("\"server\":{", "\"server\":{\"health\":{\"rpcMethod\":\"health\",\"result\":{}},"))
+        pair.Change("session-events.schema.json", Event("{\"type\":\"object\"}"),
+            Event("{\"type\":\"object\"}").Replace("\"events\":{", "\"events\":{\"other\":{\"type\":\"string\"},"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Empty(report.Findings)
+    }
+
+    @Fact
+    public func OptionalFieldCannotOverrideAnExistingTypedAdditionalPropertyRule() {
+        using let pair = CompatFixturePair()
+        let before = "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"properties\":{}}"
+        let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\"}}")
+        pair.Change("api.schema.json", Api(before, "{}"), Api(after, "{}"))
+        Assert.Equal("/server/ping/params/properties/count", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Theory
+    @InlineData("stable", false)
+    @InlineData("experimental", true)
+    public func NamedExperimentalFieldCannotWaiveAnInheritedStableExtraRule(parentStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let before = ExtraRuleObject(false, "{\"type\":\"string\"}", "")
+            .Replace("\"x-stability\":\"experimental\"", "\"x-stability\":\"$parentStability\"")
+        let after = before.Replace("\"properties\":{}", "\"properties\":{\"count\":{\"type\":\"integer\",\"x-stability\":\"experimental\"}}")
+        pair.Change("api.schema.json", Api(before, "{}"), Api(after, "{}"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings)
+        Assert.Equal("/server/ping/params/properties/count", finding.Path)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
+    @InlineData(false, false, "stable", "experimental", false)
+    @InlineData(false, false, "experimental", "stable", false)
+    @InlineData(false, false, "experimental", "experimental", true)
+    @InlineData(false, true, "stable", "experimental", false)
+    @InlineData(false, true, "experimental", "stable", false)
+    @InlineData(false, true, "experimental", "experimental", true)
+    @InlineData(true, false, "stable", "stable", false)
+    @InlineData(true, true, "experimental", "experimental", true)
+    public func RequirednessOfAnUnnamedKeyRespectsExtraAndPatternRules(
+        pattern bool, makeRequired bool, oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let (oldRule, oldDefs) = ExperimentalParent(oldStability, true)
+        let (newRule, newDefs) = ExperimentalParent(newStability, true)
+        let oldNode = ExtraRuleObject(pattern, oldRule, "")
+        let newNode = ExtraRuleObject(pattern, newRule, "")
+        let required = "\"required\":[\"record\"],"
+        let before = if makeRequired { oldNode } else { oldNode.Insert(1, required) }
+        let after = if makeRequired { newNode.Insert(1, required) } else { newNode }
+        pair.Change("api.schema.json", Api("", before, oldDefs), Api("", after, newDefs))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let path = if pattern { "/server/ping/result/required" } else { "/server/ping/result/properties/record" }
+        let finding = Assert.Single(report.Findings.Where(f -> f.Path == path))
+        let kind = if pattern { "unproven-change" } else { if makeRequired { "field-made-required" } else { "field-made-optional" } }
+        Assert.Equal(kind, finding.Kind)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Fact
+    public func NamedKeyRequirednessUsesItsOwnRuleRatherThanAStableCatchAll() {
+        using let pair = CompatFixturePair()
+        let node = ExtraRuleObject(false, "{\"type\":\"string\",\"x-stability\":\"stable\"}",
+            "\"record\":{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        pair.Change("api.schema.json", Api("", node.Insert(1, "\"required\":[\"record\"],")), Api("", node))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.WaivedFindings)
+        Assert.Equal("field-made-optional", finding.Kind)
+        Assert.Equal("/server/ping/result/properties/record", finding.Path)
+    }
+
+    @Theory
+    @InlineData(false, false, "stable", "stable", false)
+    @InlineData(false, true, "stable", "experimental", false)
+    @InlineData(false, true, "experimental", "stable", false)
+    @InlineData(false, true, "experimental", "experimental", true)
+    @InlineData(true, true, "stable", "experimental", false)
+    @InlineData(true, true, "experimental", "stable", false)
+    @InlineData(true, true, "experimental", "experimental", true)
+    public func NamedPropertyCannotWaiveBreakingStableExtraOrPatternUses(
+        pattern bool, referenced bool, oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let (oldRule, oldDefs) = ExperimentalParent(oldStability, referenced)
+        let (newRule, newDefs) = ExperimentalParent(newStability, referenced)
+        let before = ExtraRuleObject(pattern, oldRule, "")
+        let after = ExtraRuleObject(pattern, newRule,
+            "\"record\":{\"type\":\"string\",\"x-stability\":\"experimental\"}")
+        pair.Change("api.schema.json", Api("", before, oldDefs), Api("", after, newDefs))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let path = if pattern { "/server/ping/result/properties" } else { "/server/ping/result/properties/record" }
+        let finding = Assert.Single(report.Findings.Where(f -> f.Path == path))
+        Assert.Equal("unproven-change", finding.Kind)
+        Assert.Equal(canWaive, finding.Waivable)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
+    @InlineData("stable", "experimental", false)
+    @InlineData("experimental", "stable", false)
+    @InlineData("experimental", "experimental", true)
+    public func ExperimentalFieldReorderingUsesReferencedDescendantStabilityInBothRevisions(
+        oldStability string, newStability string, canWaive bool) {
+        using let pair = CompatFixturePair()
+        let defs = "{\"Record\":{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{" +
+            "\"id\":{\"type\":\"string\",\"x-stability\":\"CHILD_STABILITY\"}}}}"
+        let left = "\"record\":{\"$$ref\":\"#/definitions/Record\"}"
+        let right = "\"label\":{\"type\":\"string\"}"
+        let before = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{$left,$right}}"
+        let after = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"properties\":{$right,$left}}"
+        pair.Change("api.schema.json", Api("", before, defs.Replace("CHILD_STABILITY", oldStability)),
+            Api("", after, defs.Replace("CHILD_STABILITY", newStability)))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings.Where(f -> f.Kind == "property-order-changed"))
+        Assert.Equal("/server/ping/result/properties", finding.Path)
+        Assert.Equal(canWaive, finding.Waived)
+    }
+
+    @Theory
+    @InlineData("", true)
+    @InlineData("{}", true)
+    @InlineData("{\"type\":\"string\"}", true)
+    @InlineData("false", false)
+    @InlineData("{\"type\":\"integer\"}", false)
+    public func DeprecatedPersistedFieldRemovalMustPreserveHistoricalValues(extra string, compatible bool) {
+        using let pair = CompatFixturePair()
+        let rule = if extra == "" { "" } else { "\"additionalProperties\":$extra," }
+        let before = "{\"type\":\"object\",${rule}\"properties\":{" +
+            "\"old\":{\"type\":\"string\",\"deprecated\":true,\"x-deprecated-since\":\"2026-09-01\"}}}"
+        let after = "{\"type\":\"object\",${rule}\"properties\":{}}"
+        pair.Change("session-events.schema.json", Event(before), Event(after))
+        let elapsed = FixedCompatClock(DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero))
+        let report = SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, []string{"schema-break-ok"}, elapsed)
+        Assert.Empty(report.Errors)
+        if compatible {
+            Assert.Empty(report.Findings)
+        } else {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/events/example/properties/old", finding.Path)
+            Assert.False(finding.Waivable)
+        }
+    }
+
+    @Theory
+    @InlineData("multipleOf", "2", "3")
+    @InlineData("pattern", "\"^a$\"", "\"^[ab]$\"")
+    @InlineData("x-custom-constraint", "true", "false")
+    public func UnmodeledConstraintEditsAreNotInferredSafe(stringKey string, before string, after string) {
+        using let pair = CompatFixturePair()
+        pair.Change("api.schema.json", Api("{\"type\":\"string\",\"$stringKey\":$before}", "{}"),
+            Api("{\"type\":\"string\",\"$stringKey\":$after}", "{}"))
+        Assert.Equal("/server/ping/params/$stringKey", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Fact
+    public func RefRetargetingIsUnprovenEvenWhenBothTargetsLookEquivalent() {
+        using let pair = CompatFixturePair()
+        let before = Api("", "{\"$$ref\":\"#/definitions/First\"}",
+            "{\"First\":{\"type\":\"string\"},\"Second\":{\"type\":\"string\"}}")
+        pair.Change("api.schema.json", before, before.Replace("#/definitions/First", "#/definitions/Second"))
+        Assert.Equal("/server/ping/result/$$ref", Assert.Single(pair.Check().BlockingFindings).Path)
+    }
+
+    @Fact
+    public func StableRemovalRequiresProtocolBumpAndCalendarWindow() {
+        using let pair = CompatFixturePair()
+        let api = "{\"server\":{\"ping\":{\"rpcMethod\":\"ping\",\"stability\":\"stable\",\"deprecated\":true," +
+            "\"x-deprecated-since\":\"2026-10-31\",\"result\":{}}}}"
+        pair.Change("api.schema.json", api, "{\"server\":{}}")
+        Assert.True(pair.Check().HasBlocking)
+        pair.WriteCandidate("protocol-version.json", "{\"version\":2}")
+        let tooEarly = FixedCompatClock(DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero))
+        let elapsed = FixedCompatClock(DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero))
+        Assert.True(SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, Array.Empty[string](), tooEarly).HasBlocking)
+        Assert.False(SchemaCompat.CheckDirectories(pair.BaseDir, pair.CandDir, Array.Empty[string](), elapsed).HasBlocking)
+    }
+
+    @Fact
+    public func ComposedChangeCanOnlyBeWaivedForAnExperimentalNonpersistedSurface() {
+        using let pair = CompatFixturePair()
+        let oldShape = "{\"allOf\":[{\"type\":\"object\"}]}"
+        let newShape = "{\"allOf\":[{\"type\":\"array\"}]}"
+        pair.Change("api.schema.json", Api("", oldShape).Replace("\"stable\"", "\"experimental\""),
+            Api("", newShape).Replace("\"stable\"", "\"experimental\""))
+        pair.Change("session-events.schema.json", Event(oldShape), Event(newShape))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal("api.schema.json", Assert.Single(report.WaivedFindings).File)
+        Assert.Equal("session-events.schema.json", Assert.Single(report.BlockingFindings).File)
+    }
+
+    private func ExtraRuleObject(pattern bool, rule string, properties string) string {
+        let extra = if pattern { "\"patternProperties\":{\"^record$\":$rule}" }
+                    else { "\"additionalProperties\":$rule" }
+        return "{\"type\":\"object\",\"x-stability\":\"experimental\",$extra,\"properties\":{$properties}}"
+    }
+
+    @Theory
+    @InlineData(true, false, true)
+    @InlineData(false, false, false)
+    @InlineData(true, true, false)
+    public func NamedEventUnionWaivesOnlyExclusiveExperimentalEphemeralChanges(pinned bool, referenced bool, waivable bool) {
+        using let pair = CompatFixturePair()
+        let pinField = if pinned { ",\"ephemeral\":{\"const\":true}" } else { "" }
+        let pinRequired = if pinned { ",\"ephemeral\"" } else { "" }
+        let branch = "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\"$pinRequired]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}$pinField,\"data\":{\"type\":\"string\"}}}"
+        let use = if referenced { ",\"Durable\":{\"$$ref\":\"#/$$defs/SessionEvent/oneOf/0\"}" } else { "" }
+        let before = "{\"$$defs\":{\"SessionEvent\":{\"oneOf\":[$branch]}$use}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"string\"", "\"integer\""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(waivable, !report.HasBlocking)
+        if waivable { Assert.Single(report.WaivedFindings) }
+    }
+
+    @Theory
+    @InlineData("", "swap", false)
+    @InlineData("#/oneOf/0/properties/data", "swap", true)
+    @InlineData("#%2FoneOf%2F0%2Fproperties%2Fdata", "replace", true)
+    @InlineData("#/oneOf/0/properties/data", "append", false)
+    public func PositionalReferencesKeepTheirEventTag(pointer string, edit string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let first = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"first\"},\"data\":{\"type\":\"string\"}}}"
+        let second = first.Replace("\"first\"", "\"second\"").Replace("\"string\"", "\"integer\"")
+        let third = first.Replace("\"first\"", "\"third\"")
+        let use = if pointer == "" { "" } else { ",\"definitions\":{\"Use\":{\"$$ref\":\"$pointer\"}}" }
+        let after = switch edit {
+            case "swap": "$second,$first"
+            case "replace": "$third,$second"
+            default: "$first,$second,$third"
+        }
+        pair.Change("session-events.schema.json", "{\"oneOf\":[$first,$second]$use}", "{\"oneOf\":[$after]$use}")
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("event-branch-position-changed", finding.Kind)
+            Assert.False(finding.Waivable)
+        }
+    }
+
+    @Fact
+    public func AddingEventTagIsNotAdditiveThroughAnIncomingNegation() {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"first\"}}}"
+        let added = branch.Replace("\"first\"", "\"second\"")
+        let before = "{\"definitions\":{\"SessionEvent\":{\"oneOf\":[$branch]}},\"events\":{" +
+            "\"receipt\":{\"visibility\":\"internal\",\"not\":{\"$$ref\":\"#/definitions/SessionEvent\"}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$branch,$added]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.Equal("/definitions/SessionEvent/oneOf", finding.Path)
+        Assert.False(finding.Waivable)
+    }
+
+    @Theory
+    @InlineData("", ",\"minLength\":3", true)
+    @InlineData("", "", false)
+    @InlineData(",\"minLength\":3", ",\"minLength\":1", false)
+    public func RetainedEventBranchCannotNarrowAnExistingEnvelopeProperty(common string, local string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"}}}"
+        let updated = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"agentId\":{\"type\":\"string\"$local}}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"$common}}," +
+            "\"oneOf\":[$branch]}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("[$branch]", "[$updated]"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/agentId", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
+    @Theory
+    @InlineData(false, false, "integer", true)
+    @InlineData(false, false, "string", false)
+    @InlineData(true, false, "integer", true)
+    @InlineData(true, false, "string", false)
+    @InlineData(true, true, "integer", true)
+    public func RetainedEventBranchChecksTheCommonRuleAtEachNestedProperty(deeper bool, opaque bool,
+                                                                          localType string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let commonObject = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}"
+        let localBefore = "{\"type\":\"object\"}"
+        let localAfter = "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"$localType\"}}}"
+        let commonData = if deeper {
+            if opaque {
+                "{\"allOf\":[{\"type\":\"object\",\"properties\":{\"details\":$commonObject}}]}"
+            } else { "{\"type\":\"object\",\"additionalProperties\":$commonObject}" }
+        } else { commonObject }
+        let branchData = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localBefore}}"
+        } else { localBefore }
+        let replacement = if deeper {
+            "{\"type\":\"object\",\"properties\":{\"details\":$localAfter}}"
+        } else { localAfter }
+        let branch = "{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"example\"},\"data\":$branchData}}"
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":$commonData},\"oneOf\":[$branch]}}}"
+        let after = before.Replace("[$branch]", "[${branch.Replace("\"data\":$branchData", "\"data\":$replacement")}]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            let nested = if deeper { "/properties/details" } else { "" }
+            Assert.Equal("/definitions/SessionEvent/oneOf/example/properties/data$nested/properties/value", finding.Path)
+            Assert.False(finding.Waivable)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+        }
+    }
+
+    @Theory
+    @InlineData("/properties/data", "value", true)
+    @InlineData("/properties/data/properties/value", "value", true)
+    @InlineData("/properties/data/properties/value", "local", false)
+    public func ReferencesToExperimentalPersistedDataBlockOnlySharedEdits(target string, edited string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let branch = "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":true}," +
+            "\"data\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"},\"local\":{\"type\":\"string\"}}}}}"
+        let before = "{\"oneOf\":[$branch],\"events\":{\"receipt\":{\"x-stability\":\"experimental\",\"$$ref\":\"#/oneOf/0$target\"}}}"
+        let after = before.Replace("\"$edited\":{\"type\":\"string\"}", "\"$edited\":{\"type\":\"integer\"}")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if blocks {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.False(finding.Waivable)
+            Assert.Contains("/properties/$edited/", finding.Path, StringComparison.Ordinal)
+        } else {
+            Assert.Empty(report.BlockingFindings)
+            Assert.Single(report.WaivedFindings)
+        }
+    }
+
+    @Fact
+    public func CannotDemoteStableEventsOrMakePinnedEventsDurable() {
+        using let pair = CompatFixturePair()
+        let before = "{\"oneOf\":[{\"type\":\"object\",\"stability\":\"stable\",\"required\":[\"type\",\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"session.idle\"},\"ephemeral\":{\"const\":true},\"data\":{}}}]}"
+        let after = before.Replace("\"stable\"", "\"experimental\"").Replace("[\"type\",\"ephemeral\"]", "[\"type\"]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Contains(report.BlockingFindings, f -> f.Kind == "stability-lowered")
+        Assert.Contains(report.BlockingFindings, f -> f.Kind == "event-persistence-changed")
+        Assert.Empty(report.WaivedFindings)
+    }
+
+    @Fact
+    public func PersistedReceiptCanAddAnOptionalFieldButCannotWidenOne() {
+        using let pair = CompatFixturePair()
+        let before = Event("{\"type\":\"object\",\"visibility\":\"internal\",\"properties\":{\"id\":{\"type\":\"string\"}}}")
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"checkpoint\":{\"type\":\"boolean\"},\"id\":"))
+        Assert.False(pair.Check().HasBlocking)
+        pair.Change("session-events.schema.json", before, before.Replace("\"string\"", "[\"string\",\"null\"]"))
+        let report = pair.Check("schema-break-ok")
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.False(finding.Waivable)
+        Assert.Equal("experimental", finding.Stability)
+    }
+
+    private func ExperimentalParent(childStability string, referenced bool) (string, string) {
+        let cycle = if referenced { "\"loop\":{\"$$ref\":\"#/definitions/Record\"}," } else { "" }
+        let record = "{\"type\":\"object\",\"x-stability\":\"experimental\",\"required\":[\"id\"]," +
+            "\"properties\":{${cycle}\"id\":{\"type\":\"string\",\"x-stability\":\"$childStability\"}}}"
+        if referenced {
+            return ("{\"x-stability\":\"experimental\",\"$$ref\":\"#/definitions/Record\"}", "{\"Record\":$record}")
+        }
+        return (record, "{}")
+    }
+
+    private func Api(parameters string, result string, definitions string = "{}") string {
+        let param = if parameters == "" { "" } else { "\"params\":$parameters," }
+        return "{\"definitions\":$definitions,\"server\":{\"ping\":{\"rpcMethod\":\"ping\",\"stability\":\"stable\",${param}\"result\":$result}}}"
+    }
+
+    private func Event(shape string) string -> "{\"events\":{\"example\":$shape}}"
+
+    private async func RunCompat(dir string, args []string) Task[ChildProcessResult] {
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = dir
+        options.Arguments.Add(typeof(SchemaCompat).Assembly.Location)
+        options.Arguments.Add("compat")
+        options.Arguments.AddRange(args)
+        options.EnvironmentVariables["GITHUB_PR_LABELS"] = ""
+        options.Timeout = TimeSpan.FromMinutes(2)
+        return await ChildProcessRunner.RunAsync(options)
+    }
+
+    private async func Git(dir string, args []string) Task[string] {
+        let options = ChildProcessOptions("git")
+        options.WorkingDirectory = dir
+        options.Arguments.AddRange(args)
+        options.Timeout = TimeSpan.FromMinutes(2)
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+        return result.StdoutUtf8
+    }
+}
+
+internal class CompatFixturePair : IDisposable {
+    private let temp TestTempDirectory = TestTempDirectory("compat")
+    internal prop BaseDir string
+    internal prop CandDir string
+
+    internal init() {
+        BaseDir = temp.ChildPath("base")
+        CandDir = temp.ChildPath("candidate")
+        let _ = Directory.CreateDirectory(BaseDir)
+        let _ = Directory.CreateDirectory(CandDir)
+        Change("protocol-version.json", "{\"version\":1}", "{\"version\":1}")
+        for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json"} {
+            Change(file, "{}", "{}")
+        }
+    }
+
+    internal func Change(file string, before string, after string) {
+        File.WriteAllText(Path.Combine(BaseDir, file), before)
+        WriteCandidate(file, after)
+    }
+
+    internal func WriteCandidate(file string, after string) {
+        File.WriteAllText(Path.Combine(CandDir, file), after)
+    }
+
+    internal func Check(label string = "") CompatReport -> SchemaCompat.CheckDirectories(BaseDir, CandDir, []string{label})
+
+    public func Dispose() { temp.Dispose() }
+}
+
+internal class FixedCompatClock : TimeProvider {
+    private let utc DateTimeOffset
+    internal init(utc DateTimeOffset) { this.utc = utc }
+    public override func GetUtcNow() DateTimeOffset -> utc
+}

@@ -16,6 +16,7 @@ internal class SchemaInputs {
     internal let Errors List[string] = List[string]()
     internal let Documents Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     internal let References ApiReferences = ApiReferences()
+    internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
     internal init(schemaDir string, includeRemote bool, indexContracts bool = false) {
@@ -54,12 +55,22 @@ internal class SchemaInputs {
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules, path).Check()
             } else {
-                let position = if indexContracts { ApiPosition(path, path) } else { nil }
+                let before = Errors.Count
+                let isEvents = name == "session-events.schema.json"
+                let position = if indexContracts || isEvents { ApiPosition(path, path) } else { nil }
                 rules.Check(schema, path, position)
-                if indexContracts && name == "session-events.schema.json" &&
-                   schema.TryGetProperty("events", out let events) && events.ValueKind == JsonValueKind.Object {
-                    for entry in events.EnumerateObject() {
-                        rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
+                if isEvents {
+                    if Field(schema, "events").ValueKind == JsonValueKind.Object {
+                        for entry in Field(schema, "events").EnumerateObject() {
+                            rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
+                        }
+                    }
+                    if Errors.Count == before {
+                        try {
+                            Events.Check(schema, path, Errors, References)
+                        } catch (e InvalidDataException) {
+                            Errors.Add("SG033 $path: ${e.Message}")
+                        }
                     }
                 }
             }

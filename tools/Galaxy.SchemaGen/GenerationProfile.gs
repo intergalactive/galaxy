@@ -3,12 +3,25 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.IO
 import System.Linq
 import System.Text.Json
 
 internal enum ProfileKeyword { Map, Ignored, Single, List, Either, Unknown }
 
 internal shared class GenerationProfile {
+    private const WriterPath string = "/definitions/SessionEventWriterEnvelope"
+    private let WriterAssertions JsonElement = AssertionShape(JsonElement.Parse(
+        "{\"type\":\"object\",\"required\":[\"type\",\"data\",\"id\",\"timestamp\",\"parentId\"]," +
+        "\"properties\":{" +
+        "\"type\":{\"type\":\"string\",\"minLength\":1}," +
+        "\"data\":{\"type\":\"object\"},\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}," +
+        "\"id\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$$\"}," +
+        "\"timestamp\":{\"type\":\"string\",\"format\":\"date-time\",\"pattern\":\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\\\.[0-9]{3}Z$$\"}," +
+        "\"parentId\":{\"type\":[\"string\",\"null\"],\"pattern\":\"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$$\"}," +
+        "\"checkpoint\":{\"type\":\"boolean\"}}," +
+        "\"propertyNames\":{\"not\":{\"enum\":[\"galaxyArchive\",\"galaxyTranscript\",\"galaxyTrajectory\"]}}}"))
+
     internal func Check(inputs SchemaInputs) string? {
         let pending = Stack[(JsonElement, string, string, bool)]()
         for file in []string{"lifecycle-diagnostics.schema.json", "session-events.schema.json", "api.schema.json"} {
@@ -106,6 +119,17 @@ internal shared class GenerationProfile {
             }
         }
         for (node, file, path) in schemaSites {
+            if file == "session-events.schema.json" {
+                if path == WriterPath {
+                    if let mismatch = AssertionDifference(WriterAssertions, AssertionShape(node), path) {
+                        return "SG028 $file#$mismatch: assertions must match the canonical event writer schema."
+                    }
+                    continue
+                }
+                if path.StartsWith("$WriterPath/", StringComparison.Ordinal) {
+                    continue
+                }
+            }
             if let error = CheckForm(node, file, path) {
                 return error
             }
@@ -137,11 +161,13 @@ internal shared class GenerationProfile {
                     continue
                 }
             }
+            if IsAllowedAnnotation(field) {
+                continue
+            }
             if IsObjectApplicator(key) && !objectOnly {
                 return Unsupported(file, here, key)
             }
             let allowed = switch key {
-                case "title" or "description": value.ValueKind == JsonValueKind.String
                 case "type": IsType(value)
                 case "properties" or "definitions": IsSchemaMap(value)
                 case "required": IsStringList(value)
@@ -163,6 +189,85 @@ internal shared class GenerationProfile {
 
     private func IsSchema(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(value)
+
+    private func IsAllowedAnnotation(field JsonProperty) bool {
+        let value = field.Value
+        return switch field.Name {
+            case "title" or "description": value.ValueKind == JsonValueKind.String
+            case "deprecated": SchemaRules.IsBoolean(value)
+            case "x-deprecated-since": IsDeprecationDate(value)
+            case "x-replaced-by": value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
+            default: false
+        }
+    }
+
+    private func AssertionShape(node JsonElement) JsonElement {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        WriteAssertions(writer, node)
+        writer.Flush()
+        return JsonElement.Parse(stream.ToArray())
+    }
+
+    private func WriteAssertions(writer Utf8JsonWriter, node JsonElement) {
+        if node.ValueKind != JsonValueKind.Object {
+            node.WriteTo(writer)
+            return
+        }
+        writer.WriteStartObject()
+        for field in node.EnumerateObject() {
+            if IsAllowedAnnotation(field) {
+                continue
+            }
+            writer.WritePropertyName(field.Name)
+            if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
+                writer.WriteStartObject()
+                for member in field.Value.EnumerateObject() {
+                    writer.WritePropertyName(member.Name)
+                    WriteAssertions(writer, member.Value)
+                }
+                writer.WriteEndObject()
+            } else if field.Name is "propertyNames" or "not" {
+                WriteAssertions(writer, field.Value)
+            } else if (field.Name is "required" or "enum" or "type") && IsStringList(field.Value) {
+                writer.WriteStartArray()
+                for value in field.Value.EnumerateArray().Select(item -> item.GetString()!!).Order(StringComparer.Ordinal) {
+                    writer.WriteStringValue(value)
+                }
+                writer.WriteEndArray()
+            } else {
+                field.Value.WriteTo(writer)
+            }
+        }
+        writer.WriteEndObject()
+    }
+
+    private func AssertionDifference(expected JsonElement, actual JsonElement, path string) string? {
+        if JsonElement.DeepEquals(expected, actual) {
+            return nil
+        }
+        if expected.ValueKind == JsonValueKind.Object && actual.ValueKind == JsonValueKind.Object {
+            for entry in actual.EnumerateObject() {
+                let here = "$path/${SchemaRules.Escape(entry.Name)}"
+                if !expected.TryGetProperty(entry.Name, out let value) {
+                    return here
+                }
+                if let mismatch = AssertionDifference(value, entry.Value, here) {
+                    return mismatch
+                }
+            }
+            for entry in expected.EnumerateObject() {
+                if !actual.TryGetProperty(entry.Name, out _) {
+                    return "$path/${SchemaRules.Escape(entry.Name)}"
+                }
+            }
+        }
+        return path
+    }
+
+    internal func IsDeprecationDate(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.String &&
+        DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
 
     private func IsSchemaMap(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Object && value.EnumerateObject().All(entry -> IsSchema(entry.Value))

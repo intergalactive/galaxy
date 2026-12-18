@@ -10,6 +10,7 @@ jobs:
   evidence:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +34,7 @@ jobs:
     if: always()
     needs: [evidence, ci, benchmarks]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       EVIDENCE_RESULT: ${{ needs.evidence.result }}
       CI_RESULT: ${{ needs.ci.result }}

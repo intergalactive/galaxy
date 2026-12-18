@@ -37,6 +37,7 @@ internal class ApiReferences {
     private let positions Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let anchors Dictionary[(string, string), JsonElement] = Dictionary[(string, string), JsonElement]()
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
+    private let booleanSchemas HashSet[JsonElement] = HashSet[JsonElement]()
     internal let ContractRoots List[(JsonElement, string)] = List[(JsonElement, string)]()
 
     shared {
@@ -55,6 +56,8 @@ internal class ApiReferences {
                !anchors.TryAdd((resource, anchor.GetString()!!), node) {
                 errors.Add("SG003 $path/$$anchor: duplicate anchor in this schema resource.")
             }
+        } else if SchemaRules.IsBoolean(node) {
+            let _ = booleanSchemas.Add(node)
         }
         return position
     }
@@ -104,6 +107,39 @@ internal class ApiReferences {
     internal func AddContractRoot(path string) {
         if positions.TryGetValue(path, out let node) {
             ContractRoots.Add((node, path))
+        }
+    }
+
+    internal func IsSchemaSite(node JsonElement) bool -> schemas.ContainsKey(node) || booleanSchemas.Contains(node)
+
+    internal func CheckCompatTargets(file string, errors List[string], targets HashSet[JsonElement],
+                                     positionalTargets HashSet[JsonElement]) {
+        for entry in schemas {
+            if Field(entry.Key, "$$dynamicRef").ValueKind != JsonValueKind.Undefined {
+                errors.Add("COMPAT $file${entry.Value.Path}/$$dynamicRef: dynamic references are unsupported.")
+            }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                let reference = Field(entry.Key, keyword)
+                if reference.ValueKind != JsonValueKind.String {
+                    continue
+                }
+                let text = reference.GetString()!!
+                let location = "$file${entry.Value.Path}/$keyword"
+                if !IsLocalReference(text) {
+                    errors.Add("COMPAT $location: external references are unsupported.")
+                } else if let target = Resolve(entry.Key, reference) {
+                    let _ = targets.Add(target)
+                    if text.StartsWith('#') && Uri.UnescapeDataString(text.Substring(1)).StartsWith('/') {
+                        let _ = positionalTargets.Add(target)
+                    }
+                    // A dynamic binding can change when a reusable fragment is reached from another resource.
+                    if keyword == "$$recursiveRef" && HasRecursiveAnchor(target) {
+                        errors.Add("COMPAT $location: dynamic recursive references cannot establish compatibility.")
+                    }
+                } else {
+                    errors.Add("COMPAT $location: unresolved scoped schema reference '$text'.")
+                }
+            }
         }
     }
 

@@ -10,12 +10,27 @@ import System.Text.Json
 
 public shared class ContractGenerator {
     public func Generate(schemaDir string, outDir string) []string {
+        let (files, errors) = GenerateFiles(schemaDir)
+        if errors.Length != 0 || files == nil {
+            return errors
+        }
+        let _ = Directory.CreateDirectory(outDir)
+        for name, bytes in files {
+            let path = Path.Combine(outDir, name)
+            if !File.Exists(path) || !File.ReadAllBytes(path).SequenceEqual(bytes) {
+                File.WriteAllBytes(path, bytes)
+            }
+        }
+        return Array.Empty[string]()
+    }
+
+    public func GenerateFiles(schemaDir string) (SortedDictionary[string, []uint8]?, []string) {
         let inputs = SchemaInputs(schemaDir, false, true)
         if let error = GenerationProfile.Check(inputs) {
-            return []string{error}
+            return (nil, []string{error})
         }
         if inputs.Errors.Count != 0 {
-            return inputs.Errors.ToArray()
+            return (nil, inputs.Errors.ToArray())
         }
         try {
             let api = inputs.Documents["api.schema.json"]
@@ -25,7 +40,7 @@ public shared class ContractGenerator {
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire",
-                "IContractRpcTransport", "OptionalMoney",
+                "IContractRpcTransport", "OptionalMoney", "SessionEventPersistence",
                 // Unqualified non-generic framework names used by the emitters or ContractSupport.gs.
                 "Array", "CancellationToken", "Encoding", "Experimental", "ExperimentalAttribute",
                 "Guid", "JsonConverter", "JsonConverterAttribute", "JsonElement",
@@ -49,30 +64,27 @@ public shared class ContractGenerator {
                     rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"), true)
                 }
             }
-            session.Events(events)
+            session.Events(events, inputs.Events.PublicCases)
             let sdk = RpcEmitter(methods, types, references, rpc)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
-            let files = Dictionary[string, string]() {
-                ["ContractSupport"] = reader.ReadToEnd().ReplaceLineEndings("\n"),
-                ["RpcTypes"] = rpc.Finish(),
-                ["SessionEvents"] = session.Finish(),
-                ["ContractTables"] = sdk.Tables(),
-                ["RpcProxies"] = sdk.Proxies(),
-                ["ClientHandlers"] = sdk.Handlers()
+            let sources = Dictionary[string, string](StringComparer.Ordinal) {
+                ["ContractSupport.g.gs"] = reader.ReadToEnd().ReplaceLineEndings("\n"),
+                ["RpcTypes.g.gs"] = rpc.Finish(),
+                ["SessionEvents.g.gs"] = session.Finish(),
+                ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
+                ["ContractTables.g.gs"] = sdk.Tables(),
+                ["RpcProxies.g.gs"] = sdk.Proxies(),
+                ["ClientHandlers.g.gs"] = sdk.Handlers()
             }
-            let _ = Directory.CreateDirectory(outDir)
-            for name, source in files {
-                let path = Path.Combine(outDir, "$name.g.gs")
-                let bytes = Encoding.UTF8.GetBytes(source)
-                if !File.Exists(path) || !File.ReadAllBytes(path).SequenceEqual(bytes) {
-                    File.WriteAllBytes(path, bytes)
-                }
+            let files = SortedDictionary[string, []uint8](StringComparer.Ordinal)
+            for name, source in sources {
+                files.Add(name, Encoding.UTF8.GetBytes(source))
             }
+            return (files, Array.Empty[string]())
         } catch (e InvalidDataException) {
-            return []string{"SG024: ${e.Message}"}
+            return (nil, []string{"SG024: ${e.Message}"})
         }
-        return Array.Empty[string]()
     }
 }
 

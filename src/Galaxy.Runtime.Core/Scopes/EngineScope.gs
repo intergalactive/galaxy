@@ -31,10 +31,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
+    private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
     private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
-    private let connectionDrains HashSet[ConnectionDrain] = HashSet[ConnectionDrain]()
-    private let connectionClose TaskCompletionSource[[]ConnectionDrain] =
-        TaskCompletionSource[[]ConnectionDrain](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let connectionDrains HashSet[Task] = HashSet[Task]()
+    private let connectionClose TaskCompletionSource[[]Task] =
+        TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
 
     // Called under the process gate; neither id is observable until both are ready.
@@ -49,6 +50,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             rethrow
         }
     }
+
+    internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
     internal func OpenConnection() ConnectionScope {
         lock SessionGate {
@@ -86,31 +89,26 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    internal func TrackConnectionDrainLocked(drain ConnectionDrain) {
+    internal func TrackConnectionDrainLocked(drain Task) {
         let _ = connectionDrains.Add(drain)
     }
 
-    internal func RemoveConnectionDrain(drain ConnectionDrain) {
+    internal func RemoveConnectionDrain(drain Task) {
         lock SessionGate {
             let _ = connectionDrains.Remove(drain)
         }
     }
 
-    private func SnapshotConnectionDrains() []ConnectionDrain {
+    private func SnapshotConnectionDrains() []Task {
         lock SessionGate {
             return connectionDrains.ToArray()
         }
     }
 
-    private func BeginClose(checkSessionReentrancy bool = false) List[SessionScope] {
+    private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
         lock SessionGate {
-            if checkSessionReentrancy {
-                for session in sessions {
-                    session.Tasks.ThrowIfReentrantShutdown()
-                }
-            }
             first = !closed
             closed = true
             closing.AddRange(sessions)
@@ -135,16 +133,14 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public async func DisposeAsync() ValueTask {
-        let closing = BeginClose(true)
+        ownedWork.ThrowIfReentrantShutdown()
+        let closing = BeginClose()
         for session in closing {
             session.Dispose()
         }
         let connections = await connectionClose.Task.ConfigureAwait(false)
-        for connection in connections {
-            connection.ThrowIfReentrantShutdown()
-        }
         await Task.WhenAll(
-            Task.WhenAll(connections.Select(connection -> connection.Completion)),
+            Task.WhenAll(connections),
             Task.WhenAll(closing.Select(session -> session.DisposeAsync().AsTask()))
         ).ConfigureAwait(false)
     }

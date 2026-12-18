@@ -9,7 +9,7 @@ import System.Threading.Tasks
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
     internal let State ScopeSlots = ScopeSlots()
-    internal let Tasks OwnedTaskScope = OwnedTaskScope()
+    internal let Tasks OwnedTaskScope
     private let registration CancellationTokenRegistration
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
@@ -17,6 +17,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal init(engine EngineScope, caller CancellationToken) {
         Engine = engine
+        Tasks = engine.CreateOwnedTaskScope()
         // A linked CTS can wait for a running parent callback during disposal.
         // RequestShutdown dispatches callbacks asynchronously on our own source.
         registration = caller.Register(() -> Tasks.RequestShutdown())

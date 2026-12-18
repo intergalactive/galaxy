@@ -19,21 +19,15 @@ internal class SessionAttachment : IDisposable {
     public func Dispose() -> connection.DetachSession(Session, this)
 }
 
-internal class ConnectionDrain(owner OwnedTaskScope, completion Task) {
-    internal prop Completion Task -> completion
-
-    internal func ThrowIfReentrantShutdown() -> owner.ThrowIfReentrantShutdown()
-}
-
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
     internal let State ScopeSlots = ScopeSlots()
-    internal let Tasks OwnedTaskScope = OwnedTaskScope()
+    internal let Tasks OwnedTaskScope
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
-    private let closeDrain ConnectionDrain
+    private let closeDrain Task
     private var closed bool = false
 
     internal init(engine EngineScope, id uint32) {
@@ -42,7 +36,8 @@ internal class ConnectionScope : IDisposable {
         }
         Engine = engine
         ConnectionId = id
-        closeDrain = ConnectionDrain(Tasks, drained.Task.Unwrap())
+        Tasks = engine.CreateOwnedTaskScope()
+        closeDrain = drained.Task.Unwrap()
     }
 
     internal func AttachSession(session SessionScope) SessionAttachment {

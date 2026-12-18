@@ -41,8 +41,10 @@ without waiting for cleanup lets that work race its parent's teardown.
   and cancels all remaining sessions; async shutdown awaits the connection
   request drains and the bounded session drains. Concurrent async engine
   disposers share the connection drain handles, even after the engine and its
-  connections have left the process registries. A session's owned work cannot
-  await engine shutdown; the engine checks this before closing admission.
+  connections have left the process registries. Engine-created task scopes
+  share an ownership identity, including scopes that are already draining.
+  Before closing admission, async engine shutdown rejects any caller whose
+  logical task ancestry contains that identity.
 - **Session cancellation.** A [session](../../src/Galaxy.Runtime.Core/Scopes/SessionScope.gs)
   owns an independent task scope. Its lifetime caller (not an attachment)
   requests asynchronous shutdown through a tracked registration. Nonblocking

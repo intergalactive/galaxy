@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -137,27 +138,70 @@ public class RuntimeScopeTests {
         let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = connection.AttachSession(first) })
     }
 
-    @Fact
-    public async func ReentrantEngineDisposalLeavesRegistriesAndSiblingSessionsOpen() Task {
+    @Theory
+    @InlineData("session", false)
+    @InlineData("connection", false)
+    @InlineData("draining-connection", false)
+    @InlineData("engine-child", false)
+    @InlineData("session", true)
+    @InlineData("connection", true)
+    @InlineData("draining-connection", true)
+    @InlineData("engine-child", true)
+    public async func ReentrantEngineDisposalLeavesRegistriesAndSiblingSessionsOpen(kind string, nested bool) Task {
         let process = NewProcess()
         let engine = process.OpenEngine(Launch("/a"))
         using let connection = engine.OpenConnection()
+        using let requestConnection = engine.OpenConnection()
+        using let engineChild = engine.CreateOwnedTaskScope()
         let session = engine.OpenSession(CancellationToken.None)
         let sibling = engine.OpenSession(CancellationToken.None)
         let attachment = connection.AttachSession(sibling)
-        let attempt = session.Tasks.Spawn(async (_) -> {
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let proceed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let reject Func[Task] = async () -> {
             let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> engine.DisposeAsync().AsTask())
+        }
+        let owner = switch kind {
+            case "session": session.Tasks
+            case "engine-child": engineChild
+            default: requestConnection.Tasks
+        }
+        let attempt = owner.Spawn(async (_) -> {
+            started.SetResult()
+            await proceed.Task
+            if nested {
+                await SchedulerRoot.RunAsync(CancellationToken.None, (_ SchedulerRoot) -> reject())
+            } else {
+                await reject()
+            }
         })
+        try {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            if kind == "draining-connection" {
+                requestConnection.Dispose()
+                Assert.Null(process.FindConnectionEngine(requestConnection.ConnectionId))
+                Assert.True(requestConnection.Tasks.Token.IsCancellationRequested)
+            }
+        } finally {
+            let _ = proceed.TrySetResult()
+        }
         await attempt.Completion.WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Same(engine, process.FindServer(engine.ServerId))
         Assert.Same(engine, process.FindHost(engine.HostId))
         Assert.Same(engine, process.FindConnectionEngine(connection.ConnectionId))
         Assert.False(connection.Tasks.Token.IsCancellationRequested)
+        Assert.False(session.Tasks.IsShuttingDown)
         Assert.False(sibling.Tasks.IsShuttingDown)
         Assert.True(attachment.IsAttached)
+        if kind != "draining-connection" {
+            Assert.Same(engine, process.FindConnectionEngine(requestConnection.ConnectionId))
+            Assert.False(requestConnection.Tasks.IsShuttingDown)
+        }
         using let newConnection = engine.OpenConnection()
 
-        await engine.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+        using let unrelated = process.OpenEngine(Launch("/unrelated"))
+        let allowed = unrelated.OpenSession(CancellationToken.None).Tasks.Spawn((_ CancellationToken) -> engine.DisposeAsync().AsTask())
+        await allowed.Completion.WaitAsync(TimeSpan.FromSeconds(5))
         Assert.True(sibling.Tasks.Token.IsCancellationRequested)
         Assert.False(attachment.IsAttached)
     }

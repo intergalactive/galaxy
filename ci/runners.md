@@ -26,8 +26,9 @@ and self-contained ReadyToRun (`r2r`) executables on the recorded substitute
 host, but **never executes target-OS runtime assertions**.
 
 - A `cross-build-only` build is **never** a passing check for OS-dependent
-  runtime behavior: credential / keychain storage (`S3`), process-tree teardown
-  and job objects / process groups (`S4`), or OS sandbox backends (`S5`).
+  runtime behavior: Unix process-group teardown (`S3`), Windows process-tree
+  teardown and job objects (`S4`), credential / keychain storage (`S5`), or OS
+  sandbox backends.
 - `galaxy-spikecheck` enforces that spikes `S3`, `S4`, and `S5` never record
   `pass` or `pass-with-workaround` on any `<rid>` whose mode in the table above
   is `cross-build-only`; those targets must remain `not-run` until a native

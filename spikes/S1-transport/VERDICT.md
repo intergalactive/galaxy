@@ -79,7 +79,9 @@ The table does **not** cover the two producer-capacity cases added in `41d1181` 
 
 ## G# Gaps
 
-No blocking G# gaps prevent S1 or the BCL stdio transport architecture from shipping. Two non-blocking toolchain caveats were empirically verified and have clean workarounds; upstream `DavidObando/gsharp` issue filing is deferred to repository owners before adding tracked rows here:
+No blocking G# gaps prevent S1 or the BCL stdio transport architecture from shipping. Two toolchain gaps have workarounds in S1; the first dependent slices are listed below.
 
-1. **Dual-token `@EnumeratorCancellation` overwrite (`gsc 0.6.85`, affects `P02.02`):** Passing both a non-default direct `CancellationToken` argument and `.WithCancellation(withCt)` to an `async` `IAsyncEnumerable[T]` method overwrites the parameter with `withCt` instead of linking both tokens via `CancellationTokenSource.CreateLinkedTokenSource`. Workaround: link tokens explicitly with `CancellationTokenSource.CreateLinkedTokenSource` before passing a single token.
-2. **Build-time Roslyn `DiagnosticAnalyzer` execution on `.gsproj` (`Gsharp.NET.Sdk 0.6.85`, affects `P01.02`):** `Microsoft.NET.Sdk.Analyzers.targets` skips non-C#/VB projects and `gsgen` runs Roslyn source generators only (not `DiagnosticAnalyzer`s), so `ILLink.RoslynAnalyzer`, `NetAnalyzers` (`CA*`), and `xunit.analyzers` do not emit diagnostics during `dotnet build`. Workaround: enforce `IL2xxx`/`IL3xxx` via `IlcCompile` (`IlcTreatWarningsAsErrors=true`) and `ILLink` (`ILLinkWarningLevel=5`, `ILLinkTreatWarningsAsErrors=true`) in CI as established by ADR-0001.
+| Gap | Upstream issue | First waiting slice | S1 workaround |
+| --- | --- | --- | --- |
+| Dual-token `@EnumeratorCancellation` overwrite in `gsc 0.6.85`. | [DavidObando/gsharp#6575](https://github.com/DavidObando/gsharp/issues/6575) | `P02.02` | Link the tokens explicitly and pass one token to the iterator. |
+| Roslyn `DiagnosticAnalyzer`s do not run during `dotnet build` on `.gsproj` with `Gsharp.NET.Sdk 0.6.85`. | [DavidObando/gsharp#6576](https://github.com/DavidObando/gsharp/issues/6576) | `P01.02` | Enforce `IL2xxx`/`IL3xxx` in `IlcCompile` and `ILLink` as established by [ADR 0001](../../docs/adr/0001-dotnet-11-and-gsharp-toolchain.md). |

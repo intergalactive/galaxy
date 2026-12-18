@@ -113,6 +113,17 @@ func Field(schema JsonElement, key string) JsonElement {
     return default(JsonElement)
 }
 
+func HasPatternProperties(schema JsonElement) bool {
+    let type = Field(schema, "type")
+    if (type.ValueKind == JsonValueKind.String && type.GetString() != "object") ||
+       (type.ValueKind == JsonValueKind.Array && !type.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.String &&
+                                                                                   item.GetString() == "object")) {
+        return false
+    }
+    let patterns = Field(schema, "patternProperties")
+    return patterns.ValueKind == JsonValueKind.Object && patterns.EnumerateObject().Any()
+}
+
 func Text(schema JsonElement, key string) string {
     let value = Field(schema, key)
     return if value.ValueKind == JsonValueKind.String { value.GetString()!! } else { "" }
@@ -141,9 +152,10 @@ internal class ObjectShape {
     internal let ConflictingAlternatives HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal var Additional JsonElement = default(JsonElement)
     internal var AdditionalAnchor JsonElement? = nil
-    internal var ConflictingAdditional bool = false
     internal prop HasExtensionData bool -> Fields.Count > 0 &&
-        (ConflictingAdditional || Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
+        (RequiresRawAdditional() || Additional.ValueKind == JsonValueKind.True || Additional.ValueKind == JsonValueKind.Object)
+    private var conflictingAdditional bool = false
+    internal var HasPatternValues bool = false
     private let references ApiReferences
     private let active HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let alternativeFields HashSet[string] = HashSet[string](StringComparer.Ordinal)
@@ -165,12 +177,15 @@ internal class ObjectShape {
         Include(schema, anchor)
     }
 
+    internal func RequiresRawAdditional(kind string = "") bool ->
+        conflictingAdditional || (HasPatternValues && (kind == "" || kind == "object"))
+
     internal func Include(schema JsonElement, anchor JsonElement?) {
         let (openExtras, mixed) = Collect(schema, anchor, true, false)
         // An omitted additionalProperties only broadens a competing map arm,
         // not an enclosing map restriction applied to every arm.
         if openExtras && mixed {
-            ConflictingAdditional = true
+            conflictingAdditional = true
         }
     }
 
@@ -183,6 +198,7 @@ internal class ObjectShape {
             return (true, false)
         }
         let extra = Field(schema, "additionalProperties")
+        HasPatternValues = HasPatternValues || HasPatternProperties(schema)
         var openExtras = extra.ValueKind == JsonValueKind.Undefined || extra.ValueKind == JsonValueKind.True
         var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
@@ -287,7 +303,7 @@ internal class ObjectShape {
             // True opts into extension data but doesn't constrain map values.
             if Additional.ValueKind != JsonValueKind.Undefined && Additional.ValueKind != JsonValueKind.True &&
                !EquivalentField(Additional, AdditionalAnchor, extra, anchor) {
-                ConflictingAdditional = true
+                conflictingAdditional = true
             }
             Additional = extra
             AdditionalAnchor = anchor

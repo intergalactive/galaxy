@@ -174,7 +174,7 @@ internal partial class WireEmitter {
                 continue
             }
             let shared = ObjectShape(references, declared, declaredAnchor)
-            let sharedExtras = shared.ConflictingAdditional || shared.Additional.ValueKind == JsonValueKind.True ||
+            let sharedExtras = shared.RequiresRawAdditional() || shared.Additional.ValueKind == JsonValueKind.True ||
                                shared.Additional.ValueKind == JsonValueKind.Object
             if shared.Fields.Count == 0 && !sharedExtras {
                 continue
@@ -233,7 +233,8 @@ internal partial class WireEmitter {
         site JsonElement, siteAnchor JsonElement?, unionSchema JsonElement, arm JsonElement, armAnchor JsonElement?
     ) ObjectShape? {
         let shared = ObjectShape(references, site, siteAnchor, unionSchema)
-        if shared.Fields.Count == 0 && shared.Required.Count == 0 && shared.Additional.ValueKind == JsonValueKind.Undefined {
+        if shared.Fields.Count == 0 && shared.Required.Count == 0 &&
+           shared.Additional.ValueKind == JsonValueKind.Undefined && !shared.HasPatternValues {
             return nil
         }
         shared.Include(arm, armAnchor)

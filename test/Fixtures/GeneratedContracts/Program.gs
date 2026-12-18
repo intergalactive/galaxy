@@ -311,6 +311,31 @@ func CheckClosedPatternAlternatives() {
           "unresolved pattern semantics keep the value raw")
 }
 
+func CheckPatternAdmittedData() {
+    let rpc = RpcJsonContext.Default
+    let labelWire = "{\"label\":\"sample\"}"
+    let closed = JsonSerializer.Deserialize(labelWire, rpc.ClosedUnrelatedPatterns)
+    Check(JsonSerializer.Serialize(closed, rpc.ClosedUnrelatedPatterns) == labelWire,
+          "closed alternatives retain separately admitted pattern keys")
+
+    let mapWire = "{\"label\":\"sample\",\"count\":7}"
+    let counts = JsonSerializer.Deserialize(mapWire, rpc.PatternedCounts)
+    Check(JsonSerializer.Serialize(counts, rpc.PatternedCounts) == mapWire,
+          "a map retains pattern values alongside differently typed ordinary keys")
+
+    let nestedWire = "{\"details\":{\"count\":7,\"label\":\"sample\"}}"
+    let nested = JsonSerializer.Deserialize(nestedWire, rpc.PatternDetailsContainer)
+    let count int64? = nested.Details!!.Count
+    Check(count == 7 && JsonSerializer.Serialize(nested, rpc.PatternDetailsContainer) == nestedWire,
+          "a pattern beside a reference retains unmodeled keys without widening named fields")
+
+    let taggedWire = "{\"kind\":\"counted\",\"count\":7,\"label\":\"sample\"}"
+    let tagged = JsonSerializer.Deserialize(taggedWire, rpc.PatternedDecision)
+    Check(tagged is PatternedDecisionCounted arm && arm.Data.Count == 7 &&
+          JsonSerializer.Serialize(tagged, rpc.PatternedDecision) == taggedWire,
+          "shared patterns retain their keys in a typed tagged arm")
+}
+
 func CheckComposedKindUnion() {
     let rpc = RpcJsonContext.Default
     let future = "{\"kind\":\"future\",\"payload\":{\"count\":42}}"
@@ -849,6 +874,7 @@ func Main() {
     CheckOverlappingDeclarations()
     CheckNamedAndMapAlternatives()
     CheckClosedPatternAlternatives()
+    CheckPatternAdmittedData()
     CheckComposedKindUnion()
     CheckDecimalAliases()
     CheckRecursiveShapes()

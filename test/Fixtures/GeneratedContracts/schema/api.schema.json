@@ -455,6 +455,27 @@
           "patternProperties": { "^val.*$": { "type": "string" } } }
       ]
     },
+    "PatternedCounts": {
+      "type": "object",
+      "patternProperties": { "^label$": { "type": "string" } },
+      "additionalProperties": { "type": "integer" }
+    },
+    "PatternDetails": { "properties": { "count": { "type": "integer" } } },
+    "PatternDetailsContainer": {
+      "properties": {
+        "details": {
+          "$ref": "#/definitions/PatternDetails",
+          "patternProperties": { "^label$": { "type": "string" } }
+        }
+      }
+    },
+    "PatternedDecision": {
+      "patternProperties": { "^label$": { "type": "string" } },
+      "oneOf": [
+        { "properties": { "kind": { "const": "counted" }, "count": { "type": "integer" } }, "required": ["kind"] },
+        { "properties": { "kind": { "const": "empty" } }, "required": ["kind"] }
+      ]
+    },
     "EnclosedMapOmitted": {
       "$ref": "#/definitions/EquivalentMap",
       "anyOf": [

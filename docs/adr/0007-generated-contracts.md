@@ -54,6 +54,9 @@ generated metadata holder. No reflection-based serializer fallback is needed.
   Free-form objects and heterogeneous choices remain raw JSON. Ordinary DTOs
   ignore unknown keys unless they explicitly allow `additionalProperties`;
   then `JsonExtensionData` retains extras after the declared properties.
+  Nonempty `patternProperties` also preserves extras: named fields stay typed
+  where possible, and map-only shapes use raw JSON rather than one dictionary
+  value type. The generator does not evaluate patterns to select value types.
 - Local references use the enclosing schema resource, including named
   and recursive anchors. Recursive edges reuse the generated type for
   the target in that anchor scope. Properties alongside a field reference extend the

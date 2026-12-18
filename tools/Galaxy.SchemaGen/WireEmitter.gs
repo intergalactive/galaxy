@@ -119,7 +119,7 @@ internal partial class WireEmitter {
                 return
             }
             let shape = ObjectShape(references, branch, branchAnchor)
-            if shape.Fields.Count == 0 && shape.ConflictingAdditional {
+            if shape.Fields.Count == 0 && shape.RequiresRawAdditional(SchemaType(schema)) {
                 Scalar(name, schema, "JsonElement")
             } else if shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False {
                 ObjectDto(root, name, shape)
@@ -244,7 +244,7 @@ internal partial class WireEmitter {
             return representation
         }
         let shape = ObjectShape(references, branch, branchAnchor)
-        if shape.Fields.Count == 0 && shape.ConflictingAdditional {
+        if shape.Fields.Count == 0 && shape.RequiresRawAdditional(SchemaType(schema)) {
             return "JsonElement"
         }
         let branchReference = ReferenceName(root, branch, branchAnchor)
@@ -297,7 +297,7 @@ internal partial class WireEmitter {
         }
         let shape = ObjectShape(references, site, anchor, nil, choice)
         return if shape.Fields.Count > 0 ||
-                  (shape.Additional.ValueKind == JsonValueKind.False && !shape.ConflictingAdditional) { shape } else { nil }
+                  (shape.Additional.ValueKind == JsonValueKind.False && !shape.RequiresRawAdditional(kind)) { shape } else { nil }
     }
 
     private func CollectionType(root JsonElement, suggested string, schema JsonElement, anchor JsonElement?, shape ObjectShape) string {
@@ -419,6 +419,9 @@ internal partial class WireEmitter {
 }
 
 func HasShapeSiblings(schema JsonElement, except string = "") bool {
+    if HasPatternProperties(schema) {
+        return true
+    }
     for key in []string{"type", "properties", "required", "additionalProperties", "allOf", "oneOf", "anyOf",
                        "then", "else", "dependentSchemas", "dependencies",
                        "items", "const", "enum", "format", "x-type", "x-extensible-enum", "x-money", "money"} {

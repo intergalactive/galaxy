@@ -74,6 +74,10 @@ public class GenerationTests {
     @Theory
     @InlineData("{\"oneOf\":[{\"type\":\"object\",\"required\":[\"file\"],\"properties\":{\"file\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"}}},{\"type\":\"object\",\"required\":[\"url\"],\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"}}}]}")
     @InlineData("{\"properties\":{\"label\":{\"type\":\"string\"}},\"oneOf\":[{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"}}},{\"type\":\"null\"}]}")
+    @InlineData("{\"properties\":{\"label\":{\"type\":\"string\"}},\"oneOf\":[{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"fixed\"}}},{\"type\":\"null\"}]}")
+    @InlineData("{\"oneOf\":[{\"type\":\"object\",\"required\":[\"file\"],\"properties\":{\"file\":{\"type\":\"string\"},\"kind\":{\"const\":\"file\"}}},{\"type\":\"object\",\"required\":[\"url\"],\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}}}]}")
+    @InlineData("{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}},{\"properties\":{\"note\":{\"type\":\"string\"}}}]}")
+    @InlineData("{\"oneOf\":[{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"first\"}}}]}")
     public func OrdinaryKindFieldsDoNotCreateTaggedUnions(choice string) {
         using let schema = SchemaFixture()
         schema.Api["$$defs"] = JsonNode.Parse("{\"Choice\":$choice}")
@@ -86,6 +90,36 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData("", "", "second", true)
+    @InlineData("\"required\":[\"kind\"],", "", "second", true)
+    @InlineData("\"patternProperties\":{\"^label$\":{\"type\":\"string\"}},", "\"additionalProperties\":false,", "second", true)
+    @InlineData("\"patternProperties\":{\"^kind$\":{\"type\":\"string\"}},", "", "second", false)
+    @InlineData("\"additionalProperties\":{\"type\":\"string\"},", "", "second", false)
+    @InlineData("", "\"allOf\":[{\"additionalProperties\":false}],", "second", false)
+    @InlineData("", "\"allOf\":[{\"patternProperties\":{\"^kind$\":true}}],", "second", false)
+    @InlineData("", "", "first", false)
+    public func KindDispatchRequiresDistinctUnconstrainedRequiredTags(
+        enclosing string, firstSibling string, secondTag string, dispatch bool
+    ) {
+        using let schema = SchemaFixture()
+        let required = if enclosing.StartsWith("\"required\"", StringComparison.Ordinal) { "" }
+                       else { "\"required\":[\"kind\"]," }
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Choice\":{\"type\":\"object\",$enclosing\"oneOf\":[{$required$firstSibling\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
+            "{$required\"properties\":{\"kind\":{\"const\":\"$secondTag\"}}}]}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        if dispatch {
+            Assert.Contains("case \"first\": ChoiceFirst(", types, StringComparison.Ordinal)
+            Assert.Contains("case \"second\": ChoiceSecond(", types, StringComparison.Ordinal)
+        } else {
+            Assert.DoesNotContain("UnknownChoice", types, StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public func KindDiscriminatorKeepsScopedEnclosingDeclarations(throughAllOf bool) {
@@ -95,14 +129,13 @@ public class GenerationTests {
         let enclosing = if throughAllOf { "\"allOf\":[$reference,{$shared}]" }
                         else { "\"$$ref\":\"#/$$defs/Base\",$shared" }
         schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"$$id\":\"choice-scope\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
-            "\"Base\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"yes\"}}}," +
+            "{\"Choice\":{\"type\":\"object\",\"$$id\":\"choice-scope\",\"$$defs\":{\"Tag\":{\"const\":\"yes\"}," +
+            "\"Base\":{\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"yes\"}}}," +
             "{\"properties\":{\"kind\":{\"const\":\"no\"}}}]}},$enclosing}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
-        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.Contains("api.schema.json#/$$defs/Choice/$$defs/Base/oneOf/1: conflicting discriminator 'kind' (see #43)", error, StringComparison.Ordinal)
-        Assert.False(Directory.Exists(output))
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        Assert.DoesNotContain("UnknownChoice", File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs")), StringComparison.Ordinal)
     }
 
     @Theory
@@ -122,35 +155,20 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
-    @Fact
-    public func KindDiscriminatorDiagnosticNamesUntaggedBranchInTaggedUnion() {
-        using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Choice\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}," +
-            "{\"properties\":{\"note\":{\"type\":\"string\"}}}]}}")
-        schema.Save()
-        let output = Path.Combine(schema.Dir, "generated")
-        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.Contains("api.schema.json#/$$defs/Choice/oneOf/1: ambiguous discriminator 'kind' (see #43)", error, StringComparison.Ordinal)
-        Assert.False(Directory.Exists(output))
-    }
-
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func MultipleDiscriminatedOneOfGroupsAreRejected(throughAllOf bool) {
+    public func MultipleDiscriminatedOneOfGroupsFallBack(throughAllOf bool) {
         using let schema = SchemaFixture()
         let composed = if throughAllOf { "\"allOf\":[{\"$$ref\":\"#/$$defs/Base\"}]," } else { "\"$$ref\":\"#/$$defs/Base\"," }
         schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"Base\":{\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}," +
-            "\"Choice\":{$composed\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
+            "{\"Base\":{\"type\":\"object\",\"required\":[\"kind\"],\"oneOf\":[{\"properties\":{\"kind\":{\"const\":\"first\"}}}]}," +
+            "\"Choice\":{$composed\"oneOf\":[{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"second\"}}}]}}"
         )
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
-        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
-        Assert.Contains("Multiple kind-discriminated oneOf groups", error, StringComparison.Ordinal)
-        Assert.False(Directory.Exists(output))
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        Assert.DoesNotContain("UnknownChoice", File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs")), StringComparison.Ordinal)
     }
 
     @Fact

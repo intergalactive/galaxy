@@ -125,6 +125,25 @@ func HasPatternProperties(schema JsonElement) bool {
     return patterns.ValueKind == JsonValueKind.Object && patterns.EnumerateObject().Any()
 }
 
+func PatternMayMatch(pattern string, wire string) bool {
+    if pattern.Length < 3 || pattern[0] != '^' || pattern[pattern.Length - 1] != '$' {
+        return true
+    }
+    let literal = pattern.Substring(1, pattern.Length - 2)
+    if literal.Any(c -> !char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-') {
+        return true
+    }
+    if !wire.StartsWith(literal, StringComparison.Ordinal) {
+        return false
+    }
+    if wire.Length == literal.Length {
+        return true
+    }
+    // Conservatively allow end anchors before a line terminator.
+    let next = Convert.ToInt32(wire[literal.Length])
+    return next == 10 || next == 13 || next == 8232 || next == 8233
+}
+
 func Text(schema JsonElement, key string) string {
     let value = Field(schema, key)
     return if value.ValueKind == JsonValueKind.String { value.GetString()!! } else { "" }
@@ -398,25 +417,6 @@ internal class ObjectShape {
                  !patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, wire)))
         }
         return patterns.ValueKind == JsonValueKind.Undefined && EquivalentField(extras, siteAnchor, field, anchor)
-    }
-
-    private func PatternMayMatch(pattern string, wire string) bool {
-        if pattern.Length < 3 || pattern[0] != '^' || pattern[pattern.Length - 1] != '$' {
-            return true
-        }
-        let literal = pattern.Substring(1, pattern.Length - 2)
-        if literal.Any(c -> !char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-') {
-            return true
-        }
-        if !wire.StartsWith(literal, StringComparison.Ordinal) {
-            return false
-        }
-        if wire.Length == literal.Length {
-            return true
-        }
-        // Conservatively allow end anchors before a line terminator.
-        let next = Convert.ToInt32(wire[literal.Length])
-        return next == 10 || next == 13 || next == 8232 || next == 8233
     }
 
     private func CollectMapChoice(

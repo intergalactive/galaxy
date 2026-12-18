@@ -22,6 +22,7 @@ internal partial class WireEmitter {
 
     private func FindKindUnion(site JsonElement, inheritedAnchor JsonElement?) KindUnionSite? {
         var found KindUnionSite? = nil
+        var choiceSeen = false
         let visited = HashSet[(JsonElement, JsonElement?)]()
         let pending = Stack[(JsonElement, JsonElement?, bool)]()
         pending.Push((site, inheritedAnchor, false))
@@ -31,11 +32,14 @@ internal partial class WireEmitter {
             if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
                 continue
             }
-            if let cases = KindCases(schema, anchor, site, inheritedAnchor) {
-                if found != nil {
-                    throw InvalidDataException("Multiple kind-discriminated oneOf groups in the same unconditional schema.")
+            if Field(schema, "oneOf").ValueKind == JsonValueKind.Array {
+                if choiceSeen {
+                    return nil
                 }
-                found = KindUnionSite(schema, anchor, cases, throughAllOf)
+                choiceSeen = true
+                if let cases = KindCases(schema, anchor, site, inheritedAnchor) {
+                    found = KindUnionSite(schema, anchor, cases, throughAllOf)
+                }
             }
             let parts = Field(schema, "allOf")
             if parts.ValueKind == JsonValueKind.Array {
@@ -58,26 +62,30 @@ internal partial class WireEmitter {
         schema JsonElement, anchor JsonElement?, enclosing JsonElement, enclosingAnchor JsonElement?
     ) SortedDictionary[string, JsonElement]? {
         let alternatives = Field(schema, "oneOf")
-        if alternatives.ValueKind != JsonValueKind.Array {
+        // Required only applies to objects. Nullable wrappers are handled by ValueBranch.
+        if !ExplicitObject(references, enclosing, enclosingAnchor, HashSet[(JsonElement, JsonElement?)](), nil) ||
+           HasDiscriminatorMapConstraint(references, enclosing, enclosingAnchor, "kind") {
             return nil
         }
-        let branches = List[ObjectShape]()
-        for branch in alternatives.EnumerateArray() {
-            branches.Add(ObjectShape(references, branch, anchor, unconditionalOnly: true))
-        }
-        // A kind member alone is not evidence that the author intended a tagged union.
-        if !branches.Any(shape -> IntersectStringLiterals(references, DiscriminatorSites("kind", shape)).HasStringCandidate) {
-            return nil
-        }
-        // The entire enclosing intersection applies to each branch, including sibling allOf members.
         let common = ObjectShape(references, enclosing, enclosingAnchor, unconditionalOnly: true)
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
-        for i in 0 ... branches.Count {
-            let path = "${references.PathOf(schema)}/oneOf/$i"
-            let kind = Discriminator(references, common, branches[i], "kind", path)
-            AddCase(cases, kind, alternatives[i])
+        for arm in alternatives.EnumerateArray() {
+            if AnalyzeNull(references, arm, anchor, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
+                return nil
+            }
+            let branch = ObjectShape(references, arm, anchor, unconditionalOnly: true)
+            if !common.Required.Contains("kind") && !branch.Required.Contains("kind") {
+                return nil
+            }
+            let result = ResolveDiscriminator(references, common, branch, "kind")
+            if let kind = result.Value {
+                if kind != "" && cases.TryAdd(kind, arm) {
+                    continue
+                }
+            }
+            return nil
         }
-        return cases
+        return if cases.Count > 0 { cases } else { nil }
     }
 
     internal func Events(root JsonElement) {
@@ -133,11 +141,16 @@ internal partial class WireEmitter {
         for (candidate, common) in [](JsonElement, ObjectShape){(root, rootCommon), (union, unionCommon), (envelope, envelopeCommon)} {
             let alternatives = Field(candidate, "oneOf")
             if alternatives.ValueKind == JsonValueKind.Array {
+                let anchor = references.UpdateDynamicAnchor(candidate, nil)
                 for i in 0 ... alternatives.GetArrayLength() {
                     let branch = alternatives[i]
                     let path = "${references.PathOf(candidate)}/oneOf/$i"
-                    let tagShape = ObjectShape(references, branch, unconditionalOnly: true)
-                    let tag = Discriminator(references, common, tagShape, "type", path)
+                    let tagShape = ObjectShape(references, branch, anchor, unconditionalOnly: true)
+                    let result = if HasDiscriminatorMapConstraint(references, candidate, nil, "type", skipChoice: true) ||
+                                    HasDiscriminatorMapConstraint(references, branch, anchor, "type") {
+                        StringLiteralResolution(StringLiteralState.Unsupported, nil)
+                    } else { ResolveDiscriminator(references, common, tagShape, "type") }
+                    let tag = RequireEventDiscriminator(result, "type", path)
                     let branchShape = ObjectShape(references, branch)
                     if !branchShape.Fields.TryGetValue("data", out let data) {
                         throw InvalidDataException("$path: session event branch requires data.")
@@ -447,9 +460,12 @@ internal partial class WireEmitter {
 
 internal data class KindUnionSite(Schema JsonElement, Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ThroughAllOf bool)
 
-func Discriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string, path string) string {
+func ResolveDiscriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string) StringLiteralResolution {
     let sites = DiscriminatorSites(name, common).Concat(DiscriminatorSites(name, branch))
-    let result = IntersectStringLiterals(references, sites, requireLiteral: true)
+    return IntersectStringLiterals(references, sites, requireLiteral: true)
+}
+
+func RequireEventDiscriminator(result StringLiteralResolution, name string, path string) string {
     if let tag = result.Value {
         if tag != "" {
             return tag
@@ -461,6 +477,57 @@ func Discriminator(references ApiReferences, common ObjectShape, branch ObjectSh
         default: "ambiguous"
     }
     throw InvalidDataException("$path: $reason discriminator '$name' (see #43); expected one supported nonempty string literal.")
+}
+
+func HasDiscriminatorMapConstraint(
+    references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, name string, skipChoice bool = false
+) bool {
+    let visited = HashSet[(JsonElement, JsonElement?)]()
+    let pending = Stack[(JsonElement, JsonElement?)]()
+    pending.Push((site, inheritedAnchor))
+    while pending.TryPop(out let node) {
+        let (schema, inherited) = node
+        let anchor = references.UpdateDynamicAnchor(schema, inherited)
+        if schema.ValueKind != JsonValueKind.Object || !visited.Add((schema, anchor)) {
+            continue
+        }
+        let patterns = Field(schema, "patternProperties")
+        let extra = Field(schema, "additionalProperties")
+        // A named property exempts the tag from additionalProperties only at this exact schema site.
+        if (patterns.ValueKind == JsonValueKind.Object &&
+            patterns.EnumerateObject().Any(pattern -> PatternMayMatch(pattern.Name, name))) ||
+           ((extra.ValueKind == JsonValueKind.Object || extra.ValueKind == JsonValueKind.False) &&
+            Field(Field(schema, "properties"), name).ValueKind == JsonValueKind.Undefined) {
+            return true
+        }
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if Field(schema, keyword).ValueKind == JsonValueKind.String {
+                pending.Push((Target(references, schema, keyword, anchor), anchor))
+            }
+        }
+        // Follow applicators on the same JSON object, not schemas for its member values.
+        for keyword in []string{"allOf", "anyOf", "oneOf"} {
+            let branches = Field(schema, keyword)
+            if branches.ValueKind == JsonValueKind.Array &&
+               !(skipChoice && keyword == "oneOf" && schema.Equals(site)) {
+                for branch in branches.EnumerateArray() {
+                    pending.Push((branch, anchor))
+                }
+            }
+        }
+        for keyword in []string{"if", "then", "else", "not"} {
+            pending.Push((Field(schema, keyword), anchor))
+        }
+        for keyword in []string{"dependentSchemas", "dependencies"} {
+            let branches = Field(schema, keyword)
+            if branches.ValueKind == JsonValueKind.Object {
+                for branch in branches.EnumerateObject() {
+                    pending.Push((branch.Value, anchor))
+                }
+            }
+        }
+    }
+    return false
 }
 
 func DiscriminatorSites(name string, shape ObjectShape) IEnumerable[(JsonElement, JsonElement?)] {

@@ -164,6 +164,7 @@
       }
     },
     "Decision": {
+      "type": "object",
       "oneOf": [
         {
           "required": ["kind", "reason"],
@@ -179,9 +180,10 @@
     },
     "AliasedDecision": { "$ref": "#/definitions/AliasUnionSite" },
     "AliasUnionSite": {
+      "type": "object",
       "$ref": "#/definitions/PlainDecisionBase",
       "oneOf": [
-        { "properties": {
+        { "required": ["kind"], "properties": {
           "kind": { "const": "sample" },
           "child": { "$ref": "#/definitions/PlainDecisionBase" }
         } }
@@ -190,6 +192,7 @@
     "PlainDecisionBase": { "properties": { "label": { "type": "string" } } },
     "ReferenceSiteDecision": {
       "$id": "decision-site",
+      "type": "object",
       "$defs": {
         "Base": {
           "$id": "decision-base",
@@ -216,6 +219,7 @@
     "ReferenceSiteContainer": {
       "properties": {
         "decision": {
+          "type": "object",
           "$ref": "#/definitions/ReferenceSiteDecision/$defs/Base",
           "$defs": { "Count": { "$anchor": "nested-count", "type": "integer" } },
           "properties": { "note": { "type": "string" } },
@@ -297,6 +301,7 @@
     "EmptyResult": { "type": "null" },
     "ChoiceParams": {
       "$id": "choice-params",
+      "type": "object",
       "$defs": { "Label": { "$anchor": "request-id", "type": "string" } },
       "required": ["requestId"],
       "properties": { "requestId": { "$ref": "#request-id" } },
@@ -506,6 +511,7 @@
       }
     },
     "PatternedDecision": {
+      "type": "object",
       "patternProperties": { "^label$": { "type": "string" } },
       "oneOf": [
         { "properties": { "kind": { "const": "counted" }, "count": { "type": "integer" } }, "required": ["kind"] },

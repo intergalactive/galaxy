@@ -6,7 +6,7 @@ import System.Text.Json
 
 internal enum StringLiteralState { Absent, Literal, Conflict, Unsupported }
 
-internal data class StringLiteralResolution(State StringLiteralState, Value string?, HasStringCandidate bool)
+internal data class StringLiteralResolution(State StringLiteralState, Value string?)
 
 func ResolveStringLiteral(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) StringLiteralResolution {
     return IntersectStringLiterals(references, [](JsonElement, JsonElement?){(node, inheritedAnchor)})
@@ -70,19 +70,19 @@ func IntersectStringLiterals(
         }
     }
     if dualReference {
-        return StringLiteralResolution(StringLiteralState.Unsupported, nil, hasStringCandidate)
+        return StringLiteralResolution(StringLiteralState.Unsupported, nil)
     }
     if conflict {
-        return StringLiteralResolution(StringLiteralState.Conflict, nil, hasStringCandidate)
+        return StringLiteralResolution(StringLiteralState.Conflict, nil)
     }
     // Schema forms without a string candidate use ordinary DTO inference.
     // A discriminator, unlike an ordinary field, must establish a candidate.
     if unsupported && (requireLiteral || hasStringCandidate) {
-        return StringLiteralResolution(StringLiteralState.Unsupported, nil, hasStringCandidate)
+        return StringLiteralResolution(StringLiteralState.Unsupported, nil)
     }
     return if literal.ValueKind == JsonValueKind.String {
-        StringLiteralResolution(StringLiteralState.Literal, literal.GetString(), true)
-    } else { StringLiteralResolution(StringLiteralState.Absent, nil, false) }
+        StringLiteralResolution(StringLiteralState.Literal, literal.GetString())
+    } else { StringLiteralResolution(StringLiteralState.Absent, nil) }
 }
 
 func SupportedLiteralConstraints(schema JsonElement) bool {

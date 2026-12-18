@@ -9,8 +9,8 @@ import System.Threading
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
-    if args.Length == 2 && args[0] == ProcessContainment.UnixSupervisorArgument {
-        return await ProcessContainment.RunUnixSupervisorAsync(args[1])
+    if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        return await ProcessContainment.RunSupervisorAsync(args[1])
     }
     if args.Length == 0 {
         return 2
@@ -19,6 +19,9 @@ async func Main(args []string) Task[int32] {
         Console.WriteLine(await Console.In.ReadLineAsync())
         Console.Error.WriteLine("stderr")
         return 17
+    }
+    if args[0] == "exit" {
+        return 42
     }
     if args[0] == "orphan" {
         let start = Self()
@@ -45,7 +48,9 @@ async func Main(args []string) Task[int32] {
         let start = Self()
         start.ArgumentList.Add("orphan")
         start.ArgumentList.Add("detach")
-        let run = await ProcessContainment.StartAsync(start, Self(), watchdog.Token)
+        let host = Self()
+        let run = await ProcessContainment.StartAsync(ContainmentLaunch(start.FileName, start.ArgumentList),
+                                                       ContainmentLaunch(host.FileName, host.ArgumentList), watchdog.Token)
         try {
             using let output = StreamReader(run.StandardOutput)
             let stderr = run.StandardError.CopyToAsync(Stream.Null, watchdog.Token)

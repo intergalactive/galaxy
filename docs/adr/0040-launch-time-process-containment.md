@@ -19,19 +19,24 @@ particular pipe confirms cleanup. This is the ownership gap in
 `Galaxy.Base.Processes.ProcessContainment` is a Tier 1 primitive
 ([ADR-0005](0005-layering-exposure-and-seam-registry.md)). It owns one
 launch and its OS containment from before the driver starts through
-cleanup. It takes an absolute executable and argument list, not a shell
-command. It exposes redirected streams, the root exit code independently
+cleanup. Each driver and supervisor uses an immutable `ContainmentLaunch`
+snapshot of its absolute executable path, arguments, working directory, and
+environment. The caller can reuse a snapshot for concurrent launches; no
+launch reads a caller-owned `ProcessStartInfo`. The primitive exposes
+redirected streams, the root exit code independently
 of live membership, and read-only snapshots. Consumers do not signal
 snapshot PIDs. A single owner serializes lifecycle calls.
 
 | Platform | Launch and ownership | Shutdown |
 | --- | --- | --- |
-| Windows | A non-inheritable Job Object with `KILL_ON_JOB_CLOSE`; `PROC_THREAD_ATTRIBUTE_JOB_LIST` binds the process atomically at creation. Breakaway is not enabled. The native process handle supplies root exit; live members come from the job. | Close driver stdin for cooperative EOF, then `TerminateJobObject`; closing the job is the final backstop. Windows has no job-scoped equivalent of SIGTERM. A caller with a shutdown protocol can use it before termination. |
+| Windows | Re-enter the owning executable as a dedicated launcher with handle inheritance disabled. It creates a non-inheritable Job Object with `KILL_ON_JOB_CLOSE`; `PROC_THREAD_ATTRIBUTE_JOB_LIST` binds the driver atomically at creation. Breakaway is not enabled. The native process handle supplies root exit; live members come from the job. | Close driver stdin for cooperative EOF, then `TerminateJobObject`; closing the job is the final backstop. Windows has no job-scoped equivalent of SIGTERM. A caller with a shutdown protocol can use it before termination. |
 | Linux | Re-enter the owning executable as a dedicated launcher for this containment. It enables `PR_SET_CHILD_SUBREAPER` before `posix_spawn` starts the driver in a private session and process group. Its only child tree is the driver's, so it can reliably attribute and reap adopted orphans without mixing launches or consuming other child statuses. It walks `/proc/<pid>/task/*/children` from the subreaper (including the root and adopted orphans), verifies parent and start identity, and pins members with pidfds when available. | Signal safely addressable owned groups first with `pidfd_send_signal(PIDFD_SIGNAL_PROCESS_GROUP)` where available, then individual members. Retry discovery and hard kill until the tree drains; `waitpid` must report no children before success. On older or restricted kernels, use individual pidfds or identity-checked numeric signals only for direct, unreaped children, whose PIDs cannot be reused. Other descendants are picked up after adoption. A cgroup is not required. |
 | macOS | The launcher also starts a private session. It reserves the root PID with `waitid(WNOWAIT)`, enumerates the initial group, and periodically snapshots descendants via `proc_listchildpids`. Tracked children can remain in the set after reparenting. | Signal the reserved original group and observed descendants whose BSD start time still matches. This is best effort: a daemonized grandchild can escape before a snapshot. Darwin offers no pidfd equivalent here; the start-time check narrows, but cannot eliminate, the race before a numeric signal to a tracked descendant outside the reserved group. |
 
-The Linux supervisor rejects a procfs mount whose `/proc/self` does not
-match its native PID. It reaps periodically while idle and latches the
+The Linux supervisor rejects a procfs mount unless `/proc/self` resolves
+to its native PID and both `NStgid` and `NSpid` in `/proc/self/status`
+report only that PID. A coincidental numeric match across nested namespaces
+is not sufficient. It reaps periodically while idle and latches the
 root's first exit status; PID reuse cannot overwrite it. A denied pidfd
 signal does not stop cleanup of other members. The fallback can use a
 numeric PID only for a verified direct child the supervisor has not reaped.
@@ -39,16 +44,21 @@ numeric PID only for a verified direct child the supervisor has not reaped.
 On macOS, a failed lookup is not evidence that a process exited. Unresolved
 sightings and unreadable tracked members block confirmation, as does a
 failed or nonempty independent listing of the original group (except for
-the reserved root). A timeout reports what is still observed or unresolved.
+the reserved root). If a parent exits during a successful child listing,
+the returned PIDs stay pending and cannot authorize signaling. A pending
+start token, when readable, lets a later scan distinguish the original
+sighting from PID reuse. A timeout reports what is still observed or unresolved.
 
-Windows retains non-inheritable pipe handles, making temporary inheritable
-duplicates only in the serialized handle-list creation window. They close
-as soon as creation returns, including on failure. As with other Win32
-handle-list launchers, unrelated code in the same process must not launch
-children using unrestricted handle inheritance across this window.
+On Windows, only the supervisor opens inheritable driver pipe clients,
+passes them via an explicit handle list, and closes its copies immediately
+after creation, including on failure. The owner's endpoints are never
+inheritable, so an unrelated `Process.Start` in the owner cannot inherit
+them. This preserves an unmodified driver's standard handles without relying
+on a process-wide lock or writing into a suspended process.
 
-The Unix supervisor uses current-user-only control and stdio channels;
-only the driver inherits the stdio endpoints. EOF on the control channel
+The supervisor uses current-user-only control and stdio channels. It starts
+the driver only after the owner acknowledges the stdio connections, so
+even a driver that exits immediately cannot race connection setup. EOF on the control channel
 triggers hard cleanup if the owner disconnects. The supervisor is not a
 security sandbox and must remain alive; Linux also needs visible procfs
 and permission to signal the tree. Hard termination has a separate bounded
@@ -61,8 +71,9 @@ reflection-dependent marshalling.
 ## Integration with the conformance runner
 
 In the follow-up to [PR #21](https://github.com/intergalactive/galaxy/pull/21)
-(ADR-0013), route the reserved Unix supervisor mode before normal runner
-initialization and pass the runner's self-invocation as the Unix host.
+(ADR-0013), route `SupervisorArgument` to `RunSupervisorAsync` before
+normal runner initialization, and pass immutable invocations for the driver
+and for the runner's supervisor mode to `StartAsync`.
 Replace the driver `Process` with the containment and start independent,
 continuously running stdout and stderr pumps **before** sending commands.
 On normal exit, timeout, or cancellation, terminate the owned containment
@@ -78,8 +89,9 @@ scenario failure. No runner behavior changes in this slice.
   their ownership anchor on early exit. A single Unix group also misses
   legitimate SDK group changes.
 - A subreaper in the runner itself cannot reliably distinguish simultaneous
-  launches' adopted orphans. Per-launch isolation costs one Unix process
-  but keeps attribution, exit collection, and ownership local.
+  launches' adopted orphans. A Windows lock in the runner cannot coordinate
+  ordinary native or managed launches. Per-launch isolation costs one process
+  but keeps attribution, exit collection, and handle inheritance local.
 - A delegated cgroup v2 would offer a stronger kernel boundary, but
   delegation is not guaranteed in CI or on developer hosts.
 - The spec describes group and job cleanup but not orphan attribution,

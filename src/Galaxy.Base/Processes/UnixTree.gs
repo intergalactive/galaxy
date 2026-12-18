@@ -236,7 +236,8 @@ internal class UnixTree : IDisposable {
             if OperatingSystem.IsLinux() {
                 let id = UnixSpawnNative.GetPid()
                 try {
-                    VerifyProcNamespace(id, File.ResolveLinkTarget("/proc/self", false)?.FullName)
+                    VerifyProcNamespace(id, File.ResolveLinkTarget("/proc/self", false)?.FullName,
+                                        File.ReadAllText("/proc/self/status"))
                 } catch (ex IOException) {
                     throw PlatformNotSupportedException("Could not verify the procfs PID namespace.", ex)
                 } catch (ex UnauthorizedAccessException) {
@@ -252,9 +253,29 @@ internal class UnixTree : IDisposable {
             return UnixTree(Spawn(argv, env, cwd, input, output, error))
         }
 
-        internal func VerifyProcNamespace(nativePid int32, procSelf string?) {
-            if procSelf != "/proc/${nativePid.ToString(CultureInfo.InvariantCulture)}" {
+        internal func VerifyProcNamespace(nativePid int32, procSelf string?, status string?) {
+            let pid = nativePid.ToString(CultureInfo.InvariantCulture)
+            if procSelf != "/proc/$pid" || status == nil || !HasNamespacePid(status, "NStgid:", pid) ||
+                !HasNamespacePid(status, "NSpid:", pid) {
                 throw PlatformNotSupportedException("The procfs mount does not match the supervisor's PID namespace.")
+            }
+        }
+
+        private func HasNamespacePid(status string, label string, pid string) bool {
+            var found = false
+            using let reader = StringReader(status)
+            for {
+                let line = reader.ReadLine()
+                if line == nil {
+                    return found
+                }
+                if line.StartsWith(label, StringComparison.Ordinal) {
+                    let ids = line.Substring(label.Length).Split([]char{' ', '\t'}, StringSplitOptions.RemoveEmptyEntries)
+                    if found || ids.Length != 1 || ids[0] != pid {
+                        return false
+                    }
+                    found = true
+                }
             }
         }
 

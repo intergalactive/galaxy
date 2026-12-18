@@ -127,51 +127,30 @@ public class ProcessContainment : IAsyncDisposable {
     }
 
     shared {
-        // On Unix, unixHost re-enters the owning executable, which must dispatch
-        // UnixSupervisorArgument to RunUnixSupervisorAsync before normal startup.
-        public async func StartAsync(driver ProcessStartInfo, unixHost ProcessStartInfo?,
+        // The host re-enters the owning executable and dispatches
+        // SupervisorArgument to RunSupervisorAsync before normal startup.
+        public async func StartAsync(driver ContainmentLaunch, host ContainmentLaunch,
                                       cancellationToken CancellationToken) Task[ProcessContainment] {
             ArgumentNullException.ThrowIfNull(driver)
-            if !Path.IsPathFullyQualified(driver.FileName) {
-                throw ArgumentException("Containment requires an absolute executable path.", nameof(driver))
-            }
-            if driver.UseShellExecute || driver.Arguments.Length != 0 {
-                throw ArgumentException("Containment requires direct launch using ArgumentList.", nameof(driver))
-            }
-            if driver.FileName.Contains('\0') || driver.WorkingDirectory.Contains('\0') {
-                throw ArgumentException("Process launch strings cannot contain NUL.", nameof(driver))
-            }
-            for argument in driver.ArgumentList {
-                if argument.Contains('\0') {
-                    throw ArgumentException("Process launch strings cannot contain NUL.", nameof(driver))
-                }
-            }
-            for entry in driver.Environment {
-                if entry.Key.Contains('\0') || (entry.Value?.Contains('\0') ?? false) {
-                    throw ArgumentException("Process launch strings cannot contain NUL.", nameof(driver))
-                }
-            }
+            ArgumentNullException.ThrowIfNull(host)
             cancellationToken.ThrowIfCancellationRequested()
-            if OperatingSystem.IsWindows() {
-                return ProcessContainment(WindowsContainment.Start(driver, cancellationToken))
-            }
-            if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
-                if unixHost == nil {
-                    throw ArgumentNullException(nameof(unixHost))
-                }
-                return ProcessContainment(await UnixContainment.StartAsync(driver, unixHost, cancellationToken))
+            if OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
+                return ProcessContainment(await ContainmentSupervisor.StartAsync(driver, host, cancellationToken))
             }
             throw PlatformNotSupportedException()
         }
 
-        public const UnixSupervisorArgument string = "--galaxy-containment-supervisor"
+        public const SupervisorArgument string = "--galaxy-containment-supervisor"
 
         @ProcessGlobalMutator
-        public async func RunUnixSupervisorAsync(pipeName string) Task[int32] {
+        public func RunSupervisorAsync(pipeName string) Task[int32] {
+            if OperatingSystem.IsWindows() {
+                return Task.FromResult(WindowsContainment.Supervise(pipeName))
+            }
             if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() {
                 throw PlatformNotSupportedException()
             }
-            return await UnixContainment.SuperviseAsync(pipeName)
+            return ContainmentSupervisor.SuperviseUnixAsync(pipeName)
         }
     }
 }

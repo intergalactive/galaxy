@@ -3,7 +3,7 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Processes
 import Galaxy.Testing.Common
 import System
-import System.Diagnostics
+import System.Collections.Generic
 import System.IO
 import System.Text
 import System.Threading
@@ -33,6 +33,20 @@ public class ProcessContainmentTests {
         }
     }
 
+    @Fact
+    public async func ImmediateExitDoesNotRaceTheStdioHandshake() Task {
+        using let watchdog = Watchdog()
+        let run = await StartAsync("exit", watchdog.Token)
+        try {
+            let output = run.StandardOutput.CopyToAsync(Stream.Null, watchdog.Token)
+            let error = run.StandardError.CopyToAsync(Stream.Null, watchdog.Token)
+            Assert.Equal(42, await run.WaitForExitAsync(watchdog.Token))
+            Assert.True(await run.DrainOutputAsync(output, error, TimeSpan.FromSeconds(3)))
+        } finally {
+            await run.DisposeAsync()
+        }
+    }
+
     @OsFact(TestOs.Linux, "Linux exposes unreaped children in procfs until the supervisor collects their status.")
     public async func IdleSupervisorReapsItsDriverBeforeAnyLifecycleRequest() Task {
         using let watchdog = Watchdog()
@@ -57,8 +71,7 @@ public class ProcessContainmentTests {
     @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee containment across early driver exit.")
     public async func OrphanRemainsOwnedAfterDriverExitAndUnrelatedProcessSurvives() Task {
         using let watchdog = Watchdog()
-        let start = Fixture("orphan")
-        start.ArgumentList.Add(if OperatingSystem.IsLinux() { "detach" } else { "inherit" })
+        let start = Fixture("orphan", if OperatingSystem.IsLinux() { "detach" } else { "inherit" })
         let unrelated = await StartAsync("child", watchdog.Token)
         try {
             using let unrelatedOut = StreamReader(unrelated.StandardOutput)
@@ -109,8 +122,7 @@ public class ProcessContainmentTests {
     @OsFact(TestOs.MacOS, "The Darwin backend only guarantees a best-effort snapshot.")
     public async func MacTracksAnObservedDetachedChildAcrossDriverExit() Task {
         using let watchdog = Watchdog()
-        let start = Fixture("orphan")
-        start.ArgumentList.Add("detach")
+        let start = Fixture("orphan", "detach")
         let run = await ProcessContainment.StartAsync(start, Fixture(), watchdog.Token)
         try {
             using let stdout = StreamReader(run.StandardOutput)
@@ -129,13 +141,15 @@ public class ProcessContainmentTests {
     shared {
         private func Watchdog() CancellationTokenSource -> CancellationTokenSource(TimeSpan.FromSeconds(15))
 
-        private func Fixture(mode string = "") ProcessStartInfo {
-            let start = ProcessStartInfo(DotnetPath())
-            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        private func Fixture(mode string = "", detail string = "") ContainmentLaunch {
+            let args = List[string]{Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")}
             if mode.Length != 0 {
-                start.ArgumentList.Add(mode)
+                args.Add(mode)
             }
-            return start
+            if detail.Length != 0 {
+                args.Add(detail)
+            }
+            return ContainmentLaunch(DotnetPath(), args)
         }
 
         private func DotnetPath() string {

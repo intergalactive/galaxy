@@ -31,7 +31,7 @@ internal class MacTreeTracker {
     private let list Func[int32, bool, MacPidListing]
     private let read Func[int32, MacIdentityRead]
     private let known Dictionary[int32, UnixIdentity] = Dictionary[int32, UnixIdentity]()
-    private let pending HashSet[int32] = HashSet[int32]()
+    private let pending Dictionary[int32, UnixIdentity?] = Dictionary[int32, UnixIdentity?]()
     private let unreadableKnown HashSet[int32] = HashSet[int32]()
     private let live HashSet[int32] = HashSet[int32]()
     private let groupSurvivors HashSet[int32] = HashSet[int32]()
@@ -48,7 +48,7 @@ internal class MacTreeTracker {
     internal prop Unconfirmed bool -> scanUncertain || pending.Count != 0 || unreadableKnown.Count != 0 || groupSurvivors.Count != 0
 
     internal func Suspects() HashSet[int32] {
-        let suspects = HashSet[int32](pending)
+        let suspects = HashSet[int32](pending.Keys)
         suspects.UnionWith(unreadableKnown)
         suspects.UnionWith(groupSurvivors)
         suspects.ExceptWith(live)
@@ -79,10 +79,17 @@ internal class MacTreeTracker {
             let _ = pending.Remove(root)
         }
 
-        for pid in List[int32](pending) {
+        for pid in List[int32](pending.Keys) {
             let observation = read(pid)
-            if observation.Gone || !(observation.Identity?.Live ?? true) {
+            if observation.Gone {
                 let _ = pending.Remove(pid)
+            } else if let identity = observation.Identity {
+                let previous = pending[pid]
+                if !identity.Live || (previous != nil && !previous.SameProcess(identity)) {
+                    let _ = pending.Remove(pid)
+                } else {
+                    pending[pid] = identity
+                }
             }
         }
 
@@ -113,13 +120,22 @@ internal class MacTreeTracker {
                 continue
             }
             let children = list(parent, false)
-            if !children.Succeeded || !MatchesLive(parent, known[parent]) {
+            if !children.Succeeded {
                 scanUncertain = true
+                continue
+            }
+            if !MatchesLive(parent, known[parent]) {
+                scanUncertain = true
+                for pid in children.Pids {
+                    if IsCandidate(pid) {
+                        RememberPending(pid, read(pid))
+                    }
+                }
                 continue
             }
             for pid in children.Pids {
                 Observe(pid, parent, false)
-                if known.ContainsKey(pid) && !pending.Contains(pid) {
+                if known.ContainsKey(pid) && !pending.ContainsKey(pid) {
                     let _ = live.Add(pid)
                     queue.Enqueue(pid)
                 }
@@ -147,7 +163,7 @@ internal class MacTreeTracker {
             if (inGroup && identity.Group == groupOrParent) || (!inGroup && identity.Parent == groupOrParent) {
                 if !inGroup && !MatchesLive(groupOrParent, known[groupOrParent]) {
                     scanUncertain = true
-                    let _ = pending.Add(pid)
+                    RememberPending(pid, observation)
                     return
                 }
                 known[pid] = identity
@@ -158,8 +174,14 @@ internal class MacTreeTracker {
                 return
             }
         }
-        if !observation.Gone {
-            let _ = pending.Add(pid)
+        RememberPending(pid, observation)
+    }
+
+    private func RememberPending(pid int32, observation MacIdentityRead) {
+        if !observation.Gone && (observation.Identity?.Live ?? true) {
+            if !pending.TryGetValue(pid, out let previous) || previous == nil {
+                pending[pid] = observation.Identity
+            }
         }
     }
 

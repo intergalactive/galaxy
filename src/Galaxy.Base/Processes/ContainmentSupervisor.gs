@@ -1,5 +1,6 @@
 package Galaxy.Base.Processes
 
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.ComponentModel
@@ -14,8 +15,8 @@ import System.Text
 import System.Threading
 import System.Threading.Tasks
 
-internal class UnixContainment : ContainmentBackend {
-    private let host Process
+internal class ContainmentSupervisor : ContainmentBackend {
+    private let host SupervisorHost
     private let pipe NamedPipeServerStream
     private let input NamedPipeServerStream
     private let output NamedPipeServerStream
@@ -25,7 +26,7 @@ internal class UnixContainment : ContainmentBackend {
     private let pid int32
     private var released bool
 
-    private init(host Process, pipe NamedPipeServerStream, input NamedPipeServerStream, output NamedPipeServerStream,
+    private init(host SupervisorHost, pipe NamedPipeServerStream, input NamedPipeServerStream, output NamedPipeServerStream,
                  error NamedPipeServerStream, reader StreamReader, writer StreamWriter, pid int32) {
         this.host = host
         this.pipe = pipe
@@ -86,6 +87,11 @@ internal class UnixContainment : ContainmentBackend {
     }
 
     public async func SignalAsync(hard bool) Task {
+        if !hard && OperatingSystem.IsWindows() {
+            // Windows provides no cooperative, job-scoped process-tree signal.
+            input.Dispose()
+            return
+        }
         let _ = await RequestAsync(if hard { "kill" } else { "term" })
     }
 
@@ -103,16 +109,16 @@ internal class UnixContainment : ContainmentBackend {
     }
 
     shared {
-        internal func StartAsync(driver ProcessStartInfo, hostStart ProcessStartInfo,
+        internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
                                       token CancellationToken) Task[ContainmentBackend] {
             let pipeName = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
             let launch = PrepareHost(hostStart, pipeName)
-            let pipes = UnixServerChannels.Create(pipeName)
+            let pipes = SupervisorChannels.Create(pipeName)
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
             deadline.CancelAfter(TimeSpan.FromSeconds(5))
-            var host Process
+            var host SupervisorHost
             try {
-                host = Process.Start(launch) ?? throw InvalidOperationException("Failed to start containment supervisor.")
+                host = SupervisorHost.Start(launch)
             } catch (Exception) {
                 pipes.Dispose()
                 deadline.Dispose()
@@ -121,41 +127,32 @@ internal class UnixContainment : ContainmentBackend {
             return FinishStartAsync(HandshakeAsync(driver, host, pipes, deadline.Token), host, pipes, deadline)
         }
 
-        internal func PrepareHost(source ProcessStartInfo, pipeName string) ProcessStartInfo {
-            if source.Arguments.Length != 0 || source.UseShellExecute || source.RedirectStandardInput ||
-                source.RedirectStandardOutput || source.RedirectStandardError {
-                throw ArgumentException("The supervisor host requires direct launch using ArgumentList.")
-            }
-            let launch = ProcessStartInfo(source.FileName)
-            launch.WorkingDirectory = source.WorkingDirectory
-            launch.CreateNoWindow = source.CreateNoWindow
-            launch.Environment.Clear()
-            for entry in source.Environment {
-                launch.Environment[entry.Key] = entry.Value
-            }
-            for arg in source.ArgumentList {
-                launch.ArgumentList.Add(arg)
-            }
-            launch.ArgumentList.Add(ProcessContainment.UnixSupervisorArgument)
-            launch.ArgumentList.Add(pipeName)
-            return launch
+        internal func PrepareHost(source ContainmentLaunch, pipeName string) ContainmentLaunch {
+            let args = List[string](source.Arguments)
+            args.Add(ProcessContainment.SupervisorArgument)
+            args.Add(pipeName)
+            return ContainmentLaunch(source.FileName, args, source.WorkingDirectory, source.Environment)
         }
 
-        private async func HandshakeAsync(driver ProcessStartInfo, host Process, pipes UnixServerChannels,
+        private async func HandshakeAsync(driver ContainmentLaunch, host SupervisorHost, pipes SupervisorChannels,
                                           token CancellationToken) Task[ContainmentBackend] {
             await pipes.Control.WaitForConnectionAsync(token)
-            await pipes.Input.WaitForConnectionAsync(token)
-            await pipes.Output.WaitForConnectionAsync(token)
-            await pipes.Error.WaitForConnectionAsync(token)
             let reader = StreamReader(pipes.Control, Encoding.UTF8, false, 4096, true)
             let writer = StreamWriter(pipes.Control, UTF8Encoding(false), 4096, true)
             writer.AutoFlush = true
             await writer.WriteLineAsync(Encode(driver).AsMemory(), token)
+            if await ReadReplyAsync(reader, token) != "ready" {
+                throw IOException("The containment supervisor did not open its driver pipes.")
+            }
+            await pipes.Input.WaitForConnectionAsync(token)
+            await pipes.Output.WaitForConnectionAsync(token)
+            await pipes.Error.WaitForConnectionAsync(token)
+            await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
-            return UnixContainment(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
+            return ContainmentSupervisor(host, pipes.Control, pipes.Input, pipes.Output, pipes.Error, reader, writer, pid)
         }
 
-        private async func FinishStartAsync(start Task[ContainmentBackend], host Process, pipes UnixServerChannels,
+        private async func FinishStartAsync(start Task[ContainmentBackend], host SupervisorHost, pipes SupervisorChannels,
                                             deadline CancellationTokenSource) Task[ContainmentBackend] {
             var failure Exception
             try {
@@ -172,22 +169,22 @@ internal class UnixContainment : ContainmentBackend {
             throw UnreachableException()
         }
 
-        private func WaitForSupervisorAsync(host Process, confirm bool) Task {
+        private func WaitForSupervisorAsync(host SupervisorHost, confirm bool) Task {
             let timeout = CancellationTokenSource(TimeSpan.FromSeconds(6))
-            return FinishSupervisorExitAsync(host.WaitForExitAsync(timeout.Token), host, timeout, confirm)
+            return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), host, timeout, confirm)
         }
 
-        private async func FinishSupervisorExitAsync(exit Task, host Process, timeout CancellationTokenSource,
+        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost, timeout CancellationTokenSource,
                                                      confirm bool) Task {
             using let process = host
             using let deadline = timeout
-            await exit
-            if confirm && process.ExitCode != 0 {
+            let code = await exit
+            if confirm && code != 0 {
                 throw IOException("The containment supervisor could not confirm cleanup.")
             }
         }
 
-        private func Client(name string, direction PipeDirection) NamedPipeClientStream {
+        internal func Client(name string, direction PipeDirection) NamedPipeClientStream {
             return NamedPipeClientStream(".", name, direction, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
         }
 
@@ -202,15 +199,14 @@ internal class UnixContainment : ContainmentBackend {
             return reply
         }
 
-        private func Encode(driver ProcessStartInfo) string {
-            let directory = if driver.WorkingDirectory.Length == 0 { Directory.GetCurrentDirectory() }
-                            else { Path.GetFullPath(driver.WorkingDirectory) }
-            let fields = List[string]{driver.FileName, directory,
-                                     driver.ArgumentList.Count.ToString(CultureInfo.InvariantCulture)}
-            fields.AddRange(driver.ArgumentList)
+        private func Encode(driver ContainmentLaunch) string {
+            let fields = List[string]{driver.FileName, driver.WorkingDirectory,
+                                     driver.Arguments.Count.ToString(CultureInfo.InvariantCulture)}
+            fields.AddRange(driver.Arguments)
             for entry in driver.Environment {
                 if let value = entry.Value {
-                    fields.Add("${entry.Key}=$value")
+                    fields.Add(entry.Key)
+                    fields.Add(value)
                 }
             }
             let encoded = List[string]()
@@ -220,14 +216,13 @@ internal class UnixContainment : ContainmentBackend {
             return String.Join('\t', encoded)
         }
 
-        internal func SuperviseAsync(pipeName string) Task[int32] {
+        internal func SuperviseUnixAsync(pipeName string) Task[int32] {
             let (tree, code) = RunSupervisor(pipeName)
             if let running = tree {
                 return FinishTreeAsync(running.CleanupAsync(), running, code)
             }
             return Task.FromResult(code)
         }
-
         private async func FinishTreeAsync(cleanup Task, tree UnixTree, code int32) Task[int32] {
             using let owned = tree
             await cleanup
@@ -257,6 +252,9 @@ internal class UnixContainment : ContainmentBackend {
             }
             var tree UnixTree
             try {
+                if !AcceptStart(reader, writer) {
+                    return (nil, 0)
+                }
                 tree = StartTree(request, input, output, error)
             } catch (ex Exception) {
                 try {
@@ -279,24 +277,43 @@ internal class UnixContainment : ContainmentBackend {
             }
         }
 
+        internal func AcceptStart(reader StreamReader, writer StreamWriter) bool {
+            // Confirm all endpoints before a fast driver can exit and close them.
+            writer.WriteLine("ready")
+            return reader.ReadLine() == "start"
+        }
+
         private func StartTree(request string, input NamedPipeClientStream, output NamedPipeClientStream,
                                error NamedPipeClientStream) UnixTree {
+            let launch = Decode(request)
+            let argv = List[string]{launch.FileName}
+            argv.AddRange(launch.Arguments)
+            let env = List[string]()
+            for entry in launch.Environment {
+                env.Add("${entry.Key}=${entry.Value}")
+            }
+            return UnixTree.Start(argv, env, launch.WorkingDirectory, int32(input.SafePipeHandle.DangerousGetHandle()),
+                                  int32(output.SafePipeHandle.DangerousGetHandle()), int32(error.SafePipeHandle.DangerousGetHandle()))
+        }
+
+        internal func Decode(request string) ContainmentLaunch {
             let fields = request.Split('\t')
             for i in 0 ... fields.Length {
                 fields[i] = Encoding.UTF8.GetString(Convert.FromBase64String(fields[i]))
             }
             let count = Int32.Parse(fields[2], CultureInfo.InvariantCulture)
-            let argv = List[string]{fields[0]}
-            let env = List[string]()
-            for i in 3 ... fields.Length {
-                if i < 3 + count {
-                    argv.Add(fields[i])
-                } else {
-                    env.Add(fields[i])
-                }
+            let args = List[string]()
+            let env = List[KeyValuePair[string, string?]]()
+            let end = 3 + count
+            for i in 3 ... end {
+                args.Add(fields[i])
             }
-            return UnixTree.Start(argv, env, fields[1], int32(input.SafePipeHandle.DangerousGetHandle()),
-                                  int32(output.SafePipeHandle.DangerousGetHandle()), int32(error.SafePipeHandle.DangerousGetHandle()))
+            var i = end
+            for i < fields.Length {
+                env.Add(KeyValuePair[string, string?](fields[i], fields[i + 1]))
+                i += 2
+            }
+            return ContainmentLaunch(fields[0], args, fields[1], env)
         }
 
         private func Serve(tree UnixTree, reader StreamReader, writer StreamWriter) {
@@ -309,6 +326,59 @@ internal class UnixContainment : ContainmentBackend {
                     return
                 }
                 writer.WriteLine(observation.Handle(command))
+            }
+        }
+    }
+}
+
+internal class SupervisorHost : IDisposable {
+    private let unix Process?
+    private let windows SafeFileHandle?
+
+    private init(unix Process?, windows SafeFileHandle?) {
+        this.unix = unix
+        this.windows = windows
+    }
+
+    internal func WaitForExitCodeAsync(token CancellationToken) Task[int32] {
+        return if let process = windows { WaitForWindowsExitAsync(process, token) }
+               else { WaitForUnixExitAsync(unix ?? throw InvalidOperationException("Missing supervisor process."), token) }
+    }
+
+    public func Dispose() {
+        unix?.Dispose()
+        windows?.Dispose()
+    }
+
+    shared {
+        internal func Start(launch ContainmentLaunch) SupervisorHost {
+            if OperatingSystem.IsWindows() {
+                return SupervisorHost(nil, WindowsContainment.StartHost(launch))
+            }
+            let start = ProcessStartInfo(launch.FileName)
+            start.WorkingDirectory = launch.WorkingDirectory
+            start.Environment.Clear()
+            for entry in launch.Environment {
+                start.Environment[entry.Key] = entry.Value
+            }
+            for arg in launch.Arguments {
+                start.ArgumentList.Add(arg)
+            }
+            return SupervisorHost(Process.Start(start) ?? throw InvalidOperationException("Failed to start containment supervisor."), nil)
+        }
+
+        private async func WaitForUnixExitAsync(process Process, token CancellationToken) Task[int32] {
+            await process.WaitForExitAsync(token)
+            return process.ExitCode
+        }
+
+        private async func WaitForWindowsExitAsync(process SafeFileHandle, token CancellationToken) Task[int32] {
+            for {
+                token.ThrowIfCancellationRequested()
+                if let code = WindowsContainment.TryExitCode(process) {
+                    return code
+                }
+                await Task.Delay(20, token)
             }
         }
     }
@@ -364,7 +434,7 @@ internal class UnixObservation : IDisposable {
     }
 }
 
-internal class UnixServerChannels : IDisposable {
+internal class SupervisorChannels : IDisposable {
     internal let Control NamedPipeServerStream
     internal let Input NamedPipeServerStream
     internal let Output NamedPipeServerStream
@@ -386,7 +456,7 @@ internal class UnixServerChannels : IDisposable {
     }
 
     shared {
-        internal func Create(name string) UnixServerChannels {
+        internal func Create(name string) SupervisorChannels {
             let control = Server(name, PipeDirection.InOut)
             var input NamedPipeServerStream? = nil
             var output NamedPipeServerStream? = nil
@@ -395,7 +465,7 @@ internal class UnixServerChannels : IDisposable {
                 input = Server("$name-i", PipeDirection.Out)
                 output = Server("$name-o", PipeDirection.In)
                 error = Server("$name-e", PipeDirection.In)
-                return UnixServerChannels(control, input, output, error)
+                return SupervisorChannels(control, input, output, error)
             } catch (Exception) {
                 control.Dispose()
                 input?.Dispose()

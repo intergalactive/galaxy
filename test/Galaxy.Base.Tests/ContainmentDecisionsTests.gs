@@ -4,16 +4,26 @@ import Galaxy.Base.Processes
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
-import System.Diagnostics
 import System.IO
 import Xunit
 
 public class ContainmentDecisionsTests {
     @Theory
-    @InlineData("/proc/657")
-    @InlineData(nil)
-    public func ForeignOrUnverifiableProcfsCannotAuthorizeSignals(resolved string?) {
-        Assert.Throws[PlatformNotSupportedException](() -> UnixTree.VerifyProcNamespace(656, resolved))
+    @InlineData("/proc/657", "NStgid:\t656\nNSpid:\t656\n")
+    @InlineData(nil, "NStgid:\t656\nNSpid:\t656\n")
+    @InlineData("/proc/656", "NStgid:\t656\t656\nNSpid:\t656\t656\n")
+    @InlineData("/proc/656", "NStgid:\t656\nNSpid:\t656\t656\n")
+    @InlineData("/proc/656", "NStgid:\t656\nNSpid:\t658\n")
+    @InlineData("/proc/656", "NStgid:\t656\n")
+    @InlineData("/proc/656", "NStgid:\t656\nNSpid:\t656\nNSpid:\t656\n")
+    @InlineData("/proc/656", nil)
+    public func ForeignOrUnverifiableProcfsCannotAuthorizeSignals(resolved string?, status string?) {
+        Assert.Throws[PlatformNotSupportedException](() -> UnixTree.VerifyProcNamespace(656, resolved, status))
+    }
+
+    @Fact
+    public func ProcfsAcceptsOneMatchingThreadAndGroupPid() {
+        UnixTree.VerifyProcNamespace(656, "/proc/656", "Name:\tsupervisor\nNStgid:\t656\nNSpid:\t656\n")
     }
 
     @Fact
@@ -104,55 +114,88 @@ public class ContainmentDecisionsTests {
 
     @Theory
     @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    public func MacRetainsAndDoesNotSignalChildrenFromAnUncorroboratedListing(unreadable bool, reuse bool) {
+        var rootAlive = true
+        var childGone = false
+        let root = UnixIdentity(10, 0, 5, 10, 10, true)
+        var child UnixIdentity? = if unreadable { nil } else { UnixIdentity(21, 0, 10, 21, 21, true) }
+        let tracker = MacTreeTracker(10, 5, (_, group) -> {
+            if group {
+                return MacPidListing(true, if rootAlive { []int32{10} } else { []int32{} })
+            }
+            rootAlive = false
+            return MacPidListing(true, []int32{21})
+        }, pid -> if pid == 10 { MacIdentityRead(if rootAlive { root } else { nil }, !rootAlive) }
+                  else { MacIdentityRead(child, childGone) })
+
+        tracker.Refresh()
+        Assert.Contains(21, tracker.Suspects())
+        tracker.Refresh(true)
+        Assert.True(tracker.Unconfirmed)
+        Assert.Contains(21, tracker.Suspects())
+        Assert.Empty(tracker.Live)
+        tracker.SignalMembers(_ -> { throw InvalidOperationException("Uncorroborated child must not be signaled.") })
+
+        childGone = !reuse
+        child = if reuse { UnixIdentity(22, 0, 1, 21, 21, true) } else { nil }
+        tracker.Refresh(true)
+        Assert.False(tracker.Unconfirmed)
+        Assert.Empty(tracker.Suspects())
+    }
+
+    @Theory
+    @InlineData(false, false)
     @InlineData(true, false)
     @InlineData(false, true)
-    public func WindowsChildHandleDuplicationClosesOnlyShortLivedCopies(failDuplicate bool, failCreate bool) {
-        using let input = SafeFileHandle(11, false)
-        using let output = SafeFileHandle(12, false)
-        using let error = SafeFileHandle(13, false)
-        let duplicates = List[SafeFileHandle]()
-        let duplicate Func[SafeFileHandle, SafeFileHandle] = source -> {
-            if failDuplicate && duplicates.Count == 1 {
-                throw IOException("duplicate failed")
+    public func WindowsSupervisorClosesDriverPipeHandlesAfterCreateOrFailure(failOpen bool, failCreate bool) {
+        let handles = List[SafeFileHandle]()
+        let opened = List[(string, bool)]()
+        let connect Func[string, bool, SafeFileHandle] = (name, read) -> {
+            if failOpen && handles.Count == 1 {
+                throw IOException("open failed")
             }
-            let copy = SafeFileHandle(source.DangerousGetHandle() + 100, false)
-            duplicates.Add(copy)
-            return copy
+            opened.Add((name, read))
+            let handle = SafeFileHandle(nint(11 + handles.Count), false)
+            handles.Add(handle)
+            return handle
         }
-        let create Func[SafeFileHandle, SafeFileHandle, SafeFileHandle, int32] = (childInput, childOutput, childError) -> {
-            Assert.Same(duplicates[0], childInput)
-            Assert.Same(duplicates[1], childOutput)
-            Assert.Same(duplicates[2], childError)
-            Assert.All(duplicates, copy -> Assert.False(copy.IsClosed))
+        let create Func[WindowsDriverPipes, int32] = pipes -> {
+            Assert.Same(handles[0], pipes.Input)
+            Assert.Same(handles[1], pipes.Output)
+            Assert.Same(handles[2], pipes.Error)
+            Assert.Equal([](string, bool){("driver-i", true), ("driver-o", false), ("driver-e", false)}, opened)
+            Assert.All(handles, handle -> Assert.False(handle.IsClosed))
             if failCreate {
                 throw IOException("create failed")
             }
             return 23
         }
-        if failDuplicate || failCreate {
+        if failOpen || failCreate {
             Assert.Throws[IOException](() -> {
-                let _ = WindowsHandleInheritance.WithDuplicates(input, output, error, duplicate, create)
+                let _ = WindowsDriverPipes.WithHandles("driver", connect, create)
             })
         } else {
-            Assert.Equal(23, WindowsHandleInheritance.WithDuplicates(input, output, error, duplicate, create))
+            Assert.Equal(23, WindowsDriverPipes.WithHandles("driver", connect, create))
         }
-        Assert.Equal(if failDuplicate { 1 } else { 3 }, duplicates.Count)
-        Assert.All(duplicates, copy -> Assert.True(copy.IsClosed))
-        Assert.False(input.IsClosed)
-        Assert.False(output.IsClosed)
-        Assert.False(error.IsClosed)
+        Assert.Equal(if failOpen { 1 } else { 3 }, handles.Count)
+        Assert.All(handles, handle -> Assert.True(handle.IsClosed))
     }
 
     @Fact
-    public func UnixSupervisorUsesIndependentLaunchArgumentsAndEnvironment() {
-        let source = ProcessStartInfo("fixture")
-        source.ArgumentList.Add("assembly.dll")
-        source.Environment["CONTAINMENT_TEST"] = "original"
-        let first = UnixContainment.PrepareHost(source, "first")
-        let second = UnixContainment.PrepareHost(source, "second")
-        first.Environment["CONTAINMENT_TEST"] = "modified"
-        Assert.Equal([]string{"assembly.dll"}, source.ArgumentList)
-        Assert.Equal([]string{"assembly.dll", ProcessContainment.UnixSupervisorArgument, "second"}, second.ArgumentList)
+    public func SupervisorLaunchUsesAnOwnedSnapshotAcrossPreparations() {
+        let args = List[string]{"assembly.dll"}
+        let env = Dictionary[string, string?]()
+        env["CONTAINMENT_TEST"] = "original"
+        let source = ContainmentLaunch(Path.GetFullPath("fixture"), args, environment: env)
+        args.Clear()
+        env["CONTAINMENT_TEST"] = "modified"
+        let first = ContainmentSupervisor.PrepareHost(source, "first")
+        let second = ContainmentSupervisor.PrepareHost(source, "second")
+        Assert.Equal([]string{"assembly.dll"}, source.Arguments)
+        Assert.Equal([]string{"assembly.dll", ProcessContainment.SupervisorArgument, "first"}, first.Arguments)
+        Assert.Equal([]string{"assembly.dll", ProcessContainment.SupervisorArgument, "second"}, second.Arguments)
         Assert.Equal("original", second.Environment["CONTAINMENT_TEST"])
         Assert.Equal("original", source.Environment["CONTAINMENT_TEST"])
     }

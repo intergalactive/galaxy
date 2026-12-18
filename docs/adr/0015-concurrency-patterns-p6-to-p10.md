@@ -154,6 +154,10 @@ Place the P6–P10 primitives in
    times out. At capacity, a new step is reported as `StartupCapacityExhausted`
    and subsequent steps are skipped rather than queued. Asynchronous work after
    startup and prestarted tasks do not occupy a slot.
+   An admitted worker must atomically claim startup before invoking the
+   delegate. If cancellation or timeout has already won, the worker releases
+   its slot without invoking the delegate. A claimed startup may still race
+   with cancellation and must cooperate with the budget token.
    Timer delivery and elapsed-time detection share one cancellation path. The
    drain atomically claims cancellation or timeout before signaling the budget
    token, then publishes the decision, so cooperative work cannot convert an

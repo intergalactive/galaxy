@@ -339,6 +339,64 @@ public class BoundedTeardownTests {
             Inner.CreateTimer(callback, state, dueTime, period)
     }
 
+    private class PausedStartupClock(release ManualResetEventSlim) : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let WorkerEntered TaskCompletionSource =
+            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override prop TimestampFrequency int64 {
+            get -> Inner.TimestampFrequency
+        }
+
+        public override func GetTimestamp() int64 {
+            let timestamp = Inner.GetTimestamp()
+            if Thread.CurrentThread.Name == "bounded-teardown" && WorkerEntered.TrySetResult() {
+                if !release.Wait(TimeSpan.FromSeconds(10)) {
+                    throw TimeoutException("The test did not resume the startup worker.")
+                }
+            }
+            return timestamp
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func TerminalDecisionBeforeStartupClaimPreventsDelegateInvocation(expire bool) Task {
+        using let release = ManualResetEventSlim(false)
+        using let caller = CancellationTokenSource()
+        let clock = PausedStartupClock(release)
+        let executor = TeardownStartupExecutor(1)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let budget = TimeSpan.FromSeconds(5)
+        var invoked int32 = 0
+        let drain = BoundedTeardown.DrainAsync("startup-race", budget, clock, (_ CancellationToken) -> {
+            let _ = Interlocked.Increment(ref invoked)
+            return Task.CompletedTask
+        }, nil, caller.Token, executor)
+        try {
+            await clock.WorkerEntered.Task.WaitAsync(watchdog)
+            if expire {
+                clock.Inner.Advance(budget)
+                let report = await drain.WaitAsync(watchdog)
+                Assert.True(report.TimedOut)
+            } else {
+                caller.Cancel()
+                let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> drain.WaitAsync(watchdog))
+            }
+        } finally {
+            release.Set()
+            Assert.True(SpinWait.SpinUntil(() -> {
+                using let slot = executor.TryReserve()
+                return slot != nil
+            }, watchdog), "The startup worker did not release its executor slot.")
+        }
+        Assert.Equal(0, Volatile.Read(in invoked))
+    }
+
     @Fact
     public async func DeadlineClaimsTimeoutBeforeCancelingADelegateThatReturnsSuccessfully() Task {
         let clock = CancellationBoundaryClock()

@@ -113,7 +113,7 @@ public class TeardownStartupExecutor {
 // - Requires an explicit finite, non-negative TimeSpan budget and injected TimeProvider.
 // - Arms the budget timer before starting delegate startup on a dedicated thread, so
 //   synchronous work cannot consume the pool workers that deliver the deadline.
-// - Uses an atomic single-winner latch per step (0=pending, 1=completed, 2=timedOut, 3=canceled)
+// - Uses one atomic step state for startup and the terminal decision,
 //   so a step that completes or faults before budget expiry is never overwritten as timed-out
 //   by delayed continuation scheduling, while a step that overruns budget is never reported
 //   as succeeded.
@@ -123,6 +123,7 @@ public shared class BoundedTeardown {
     private const StepTimedOut int32 = 2
     private const StepCanceled int32 = 3
     private const StepNotStarted int32 = 4
+    private const StepStarted int32 = 5
 
     private class StepExecution {
         internal let StartTimestamp int64
@@ -138,7 +139,7 @@ public shared class BoundedTeardown {
         }
 
         internal func TryClaimCompletion(elapsed TimeSpan, fault Exception?) bool {
-            if Interlocked.CompareExchange(ref Winner, StepCompleted, StepPending) == StepPending {
+            if TryClaimDecision(StepCompleted) {
                 Elapsed = elapsed
                 Fault = fault
                 let _ = DecisionTcs.TrySetResult(StepCompleted)
@@ -147,8 +148,16 @@ public shared class BoundedTeardown {
             return false
         }
 
-        internal func TryClaimStop(decision int32) bool ->
-            Interlocked.CompareExchange(ref Winner, decision, StepPending) == StepPending
+        internal func TryClaimStartup() bool ->
+            Interlocked.CompareExchange(ref Winner, StepStarted, StepPending) == StepPending
+
+        internal func TryClaimStop(decision int32) bool -> TryClaimDecision(decision)
+
+        private func TryClaimDecision(decision int32) bool {
+            let previous = Interlocked.CompareExchange(ref Winner, decision, StepPending)
+            return previous == StepPending ||
+                (previous == StepStarted && Interlocked.CompareExchange(ref Winner, decision, StepStarted) == StepStarted)
+        }
 
         internal func PublishStop(decision int32, elapsed TimeSpan) {
             Elapsed = elapsed
@@ -663,6 +672,9 @@ public shared class BoundedTeardown {
         try {
             if Volatile.Read(in execution.Winner) != StepPending ||
                state.TimeProvider.GetElapsedTime(operationStartTimestamp) >= budget {
+                return nil
+            }
+            if !execution.TryClaimStartup() {
                 return nil
             }
             let task = work(state.Token)

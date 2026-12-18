@@ -97,12 +97,14 @@ internal class ApiRules {
         for field in leaf.EnumerateObject() {
             let known = switch field.Name {
                 case "rpcMethod" or "description" or "params" or "result" or "stability" or "feature" or
-                     "notification" or "visibility" or "handling" or "access" or "deprecated" or
+                     "notification" or "visibility" or "handling" or "access" or "deprecated" or "x-deprecated-since" or
                      "x-feature" or "x-secret" or "x-extensible-enum" or "x-stability": true
                 default: false
             }
             if !known || (field.Value.ValueKind == JsonValueKind.Object && field.Value.TryGetProperty("rpcMethod", out _)) {
                 errors.Add("SG005 $path/${SchemaRules.Escape(field.Name)}: unexpected leaf field; use a separate dotted key for nested methods.")
+            } else if field.Name == "x-deprecated-since" && !GenerationProfile.IsDeprecationDate(field.Value) {
+                errors.Add("SG005 $path/x-deprecated-since: expected a date in yyyy-MM-dd form.")
             }
         }
         let rpcMethod = Text(leaf, "rpcMethod")

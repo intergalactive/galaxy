@@ -884,23 +884,71 @@ public class RecursiveReadWriteLockTests {
         internal let Inner ManualTimeProvider = ManualTimeProvider()
         private var samplesUntilAdvance int32 = 0
         private var onAdvance Action? = nil
+        private var beforeSample bool = true
 
-        internal func AdvanceOnSecondSample(advance Action) {
+        internal func AdvanceOnSecondSample(advance Action, beforeSample bool = true) {
             onAdvance = advance
+            this.beforeSample = beforeSample
             samplesUntilAdvance = 2
         }
 
         public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
 
         public override func GetTimestamp() int64 {
-            if Interlocked.Decrement(ref samplesUntilAdvance) == 0 {
+            let advance = Interlocked.Decrement(ref samplesUntilAdvance) == 0
+            if advance && beforeSample {
                 onAdvance!!()
             }
-            return Inner.GetTimestamp()
+            let timestamp = Inner.GetTimestamp()
+            if advance && !beforeSample {
+                onAdvance!!()
+            }
+            return timestamp
         }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
             Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
+    @Theory
+    @InlineData("read")
+    @InlineData("write")
+    @InlineData("mutex")
+    public async func ReleaseAfterSampleDoesNotGrantAnExpiredAcquisition(mode string) Task {
+        let clock = InlineAdvancingLockClock()
+        let timeout = TimeSpan.FromSeconds(1)
+        let watchdog = TimeSpan.FromSeconds(10)
+        let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
+        let mutex = OrderedMutex.CreateEventInterestMutex(clock)
+        let sampled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let resume = ManualResetEventSlim(false)
+        using let ownerScope = LockOwnerScope.Enter()
+        using let holder IDisposable = if mode == "mutex" {
+            (mutex.TryAcquire() as IDisposable)!!
+        } else {
+            (rw.TryAcquireWrite() as IDisposable)!!
+        }
+        clock.AdvanceOnSecondSample(() -> {
+            sampled.SetResult()
+            if !resume.Wait(watchdog) {
+                throw InvalidOperationException("Test did not resume the clock sample.")
+            }
+        }, false)
+        await using let workers = OwnedTaskScope(clock)
+        let attempt = workers.Spawn((token CancellationToken) ->
+            AcquireFromFreshOwnerForRankTest(rw, mutex, mode, timeout, token, (_) -> { }))
+        try {
+            await sampled.Task.WaitAsync(watchdog)
+            clock.Inner.Advance(timeout + TimeSpan.FromTicks(1))
+            Assert.True(if mode == "mutex" { mutex.IsHeld } else { rw.IsWriteLockHeld })
+            holder.Dispose()
+        } finally {
+            resume.Set()
+        }
+        let ex = await Assert.ThrowsAsync[TimeoutException](() -> attempt.Completion.WaitAsync(watchdog))
+        Assert.Contains("Timed out acquiring", ex.Message, StringComparison.Ordinal)
+        Assert.Equal(0, rw.PendingWaiterCount)
+        Assert.Equal(0, mutex.PendingWaiterCount)
     }
 
     @Fact

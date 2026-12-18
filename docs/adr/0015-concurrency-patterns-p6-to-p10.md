@@ -116,9 +116,11 @@ Place the P6–P10 primitives in
      `LockRecursionException`.
    - On initial entry and each retry, sample elapsed time outside both monitors.
      Enter both without blocking, otherwise release any monitor held, wait on
-     the contended monitor alone, and retry with a fresh sample. Reject expiry
-     and recheck cancellation before recording a grant or waiter. Clock and
-     timer calls never run under either monitor. Waits use `TimeProvider` timers
+     the contended monitor alone, and retry with a fresh sample. Also resample
+     if the primitive's or owner's acquisition state changed since the sample,
+     even if both monitor entries succeeded. Reject expiry and recheck
+     cancellation before recording a grant or waiter. Clock and timer calls
+     never run under either monitor. Waits use `TimeProvider` timers
      (defaulting to 30 s for `CreateSessionLock`), and recompute the remaining
      budget from the original start immediately before arming each timer.
      Queued acquisitions arm cancellation and their deadline before calling a

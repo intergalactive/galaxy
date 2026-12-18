@@ -140,19 +140,24 @@ public class LockOrderChecker {
     private class LockOrderGuard : IDisposable {
         private let stack HeldLocks
         private let entry HeldEntry
-        private let ownedContextOwner LockOwner?
+        private let owner LockOwner
+        private let releaseOwner bool
         private var disposed int32 = 0
 
-        internal init(stack HeldLocks, entry HeldEntry, ownedContextOwner LockOwner?) {
+        internal init(stack HeldLocks, entry HeldEntry, owner LockOwner, releaseOwner bool) {
             this.stack = stack
             this.entry = entry
-            this.ownedContextOwner = ownedContextOwner
+            this.owner = owner
+            this.releaseOwner = releaseOwner
         }
 
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 {
-                stack.Remove(entry)
-                if let owner = ownedContextOwner {
+                lock owner.RankGate {
+                    stack.Remove(entry)
+                    owner.RankGate.MarkChangedLocked()
+                }
+                if releaseOwner {
                     owner.Release()
                 }
             }
@@ -290,7 +295,8 @@ public class LockOrderChecker {
                 let stack = stacks.GetValue(owner, (_) -> HeldLocks())
                 let entry = HeldEntry(rank, lockInstance, lockName, isRead)
                 stack.Push(entry)
-                acquired = LockOrderGuard(stack, entry, owner)
+                owner.RankGate.MarkChangedLocked()
+                acquired = LockOrderGuard(stack, entry, owner, true)
             }
         }
         LockAcquisition.ReportOrRelease(this, violation, acquired)
@@ -310,7 +316,8 @@ public class LockOrderChecker {
         let stack = stacks.GetValue(owner, (_) -> HeldLocks())
         let entry = HeldEntry(rank, lockInstance, lockName, isRead)
         stack.Push(entry)
-        return LockOrderGuard(stack, entry, nil)
+        owner.RankGate.MarkChangedLocked()
+        return LockOrderGuard(stack, entry, owner, false)
     }
 
     public func GetHeldLocksForCurrentFlow() IReadOnlyList[string] {

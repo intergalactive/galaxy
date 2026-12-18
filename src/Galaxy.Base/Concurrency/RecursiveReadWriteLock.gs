@@ -26,25 +26,33 @@ internal struct RankedLockEntry : IDisposable {
 }
 
 internal shared class LockAcquisition {
-    internal func Enter(primitive object, owner LockOwner) RankedLockEntry ->
+    internal func Enter(primitive VersionedLockGate, owner LockOwner) RankedLockEntry ->
         Enter(primitive, owner, nil, 0L, TimeSpan.Zero, CancellationToken.None)
 
     internal func Enter(
-        primitive object, owner LockOwner, clock TimeProvider?, startTimestamp int64,
+        primitive VersionedLockGate, owner LockOwner, clock TimeProvider?, startTimestamp int64,
         timeout TimeSpan, token CancellationToken
     ) RankedLockEntry {
         let rankGate = owner.RankGate
+        let timed = timeout > TimeSpan.Zero
         for {
             if token.IsCancellationRequested {
                 return RankedLockEntry(nil, nil, false)
             }
             // Providers can run timers inline. Neither monitor may be held for the sample.
-            if timeout > TimeSpan.Zero && clock!!.GetElapsedTime(startTimestamp) >= timeout {
+            let primitiveVersion = if timed { primitive.Version } else { 0L }
+            let ownerVersion = if timed { rankGate.Version } else { 0L }
+            if timed && clock!!.GetElapsedTime(startTimestamp) >= timeout {
                 return RankedLockEntry(nil, nil, true)
             }
             var waitOn = primitive
             if Monitor.TryEnter(primitive) {
                 if Monitor.TryEnter(rankGate) {
+                    if timed && (primitive.Version != primitiveVersion || rankGate.Version != ownerVersion) {
+                        Monitor.Exit(rankGate)
+                        Monitor.Exit(primitive)
+                        continue
+                    }
                     return RankedLockEntry(primitive, rankGate, false)
                 }
                 Monitor.Exit(primitive)
@@ -271,16 +279,17 @@ public class RecursiveReadWriteLock {
     private let defaultTimeout TimeSpan
     private let rank LockRank?
     private let orderChecker LockOrderChecker
-    private let gate object = Object()
+    private let gate VersionedLockGate = VersionedLockGate()
     private let readDepths Dictionary[int64, int32] = Dictionary[int64, int32]()
     private let unlockWaiters WaiterList = WaiterList()
     private var totalReadDepth int32 = 0
     private var writerHeld bool = false
     private var writerOwnerId int64 = 0L
     private var writerOperation string? = nil
-    private let pendingLocks PendingLockClaims = PendingLockClaims()
+    private let pendingLocks PendingLockClaims
 
     public init() {
+        pendingLocks = PendingLockClaims(gate)
         lockName = "rw-lock"
         timeProvider = TimeProvider.System
         defaultTimeout = Timeout.InfiniteTimeSpan
@@ -298,6 +307,7 @@ public class RecursiveReadWriteLock {
         ArgumentNullException.ThrowIfNull(name, "name")
         ArgumentNullException.ThrowIfNull(timeProvider, "timeProvider")
         ValidateTimeout(defaultTimeout, "defaultTimeout")
+        pendingLocks = PendingLockClaims(gate)
         lockName = name
         this.timeProvider = timeProvider
         this.defaultTimeout = defaultTimeout
@@ -713,6 +723,7 @@ public class RecursiveReadWriteLock {
             if totalReadDepth == 0 {
                 detached = unlockWaiters.DetachAllLocked()
             }
+            gate.MarkChangedLocked()
         }
         // Complete unlock notification waiters strictly outside the internal lock.
         WaiterList.SignalAll(detached)
@@ -725,6 +736,7 @@ public class RecursiveReadWriteLock {
             writerOwnerId = 0L
             writerOperation = nil
             detached = unlockWaiters.DetachAllLocked()
+            gate.MarkChangedLocked()
         }
         // Complete unlock notification waiters strictly outside the internal lock.
         WaiterList.SignalAll(detached)
@@ -911,10 +923,10 @@ public class OrderedMutex {
     private let timeProvider TimeProvider
     private let defaultTimeout TimeSpan
     private let orderChecker LockOrderChecker
-    private let gate object = Object()
+    private let gate VersionedLockGate = VersionedLockGate()
     private let unlockWaiters WaiterList = WaiterList()
     private var held bool = false
-    private let pendingLocks PendingLockClaims = PendingLockClaims()
+    private let pendingLocks PendingLockClaims
     private var ownerId int64 = 0L
 
     public init(
@@ -930,6 +942,7 @@ public class OrderedMutex {
             throw ArgumentOutOfRangeException("defaultTimeout", "Mutex timeout must be non-negative or Timeout.InfiniteTimeSpan.")
         }
         lockName = name
+        pendingLocks = PendingLockClaims(gate)
         this.rank = rank
         this.timeProvider = timeProvider
         this.defaultTimeout = defaultTimeout
@@ -1151,6 +1164,7 @@ public class OrderedMutex {
             held = false
             ownerId = 0L
             detached = unlockWaiters.DetachAllLocked()
+            gate.MarkChangedLocked()
         }
         WaiterList.SignalAll(detached)
     }

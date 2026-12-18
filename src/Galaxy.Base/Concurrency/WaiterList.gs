@@ -115,6 +115,16 @@ internal class WaiterList {
     }
 }
 
+internal class VersionedLockGate {
+    private var version int64 = 0L
+
+    internal prop Version int64 -> Volatile.Read(in version)
+
+    internal func MarkChangedLocked() {
+        let _ = Interlocked.Increment(ref version)
+    }
+}
+
 // Logical lock-owner identity propagated via AsyncLocal for synchronous and async callers.
 // Ownership follows an execution context, regardless of the threads it runs on.
 internal class LockOwner {
@@ -123,7 +133,7 @@ internal class LockOwner {
     }
 
     internal let Id int64
-    internal let RankGate object = Object()
+    internal let RankGate VersionedLockGate = VersionedLockGate()
     // Guarded by RankGate; a flow cannot start another acquisition while waiting.
     internal var Pending PendingLockClaim? = nil
 
@@ -199,7 +209,7 @@ internal class PendingLockClaim(frame LockOwnerScope, mode LockMode) : IDisposab
 }
 
 // Each primitive owns one table and accesses it only under its monitor.
-internal class PendingLockClaims {
+internal class PendingLockClaims(gate VersionedLockGate) {
     private let claims Dictionary[int64, PendingLockClaim] = Dictionary[int64, PendingLockClaim]()
     private var writers int32 = 0
 
@@ -216,6 +226,9 @@ internal class PendingLockClaims {
 
     // Called with both the primitive monitor and the owner's rank monitor held.
     internal func RecordAttemptLocked(claim PendingLockClaim?, granted bool) {
+        if granted {
+            gate.MarkChangedLocked()
+        }
         if let attempt = claim {
             if granted {
                 let _ = RemoveLocked(attempt)
@@ -226,6 +239,8 @@ internal class PendingLockClaims {
                 if attempt.Mode == LockMode.Write {
                     writers += 1
                 }
+                gate.MarkChangedLocked()
+                attempt.Owner.RankGate.MarkChangedLocked()
             }
         }
     }
@@ -239,6 +254,8 @@ internal class PendingLockClaims {
             if claim.Mode == LockMode.Write {
                 writers -= 1
             }
+            gate.MarkChangedLocked()
+            claim.Owner.RankGate.MarkChangedLocked()
             return true
         }
         return false

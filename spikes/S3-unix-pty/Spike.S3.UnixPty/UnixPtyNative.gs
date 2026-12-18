@@ -310,14 +310,12 @@ public shared class UnixPtyNative {
         pid int32,
         out ppid int32,
         out pgid int32,
-        out sid int32,
         out isZombie bool,
         out startSec uint64,
         out startUsec uint64
     ) bool {
         ppid = -1
         pgid = -1
-        sid = -1
         isZombie = false
         startSec = uint64(0)
         startUsec = uint64(0)
@@ -326,10 +324,8 @@ public shared class UnixPtyNative {
         }
         let rc = S3PtyShimNative.DarwinProcInfo(
             pid,
-            0,
             out ppid,
             out pgid,
-            out sid,
             out let z,
             out startSec,
             out startUsec
@@ -475,10 +471,8 @@ internal shared class S3PtyShimNative {
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_proc_info")
     internal func DarwinProcInfo(
         pid int32,
-        includeSid int32,
         out ppid int32,
         out pgid int32,
-        out sid int32,
         out isZombie int32,
         out startSec uint64,
         out startUsec uint64

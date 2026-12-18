@@ -475,6 +475,11 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     }
 
     @Fact
+    public func ProcessTreeScanner_DarwinSidLookupFailureDoesNotRetireLiveIdentity() {
+        SpikeS3AcceptanceChecks.VerifyDarwinSidLookupDoesNotRetireIdentity()
+    }
+
+    @Fact
     public func ProcessTreeScanner_RequiresDarwinParentQueryCorroboration() {
         SpikeS3AcceptanceChecks.VerifyDarwinParentQueryHandoff()
     }

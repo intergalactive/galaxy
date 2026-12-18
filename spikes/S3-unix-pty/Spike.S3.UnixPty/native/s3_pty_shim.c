@@ -468,16 +468,14 @@ static _Noreturn void supervise_command(pid_t pid, int channel) {
 
 S3_EXPORT int32_t s3_pty_darwin_proc_info(
     int32_t pid,
-    int32_t include_sid,
     int32_t *out_ppid,
     int32_t *out_pgid,
-    int32_t *out_sid,
     int32_t *out_is_zombie,
     uint64_t *out_start_sec,
     uint64_t *out_start_usec
 ) {
 #ifdef __APPLE__
-    if (pid <= 1 || out_ppid == NULL || out_pgid == NULL || out_sid == NULL ||
+    if (pid <= 1 || out_ppid == NULL || out_pgid == NULL ||
         out_is_zombie == NULL || out_start_sec == NULL || out_start_usec == NULL) {
         return -1;
     }
@@ -490,12 +488,6 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     }
     *out_ppid = (int32_t)bsd.pbi_ppid;
     *out_pgid = (int32_t)bsd.pbi_pgid;
-    pid_t sid = include_sid ? getsid((pid_t)pid) : (pid_t)-1;
-    /* A zombie has no live subtree to discover through its session membership. */
-    if (include_sid && sid < 0 && bsd.pbi_status != 5U) {
-        return errno != 0 ? errno : EIO;
-    }
-    *out_sid = sid >= 0 ? (int32_t)sid : -1;
     /* SZOMB == 5 in XNU <sys/proc.h>. */
     *out_is_zombie = (bsd.pbi_status == 5U) ? 1 : 0;
     *out_start_sec = bsd.pbi_start_tvsec;
@@ -503,10 +495,8 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
     return 0;
 #else
     (void)pid;
-    (void)include_sid;
     (void)out_ppid;
     (void)out_pgid;
-    (void)out_sid;
     (void)out_is_zombie;
     (void)out_start_sec;
     (void)out_start_usec;

@@ -175,7 +175,6 @@ public shared class ProcessTreeScanner {
                 pid,
                 out _,
                 out pgid,
-                out _,
                 out isZombie,
                 out let startSec,
                 out let startUsec
@@ -383,8 +382,8 @@ public shared class ProcessTreeScanner {
             }
         }
         if let ownedSid = sid {
-            // Darwin has no supported session filter. getsid does not require the full,
-            // same-user BSD info needed for identity; only read that info for candidates.
+            // Darwin has no supported session filter. getsid prefilters without the
+            // same-user restriction of BSD identity reads.
             if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinAllPids, 0, out let pids) &&
                 pids.Contains(Environment.ProcessId) {
                 for pid in pids {
@@ -394,8 +393,16 @@ public shared class ProcessTreeScanner {
                     let observedSid = UnixPtyNative.DarwinGetSessionId(pid)
                     if observedSid == ownedSid {
                         let _ = pending.Add(pid)
-                    } else if observedSid < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
-                        complete = false
+                    } else if observedSid < 0 {
+                        if Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
+                            complete = false
+                        } else {
+                            // getsid can lose sight of a process before BSD info sees it exit.
+                            let (state, _) = ReadSnapshotEntry(pid, out let zombie)
+                            if state != ProcessReadState.Disappeared && !zombie {
+                                complete = false
+                            }
+                        }
                     }
                 }
             } else {
@@ -405,7 +412,7 @@ public shared class ProcessTreeScanner {
         let snapshot = ReadDarwinCandidates(
             rootPid, pgid, sid, tracked, evidence, pending,
             (pid int32) -> {
-                let (state, entry) = ReadSnapshotEntry(pid, out let zombie, sid != nil)
+                let (state, entry) = ReadSnapshotEntry(pid, out let zombie)
                 return (state, entry, zombie)
             },
             (parent DescendantEntry) -> {
@@ -416,7 +423,8 @@ public shared class ProcessTreeScanner {
                 return (ok && VerifyCapturedIdentity(parent, retireIdentity), children)
             },
             (parent DescendantEntry) -> VerifyCapturedIdentity(parent, retireIdentity),
-            observeIdentity
+            observeIdentity,
+            (pid int32) -> UnixPtyNative.DarwinGetSessionId(pid)
         )
         return ProcessSnapshot(snapshot.Entries, complete && snapshot.Complete)
     }
@@ -427,7 +435,8 @@ public shared class ProcessTreeScanner {
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
         listChildren Func[DescendantEntry, (bool, []int32)],
         verifyParent Func[DescendantEntry, bool],
-        observeIdentity Action[int32, string?]? = nil
+        observeIdentity Action[int32, string?]? = nil,
+        readSessionId Func[int32, int32]? = nil
     ) ProcessSnapshot {
         let entries = Dictionary[int32, ProcessSnapshotEntry]()
         let expanded = HashSet[(int32, string)]()
@@ -472,7 +481,15 @@ public shared class ProcessTreeScanner {
                 source = previous.Source
             }
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
-            let inSession = sid != nil && entry.SessionId == sid.Value
+            var observedSid = entry.SessionId
+            if sid != nil && !zombie && readSessionId != nil {
+                observedSid = readSessionId(pid)
+                if observedSid < 0 {
+                    // This is missing membership evidence, not a missing identity.
+                    complete = false
+                }
+            }
+            let inSession = sid != nil && observedSid == sid.Value
             // Darwin start tokens use wall time, so only equality establishes identity.
             if pid != rootPid {
                 if inGroup {
@@ -512,7 +529,7 @@ public shared class ProcessTreeScanner {
                 continue
             }
             entries[pid] = ProcessSnapshotEntry(
-                pid, entry.ParentPid, entry.ProcessGroupId, entry.SessionId, entry.StartTimeToken, retain
+                pid, entry.ParentPid, entry.ProcessGroupId, observedSid, entry.StartTimeToken, retain
             )
             if zombie {
                 continue
@@ -545,7 +562,7 @@ public shared class ProcessTreeScanner {
         return ProcessSnapshot(entries.Values.ToArray(), complete)
     }
 
-    private func ReadSnapshotEntry(pid int32, out zombie bool, includeSession bool = false) (ProcessReadState, ProcessSnapshotEntry?) {
+    private func ReadSnapshotEntry(pid int32, out zombie bool) (ProcessReadState, ProcessSnapshotEntry?) {
         zombie = false
         if OperatingSystem.IsLinux() {
             let result = ReadLinuxProcStat(pid, out let state, out let parent, out let group, out let sid, out let start)
@@ -553,15 +570,15 @@ public shared class ProcessTreeScanner {
             return (result, if result == ProcessReadState.Present { ProcessSnapshotEntry(pid, parent, group, sid, start) } else { nil })
         }
         let error = S3PtyShimNative.DarwinProcInfo(
-            pid, if includeSession { 1 } else { 0 }, out let ppid, out let pgid, out let sid, out let dead, out let sec, out let usec
+            pid, out let ppid, out let pgid, out let dead, out let sec, out let usec
         )
         if error != 0 {
-            return (if error == UnixPtyNative.Esrch || error == UnixPtyNative.ENoEnt {
+            return (if error == UnixPtyNative.Esrch {
                 ProcessReadState.Disappeared
             } else { ProcessReadState.Failed }, nil)
         }
         zombie = dead != 0
-        return (ProcessReadState.Present, ProcessSnapshotEntry(pid, ppid, pgid, sid, FormatDarwinStartTimeToken(sec, usec)))
+        return (ProcessReadState.Present, ProcessSnapshotEntry(pid, ppid, pgid, -1, FormatDarwinStartTimeToken(sec, usec)))
     }
 
     internal func ObserveCapturedProcess(entry DescendantEntry) CapturedProcessState {
@@ -741,7 +758,6 @@ public shared class ProcessTreeScanner {
             out _,
             out _,
             out _,
-            out _,
             out let startSec,
             out let startUsec
         ) {
@@ -753,7 +769,6 @@ public shared class ProcessTreeScanner {
     private func IsMacOSZombie(pid int32) bool {
         if UnixPtyNative.TryGetDarwinProcInfo(
             pid,
-            out _,
             out _,
             out _,
             out let isZombie,

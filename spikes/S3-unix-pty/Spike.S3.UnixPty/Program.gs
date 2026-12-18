@@ -734,13 +734,15 @@ public shared class SpikeS3AcceptanceChecks {
         evidence Dictionary[int32, DarwinMembershipEvidence],
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
         listChildren Func[DescendantEntry, (bool, []int32)],
-        pending IEnumerable[int32]? = nil
+        pending IEnumerable[int32]? = nil,
+        readSessionId Func[int32, int32]? = nil
     ) bool {
         let tracked = tracker.Active()
         let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
             10, 10, 10, tracked, evidence, pending ?? Array.Empty[int32](), read, listChildren,
             (_ DescendantEntry) -> true,
-            (pid int32, token string?) -> tracker.ObserveIdentity(pid, token)
+            (pid int32, token string?) -> tracker.ObserveIdentity(pid, token),
+            readSessionId
         )
         for entry in ProcessTreeScanner.CaptureVerifiedDescendants(
             10, 10, 10, tracked, () -> snapshot.Entries, (_ DescendantEntry) -> true
@@ -748,6 +750,35 @@ public shared class SpikeS3AcceptanceChecks {
             tracker.Record(entry)
         }
         return snapshot.Complete
+    }
+
+    public func VerifyDarwinSidLookupDoesNotRetireIdentity() {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let member = DescendantEntry(20, 1, "20")
+        for step in 0 ... 2 {
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                if pid == 10 {
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, -1, "10"), true)
+                }
+                if step == 2 {
+                    return (ProcessReadState.Disappeared, nil, false)
+                }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(20, 1, 20, -1, "20"), false)
+            }, (_ DescendantEntry) -> (true, Array.Empty[int32]()),
+            if step == 0 { []int32{20} } else { Array.Empty[int32]() },
+            (_ int32) -> {
+                if step == 0 {
+                    return 10
+                }
+                Marshal.SetLastPInvokeError(UnixPtyNative.Esrch)
+                return -1
+            })
+            if complete != (step != 1) || tracker.IsActive(member) != (step != 2) ||
+                evidence.ContainsKey(20) != (step != 2) {
+                throw InvalidOperationException("SID lookup failure must veto the scan without retiring the BSD identity.")
+            }
+        }
     }
 
     public func VerifyDarwinParentQueryHandoff() {

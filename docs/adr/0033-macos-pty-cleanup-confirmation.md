@@ -23,7 +23,11 @@ candidate. A root exit status is not a cleanup result.
   known subtree discovery. When the launch owns a private session, use
   `getsid` on the PID list to find candidates in other groups in that session.
   Stdio-only mode does not own its shared session and does not expand into it.
-  Read full identity metadata only for these candidates and tracked PIDs.
+  Read full identity metadata for candidates and tracked PIDs, or to check a
+  PID whose session lookup returned `ESRCH`. `getsid` can stop seeing an
+  exiting process before BSD info confirms it is gone or a zombie. Failed SID
+  lookup cannot retire an identity and makes unresolved session membership
+  unconfirmed for a live or unreadable candidate.
   An identity is durably owned only when a read binds its start token to
   membership in the owned group or session, or to a parent whose owned
   identity is verified around the parent query and at binding. Darwin start

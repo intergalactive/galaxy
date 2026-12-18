@@ -332,10 +332,10 @@ public shared class VerdictValidator {
                     )
                 }
                 if sliceCol >= 0 &&
-                   !string.Equals(SpikeCheckConstants.CleanCell(sliceSource), "none", StringComparison.OrdinalIgnoreCase) &&
+                   !string.Equals(SpikeCheckConstants.CleanCell(sliceSource), "None", StringComparison.Ordinal) &&
                    !SpikeCheckConstants.ContainsWaitingSliceId(sliceSource) {
                     errors.Add(
-                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm') or explicitly record 'none'."
+                        "$sourceName:$lineNumber: G# gap row must name a first waiting slice ID (format 'Pnn.mm') or explicitly record 'None'."
                     )
                 }
             }

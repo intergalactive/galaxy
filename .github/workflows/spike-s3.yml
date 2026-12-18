@@ -1,0 +1,34 @@
+name: Spike S3 - Unix PTY
+
+on:
+  pull_request:
+    paths:
+      - "spikes/S3-unix-pty/**"
+      - ".github/workflows/spike-s3.yml"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
+      - "ci/runners.md"
+      - "tools/Galaxy.SpikeCheck/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/S3-unix-pty/**"
+      - ".github/workflows/spike-s3.yml"
+      - ".github/workflows/spike.yml"
+      - ".github/workflows/spike-target.yml"
+      - "ci/runners.md"
+      - "tools/Galaxy.SpikeCheck/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-s3:
+    uses: ./.github/workflows/spike.yml
+    with:
+      spike_id: S3
+      project_path: spikes/S3-unix-pty/Spike.S3.Tests/Spike.S3.Tests.gsproj
+      run_mode: test
+      os_scope: unix

@@ -63,7 +63,7 @@ public shared class ReplayRequestComparer {
         let diffs = List[ReplayDifference]()
         CompareProperties("$" + ".response_format", expected.HasResponseFormat, expected.ResponseFormat,
             actual.HasResponseFormat, actual.ResponseFormat, diffs)
-        CompareMessages(expected.Messages, actual.Messages, diffs)
+        CompareMessages(expected, actual, diffs)
         return ReplayComparisonResult(diffs)
     }
 
@@ -77,10 +77,23 @@ public shared class ReplayRequestComparer {
         return Compare(left, right)
     }
 
-    private func CompareMessages(expected JsonArray, actual JsonArray, diffs List[ReplayDifference]) {
+    private func CompareMessages(expectedRequest NormalizedReplayRequest, actualRequest NormalizedReplayRequest, diffs List[ReplayDifference]) {
+        let expected = expectedRequest.Messages
+        let actual = actualRequest.Messages
         let common = Math.Min(expected.Count, actual.Count)
         for i in 0 ... common {
-            CompareNodes("$" + ".messages[$i]", expected[i], actual[i], diffs)
+            let path = "$" + ".messages[$i]"
+            let start = diffs.Count
+            CompareNodes(path, expected[i], actual[i], diffs)
+            if diffs.Count == start {
+                let expectedInterrupted = expectedRequest.ToolInterruptions.Contains(i)
+                let actualInterrupted = actualRequest.ToolInterruptions.Contains(i)
+                if expectedInterrupted != actualInterrupted {
+                    diffs.Add(ReplayDifference(path + ".content", ReplayDifferenceKind.ValueMismatch,
+                        if expectedInterrupted { "<recorded interruption>" } else { "<ordinary result>" },
+                        if actualInterrupted { "<recorded interruption>" } else { "<ordinary result>" }))
+                }
+            }
         }
         if expected.Count > actual.Count {
             diffs.Add(ReplayDifference(

@@ -7,9 +7,10 @@ import System.Text.RegularExpressions
 internal shared class ReplayPathTokens {
     internal const nameCharacters string = "\\p{L}\\p{N}\\p{M}\\p{Cs}_"
     internal const componentStart string = "[" + nameCharacters + ".~@(\\[]"
+    internal const leftBoundary string = "(?<![" + nameCharacters + "./\\\\:<-])"
 
     private let absoluteStart Regex = Regex(
-        "(?<![" + nameCharacters + "./\\\\:<-])(?:" + Regex.Escape(ReplayPlaceholders.Workdir) +
+        leftBoundary + "(?:" + Regex.Escape(ReplayPlaceholders.Workdir) +
         "/|[A-Za-z]:[\\\\/]|\\\\\\\\(?=" + componentStart + ")|//?(?=" + componentStart + "))",
         RegexOptions.CultureInvariant
     )
@@ -40,14 +41,9 @@ internal shared class ReplayPathTokens {
 
     internal func ScanEnd(text string, pathStart int32, tailStart int32) int32 {
         let quote = QuoteBefore(text, pathStart)
-        if quote != '\0' {
-            var close = tailStart
-            while close < text.Length && text[close] != '\r' && text[close] != '\n' {
-                if text[close] == quote {
-                    return close
-                }
-                close += 1
-            }
+        let close = FindClosingQuote(text, tailStart, quote)
+        if close >= 0 {
+            return close
         }
 
         var end = tailStart
@@ -104,10 +100,45 @@ internal shared class ReplayPathTokens {
 
     private func IsQuote(c char) bool -> c == '"' || c == '\'' || c == '`'
 
+    private func FindClosingQuote(text string, tailStart int32, quote char) int32 {
+        if quote != '\0' {
+            for i in tailStart ... text.Length {
+                if text[i] == '\r' || text[i] == '\n' {
+                    break
+                }
+                if text[i] == quote {
+                    return i
+                }
+            }
+        }
+        return -1
+    }
+
     // Linear backward scan from a known session-state anchor when no catalog path slot is available.
-    internal func FindPathStart(text string, anchorIndex int32) int32 {
+    internal func FindPathStart(text string, anchorIndex int32, tailStart int32, lowerBound int32, exactEnd bool = false) int32 {
         var i = anchorIndex
-        while i > 0 {
+        let terminalQuote = if exactEnd && tailStart < text.Length && IsQuote(text[tailStart]) { text[tailStart] } else { '\0' }
+        var seenQuotes = 0
+        while i > lowerBound && (!exactEnd || terminalQuote != '\0') {
+            let c = text[i - 1]
+            if c == '\r' || c == '\n' || c == '<' || c == '>' {
+                break
+            }
+            if IsQuote(c) && (!exactEnd || c == terminalQuote) {
+                let bit = if c == '"' { 1 } else if c == '\'' { 2 } else { 4 }
+                if (seenQuotes & bit) == 0 && StartsAbsolutePath(text, i) &&
+                   (exactEnd || FindClosingQuote(text, tailStart, c) >= 0) {
+                    return i
+                }
+                if exactEnd {
+                    break
+                }
+                seenQuotes = seenQuotes | bit
+            }
+            i -= 1
+        }
+        i = anchorIndex
+        while i > lowerBound {
             let c = text[i - 1]
             if IsHardDelimiter(c) {
                 break

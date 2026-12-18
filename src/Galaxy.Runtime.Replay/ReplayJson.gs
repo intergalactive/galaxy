@@ -424,25 +424,22 @@ internal shared class ReplayJson {
         if canonical == "/" {
             // Root Unix workdir: skip canonical paths, closing tags, URLs, and math spaces.
             return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
-                ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:<-])(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
+                ")" + ReplayPathTokens.leftBoundary + "(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
                 "(?=$|\\.(?:$|\\s)|[^" + ReplayPathTokens.nameCharacters + "./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
                 "))(?:(?<=\")/(?=\")|(?<=')/(?=')|(?<=`)/(?=`)|/(?=" +
                 ReplayPathTokens.componentStart + "|\\z))", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
             let drive = Regex.Escape(canonical.Substring(0, 2))
-            return Regex("(?<![" + ReplayPathTokens.nameCharacters + "\\\\/:])" + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            return Regex(ReplayPathTokens.leftBoundary + drive + "[\\\\/]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         }
         let segments = canonical.Split('/')
         let windows = IsWindowsDirectory(directory, windowsPathFlavor)
         let builder = StringBuilder()
-        if canonical.StartsWith("//", StringComparison.Ordinal) {
-            let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:-])")
-        } else if canonical.StartsWith('/') {
-            let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")(?<![" + ReplayPathTokens.nameCharacters + "./\\\\-])")
-        } else {
-            let _ = builder.Append("(?<![" + ReplayPathTokens.nameCharacters + "\\\\/:])")
+        if canonical.StartsWith('/') {
+            let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")")
         }
+        let _ = builder.Append(ReplayPathTokens.leftBoundary)
         for i in 0 ... segments.Length {
             if i > 0 {
                 let _ = builder.Append(if windows { "[\\\\/]" } else { "/" })

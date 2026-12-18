@@ -90,6 +90,7 @@ public class ReplayRequestInput {
     public let Headers IReadOnlyDictionary[string, string]?
     public let Endpoint string?
     internal var IsNormalizedReplay bool = false
+    internal var ToolInterruptions IReadOnlySet[int32]? = nil
 
     public init(
         body JsonObject,
@@ -144,12 +145,15 @@ public class NormalizedReplayRequest {
     public let ResponseFormat JsonNode?
     public let HasResponseFormat bool
     public let Mappings ReplayNormalizationMappings
+    internal let ToolInterruptions IReadOnlySet[int32]
 
-    internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings) {
+    internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings,
+                  toolInterruptions IReadOnlySet[int32]) {
         Messages = messages
         ResponseFormat = responseFormat
         HasResponseFormat = hasResponseFormat
         Mappings = mappings
+        ToolInterruptions = toolInterruptions
     }
 
     public func ToJsonObject() JsonObject {
@@ -167,6 +171,7 @@ public class NormalizedReplayRequest {
     public func ToReplayInput() ReplayRequestInput {
         let input = ReplayRequestInput(ToJsonObject())
         input.IsNormalizedReplay = true
+        input.ToolInterruptions = ToolInterruptions
         return input
     }
 }

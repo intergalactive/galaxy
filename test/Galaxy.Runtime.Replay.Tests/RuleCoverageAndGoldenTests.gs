@@ -515,12 +515,10 @@ public class RuleCoverageAndGoldenTests {
     }
 
     @Fact
-    public func BuiltInNormalizationIsIdempotentAcrossGoldenCorpus() {
+    public func NormalizationIsIdempotentAcrossAllRuleGoldens() {
         for testCase in cases {
             let normalized = ReplayRequestNormalizer.NormalizeJson(testCase.BeforeJson, testCase.Options, testCase.Headers, testCase.Endpoint)
-            let first = normalized.ToJson()
-            let second = ReplayRequestNormalizer.Normalize(normalized.ToReplayInput(), testCase.Options).ToJson()
-            Assert.True(first == second, "[${testCase.RuleId}: ${testCase.Label}]\nFirst: $first\nSecond: $second")
+            ReplayRequestNormalizer.AssertFixedPoint(normalized, testCase.Options, "[${testCase.RuleId}: ${testCase.Label}]")
         }
     }
 
@@ -540,7 +538,15 @@ public class RuleCoverageAndGoldenTests {
     private func BuildExpectedFromRaw(expectedJson string, mappings ReplayNormalizationMappings) NormalizedReplayRequest {
         if JsonNode.Parse(expectedJson) is JsonObject root && root["messages"] is JsonArray messages {
             let hasResponseFormat = root.TryGetPropertyValue("response_format", out let rf)
-            return NormalizedReplayRequest(messages, rf, hasResponseFormat, mappings)
+            let interruptions = HashSet[int32]()
+            let canonical = InterfaceStrings.Format(StringKeys.S18_019)
+            for i in 0 ... messages.Count {
+                if messages[i] is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" &&
+                   ReplayJson.TryGetString(msg["content"], out let text) && text == canonical {
+                    let _ = interruptions.Add(i)
+                }
+            }
+            return NormalizedReplayRequest(messages, rf, hasResponseFormat, mappings, interruptions)
         }
         throw InvalidOperationException("Expected golden must be a JSON object with messages.")
     }

@@ -68,9 +68,14 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
                 let quote = ReplayPathTokens.QuoteBefore(text, 1)
                 var pathStart = if knownPath {
                     if quote != '\0' && text.EndsWith(quote) { 1 } else { 0 }
-                } else { ReplayPathTokens.FindPathStart(text, anchorIdx) }
+                } else { ReplayPathTokens.FindPathStart(text, anchorIdx, endIdx, cursor, exactEnd: true) }
                 if pathStart < cursor {
                     pathStart = cursor
+                }
+                if pathStart > 0 && text[pathStart - 1] == '<' {
+                    let _ = output.Append(text, cursor, endIdx - cursor)
+                    cursor = endIdx
+                    continue
                 }
                 let _ = output.Append(text, cursor, pathStart - cursor)
                 let _ = output.Append(ReplayPlaceholders.SpillFilePath)
@@ -129,6 +134,9 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
     public prop Order int32 -> 38
 
     public func Apply(state ReplayNormalizationState) {
+        if state.IsNormalizedReplay {
+            return
+        }
         let canonical = CatalogRecognizers.InterruptedToolText()
         for msg in state.OriginalToolInterruptions {
             state.TransformMessageTextParts(msg, _ -> canonical, soleText: true)
@@ -226,7 +234,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
         let aliasedPattern = if aliasedSession == canonicalSession ||
             !aliasedSession.StartsWith(ReplayPlaceholders.Workdir, StringComparison.Ordinal) { nil } else {
             let tail = Regex.Escape(aliasedSession.Substring(ReplayPlaceholders.Workdir.Length))
-            Regex("(?<![" + ReplayPathTokens.nameCharacters + "./\\\\:<-])" + Regex.Escape(ReplayPlaceholders.Workdir) +
+            Regex(ReplayPathTokens.leftBoundary + Regex.Escape(ReplayPlaceholders.Workdir) +
                 (if state.WindowsSessionDirectory { "(?i:$tail)" } else { tail }), RegexOptions.CultureInvariant)
         }
         state.TransformToolTexts(nil, text -> {
@@ -281,9 +289,14 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 continue
             }
             let anchorIdx = idStart - 15
-            var pathStart = ReplayPathTokens.FindPathStart(text, anchorIdx)
+            var pathStart = ReplayPathTokens.FindPathStart(text, anchorIdx, afterMarker + 1, cursor)
             if pathStart < cursor {
                 pathStart = cursor
+            }
+            if pathStart > 0 && text[pathStart - 1] == '<' {
+                let _ = output.Append(text, cursor, afterMarker - cursor)
+                cursor = afterMarker
+                continue
             }
             let fileEnd = ReplayPathTokens.ScanEnd(text, pathStart, afterMarker + 1)
             let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')

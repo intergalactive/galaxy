@@ -61,7 +61,8 @@ reflection.
      tool-call argument serialization preserves JSON key order and normalizes
      empty arguments to `{}`.
    - Path rules share lexical boundaries for quoted paths with spaces,
-     adjacent paths in lists, and Unicode path components. Relative-path
+     adjacent paths in lists, and Unicode path components. Free-text path
+     matchers exclude tag and identifier prefixes. Relative-path
      rules leave absolute paths and canonical workdir tokens alone. Match
      Windows drive and backslash UNC paths case-insensitively and Unix paths
      case-sensitively, with literal backslashes, on every host. With an
@@ -84,8 +85,10 @@ reflection.
      text parts, including structured parts inside a memory block. Image and
      JSON boundaries still apply to notice stripping after flattening. Whole
      tool interruption forms require a scalar or one text part. Classify
-     the original result, before rewriting; `ToReplayInput()` does not
-     reclassify already-normalized results. Per
+     the original result, before rewriting. Comparison preserves that
+     classification even when a rewrite produces identical text.
+     `ToReplayInput()` carries the original classification separately
+     from the wire JSON. Per
      [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the
      exact set is `S18-019` (alias `S03-001`), `S05-033`, `S08-012` with a
      complete JSON argument and `S05-033` as its message, both `S05-006`
@@ -115,8 +118,10 @@ reflection.
      payload allocates aliases; retained envelopes keep their other fields
      eligible. Notice-only messages that will be
      dropped do not split parallel tool runs for alias allocation.
-     Scan skill blocks across adjacent user
-     text parts without crossing memory, image, or structured JSON boundaries.
+     Scan skill blocks across adjacent user text parts without crossing
+     memory, image, or structured JSON boundaries. Remove frontmatter only
+     beneath the base-directory header at the start of the skill body.
+     Strip the leading plan marker only on the first pass.
      Aliases only change identity attributes and
      MCP URIs under the declared skill root on that server, not other resources
      or instructions.

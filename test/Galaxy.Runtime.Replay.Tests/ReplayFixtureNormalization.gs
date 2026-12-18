@@ -22,11 +22,18 @@ internal shared class ReplayRequestNormalizer {
             let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: basis.SessionDirectory,
                 windowsPathFlavor: basis.WindowsPathFlavor)
             let normalized = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, builtIns)
-            let first = normalized.ToJson()
-            let second = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(normalized.ToReplayInput(), builtIns).ToJson()
-            Assert.True(first == second, "Working directory: $root\nFirst: $first\nSecond: $second")
+            AssertFixedPoint(normalized, builtIns, "Working directory: $root")
         }
         return Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, options)
+    }
+
+    internal func AssertFixedPoint(normalized NormalizedReplayRequest, options ReplayNormalizationOptions, label string) {
+        let again = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(normalized.ToReplayInput(), options)
+        let first = normalized.ToJson()
+        let second = again.ToJson()
+        Assert.True(first == second, "$label\nFirst: $first\nSecond: $second")
+        let comparison = Galaxy.Runtime.Replay.ReplayRequestComparer.Compare(normalized, again)
+        Assert.True(comparison.IsEqual, "$label\n${comparison.FormatReport()}")
     }
 }
 

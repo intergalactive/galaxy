@@ -21,6 +21,7 @@ public class ReplayNormalizationState {
     internal let Headers IReadOnlyDictionary[string, string]?
     internal let Endpoint string?
     internal let IsNormalizedReplay bool
+    internal let ReplayToolInterruptions IReadOnlySet[int32]?
     internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
@@ -60,6 +61,7 @@ public class ReplayNormalizationState {
         Headers = input.Headers
         Endpoint = input.Endpoint
         IsNormalizedReplay = input.IsNormalizedReplay
+        ReplayToolInterruptions = input.ToolInterruptions
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
         CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory, options.WindowsPathFlavor)
@@ -448,6 +450,12 @@ public class ReplayNormalizationState {
             McpSkillHashMap,
             McpManifestMap
         )
-        return NormalizedReplayRequest(Messages, ResponseFormat, HasResponseFormat, mappings)
+        let interruptions = HashSet[int32]()
+        for i in 0 ... Messages.Count {
+            if Messages[i] is JsonObject msg && OriginalToolInterruptions.Contains(msg) {
+                let _ = interruptions.Add(i)
+            }
+        }
+        return NormalizedReplayRequest(Messages, ResponseFormat, HasResponseFormat, mappings, interruptions)
     }
 }

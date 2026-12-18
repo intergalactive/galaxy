@@ -110,17 +110,17 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Order int32 -> 32
 
     private let multiSegmentPath Regex = Regex(
-        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])(?:\\.{1,2}|[" +
+        ReplayPathTokens.leftBoundary + "(?:\\.{1,2}|[" +
         ReplayPathTokens.nameCharacters + ".-]+)(?:\\\\[" + ReplayPathTokens.nameCharacters + ".-]+){2,}",
         RegexOptions.CultureInvariant
     )
     private let dotRelativePath Regex = Regex(
-        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])\\.{1,2}\\\\[" +
+        ReplayPathTokens.leftBoundary + "\\.{1,2}\\\\[" +
         ReplayPathTokens.nameCharacters + ".-]+(?:\\\\[" + ReplayPathTokens.nameCharacters + ".-]+)*",
         RegexOptions.CultureInvariant
     )
     private let singleSlashWithExtension Regex = Regex(
-        "(?<![" + ReplayPathTokens.nameCharacters + ".:/\\\\-])[" + ReplayPathTokens.nameCharacters +
+        ReplayPathTokens.leftBoundary + "[" + ReplayPathTokens.nameCharacters +
         ".-]+\\\\[" + ReplayPathTokens.nameCharacters + "-]+\\.[" + ReplayPathTokens.nameCharacters + "]+",
         RegexOptions.CultureInvariant
     )

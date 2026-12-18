@@ -63,17 +63,78 @@ public class ReplayNormalizationBehaviorTests {
 
     @Fact
     public func AgentAliasingDoesNotManufactureAnInterruption() {
-        let aborted = InterfaceStrings.Format(StringKeys.S05_033)
-        let args = JsonValue.Create("{\"name\":${JsonValue.Create(aborted).ToJsonString()}}").ToJsonString()
-        let prefix = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"task\",\"type\":\"function\"," +
-            "\"function\":{\"name\":\"task\",\"arguments\":$args}}]}," +
-            "{\"role\":\"tool\",\"tool_call_id\":\"task\",\"content\":\"agent_id: raw-agent\"},"
-        let request = prefix + "{\"role\":\"tool\",\"content\":\"raw-agent\"}]}"
-        let interrupted = prefix + "{\"role\":\"tool\",\"content\":${JsonValue.Create(aborted).ToJsonString()}}]}"
-        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
-        Assert.Equal(aborted, normalized.Messages[2]!!["content"]!!.GetValue[string]())
-        Assert.False(ReplayRequestComparer.CompareRaw(request, interrupted).IsEqual)
-        Assert.Equal(normalized.ToJson(), ReplayRequestNormalizer.Normalize(normalized.ToReplayInput()).ToJson())
+        for aborted in []string{InterfaceStrings.Format(StringKeys.S05_033), InterfaceStrings.Format(StringKeys.S18_019)} {
+            let args = JsonValue.Create("{\"name\":${JsonValue.Create(aborted).ToJsonString()}}").ToJsonString()
+            let prefix = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"task\",\"type\":\"function\"," +
+                "\"function\":{\"name\":\"task\",\"arguments\":$args}}]}," +
+                "{\"role\":\"tool\",\"tool_call_id\":\"task\",\"content\":\"agent_id: raw-agent\"},"
+            let request = prefix + "{\"role\":\"tool\",\"content\":\"raw-agent\"}]}"
+            let interrupted = prefix + "{\"role\":\"tool\",\"content\":${JsonValue.Create(aborted).ToJsonString()}}]}"
+            let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+            Assert.Equal(aborted, normalized.Messages[2]!!["content"]!!.GetValue[string]())
+            Assert.False(ReplayRequestComparer.CompareRaw(request, interrupted).IsEqual)
+            let genuine = ReplayRequestNormalizer.NormalizeJson(interrupted)
+            let diff = ReplayRequestComparer.Compare(ReplayRequestNormalizer.Normalize(normalized.ToReplayInput()),
+                ReplayRequestNormalizer.Normalize(genuine.ToReplayInput()))
+            Assert.False(diff.IsEqual)
+        }
+    }
+
+    @Fact
+    public func LateResultNormalizerCannotEraseInterruptionProvenance() {
+        let canonical = InterfaceStrings.Format(StringKeys.S18_019)
+        let options = ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{
+            ReplayToolResultNormalizer.ForTool("collision", "view", _ -> canonical)
+        })
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"view\",\"content\":"
+        let genuine = input + JsonValue.Create(canonical).ToJsonString() + "}]}"
+        Assert.False(ReplayRequestComparer.CompareRaw(input + "\"ordinary\"}]}", genuine, options).IsEqual)
+    }
+
+    @Fact
+    public func ASecondPlanMarkerIsLiteralOnBothPasses() {
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("[[PLAN]] [[PLAN]] Instructions"))
+        Assert.Equal("[[PLAN]] Instructions", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func SkillFrontmatterOnlyStartsAtTheBodyHeader() {
+        let example = "Base directory for this skill: /example\n---\nexample: yes\n---\n"
+        let body = "<skill-context>\nExample:\n$example</skill-context>"
+        let header = "<skill-context>\nBase directory for this skill: /actual\n"
+        let adjacentFence = "---\nexample: yes\n---\n"
+        for (raw, expected) in [](string, string){
+            (body, body),
+            (header + "---\n---\n" + adjacentFence + "</skill-context>", header + adjacentFence + "</skill-context>")
+        } {
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(raw))
+            Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
+    public func FreeTextPathsDoNotMatchInsideMarkupOrIdentifiers() {
+        for workdir in []string{"/workspace", "C:\\", "C:\\workspace", "\\\\HOST\\share"} {
+            let text = "</$workdir> tag=<$workdir> identifier$workdir real \"$workdir\""
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text), ReplayNormalizationOptions(workingDirectory: workdir))
+            Assert.Equal("</$workdir> tag=<$workdir> identifier$workdir real \"${ReplayPlaceholders.Workdir}\"",
+                normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+        let relative = "tag=<path\\to\\file.gs>; path\\to\\file.gs"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(relative))
+        Assert.Equal("tag=<path\\to\\file.gs>; path/to/file.gs", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func SpillAndClearedFallbacksKeepQuotedPathsWhole() {
+        let spill = "Saved at \"/home/Jane Doe/session-state/temp/123-galaxy-tool-output-abc.txt\""
+        let cleared = "<cleared_tool_result>Saved at '/home/Jane Doe/session-state/id/cleared-results/view output.txt'</cleared_tool_result>"
+        let payload = "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonValue.Create(spill).ToJsonString()}}," +
+            "{\"role\":\"tool\",\"content\":${JsonValue.Create(cleared).ToJsonString()}}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(payload)
+        Assert.Equal("Saved at \"${ReplayPlaceholders.SpillFilePath}\"", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("<cleared_tool_result>Saved at '${ReplayPlaceholders.ClearedResultsPath}view output.txt'</cleared_tool_result>",
+            normalized.Messages[1]!!["content"]!!.GetValue[string]())
     }
 
     @Fact

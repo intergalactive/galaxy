@@ -351,6 +351,9 @@ internal class StripLeadingPlanMarkerRule : IReplayNormalizationRule {
     private let planPrefix Regex = Regex("^\\s*\\[\\[PLAN\\]\\]\\s*", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
+        if state.IsNormalizedReplay {
+            return
+        }
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "user" {
                 if state.UserParts.TryGetValue(msg, out let parts) {
@@ -463,11 +466,14 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
 
     private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
     private let frontmatter Regex = Regex(
-        "(Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
+        "(\\A<skill-context\\b[^>]*>\\s*Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
         RegexOptions.CultureInvariant
     )
 
     public func Apply(state ReplayNormalizationState) {
+        if state.IsNormalizedReplay {
+            return
+        }
         state.TransformUserTexts(text -> skillBlock.Replace(text, m ->
             frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false, joinPlainParts: true)
     }

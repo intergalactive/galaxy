@@ -478,6 +478,9 @@ internal shared class S3PtyShimNative {
         out startUsec uint64
     ) int32;
 
+    @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_short_status")
+    internal func DarwinShortStatus(pid int32, out isZombie int32) int32;
+
     @LibraryImport("s3_pty_shim", EntryPoint: "s3_pty_darwin_list_pids")
     internal func DarwinListPids(
         mode int32,

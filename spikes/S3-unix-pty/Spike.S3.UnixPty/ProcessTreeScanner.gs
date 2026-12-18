@@ -98,7 +98,7 @@ public shared class ProcessTreeScanner {
     // On Linux: reads ONLY /proc/<pid>/stat (never /proc/<pid>/cmdline).
     // On macOS: use kernel membership queries before reading a candidate's start-time identity.
     public func CaptureDescendantsDeepestFirst(rootPid int32) []DescendantEntry {
-        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, Array.Empty[DescendantEntry](), out _)
+        return CaptureSessionDescendantsDeepestFirst(rootPid, -1, nil, nil, Array.Empty[DescendantEntry](), out _)
     }
 
     // Captures descendants reachable from rootPid as well as any surviving members of processGroupId
@@ -108,18 +108,21 @@ public shared class ProcessTreeScanner {
         rootPid int32,
         processGroupId int32,
         sessionId int32?,
+        linuxSessionStart string?,
         tracked []DescendantEntry,
         out complete bool,
         adoptionRootPid int32 = -1,
         isRootStillBound Func[bool]? = nil,
         darwinMembership Dictionary[int32, DarwinMembershipEvidence]? = nil,
+        darwinPending Dictionary[int32, string?]? = nil,
         observeIdentity Action[int32, string?]? = nil,
         retireIdentity Action[DescendantEntry]? = nil
     ) []DescendantEntry {
         let snapshot = if OperatingSystem.IsMacOS() {
             ReadProcessSnapshotMacOS(
                 rootPid, processGroupId, sessionId, tracked,
-                darwinMembership ?? Dictionary[int32, DarwinMembershipEvidence](), observeIdentity, retireIdentity
+                darwinMembership ?? Dictionary[int32, DarwinMembershipEvidence](),
+                darwinPending ?? Dictionary[int32, string?](), observeIdentity, retireIdentity
             )
         } else if OperatingSystem.IsLinux() {
             ReadProcessSnapshotLinux(observeIdentity)
@@ -137,7 +140,7 @@ public shared class ProcessTreeScanner {
                 verified = verified && matches
                 return matches
             },
-            adoptionRootPid, OperatingSystem.IsLinux()
+            adoptionRootPid, OperatingSystem.IsLinux(), linuxSessionStart
         )
         let expectedLinuxRoot = OperatingSystem.IsLinux() && rootPid > 1 && adoptionRootPid > 1
         complete = snapshot.Complete && verified &&
@@ -367,7 +370,8 @@ public shared class ProcessTreeScanner {
 
     private func ReadProcessSnapshotMacOS(
         rootPid int32, pgid int32, sid int32?, tracked []DescendantEntry,
-        evidence Dictionary[int32, DarwinMembershipEvidence], observeIdentity Action[int32, string?]?,
+        evidence Dictionary[int32, DarwinMembershipEvidence], unresolved Dictionary[int32, string?],
+        observeIdentity Action[int32, string?]?,
         retireIdentity Action[DescendantEntry]?
     ) ProcessSnapshot {
         let pending = HashSet[int32]()
@@ -391,26 +395,20 @@ public shared class ProcessTreeScanner {
                         continue
                     }
                     let observedSid = UnixPtyNative.DarwinGetSessionId(pid)
-                    if observedSid == ownedSid {
+                    let (member, sidComplete) = ClassifyDarwinSessionPrefilter(
+                        pid, ownedSid, observedSid, Marshal.GetLastPInvokeError(), ReadDarwinShortStatus
+                    )
+                    if member {
                         let _ = pending.Add(pid)
-                    } else if observedSid < 0 {
-                        if Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
-                            complete = false
-                        } else {
-                            // getsid can lose sight of a process before BSD info sees it exit.
-                            let (state, _) = ReadSnapshotEntry(pid, out let zombie)
-                            if state != ProcessReadState.Disappeared && !zombie {
-                                complete = false
-                            }
-                        }
                     }
+                    complete = complete && sidComplete
                 }
             } else {
                 complete = false
             }
         }
         let snapshot = ReadDarwinCandidates(
-            rootPid, pgid, sid, tracked, evidence, pending,
+            rootPid, pgid, sid, tracked, evidence, unresolved, pending,
             (pid int32) -> {
                 let (state, entry) = ReadSnapshotEntry(pid, out let zombie)
                 return (state, entry, zombie)
@@ -429,9 +427,31 @@ public shared class ProcessTreeScanner {
         return ProcessSnapshot(snapshot.Entries, complete && snapshot.Complete)
     }
 
+    private func ReadDarwinShortStatus(pid int32) (int32, bool) {
+        let error = S3PtyShimNative.DarwinShortStatus(pid, out let zombie)
+        return (error, zombie != 0)
+    }
+
+    internal func ClassifyDarwinSessionPrefilter(
+        pid int32, ownedSid int32, observedSid int32, sidError int32,
+        readShortStatus Func[int32, (int32, bool)]
+    ) (bool, bool) {
+        if observedSid >= 0 {
+            return (observedSid == ownedSid, true)
+        }
+        if sidError != UnixPtyNative.Esrch {
+            return (false, false)
+        }
+        // getsid can lose an exiting task early. Short BSD status can check
+        // even another user's zombie, but supplies no start token to retire an identity.
+        let (error, zombie) = readShortStatus(pid)
+        return (false, error == UnixPtyNative.Esrch || (error == 0 && zombie))
+    }
+
     internal func ReadDarwinCandidates(
         rootPid int32, pgid int32, sid int32?, tracked []DescendantEntry,
-        evidence Dictionary[int32, DarwinMembershipEvidence], pending IEnumerable[int32],
+        evidence Dictionary[int32, DarwinMembershipEvidence], unresolved Dictionary[int32, string?],
+        pending IEnumerable[int32],
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
         listChildren Func[DescendantEntry, (bool, []int32)],
         verifyParent Func[DescendantEntry, bool],
@@ -442,6 +462,7 @@ public shared class ProcessTreeScanner {
         let expanded = HashSet[(int32, string)]()
         let candidates = HashSet[int32]()
         let scopeCandidates = HashSet[int32](pending)
+        let replaced = HashSet[int32]()
         let parentCandidates = Dictionary[int32, List[DescendantEntry]]()
         let queue = Queue[int32]()
         let enqueue = (pid int32) -> {
@@ -457,6 +478,9 @@ public shared class ProcessTreeScanner {
         for pid in evidence.Keys {
             enqueue(pid)
         }
+        for pid in unresolved.Keys {
+            enqueue(pid)
+        }
         for entry in tracked {
             enqueue(entry.Pid)
         }
@@ -467,18 +491,35 @@ public shared class ProcessTreeScanner {
             let (state, entry, zombie) = read(pid)
             if state == ProcessReadState.Disappeared {
                 let _ = evidence.Remove(pid)
+                let _ = unresolved.Remove(pid)
                 let _ = entries.Remove(pid)
                 observeIdentity?.Invoke(pid, nil)
                 continue
             }
             if state != ProcessReadState.Present || entry == nil || string.IsNullOrEmpty(entry.StartTimeToken) {
+                if pid != rootPid && (scopeCandidates.Contains(pid) || parentCandidates.ContainsKey(pid)) &&
+                    !evidence.ContainsKey(pid) && !tracked.Any(e -> e.Pid == pid) && !replaced.Contains(pid) {
+                    let _ = unresolved.TryAdd(pid, nil)
+                }
                 complete = false
                 continue
             }
             observeIdentity?.Invoke(pid, entry.StartTimeToken)
+            if unresolved.TryGetValue(pid, out let pendingToken) && pendingToken != nil &&
+                pendingToken != entry.StartTimeToken {
+                let _ = unresolved.Remove(pid)
+                let _ = replaced.Add(pid)
+            }
             var source = DarwinMembershipSource.None
-            if evidence.TryGetValue(pid, out let previous) && previous.StartTimeToken == entry.StartTimeToken {
-                source = previous.Source
+            if evidence.TryGetValue(pid, out let previous) {
+                if previous.StartTimeToken == entry.StartTimeToken {
+                    source = previous.Source
+                } else {
+                    let _ = replaced.Add(pid)
+                }
+            }
+            if tracked.Any(e -> e.Pid == pid && e.StartTimeToken != entry.StartTimeToken) {
+                let _ = replaced.Add(pid)
             }
             let inGroup = pgid > 1 && entry.ProcessGroupId == pgid
             var observedSid = entry.SessionId
@@ -512,8 +553,8 @@ public shared class ProcessTreeScanner {
                 }
             }
             let retain = pid != rootPid && source != DarwinMembershipSource.None
-            // Only a corroborated identity can be durably owned. A PID-only hit
-            // can veto this scan, but cannot overwrite a binding or own a replacement.
+            // Only corroborated rows may enter confirmed ownership or the traversal.
+            // Pending hits veto confirmation without authorizing individual signaling.
             if retain {
                 evidence[pid] = DarwinMembershipEvidence(source, entry.StartTimeToken)
             } else {
@@ -525,9 +566,16 @@ public shared class ProcessTreeScanner {
                 let _ = entries.Remove(pid)
                 if scopeCandidates.Contains(pid) || queriedParent {
                     complete = false
+                    // A fresh numeric hit could still refer to the replaced identity.
+                    if !replaced.Contains(pid) {
+                        unresolved[pid] = entry.StartTimeToken
+                    }
+                } else if unresolved.ContainsKey(pid) {
+                    unresolved[pid] = entry.StartTimeToken
                 }
                 continue
             }
+            let _ = unresolved.Remove(pid)
             entries[pid] = ProcessSnapshotEntry(
                 pid, entry.ParentPid, entry.ProcessGroupId, observedSid, entry.StartTimeToken, retain
             )
@@ -559,7 +607,7 @@ public shared class ProcessTreeScanner {
         }
         // CaptureVerifiedDescendants checks parent identities around each set of edges
         // and only follows a tracked PID if its original start token still matches.
-        return ProcessSnapshot(entries.Values.ToArray(), complete)
+        return ProcessSnapshot(entries.Values.ToArray(), complete && unresolved.Count == 0)
     }
 
     private func ReadSnapshotEntry(pid int32, out zombie bool) (ProcessReadState, ProcessSnapshotEntry?) {
@@ -615,7 +663,7 @@ public shared class ProcessTreeScanner {
         return if zombie { CapturedProcessState.Zombie } else { CapturedProcessState.Live }
     }
 
-    private func IsPossibleLinuxParentEdge(child string, parent string) bool {
+    private func LinuxStartedNoEarlierThan(child string, parent string) bool {
         return uint64.TryParse(child, NumberStyles.None, CultureInfo.InvariantCulture, out let childTicks) &&
             uint64.TryParse(parent, NumberStyles.None, CultureInfo.InvariantCulture, out let parentTicks) &&
             childTicks >= parentTicks
@@ -629,7 +677,8 @@ public shared class ProcessTreeScanner {
         readSnapshot Func[[]ProcessSnapshotEntry],
         matchesIdentity Func[DescendantEntry, bool],
         adoptionRootPid int32 = -1,
-        linuxProcSnapshot bool = false
+        linuxProcSnapshot bool = false,
+        linuxSessionStart string? = nil
     ) []DescendantEntry {
         if rootPid <= 1 && tracked.Length == 0 {
             return Array.Empty[DescendantEntry]()
@@ -652,7 +701,9 @@ public shared class ProcessTreeScanner {
             if rootPid > 1 && proc.Pid != rootPid {
                 let matchesPgrp = processGroupId > 1 && proc.ProcessGroupId == processGroupId
                 let matchesSid = sessionId != nil && sessionId.Value > 1 && proc.SessionId == sessionId.Value
-                if proc.HasMembershipEvidence || matchesPgrp || matchesSid {
+                // A pre-launch Linux process can briefly enter the numeric scope.
+                if proc.HasMembershipEvidence || (linuxProcSnapshot && (matchesPgrp || matchesSid) &&
+                    linuxSessionStart != nil && LinuxStartedNoEarlierThan(proc.StartTimeToken, linuxSessionStart)) {
                     sessionMembers[proc.Pid] = proc
                 }
             }
@@ -736,7 +787,7 @@ public shared class ProcessTreeScanner {
                 // capture its replacement as the parent. Linux boot ticks veto that
                 // stale edge even if the replacement passes both identity checks.
                 if !visited.Contains(child.Pid) &&
-                    (!linuxProcSnapshot || IsPossibleLinuxParentEdge(child.StartTimeToken, current.StartTimeToken)) {
+                    (!linuxProcSnapshot || LinuxStartedNoEarlierThan(child.StartTimeToken, current.StartTimeToken)) {
                     candidates.Add(DescendantEntry(child.Pid, current.Depth + 1, child.StartTimeToken))
                 }
             }

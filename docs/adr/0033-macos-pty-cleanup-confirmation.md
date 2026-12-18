@@ -23,22 +23,28 @@ candidate. A root exit status is not a cleanup result.
   known subtree discovery. When the launch owns a private session, use
   `getsid` on the PID list to find candidates in other groups in that session.
   Stdio-only mode does not own its shared session and does not expand into it.
-  Read full identity metadata for candidates and tracked PIDs, or to check a
-  PID whose session lookup returned `ESRCH`. `getsid` can stop seeing an
-  exiting process before BSD info confirms it is gone or a zombie. Failed SID
-  lookup cannot retire an identity and makes unresolved session membership
-  unconfirmed for a live or unreadable candidate.
-  An identity is durably owned only when a read binds its start token to
-  membership in the owned group or session, or to a parent whose owned
-  identity is verified around the parent query and at binding. Darwin start
-  tokens use wall-clock time and are compared only for exact identity, never
-  for creation order. A PID-only observation never replaces a bound identity.
-  Uncorroborated observations and
-  results from an unverified parent query make the current scan unconfirmed
-  but do not persist. A corroborated identity stays tracked if it changes scope.
-  Stop probing a captured identity once its PID disappears or its start token
-  changes; keep it in capture history. Fresh ownership evidence for a reused
-  PID is a new candidate.
+  `getsid` can stop seeing an exiting process before it becomes a zombie.
+  If the systemwide prefilter receives `ESRCH`, use `PROC_PIDT_SHORTBSDINFO`
+  to distinguish a gone process or zombie from a live or unreadable one.
+  Short BSD status needs no same-user check and never retires a tracked PID.
+  A failed SID lookup does not prove a candidate gone.
+- Keep three separate sets:
+  - **Confirmed ownership:** full BSD metadata binds a PID and exact start
+    token to the owned group or session, or to an owned parent verified
+    around the parent query and at binding. Only confirmed ownership can
+    authorize per-PID signaling, subject to the signaling rules below.
+    A corroborated identity stays tracked if it changes scope. Darwin start
+    tokens use wall-clock time and do not establish creation order.
+  - **Pending observations:** a trusted kernel group, session or verified
+    parent query reported the PID, but current metadata did not corroborate
+    ownership. Keep the PID and the start token if readable. Pending entries
+    authorize no signals and block confirmation on every scan, even if later
+    membership queries omit them. Resolve only on full BSD `ESRCH`, a different
+    start token, or corroboration. A repeated PID-only hit cannot replace a
+    bound identity. An unverified parent query makes only that scan unconfirmed.
+  - **Capture history:** retain confirmed identities for reporting after
+    retirement; history neither authorizes signaling nor blocks confirmation.
+    Confirmed identities retire on full BSD `ESRCH` or a different start token.
 - Require complete, stable observations of this scope; do not treat listing
   errors, inconclusive candidate metadata, or permission failures as
   absence. If cleanup cannot be confirmed by the deadline, throw

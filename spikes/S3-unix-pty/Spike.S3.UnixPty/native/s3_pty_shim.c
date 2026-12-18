@@ -504,6 +504,23 @@ S3_EXPORT int32_t s3_pty_darwin_proc_info(
 #endif
 }
 
+S3_EXPORT int32_t s3_pty_darwin_short_status(int32_t pid, int32_t *out_is_zombie) {
+#ifdef __APPLE__
+    struct proc_bsdshortinfo bsd;
+    errno = 0;
+    int bytes = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 1, &bsd, (int)sizeof(bsd));
+    if (bytes < (int)sizeof(bsd)) {
+        return bytes <= 0 && errno != 0 ? errno : EIO;
+    }
+    *out_is_zombie = (bsd.pbsi_status == 5U) ? 1 : 0; /* XNU SZOMB */
+    return 0;
+#else
+    (void)pid;
+    (void)out_is_zombie;
+    return -1;
+#endif
+}
+
 S3_EXPORT int32_t s3_pty_darwin_list_pids(
     int32_t mode,
     int32_t filter_id,

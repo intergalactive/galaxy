@@ -452,15 +452,15 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
                 }
             },
             (_ DescendantEntry) -> true,
-            70, true
+            70, true, "10"
         )
         Assert.Equal(1, snapshots)
-        Assert.Equal(6, captured.Length)
+        Assert.Equal(5, captured.Length)
         Assert.Equal(DescendantEntry(21, 3, "21"), captured[0])
         Assert.Equal(DescendantEntry(31, 2, "31"), captured[1])
         Assert.Contains(captured, e -> e.Pid == 50)
         Assert.Contains(captured, e -> e.Pid == 51)
-        Assert.Contains(captured, e -> e.Pid == 52)
+        Assert.DoesNotContain(captured, e -> e.Pid == 52)
         Assert.Contains(captured, e -> e.Pid == 55)
     }
 
@@ -477,6 +477,16 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
     @Fact
     public func ProcessTreeScanner_DarwinSidLookupFailureDoesNotRetireLiveIdentity() {
         SpikeS3AcceptanceChecks.VerifyDarwinSidLookupDoesNotRetireIdentity()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinPendingChildBlocksAcrossRetries() {
+        SpikeS3AcceptanceChecks.VerifyDarwinPendingChildBlocksUntilResolved()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_DarwinSessionPrefilterUsesShortStatus() {
+        SpikeS3AcceptanceChecks.VerifyDarwinShortStatusPrefilter()
     }
 
     @Fact

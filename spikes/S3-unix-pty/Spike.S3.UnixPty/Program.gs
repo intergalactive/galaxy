@@ -735,11 +735,13 @@ public shared class SpikeS3AcceptanceChecks {
         read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
         listChildren Func[DescendantEntry, (bool, []int32)],
         pending IEnumerable[int32]? = nil,
-        readSessionId Func[int32, int32]? = nil
+        readSessionId Func[int32, int32]? = nil,
+        unresolved Dictionary[int32, string?]? = nil
     ) bool {
         let tracked = tracker.Active()
         let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
-            10, 10, 10, tracked, evidence, pending ?? Array.Empty[int32](), read, listChildren,
+            10, 10, 10, tracked, evidence, unresolved ?? Dictionary[int32, string?](),
+            pending ?? Array.Empty[int32](), read, listChildren,
             (_ DescendantEntry) -> true,
             (pid int32, token string?) -> tracker.ObserveIdentity(pid, token),
             readSessionId
@@ -795,6 +797,59 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinPendingChildBlocksUntilResolved() {
+        for reuse in []bool{false, true} {
+            let tracker = DescendantTracker()
+            let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+            let unresolved = Dictionary[int32, string?]()
+            for step in 0 ... 6 {
+                var probed = false
+                let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                    if pid == 10 {
+                        return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), step > 0)
+                    }
+                    probed = true
+                    if step == 1 || step == 5 {
+                        return (ProcessReadState.Failed, nil, false)
+                    }
+                    if step == 4 && !reuse {
+                        return (ProcessReadState.Disappeared, nil, false)
+                    }
+                    return (ProcessReadState.Present, ProcessSnapshotEntry(
+                        20, 1, 20, 20, if step == 4 { "40" } else { "20" }), step == 3)
+                }, (parent DescendantEntry) -> (true, if step == 0 && parent.Pid == 10 {
+                    []int32{20}
+                } else { Array.Empty[int32]() }), nil, nil, unresolved)
+                if complete != (step >= 4) || probed != (step < 5) ||
+                    unresolved.ContainsKey(20) != (step < 4) ||
+                    (step < 4 && unresolved[20] != "20") ||
+                    tracker.History().Length != 0 || evidence.Count != 0 {
+                    throw InvalidOperationException("An escaped pending child must block across retries without becoming a signal target (scan $step).")
+                }
+            }
+        }
+    }
+
+    public func VerifyDarwinShortStatusPrefilter() {
+        for (error, zombie, expected) in [](int32, bool, bool){
+            (0, true, true),
+            (UnixPtyNative.Esrch, false, true),
+            (0, false, false),
+            (UnixPtyNative.EIo, false, false)
+        } {
+            let (member, complete) = ProcessTreeScanner.ClassifyDarwinSessionPrefilter(
+                20, 10, -1, UnixPtyNative.Esrch, (pid int32) -> {
+                    if pid != 20 {
+                        throw InvalidOperationException("Expected a short BSD status lookup for the unresolved PID.")
+                    }
+                    return (error, zombie)
+                })
+            if member || complete != expected {
+                throw InvalidOperationException("SID ESRCH is resolved only by a confirmed zombie or short BSD ESRCH.")
+            }
+        }
+    }
+
     public func VerifyDarwinRetiredIdentitiesAreNotProbed() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
@@ -824,6 +879,7 @@ public shared class SpikeS3AcceptanceChecks {
     public func VerifyDarwinMembershipAcrossRetries() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let unresolved = Dictionary[int32, string?]()
         for step in 0 ... 6 {
             let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
                 if pid == 10 {
@@ -841,10 +897,12 @@ public shared class SpikeS3AcceptanceChecks {
                     if step == 5 { 10 } else { 20 }, if step == 5 { 10 } else { 20 }, token), false)
             }, (parent DescendantEntry) -> (true, if step < 2 && parent.Pid == 10 {
                 []int32{20}
-            } else { Array.Empty[int32]() }), if step >= 4 { []int32{20} } else { Array.Empty[int32]() })
+            } else { Array.Empty[int32]() }), if step >= 4 { []int32{20} } else { Array.Empty[int32]() },
+            nil, unresolved)
             let expectedComplete = step == 1 || step == 2 || step == 3 || step == 5
             let expectedActive = if step == 1 || step == 2 || step == 5 { 1 } else { 0 }
-            if complete != expectedComplete || tracker.Active().Length != expectedActive || evidence.Count != expectedActive {
+            if complete != expectedComplete || tracker.Active().Length != expectedActive || evidence.Count != expectedActive ||
+                unresolved.ContainsKey(20) != (step == 0 || step == 4) {
                 throw InvalidOperationException("Unexpected Darwin cleanup observation on retry $step.")
             }
         }
@@ -856,6 +914,7 @@ public shared class SpikeS3AcceptanceChecks {
     public func VerifyDarwinPendingPidDoesNotOwnReplacement() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let unresolved = Dictionary[int32, string?]()
         let noChildren = (_ DescendantEntry) -> (true, Array.Empty[int32]())
         for step in 0 ... 3 {
             let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
@@ -868,10 +927,10 @@ public shared class SpikeS3AcceptanceChecks {
                 return (ProcessReadState.Present, ProcessSnapshotEntry(
                     20, 1, if step == 0 { 10 } else { 20 },
                     if step == 0 { 10 } else { 20 }, if step == 0 { "20" } else { "40" }), false)
-            }, noChildren, if step < 2 { []int32{20} } else { Array.Empty[int32]() })
+            }, noChildren, if step < 2 { []int32{20} } else { Array.Empty[int32]() }, nil, unresolved)
             let expectedActive = if step == 0 { 1 } else { 0 }
             if complete != (step != 1) || tracker.Active().Length != expectedActive ||
-                evidence.Count != expectedActive || tracker.History().Length != 1 {
+                evidence.Count != expectedActive || tracker.History().Length != 1 || unresolved.Count != 0 {
                 throw InvalidOperationException("A repeated PID-only hit must not bind an unrelated replacement on scan $step.")
             }
         }
@@ -880,6 +939,7 @@ public shared class SpikeS3AcceptanceChecks {
     public func VerifyDarwinFailedParentQueryDoesNotOwnChildren() {
         let tracker = DescendantTracker()
         let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        let unresolved = Dictionary[int32, string?]()
         for step in 0 ... 2 {
             let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
                 if pid == 10 {
@@ -889,8 +949,9 @@ public shared class SpikeS3AcceptanceChecks {
                     return (ProcessReadState.Failed, nil, false)
                 }
                 return (ProcessReadState.Present, ProcessSnapshotEntry(30, 10, 30, 30, "30"), false)
-            }, (_ DescendantEntry) -> if step == 0 { (false, []int32{30}) } else { (true, Array.Empty[int32]()) })
-            if complete != (step == 1) || tracker.History().Length != 0 || evidence.Count != 0 {
+            }, (_ DescendantEntry) -> if step == 0 { (false, []int32{30}) } else { (true, Array.Empty[int32]()) },
+            nil, nil, unresolved)
+            if complete != (step == 1) || tracker.History().Length != 0 || evidence.Count != 0 || unresolved.Count != 0 {
                 throw InvalidOperationException("An unverified parent query must veto only the current scan.")
             }
         }

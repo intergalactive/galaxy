@@ -99,6 +99,7 @@ public class UnixPtySession : IDisposable {
     private let outputLock object = Object()
     private let descendantTracker DescendantTracker = DescendantTracker()
     private let darwinMembership Dictionary[int32, DarwinMembershipEvidence] = Dictionary[int32, DarwinMembershipEvidence]()
+    private let darwinPending Dictionary[int32, string?] = Dictionary[int32, string?]()
     private let signaledIdentities HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
     private let outputBuffer MemoryStream = MemoryStream()
@@ -516,11 +517,13 @@ public class UnixPtySession : IDisposable {
                 if reserved || hasBoundRootIdentity { rootPid } else { -1 },
                 if reserved { reservedPgid } else { -1 },
                 if reserved { sessionId } else { nil },
+                sessionStart,
                 descendantTracker.Active(),
                 out let scanComplete,
                 if reserved { supervisorPid } else { -1 },
                 if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil },
                 darwinMembership,
+                darwinPending,
                 (pid int32, token string?) -> descendantTracker.ObserveIdentity(pid, token),
                 (entry DescendantEntry) -> RetireDescendantLocked(entry)
             )
@@ -760,13 +763,16 @@ public class UnixPtySession : IDisposable {
         if !UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, reservedPgid, out let members) {
             return false
         }
+        var empty = true
         for pid in members {
-            if pid != rootPid {
-                // This probe has no start token; it vetoes this scan only.
-                return false
+            if pid > 1 && pid != rootPid {
+                if !darwinMembership.ContainsKey(pid) {
+                    let _ = darwinPending.TryAdd(pid, nil)
+                }
+                empty = false
             }
         }
-        return true
+        return empty && darwinPending.Count == 0
     }
 
     private func BuildCleanupException(

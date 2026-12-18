@@ -2,6 +2,8 @@ package GeneratedContracts
 
 import Galaxy.Contracts
 import System
+import System.Diagnostics.CodeAnalysis
+import System.Reflection
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -74,6 +76,20 @@ func CheckCancellationIds() {
     }
 }
 
+func CheckExperimentalMethod(method MethodInfo) {
+    let attribute = method.GetCustomAttribute[ExperimentalAttribute]()
+    Check(attribute?.DiagnosticId == "GALAXY0001", "${method.Name} has no GALAXY0001 experimental metadata")
+}
+
+func CheckExperimentalMetadata() {
+    CheckExperimentalMethod(typeof(ServerRpcProxy).GetMethod("PreviewAsync")!!)
+    CheckExperimentalMethod(typeof(ServerRpcProxy).GetMethod("SettingsReadAsync")!!)
+    CheckExperimentalMethod(typeof(ClientRpcHandlers).GetMethod("RegisterSettings")!!)
+    CheckExperimentalMethod(typeof(ClientRpcHandlers).GetMethod("RegisterHost")!!)
+    Check(!typeof(SessionRpcProxy).GetMethod("SendAsync")!!.IsDefined(typeof(ExperimentalAttribute), false),
+          "stable session method must not be marked experimental")
+}
+
 func CheckTransport() {
     let transport = RecordingTransport()
     // This call is intentionally unsuppressed to probe experimental diagnostics.
@@ -98,6 +114,7 @@ func CheckTransport() {
 func Main() {
     CheckSerialization()
     CheckCancellationIds()
+    CheckExperimentalMetadata()
     CheckTransport()
     Console.WriteLine("contract fixture passed")
 }

@@ -308,6 +308,23 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData("{}")
+    @InlineData("{\"description\":\"Session identifier\"}")
+    public func GenerationProfileRejectsUntypedSessionIdProperties(field string) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("session", "sample", "session.sample", "experimental", "session")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"sessionId\":$field}}")
+        schema.Save()
+        Assert.Empty(SchemaLint.Check(schema.Dir))
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG028 api.schema.json#/session/sample/params/properties/sessionId: 'sessionId' must declare a type " +
+                     "in the interim contract generation profile (#43).", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
     @InlineData("server", "preview", "server", "[\"object\",\"null\"]")
     @InlineData("session", "sample", "session", "[\"null\",\"object\"]")
     @InlineData("clientGlobal", "settings.read", "settings", "[\"object\",\"null\"]")
@@ -520,6 +537,13 @@ public class GenerationTests {
         let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!
         Assert.Equal(JsonValueKind.Null, error.Data.ValueKind)
         Assert.Equal("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", JsonSerializer.Serialize(error, rpc.JsonRpcError))
+        for (wire, kind) in [](string, JsonValueKind){
+            ("null", JsonValueKind.Null), ("9007199254740993.25", JsonValueKind.Number), ("\"request-7\"", JsonValueKind.String)
+        } {
+            let id = JsonSerializer.Deserialize(wire, rpc.RequestId)!!
+            Assert.Equal(kind, id.Value.ValueKind)
+            Assert.Equal(wire, JsonSerializer.Serialize(id, rpc.RequestId))
+        }
         let events = SessionEventsJsonContext.Default
         let json = "{\"id\":\"x\",\"timestamp\":\"t\",\"parentId\":null,\"type\":\"future\",\"data\":null}"
         let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(json, events.SessionEvent))

@@ -56,6 +56,8 @@ No RPC scope supports explicitly nullable `params`.
 Proxies and handlers expose non-null parameter types, and session proxies
 must bind `sessionId` into an object. Nullable members and nullable results
 are not subject to that restriction.
+An authored `sessionId` property must declare a type; an untyped property
+must not be treated as a string during generation.
 
 SG025 retains the specific diagnostic for applicable `if`/`then`/`else`;
 standalone `if` and orphan `then` or `else` are now excluded by SG028. SG026

@@ -153,6 +153,10 @@ internal shared class GenerationProfile {
             if !allowed {
                 return Unsupported(file, here, key)
             }
+            if key == "properties" && value.TryGetProperty("sessionId", out let sessionId) &&
+               Field(sessionId, "type").ValueKind == JsonValueKind.Undefined {
+                return "SG028 $file#$here/sessionId: 'sessionId' must declare a type in the interim contract generation profile (#43)."
+            }
         }
         return nil
     }

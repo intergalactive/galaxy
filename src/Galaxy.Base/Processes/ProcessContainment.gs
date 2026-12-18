@@ -5,6 +5,7 @@ import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Runtime.ExceptionServices
 import System.Threading
 import System.Threading.Tasks
 
@@ -56,11 +57,12 @@ public class ProcessContainment : IAsyncDisposable {
         let hard = Stopwatch.StartNew()
         for {
             await backend.SignalAsync(true)
-            if !(await backend.SnapshotAsync()).HasLiveMembers {
+            let snapshot = await backend.SnapshotAsync()
+            if !snapshot.HasLiveMembers {
                 return
             }
             if hard.Elapsed >= TimeSpan.FromSeconds(5) {
-                throw TimeoutException("Could not confirm process containment cleanup.")
+                throw TimeoutException("Could not confirm process containment cleanup. ${snapshot.DescribeSurvivors()}")
             }
             await Task.Delay(10)
         }
@@ -68,27 +70,59 @@ public class ProcessContainment : IAsyncDisposable {
 
     // The caller owns the pumps and their cancellation source. This method never
     // starts a competing read, nor waits for a pipe writer beyond the deadline.
-    public async func DrainOutputAsync(stdoutPump Task, stderrPump Task, timeout TimeSpan) Task[bool] {
+    public func DrainOutputAsync(stdoutPump Task, stderrPump Task, timeout TimeSpan) Task[bool] {
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero)
-        using let deadline = CancellationTokenSource(timeout)
+        let deadline = CancellationTokenSource(timeout)
+        return DrainResultAsync(WaitForPumpsAsync(stdoutPump, stderrPump, deadline.Token), deadline)
+    }
+
+    private async func WaitForPumpsAsync(stdoutPump Task, stderrPump Task, token CancellationToken) Task {
+        await stdoutPump.WaitAsync(token)
+        await stderrPump.WaitAsync(token)
+    }
+
+    private async func DrainResultAsync(wait Task, timeout CancellationTokenSource) Task[bool] {
+        using let deadline = timeout
         try {
-            await stdoutPump.WaitAsync(deadline.Token)
-            await stderrPump.WaitAsync(deadline.Token)
+            await wait
             return true
-        } catch (ex OperationCanceledException) when ex.CancellationToken == deadline.Token {
-            return false
+        } catch (ex OperationCanceledException) {
+            if ex.CancellationToken == deadline.Token {
+                return false
+            }
+            rethrow
         }
     }
 
-    public async func DisposeAsync() ValueTask {
+    public func DisposeAsync() ValueTask {
         if disposed {
-            return
+            return ValueTask.CompletedTask
         }
         disposed = true
+        return ValueTask(DisposeCoreAsync(TerminateAsync(TimeSpan.FromSeconds(5))))
+    }
+
+    private async func DisposeCoreAsync(termination Task) Task {
+        var failure Exception? = nil
         try {
-            await TerminateAsync(TimeSpan.FromSeconds(5))
-        } finally {
-            await backend.ReleaseAsync()
+            await termination
+        } catch (ex Exception) {
+            failure = ex
+        }
+        await FinishReleaseAsync(backend.ReleaseAsync(), failure)
+    }
+
+    private async func FinishReleaseAsync(release Task, terminationFailure Exception?) Task {
+        try {
+            await release
+        } catch (ex Exception) {
+            if let original = terminationFailure {
+                throw AggregateException("Process containment termination and release both failed.", original, ex)
+            }
+            rethrow
+        }
+        if let original = terminationFailure {
+            ExceptionDispatchInfo.Throw(original)
         }
     }
 
@@ -119,7 +153,7 @@ public class ProcessContainment : IAsyncDisposable {
             }
             cancellationToken.ThrowIfCancellationRequested()
             if OperatingSystem.IsWindows() {
-                return ProcessContainment(await WindowsContainment.StartAsync(driver, cancellationToken))
+                return ProcessContainment(WindowsContainment.Start(driver, cancellationToken))
             }
             if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
                 if unixHost == nil {
@@ -157,10 +191,18 @@ internal class ContainmentSnapshot {
     internal let ExitCode int32?
     internal let Members IReadOnlyList[int32]
     internal let HasLiveMembers bool
+    internal let Suspected IReadOnlyList[int32]
 
-    internal init(exitCode int32?, members IReadOnlyList[int32], possiblyMore bool) {
+    internal init(exitCode int32?, members IReadOnlyList[int32], possiblyMore bool, suspected IReadOnlyList[int32]? = nil) {
         ExitCode = exitCode
         Members = members
-        HasLiveMembers = possiblyMore || members.Count != 0
+        Suspected = suspected ?? Array.Empty[int32]()
+        HasLiveMembers = possiblyMore || members.Count != 0 || Suspected.Count != 0
+    }
+
+    internal func DescribeSurvivors() string {
+        let members = String.Join(", ", Members)
+        let suspected = String.Join(", ", Suspected)
+        return "Observed survivors: [$members]; unresolved PIDs: [$suspected]."
     }
 }

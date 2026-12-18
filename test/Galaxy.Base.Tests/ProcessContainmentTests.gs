@@ -33,6 +33,27 @@ public class ProcessContainmentTests {
         }
     }
 
+    @OsFact(TestOs.Linux, "Linux exposes unreaped children in procfs until the supervisor collects their status.")
+    public async func IdleSupervisorReapsItsDriverBeforeAnyLifecycleRequest() Task {
+        using let watchdog = Watchdog()
+        let run = await StartAsync("normal", watchdog.Token)
+        try {
+            using let stdout = StreamReader(run.StandardOutput)
+            run.StandardInput.Dispose()
+            let _ = await stdout.ReadToEndAsync(watchdog.Token)
+            // Observe the kernel's reap, not a lifecycle API that may trigger it.
+            // EOF distinguishes a still-running fixture from a dead child.
+            using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
+            let stat = "/proc/${run.RootPid}/stat"
+            for File.Exists(stat) {
+                let _ = await timer.WaitForNextTickAsync(watchdog.Token)
+            }
+            Assert.Equal(17, await run.WaitForExitAsync(watchdog.Token))
+        } finally {
+            await run.DisposeAsync()
+        }
+    }
+
     @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee containment across early driver exit.")
     public async func OrphanRemainsOwnedAfterDriverExitAndUnrelatedProcessSurvives() Task {
         using let watchdog = Watchdog()

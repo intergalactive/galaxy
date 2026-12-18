@@ -89,10 +89,8 @@ internal class WindowsContainment : ContainmentBackend {
     }
 
     shared {
-        internal async func StartAsync(info ProcessStartInfo, token CancellationToken) Task[ContainmentBackend] {
+        internal func Start(info ProcessStartInfo, token CancellationToken) ContainmentBackend {
             let job = WindowsNative.CreateJob(0, 0)
-            using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
-            deadline.CancelAfter(TimeSpan.FromSeconds(5))
             let streams = List[NamedPipeServerStream]()
             try {
                 if job.IsInvalid {
@@ -108,9 +106,12 @@ internal class WindowsContainment : ContainmentBackend {
                 using let stdinRead = OpenChildPipe("$name-i", true)
                 using let stdoutWrite = OpenChildPipe("$name-o", false)
                 using let stderrWrite = OpenChildPipe("$name-e", false)
-                await Task.WhenAll(input.WaitForConnectionAsync(deadline.Token), output.WaitForConnectionAsync(deadline.Token),
-                                   error.WaitForConnectionAsync(deadline.Token))
-                deadline.Token.ThrowIfCancellationRequested()
+                // OpenChildPipe already connected each client via CreateFile.
+                // These calls only acknowledge ERROR_PIPE_CONNECTED.
+                input.WaitForConnection()
+                output.WaitForConnection()
+                error.WaitForConnection()
+                token.ThrowIfCancellationRequested()
                 let child = Create(job, info, stdinRead, stdoutWrite, stderrWrite)
                 using let thread = SafeFileHandle(child.Thread, true)
                 return WindowsContainment(job, SafeFileHandle(child.Process, true), int32(child.Pid), input, output, error)
@@ -137,22 +138,9 @@ internal class WindowsContainment : ContainmentBackend {
                 attributes = Allocate(nint(size), allocations)
                 Check(WindowsNative.InitAttributes(attributes, 2, 0, ref size))
                 attributesReady = true
-                let handles = Allocate(IntPtr.Size * 3, allocations)
-                Marshal.WriteIntPtr(handles, 0, stdinRead.DangerousGetHandle())
-                Marshal.WriteIntPtr(handles, IntPtr.Size, stdoutWrite.DangerousGetHandle())
-                Marshal.WriteIntPtr(handles, IntPtr.Size * 2, stderrWrite.DangerousGetHandle())
-                Check(WindowsNative.SetAttribute(attributes, 0, 0x00020002, handles, nuint(IntPtr.Size * 3), 0, 0))
                 let jobs = Allocate(IntPtr.Size, allocations)
                 Marshal.WriteIntPtr(jobs, job.DangerousGetHandle())
                 Check(WindowsNative.SetAttribute(attributes, 0, 0x0002000D, jobs, nuint(IntPtr.Size), 0, 0))
-
-                var startup = default(WindowsStartupInfoEx)
-                startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]())
-                startup.Flags = 0x100
-                startup.Input = stdinRead.DangerousGetHandle()
-                startup.Output = stdoutWrite.DangerousGetHandle()
-                startup.Error = stderrWrite.DangerousGetHandle()
-                startup.Attributes = attributes
 
                 let command = StringBuilder()
                 AppendQuoted(command, info.FileName)
@@ -174,17 +162,10 @@ internal class WindowsContainment : ContainmentBackend {
                 let args = Wide(command.ToString(), allocations)
                 let env = Wide(environment.ToString(), allocations)
                 let cwd = if info.WorkingDirectory.Length == 0 { 0 } else { Wide(info.WorkingDirectory, allocations) }
-                // PROC_THREAD_ATTRIBUTE_JOB_LIST is applied by CreateProcess,
-                // before user code executes and without a suspended orphan window.
-                let result = WindowsNative.CreateProcess(file, args, 0, 0, 1, 0x08080400,
-                                                         env, cwd, ref startup, out let child)
-                // Native startup stores raw handles in its attribute list. Root
-                // their safe handles through the end of CreateProcess.
+                let handles = Allocate(IntPtr.Size * 3, allocations)
+                let child = WindowsHandleInheritance.WithDuplicates(stdinRead, stdoutWrite, stderrWrite, DuplicateForChild,
+                    (input, output, error) -> CreateWithHandles(file, args, env, cwd, attributes, handles, input, output, error))
                 GC.KeepAlive(job)
-                GC.KeepAlive(stdinRead)
-                GC.KeepAlive(stdoutWrite)
-                GC.KeepAlive(stderrWrite)
-                Check(result)
                 return child
             } finally {
                 if attributesReady {
@@ -194,6 +175,30 @@ internal class WindowsContainment : ContainmentBackend {
                     Marshal.FreeHGlobal(ptr)
                 }
             }
+        }
+
+        private func CreateWithHandles(file nint, args nint, env nint, cwd nint, attributes nint, handles nint,
+                                       input SafeFileHandle, output SafeFileHandle, error SafeFileHandle) WindowsProcessInfo {
+            var startup = default(WindowsStartupInfoEx)
+            startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]())
+            startup.Flags = 0x100
+            startup.Input = input.DangerousGetHandle()
+            startup.Output = output.DangerousGetHandle()
+            startup.Error = error.DangerousGetHandle()
+            startup.Attributes = attributes
+            Marshal.WriteIntPtr(handles, 0, startup.Input)
+            Marshal.WriteIntPtr(handles, IntPtr.Size, startup.Output)
+            Marshal.WriteIntPtr(handles, IntPtr.Size * 2, startup.Error)
+            Check(WindowsNative.SetAttribute(attributes, 0, 0x00020002, handles, nuint(IntPtr.Size * 3), 0, 0))
+            // The Job List attribute applies before the child executes.
+            Check(WindowsNative.CreateProcess(file, args, 0, 0, 1, 0x08080400, env, cwd, ref startup, out let child))
+            return child
+        }
+
+        private func DuplicateForChild(source SafeFileHandle) SafeFileHandle {
+            let self = nint(-1) // GetCurrentProcess pseudo-handle.
+            Check(WindowsNative.DuplicateHandle(self, source, self, out let duplicate, 0, 1, 2))
+            return SafeFileHandle(duplicate, true)
         }
 
         private func MakePipe(name string, direction PipeDirection, streams List[NamedPipeServerStream]) NamedPipeServerStream {
@@ -206,7 +211,6 @@ internal class WindowsContainment : ContainmentBackend {
         private func OpenChildPipe(name string, childReads bool) SafeFileHandle {
             var security = default(WindowsSecurityAttributes)
             security.Size = uint32(Marshal.SizeOf[WindowsSecurityAttributes]())
-            security.Inherit = 1
             let path = Marshal.StringToHGlobalUni("\\\\.\\pipe\\$name")
             try {
                 let handle = WindowsNative.OpenFile(path, if childReads { 0x80000000U } else { 0x40000000U },
@@ -253,6 +257,21 @@ internal class WindowsContainment : ContainmentBackend {
             if result == 0 {
                 throw Win32Exception(Marshal.GetLastPInvokeError())
             }
+        }
+    }
+}
+
+internal shared class WindowsHandleInheritance {
+    private let gate object = Object()
+
+    internal func WithDuplicates[T](input SafeFileHandle, output SafeFileHandle, error SafeFileHandle,
+                                    duplicate Func[SafeFileHandle, SafeFileHandle],
+                                    create Func[SafeFileHandle, SafeFileHandle, SafeFileHandle, T]) T {
+        lock gate {
+            using let childInput = duplicate(input)
+            using let childOutput = duplicate(output)
+            using let childError = duplicate(error)
+            return create(childInput, childOutput, childError)
         }
     }
 }
@@ -335,6 +354,9 @@ internal shared class WindowsNative {
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     internal func OpenFile(file nint, access uint32, share uint32, ref attributes WindowsSecurityAttributes,
                            disposition uint32, flags uint32, templateHandle nint) SafeFileHandle;
+    @DllImport("kernel32.dll", EntryPoint: "DuplicateHandle", SetLastError: true)
+    internal func DuplicateHandle(sourceProcess nint, source SafeFileHandle, targetProcess nint, out target nint,
+                                  access uint32, inherit int32, options uint32) int32;
     @DllImport("kernel32.dll", EntryPoint: "InitializeProcThreadAttributeList", SetLastError: true)
     internal func InitAttributes(list nint, count uint32, flags uint32, ref size nuint) int32;
     @DllImport("kernel32.dll", EntryPoint: "UpdateProcThreadAttribute", SetLastError: true)

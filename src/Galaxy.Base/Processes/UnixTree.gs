@@ -14,40 +14,42 @@ import System.Threading.Tasks
 // In particular, reaping descendants cannot consume another library's child exit.
 internal class UnixTree : IDisposable {
     internal let RootPid int32
-    private let linux bool = OperatingSystem.IsLinux()
+    private let mac MacTreeTracker?
     private let members Dictionary[int32, UnixMember] = Dictionary[int32, UnixMember]()
     private var exitCode int32?
     private var hasLinuxChildren bool
 
     private init(pid int32) {
         RootPid = pid
+        mac = if OperatingSystem.IsMacOS() {
+            MacTreeTracker(pid, Environment.ProcessId, MacPids, ReadMacIdentity)
+        } else { nil }
+    }
+
+    internal func ObserveIdle() {
+        if mac == nil {
+            ReapLinux()
+        } else {
+            Refresh()
+        }
     }
 
     internal func Refresh() {
-        if linux {
-            ReapLinux()
-        } else if exitCode == nil {
-            ObserveMacRoot()
+        if let tracker = mac {
+            if exitCode == nil {
+                ObserveMacRoot()
+            }
+            tracker.Refresh(exitCode != nil)
+            return
         }
+        ReapLinux()
 
         let queue = Queue[int32]()
         let expanded = HashSet[int32]()
-        if linux {
-            Discover(Environment.ProcessId, queue)
-        } else {
-            // The unreaped root reserves the initial group ID even on early exit.
-            for pid in MacPids(RootPid, true) {
-                if let identity = ReadIdentity(pid) {
-                    if identity.Group == RootPid {
-                        Remember(pid, identity)
-                    }
-                }
-            }
-        }
-
+        Discover(Environment.ProcessId, queue)
         let stale = List[int32]()
         for entry in members {
-            let current = ReadIdentity(entry.Key)
+            let current = ReadLinuxIdentity(entry.Key)
             if current == nil || !entry.Value.Identity.SameProcess(current) || !current.Live {
                 stale.Add(entry.Key)
             } else {
@@ -67,18 +69,17 @@ internal class UnixTree : IDisposable {
     }
 
     private func Discover(parent int32, queue Queue[int32]) {
-        let before = if parent == Environment.ProcessId { nil } else { ReadIdentity(parent) }
+        let before = if parent == Environment.ProcessId { nil } else { ReadLinuxIdentity(parent) }
         if parent != Environment.ProcessId && (before == nil || !members[parent].Identity.SameProcess(before)) {
             return
         }
-        let children = if linux { LinuxChildren(parent) } else { MacPids(parent, false) }
-        for pid in children {
-            if let identity = ReadIdentity(pid) {
+        for pid in LinuxChildren(parent) {
+            if let identity = ReadLinuxIdentity(pid) {
                 if identity.Parent != parent || !identity.Live {
                     continue
                 }
                 if let original = before {
-                    let current = ReadIdentity(parent)
+                    let current = ReadLinuxIdentity(parent)
                     if current == nil || !original.SameProcess(current) {
                         break
                     }
@@ -102,10 +103,10 @@ internal class UnixTree : IDisposable {
             old.Dispose()
             let _ = members.Remove(pid)
         }
-        let fd = if linux && SupportsPidFdAbi() {
+        let fd = if SupportsPidFdAbi() {
             int32(UnixSpawnNative.Syscall(434, nint(pid), 0, 0, 0)) // pidfd_open
         } else { -1 }
-        let current = ReadIdentity(pid)
+        let current = ReadLinuxIdentity(pid)
         if current == nil || !observed.SameProcess(current) || current.Parent != observed.Parent ||
             current.Group != observed.Group || current.Session != observed.Session {
             if fd >= 0 {
@@ -120,7 +121,7 @@ internal class UnixTree : IDisposable {
         for {
             let child = UnixSpawnNative.WaitPid(-1, out let status, 1)
             if child > 0 {
-                if child == RootPid {
+                if child == RootPid && exitCode == nil {
                     exitCode = DecodeExit(status)
                 }
                 continue
@@ -163,66 +164,63 @@ internal class UnixTree : IDisposable {
         } else {
             let _ = result.Append('-')
         }
-        for pid in members.Keys {
-            let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+        if let tracker = mac {
+            for pid in tracker.Live {
+                let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+            }
+            for pid in tracker.Suspects() {
+                let _ = result.Append(" ?").Append(pid.ToString(CultureInfo.InvariantCulture))
+            }
+        } else {
+            for pid in members.Keys {
+                let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+            }
         }
         // A procfs children read may omit a live child during concurrent exits.
         // Do not acknowledge successful cleanup until waitpid reports ECHILD.
-        let _ = result.Append(if hasLinuxChildren || exitCode == nil { " +" } else { " -" })
+        let _ = result.Append(if hasLinuxChildren || exitCode == nil || (mac?.Unconfirmed ?? false) { " +" } else { " -" })
         return result.ToString()
     }
 
     internal func Signal(signal int32) {
-        if !linux {
-            CheckSignal(UnixSpawnNative.Kill(-RootPid, signal))
-        } else {
-            // Group signaling is atomic with PID identity on Linux >= 6.9.
-            // Only signal groups inside the private session or their own session.
-            for entry in members {
-                if entry.Value.PidFd >= 0 {
-                    if let current = ReadIdentity(entry.Key) {
-                        if current.Group == entry.Key &&
-                            (current.Session == RootPid || current.Session == entry.Key) {
-                            let _ = SendPidFd(entry.Value.PidFd, signal, 4)
-                        }
-                    }
-                }
-            }
+        if let tracker = mac {
+            let _ = UnixSpawnNative.Kill(-RootPid, signal)
+            tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
+            return
         }
-        for entry in members {
-            let pid = entry.Key
-            let member = entry.Value
-            if member.PidFd >= 0 && SendPidFd(member.PidFd, signal, 0) {
-                continue
-            }
-            if let current = ReadIdentity(pid) {
-                if member.Identity.SameProcess(current) && current.Live {
-                    // Without a pidfd, only the supervisor's own unreaped Linux
-                    // children have reserved numeric IDs. Their children will
-                    // be adopted after the parent dies.
-                    if !linux || current.Parent == Environment.ProcessId {
-                        CheckSignal(UnixSpawnNative.Kill(pid, signal))
-                    }
-                }
-            }
-        }
+        LinuxOwnedSignals.Send(members, Environment.ProcessId, RootPid, ReadLinuxIdentity,
+            (fd, flags) -> SendPidFd(fd, signal, flags),
+            pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
     }
 
     internal async func CleanupAsync() Task {
         let clock = Stopwatch.StartNew()
         for {
             Refresh()
-            if members.Count == 0 && !hasLinuxChildren && exitCode != nil {
-                if !linux {
-                    let _ = UnixSpawnNative.WaitPid(RootPid, out _, 1)
+            if members.Count == 0 && !hasLinuxChildren && exitCode != nil && (mac?.Live.Count ?? 0) == 0 &&
+                !(mac?.Unconfirmed ?? false) {
+                if mac != nil {
+                    ReapMacRoot()
                 }
                 return
             }
             Signal(9)
             if clock.Elapsed >= TimeSpan.FromSeconds(5) {
-                throw TimeoutException("The containment supervisor could not confirm cleanup.")
+                throw TimeoutException("The containment supervisor could not confirm cleanup. Final snapshot: ${FormatSnapshot()}.")
             }
             await Task.Delay(10)
+        }
+    }
+
+    private func ReapMacRoot() {
+        for {
+            let result = UnixSpawnNative.WaitPid(RootPid, out _, 1)
+            if result == RootPid {
+                return
+            }
+            if result != -1 || Marshal.GetLastPInvokeError() != 4 {
+                throw IOException("Could not reap the reserved containment root.")
+            }
         }
     }
 
@@ -236,13 +234,28 @@ internal class UnixTree : IDisposable {
         internal func Start(argv List[string], env List[string], cwd string,
                             input int32, output int32, error int32) UnixTree {
             if OperatingSystem.IsLinux() {
-                let id = Environment.ProcessId
+                let id = UnixSpawnNative.GetPid()
+                try {
+                    VerifyProcNamespace(id, File.ResolveLinkTarget("/proc/self", false)?.FullName)
+                } catch (ex IOException) {
+                    throw PlatformNotSupportedException("Could not verify the procfs PID namespace.", ex)
+                } catch (ex UnauthorizedAccessException) {
+                    throw PlatformNotSupportedException("Could not verify the procfs PID namespace.", ex)
+                }
                 if !File.Exists("/proc/$id/task/$id/children") {
                     throw PlatformNotSupportedException("Containment requires visible procfs child lists.")
                 }
-                CheckSignal(UnixSpawnNative.Prctl(36, 1, 0, 0, 0))
+                if UnixSpawnNative.Prctl(36, 1, 0, 0, 0) != 0 {
+                    throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not enable child subreaping.")
+                }
             }
             return UnixTree(Spawn(argv, env, cwd, input, output, error))
+        }
+
+        internal func VerifyProcNamespace(nativePid int32, procSelf string?) {
+            if procSelf != "/proc/${nativePid.ToString(CultureInfo.InvariantCulture)}" {
+                throw PlatformNotSupportedException("The procfs mount does not match the supervisor's PID namespace.")
+            }
         }
 
         private func Spawn(argv List[string], env List[string], cwd string,
@@ -315,15 +328,6 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func CheckSignal(result int32) {
-            if result != 0 {
-                let error = Marshal.GetLastPInvokeError()
-                if error != 3 {
-                    throw Win32Exception(error, "Could not signal an owned process.")
-                }
-            }
-        }
-
         private func SupportsPidFdAbi() bool {
             let arch = RuntimeInformation.ProcessArchitecture
             return arch == Architecture.X64 || arch == Architecture.Arm64
@@ -334,14 +338,9 @@ internal class UnixTree : IDisposable {
             if UnixSpawnNative.Syscall(424, nint(fd), nint(signal), 0, nint(flags)) == 0 {
                 return true
             }
-            let error = Marshal.GetLastPInvokeError()
-            if error == 3 {
-                return true
-            }
-            if error == 22 || error == 38 {
-                return false
-            }
-            throw Win32Exception(error, "Could not signal an owned pidfd.")
+            // ESRCH settles this pinned identity. Other failures (including
+            // seccomp EPERM) leave the member eligible for the safe fallback.
+            return Marshal.GetLastPInvokeError() == 3
         }
 
         private func LinuxChildren(parent int32) List[int32] {
@@ -360,22 +359,26 @@ internal class UnixTree : IDisposable {
             return result
         }
 
-        private func MacPids(parentOrGroup int32, group bool) List[int32] {
+        private func MacPids(parentOrGroup int32, group bool) MacPidListing {
             var slots = 32
             for {
                 let buffer = Marshal.AllocHGlobal(slots * 4)
                 try {
-                    let count = if group {
-                        UnixSpawnNative.MacListPids(2, uint32(parentOrGroup), buffer, slots * 4) / 4
+                    let written = if group {
+                        UnixSpawnNative.MacListPids(2, uint32(parentOrGroup), buffer, slots * 4)
                     } else {
                         UnixSpawnNative.MacListChildren(parentOrGroup, buffer, slots * 4)
                     }
+                    if written < 0 || (written == 0 && Marshal.GetLastPInvokeError() != 0) {
+                        return MacPidListing(false, Array.Empty[int32]())
+                    }
+                    let count = if group { written / 4 } else { written }
                     if count < slots {
                         let result = List[int32]()
                         for i in 0 ... Math.Max(0, count) {
                             result.Add(Marshal.ReadInt32(buffer, i * 4))
                         }
-                        return result
+                        return MacPidListing(true, result)
                     }
                 } finally {
                     Marshal.FreeHGlobal(buffer)
@@ -384,32 +387,62 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func ReadIdentity(pid int32) UnixIdentity? {
-            if OperatingSystem.IsLinux() {
-                try {
-                    let stat = File.ReadAllText("/proc/$pid/stat")
-                    let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
-                    return UnixIdentity(
-                        Int64.Parse(fields[19], CultureInfo.InvariantCulture), 0,
-                        Int32.Parse(fields[1], CultureInfo.InvariantCulture),
-                        Int32.Parse(fields[2], CultureInfo.InvariantCulture),
-                        Int32.Parse(fields[3], CultureInfo.InvariantCulture),
-                        fields[0] != "Z" && fields[0] != "X")
-                } catch (IOException) {
-                    return nil
-                }
+        private func ReadLinuxIdentity(pid int32) UnixIdentity? {
+            try {
+                let stat = File.ReadAllText("/proc/$pid/stat")
+                let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
+                return UnixIdentity(
+                    Int64.Parse(fields[19], CultureInfo.InvariantCulture), 0,
+                    Int32.Parse(fields[1], CultureInfo.InvariantCulture),
+                    Int32.Parse(fields[2], CultureInfo.InvariantCulture),
+                    Int32.Parse(fields[3], CultureInfo.InvariantCulture),
+                    fields[0] != "Z" && fields[0] != "X")
+            } catch (IOException) {
+                return nil
             }
+        }
+
+        private func ReadMacIdentity(pid int32) MacIdentityRead {
             let size = 136
             let buffer = Marshal.AllocHGlobal(size)
             try {
                 if UnixSpawnNative.MacPidInfo(pid, 3, 1, buffer, size) != size {
-                    return nil
+                    return MacIdentityRead(nil, Marshal.GetLastPInvokeError() == 3)
                 }
-                return UnixIdentity(Marshal.ReadInt64(buffer, 120), Marshal.ReadInt64(buffer, 128),
+                return MacIdentityRead(UnixIdentity(Marshal.ReadInt64(buffer, 120), Marshal.ReadInt64(buffer, 128),
                                     Marshal.ReadInt32(buffer, 16), Marshal.ReadInt32(buffer, 100),
-                                    0, Marshal.ReadInt32(buffer, 4) != 5)
+                                    0, Marshal.ReadInt32(buffer, 4) != 5), false)
             } finally {
                 Marshal.FreeHGlobal(buffer)
+            }
+        }
+    }
+}
+
+internal shared class LinuxOwnedSignals {
+    internal func Send(members IReadOnlyDictionary[int32, UnixMember], supervisor int32, root int32,
+                       read Func[int32, UnixIdentity?], sendPidFd Func[int32, int32, bool], sendPid Action[int32]) {
+        // Linux >= 6.9 can target an owned group through its leader's pidfd.
+        for entry in members {
+            if entry.Value.PidFd >= 0 {
+                if let current = read(entry.Key) {
+                    if current.Group == entry.Key && (current.Session == root || current.Session == entry.Key) {
+                        let _ = sendPidFd(entry.Value.PidFd, 4)
+                    }
+                }
+            }
+        }
+        for entry in members {
+            let member = entry.Value
+            if member.PidFd >= 0 && sendPidFd(member.PidFd, 0) {
+                continue
+            }
+            if let current = read(entry.Key) {
+                // Our serialized reaper has not reaped a direct child that is
+                // still listed, so its numeric PID cannot be reused here.
+                if current.Parent == supervisor && current.Live && member.Identity.SameProcess(current) {
+                    sendPid(entry.Key)
+                }
             }
         }
     }

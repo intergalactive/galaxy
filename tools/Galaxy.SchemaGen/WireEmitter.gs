@@ -230,7 +230,10 @@ internal partial class WireEmitter {
         let members = List[string]()
         let initializers = List[string]()
         let unique = HashSet[string](StringComparer.Ordinal)
-        if eventEnvelope { let _ = unique.Add("CopyForRecord") }
+        if eventEnvelope {
+            let _ = unique.Add("CopyForRecord")
+            let _ = unique.Add("CopyWithPayload")
+        }
         var order = 0
         for wire, field in shape.Fields {
             let member = Identifier(wire)
@@ -334,6 +337,9 @@ internal partial class WireEmitter {
             source.Line("        let copy = SessionEventEnvelope{${string.Join(", ", copy)}}")
             source.Line("        copy.persistenceOrigin = persistenceOrigin")
             source.Line("        return copy\n    }")
+            source.Line("    internal func CopyWithPayload(tag string, data JsonElement, parameter string) SessionEventEnvelope {")
+            source.Line("        if persistenceOrigin != nil { ContractValidation.RequireWriterPayload(tag, data, parameter) }")
+            source.Line("        return CopyForRecord(tag, data.Clone())\n    }")
         }
         for line in members {
             source.Line(line)

@@ -138,7 +138,7 @@ public class EventEnvelopeTests {
     }
 
     @Fact
-    public func TransformedQueuedEventRepairsItsOmittedParentByOccurrence() {
+    public func QueuedEventCopiesRepairTheirOmittedParentByOccurrence() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
         let prompt = Json("{\"role\":\"system\",\"name\":\"bootstrap\",\"content\":\"first\"}")
         let first = writer.Create("system.message", prompt)
@@ -147,9 +147,10 @@ public class EventEnvelopeTests {
         let queued = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
         let edited = queued.TransformDataObject(obj -> { obj["message"] = "after" })
         let copied = edited.WithRawData(edited.RawData)
-        Assert.Equal(omitted.Id, copied.Envelope.ParentId)
+        let rebuilt = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "after").Build(queued.Envelope)
         Assert.Null(writer.PrepareForPersistence(omitted))
-        for event in []SessionEvent{edited, copied} {
+        for event in []SessionEvent{edited, copied, rebuilt} {
+            Assert.Equal(omitted.Id, event.Envelope.ParentId)
             let persisted = writer.PrepareForPersistence(event.Envelope)!!
             Assert.Equal(first.Id, persisted.ParentId)
             Assert.Equal("after", persisted.Data.GetProperty("message").GetString())
@@ -200,6 +201,26 @@ public class EventEnvelopeTests {
         let repaired = writer.PrepareForPersistence(queued)!!
         Assert.Equal(first.Id, repaired.ParentId)
         Assert.Same(repaired, writer.PrepareForPersistence(repaired))
+    }
+
+    @Fact
+    public func RepreparingAnEditedPromptCannotMoveItsDedupFingerprint() {
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let seed = Json("{\"name\":\"seed\",\"content\":\"first\"}")
+        let first = writer.Create("system.message", seed)
+        Assert.NotNull(writer.PrepareForPersistence(first))
+        let duplicate = writer.Create("system.message", seed)
+        let queued = writer.Create("system.message", Json("{\"name\":\"bootstrap\",\"content\":\"second\"}"))
+        Assert.Null(writer.PrepareForPersistence(duplicate))
+        let repaired = writer.PrepareForPersistence(queued)!!
+        Assert.Equal(first.Id, repaired.ParentId)
+
+        let edited = SessionEvent.FromEnvelope(repaired).TransformDataObject(obj -> { obj["name"] = "renamed" })
+        let error = Assert.Throws[InvalidOperationException](() -> writer.PrepareForPersistence(edited.Envelope))
+        Assert.Contains("Cannot change a prompt", error.Message, StringComparison.Ordinal)
+        Assert.Same(repaired, writer.PrepareForPersistence(repaired))
+        Assert.NotNull(writer.PrepareForPersistence(writer.Create("system.message", edited.RawData)))
+        Assert.Null(writer.PrepareForPersistence(writer.Create("system.message", repaired.Data)))
     }
 
     @Fact

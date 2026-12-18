@@ -374,7 +374,7 @@ internal class EventBuilderEmitter {
         }
         source.Line("        let built = BuildData()")
         source.Line("        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.${ev.PayloadName})")
-        source.Line("        let wireEnvelope = envelope.CopyForRecord(${Quote(ev.Tag)}, raw)")
+        source.Line("        let wireEnvelope = envelope.CopyWithPayload(${Quote(ev.Tag)}, raw, \"envelope\")")
         source.Line("        return ${ev.VariantName}(wireEnvelope, built, raw)")
         source.Line("    }\n")
         source.Line("    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)")

@@ -788,7 +788,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIdleData)
-        let wireEnvelope = envelope.CopyForRecord("assistant.idle", raw)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.idle", raw, "envelope")
         return AssistantIdleEvent(wireEnvelope, built, raw)
     }
 
@@ -910,7 +910,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionErrorData)
-        let wireEnvelope = envelope.CopyForRecord("session.error", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.error", raw, "envelope")
         return SessionErrorEvent(wireEnvelope, built, raw)
     }
 
@@ -972,7 +972,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
-        let wireEnvelope = envelope.CopyForRecord("session.holder_registered", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.holder_registered", raw, "envelope")
         return SessionHolderRegisteredEvent(wireEnvelope, built, raw)
     }
 
@@ -1021,7 +1021,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionIdleData)
-        let wireEnvelope = envelope.CopyForRecord("session.idle", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.idle", raw, "envelope")
         return SessionIdleEvent(wireEnvelope, built, raw)
     }
 
@@ -1108,7 +1108,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionInfoData)
-        let wireEnvelope = envelope.CopyForRecord("session.info", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.info", raw, "envelope")
         return SessionInfoEvent(wireEnvelope, built, raw)
     }
 
@@ -1254,7 +1254,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionResumeData)
-        let wireEnvelope = envelope.CopyForRecord("session.resume", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.resume", raw, "envelope")
         return SessionResumeEvent(wireEnvelope, built, raw)
     }
 
@@ -1305,7 +1305,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionRunSettledData)
-        let wireEnvelope = envelope.CopyForRecord("session.run_settled", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.run_settled", raw, "envelope")
         return SessionRunSettledEvent(wireEnvelope, built, raw)
     }
 
@@ -1476,7 +1476,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionShutdownData)
-        let wireEnvelope = envelope.CopyForRecord("session.shutdown", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.shutdown", raw, "envelope")
         return SessionShutdownEvent(wireEnvelope, built, raw)
     }
 
@@ -1648,7 +1648,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionStartData)
-        let wireEnvelope = envelope.CopyForRecord("session.start", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.start", raw, "envelope")
         return SessionStartEvent(wireEnvelope, built, raw)
     }
 
@@ -1735,7 +1735,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
         }
         let built = BuildData()
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionWarningData)
-        let wireEnvelope = envelope.CopyForRecord("session.warning", raw)
+        let wireEnvelope = envelope.CopyWithPayload("session.warning", raw, "envelope")
         return SessionWarningEvent(wireEnvelope, built, raw)
     }
 

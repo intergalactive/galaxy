@@ -369,11 +369,8 @@ internal partial class WireEmitter {
             source.Line("            return node")
             source.Line("        })\n    }")
             source.Line("    public func WithRawData(rawData JsonElement) $name {")
-            source.Line("        if Envelope.persistenceOrigin != nil {")
-            source.Line("            ContractValidation.RequireWriterPayload(Type, rawData, \"rawData\")")
-            source.Line("        }")
-            source.Line("        let cloned = rawData.Clone()")
-            source.Line("        let nextEnvelope = Envelope.CopyForRecord(Type, cloned)")
+            source.Line("        let nextEnvelope = Envelope.CopyWithPayload(Type, rawData, \"rawData\")")
+            source.Line("        let cloned = nextEnvelope.Data")
             source.Line("        return switch this {")
             for tag, variant in variants {
                 let read = if rawPayloads?.Contains(tag) == true { "cloned" }
@@ -489,6 +486,7 @@ internal partial class WireEmitter {
                 source.Line("        }")
                 copy.Add("$member: extra")
             }
+            // This projection only goes to the serializer, not back to the event writer.
             source.Line("        let wire = SessionEventEnvelope{${string.Join(", ", copy)}}")
             source.Line("        JsonSerializer.Serialize(writer, wire, $context.Default.SessionEventEnvelope)")
         } else {

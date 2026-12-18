@@ -18,8 +18,7 @@ public class EventEnvelopeWriter {
     private var omissionCount int32 = 0
     private let emissions ConditionalWeakTable[SessionEventEnvelope, EventOccurrence] =
         ConditionalWeakTable[SessionEventEnvelope, EventOccurrence]()
-    private let prompts Dictionary[Tuple[string?, string?, string?], (string, EventParentLink)] =
-        Dictionary[Tuple[string?, string?, string?], (string, EventParentLink)]()
+    private let prompts Dictionary[Tuple[string?, string?, string?], string] = Dictionary[Tuple[string?, string?, string?], string]()
 
     public init(clock TimeProvider) {
         ArgumentNullException.ThrowIfNull(clock)
@@ -94,24 +93,36 @@ public class EventEnvelopeWriter {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
         let origin = event.persistenceOrigin ?? event
         if !emissions.TryGetValue(origin, out let occurrence) { return event }
-        if occurrence.Omitted { return nil }
         if !Object.ReferenceEquals(event, origin) {
             // Copies expose mutable properties even after validation.
             ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
         }
         let parent = occurrence.Parent?.Id
-        if event.Type == "system.message" && omissionCount < LinkLimit &&
-           TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
-            let slot = Tuple.Create(event.AgentId, role, name)
+        if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))
-            if prompts.TryGetValue(slot, out let last) && last.Item1 == digest && !Object.ReferenceEquals(last.Item2, occurrence.Link) {
-                occurrence.Link.Id = parent
-                occurrence.Omitted = true
-                omissionCount++
-                return nil
+            if let prepared = occurrence.PreparedPrompt {
+                if prepared.Item1 != digest || prepared.Item2 != event.AgentId {
+                    throw InvalidOperationException("Cannot change a prompt after preparing its occurrence for persistence.")
+                }
+            } else {
+                // The raw bytes cover role and name; AgentId completes the dedup slot.
+                occurrence.PreparedPrompt = (digest, event.AgentId)
+                if omissionCount < LinkLimit &&
+                   TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
+                    let slot = Tuple.Create(event.AgentId, role, name)
+                    if prompts.TryGetValue(slot, out let last) && last == digest {
+                        occurrence.Link.Id = parent
+                        occurrence.Omitted = true
+                        omissionCount++
+                    } else {
+                        prompts[slot] = digest
+                    }
+                }
             }
-            prompts[slot] = (digest, occurrence.Link)
+        } else if occurrence.PreparedPrompt != nil {
+            throw InvalidOperationException("Cannot change a prompt after preparing its occurrence for persistence.")
         }
+        if occurrence.Omitted { return nil }
         if parent == event.ParentId { return event }
         let repaired = event.CopyForRecord(event.Type, event.Data)
         repaired.ParentId = parent
@@ -145,6 +156,7 @@ public class EventEnvelopeWriter {
         internal let Link EventParentLink
         internal let Parent EventParentLink?
         internal var Omitted bool = false
+        internal var PreparedPrompt (string, string?)? = nil
 
         internal init(id string, parent EventParentLink?) {
             Link = EventParentLink(id)

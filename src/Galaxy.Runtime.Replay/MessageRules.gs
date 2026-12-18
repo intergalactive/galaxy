@@ -591,78 +591,61 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
         let content = msg["content"]
-        if content is JsonObject obj && NormalizeSuccessEnvelopeObject(state, obj) {
-            return
-        }
-        let updated = NormalizeStructuredMcpResult(state, content)
+        let (updated, _) = NormalizeMcpResult(state, content)
         if !object.ReferenceEquals(content, updated) {
             msg["content"] = updated
         }
     }
 
-    private func NormalizeStructuredMcpResult(state ReplayNormalizationState, node JsonNode?) JsonNode? {
+    private func NormalizeMcpResult(state ReplayNormalizationState, node JsonNode?,
+                                    recognizeEnvelope bool = true) (JsonNode?, bool) {
+        var changed = false
         if node is JsonArray arr {
             for idx in 0 ... arr.Count {
                 let prior = arr[idx]
-                let updated = NormalizeStructuredMcpResult(state, prior)
+                let (updated, itemChanged) = NormalizeMcpResult(state, prior)
                 if !object.ReferenceEquals(prior, updated) {
                     arr[idx] = updated
                 }
+                changed = changed || itemChanged
             }
         } else if node is JsonObject obj {
             let kind = ReplayJson.GetStringOrEmpty(obj, "type")
             if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
-                return node
+                return (node, false)
             }
-            for key in obj.Select(pair -> pair.Key).OrderBy(key -> key, StringComparer.Ordinal).ToArray() {
-                if kind == "text" && key != "text" {
-                    continue
-                }
+            let envelope = kind != "text" && recognizeEnvelope && ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
+                obj.ContainsKey("textResultForLlm")
+            let keys = if kind == "text" { []string{"text"} } else if envelope { []string{"textResultForLlm"} } else {
+                obj.Select(pair -> pair.Key).OrderBy(key -> key, StringComparer.Ordinal).ToArray()
+            }
+            for key in keys {
                 let prior = obj[key]
-                let updated = NormalizeStructuredMcpResult(state, prior)
+                let (updated, fieldChanged) = NormalizeMcpResult(state, prior, !envelope)
                 if !object.ReferenceEquals(prior, updated) {
                     obj[key] = updated
                 }
+                changed = changed || fieldChanged
             }
         } else if ReplayJson.TryGetString(node, out let text) {
-            let updated = if ReplayJson.TryParseJsonContainer(text, out let parsed) && parsed is JsonObject obj &&
-                NormalizeSuccessEnvelopeObject(state, obj) {
-                ReplayJson.WriteCompact(obj)
-            } else { NormalizeMcpText(state, text) }
+            if ReplayJson.TryParseJsonContainer(text, out let parsed) {
+                let (_, payloadChanged) = NormalizeMcpResult(state, parsed, recognizeEnvelope)
+                return if payloadChanged {
+                    (JsonValue.Create(ReplayJson.WriteCompact(parsed)), true)
+                } else { (node, false) }
+            }
+            let updated = MessageBlockHelper.OutsideMemories(text, segment -> NormalizeMcpBlocks(state, segment))
             if updated != text {
-                return JsonValue.Create(updated)
+                return (JsonValue.Create(updated), true)
             }
         }
-        return node
-    }
-
-    private func NormalizeMcpText(state ReplayNormalizationState, text string) string {
-        let discover Action[JsonNode?] = node -> { DiscoverMcpAliases(state, node) }
-        return ReplayJson.TransformStringValues(text, value ->
-            MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)),
-            nil, discover)
+        return (node, changed)
     }
 
     private func DiscoverMcpAliases(state ReplayNormalizationState, node JsonNode?) {
         // Allocate aliases in canonical key order without changing the source text's JSON layout.
         let _ = ReplayJson.TransformNodeStringValues(ReplayJson.CanonicalizeSorted(node), value ->
             MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)))
-    }
-
-    private func NormalizeSuccessEnvelopeObject(state ReplayNormalizationState, obj JsonObject) bool {
-        if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
-           obj.TryGetPropertyValue("textResultForLlm", out let inner) {
-            if ReplayJson.TryGetString(inner, out let innerText) {
-                let updated = NormalizeMcpText(state, innerText)
-                if updated != innerText {
-                    obj["textResultForLlm"] = JsonValue.Create(updated)
-                }
-            } else {
-                let _ = NormalizeStructuredMcpResult(state, inner)
-            }
-            return true
-        }
-        return false
     }
 
     private func NormalizeMcpBlocks(state ReplayNormalizationState, text string) string {

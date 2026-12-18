@@ -109,7 +109,9 @@ reflection.
      its aliases are not mistaken for raw IDs. Serialized wire JSON does not
      carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
-     embedded JSON) and array order. Successful envelopes allocate aliases
+     embedded JSON) and array order. Both native and JSON-text tool results
+     skip image, file, and tool-reference objects and visit only the `text`
+     field in text parts. Successful envelopes allocate aliases
      only from their retained payload. Notice-only messages that will be
      dropped do not split parallel tool runs for alias allocation.
      Scan skill blocks across adjacent user

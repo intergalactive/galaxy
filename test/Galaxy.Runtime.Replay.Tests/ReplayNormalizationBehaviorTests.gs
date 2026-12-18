@@ -10,25 +10,33 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
-    public func NativeStructuredMcpPartsAliasInCanonicalOrderWithoutTouchingExcludedParts() {
-        let excluded = HashlessMcpBlock("excluded")
-        let excludedJson = JsonValue.Create(excluded).ToJsonString()
+    public func BothMcpResultEncodingsAliasInCanonicalOrderWithoutTouchingExcludedParts() {
         let a = JsonValue.Create(HashlessMcpBlock("first")).ToJsonString()
         let z = JsonValue.Create(HashlessMcpBlock("second")).ToJsonString()
         let skill = JsonValue.Create(HashlessMcpBlock("third")).ToJsonString()
-        let input = "{\"messages\":[{\"role\":\"tool\",\"content\":[" +
-            "{\"type\":\"image\",\"text\":$excludedJson},{\"type\":\"file\",\"text\":$excludedJson}," +
-            "{\"type\":\"tool_reference\",\"text\":$excludedJson},[{\"z\":$z,\"a\":$a}],{\"skill\":$skill}]}]}"
-        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
-        let renamed = input.Replace("first", "other-a", StringComparison.Ordinal)
+        let excluded = HashlessMcpBlock("excluded")
+        let excludedJson = JsonValue.Create(excluded).ToJsonString()
+        let payload = "[{\"type\":\"image\",\"text\":$excludedJson},{\"type\":\"image_url\",\"url\":$excludedJson}," +
+            "{\"type\":\"file\",\"text\":$excludedJson},{\"type\":\"tool_reference\",\"text\":$excludedJson}," +
+            "[{\"z\":$z,\"a\":$a}],{\"type\":\"text\",\"text\":$skill,\"metadata\":$excludedJson}]"
+        let renamed = payload.Replace("first", "other-a", StringComparison.Ordinal)
             .Replace("second", "other-b", StringComparison.Ordinal).Replace("third", "other-c", StringComparison.Ordinal)
-        Assert.True(ReplayRequestComparer.CompareRaw(input, renamed).IsEqual)
-        Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["first"])
-        Assert.Equal("mcp-server-1", normalized.Mappings.McpServerIds["second"])
-        Assert.Equal("mcp-server-2", normalized.Mappings.McpServerIds["third"])
-        Assert.False(normalized.Mappings.McpServerIds.ContainsKey("excluded"))
-        for idx in 0 ... 3 {
-            Assert.Equal(excluded, normalized.Messages[0]!!["content"]!![idx]!!["text"]!!.GetValue[string]())
+        let structured = NormalizeMcpFixture(payload, false).Messages[0]!!["content"]!!
+        for encoded in []bool{false, true} {
+            let normalized = NormalizeMcpFixture(payload, encoded)
+            Assert.True(ReplayRequestComparer.Compare(normalized, NormalizeMcpFixture(renamed, encoded)).IsEqual)
+            Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["first"])
+            Assert.Equal("mcp-server-1", normalized.Mappings.McpServerIds["second"])
+            Assert.Equal("mcp-server-2", normalized.Mappings.McpServerIds["third"])
+            Assert.False(normalized.Mappings.McpServerIds.ContainsKey("excluded"))
+            let content = normalized.Messages[0]!!["content"]!!
+            let parts = if encoded { JsonNode.Parse(content.GetValue[string]())!! } else { content }
+            Assert.True(JsonNode.DeepEquals(structured, parts))
+            for idx in []int32{0, 2, 3} {
+                Assert.Equal(excluded, parts[idx]!!["text"]!!.GetValue[string]())
+            }
+            Assert.Equal(excluded, parts[1]!!["url"]!!.GetValue[string]())
+            Assert.Equal(excluded, parts[5]!!["metadata"]!!.GetValue[string]())
         }
     }
 

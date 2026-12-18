@@ -18,4 +18,12 @@
     <Compile Remove="Time\TestClockHook.Enabled.gs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' or '$(GalaxyLockOrderChecks)' == 'true'">
+    <Compile Remove="Concurrency\LockOrderDefaults.Release.gs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Configuration)' != 'Debug' and '$(GalaxyLockOrderChecks)' != 'true'">
+    <Compile Remove="Concurrency\LockOrderDefaults.Debug.gs" />
+  </ItemGroup>
+
 </Project>

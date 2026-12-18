@@ -26,15 +26,15 @@ chooses when to publish a result, close a gate, and wait for outstanding work.
    lock as the operation. `EventDedupHistory` indexes `(id, generation,
    eventId)` in a hash set and queues first insertions for FIFO eviction.
    The default limit is 10,000 distinct keys; duplicates do not refresh order.
-2. **Idle epochs.** `IdleEpochs` uses a wrapping `uint64` activity epoch.
-   Beginning activity clears the finalized and claimed epochs; zero is a
-   valid epoch, not an empty marker. Only the current, finalized epoch can
-   claim, only once, and never below the minimum claim epoch. A positive
-   signed modular difference orders counters within a half-range (less than
-   2⁶³ steps). Owners must raise the minimum within that forward range;
-   a distance of exactly 2⁶³ is ambiguous and does not advance it. The
-   minimum follows activity once reached, so an old floor cannot become a
-   future barrier after a long run.
+2. **Idle epochs ([#57](https://github.com/intergalactive/galaxy/issues/57)).**
+   The activity, finalized, claimed, and minimum claim epochs are `uint64`
+   values with ordinary unsigned ordering. Activity at `UInt64.MaxValue`
+   throws an invariant failure rather than reusing an epoch. Beginning
+   activity clears the finalized and claimed epochs; zero is a valid
+   epoch, not an empty marker. The minimum claim epoch can only increase,
+   and a request more than one epoch ahead of the current epoch is rejected.
+   A plan can claim only once, only for the current finalized epoch, and
+   only at or above the minimum claim epoch.
 3. **Selection identity.** `IdentitySlot[T]` allocates a fresh token on each
    replacement, even for equal data. Acquisition runs outside the lock.
    `Object.ReferenceEquals` and synchronous publication are one locked step.
@@ -42,14 +42,28 @@ chooses when to publish a result, close a gate, and wait for outstanding work.
    acquisition task inline, its continuation yields and waits for the
    publication to release the lock before handling the result or fault.
    Optional cleanup of a stale result runs outside the lock.
-4. **Admission leases.** `AdmissionGate` moves once from `Admitting{count}`
-   to `Retiring`. Each `AdmissionLease` releases exactly once, including
-   concurrent or mixed synchronous and asynchronous disposal. Leases retain
-   bookkeeping only. Waiters share a completion source with asynchronous
-   continuations; cancellation abandons one wait, not the retirement.
-   Waiters register cancellation outside the bookkeeping lock. The last
-   release detaches the signal under the lock and completes it afterward:
-   scheduling a continuation can synchronously enter a host dispatcher.
+4. **Admission leases ([#58](https://github.com/intergalactive/galaxy/issues/58)).**
+   Each caller uses exactly one form of retirement. After either form moves
+   the gate to `Retiring`, `TryAdmit` returns no lease (“admission is retiring”).
+   - **Draining:** `RetireAsync` moves to `Retiring` immediately, then waits
+     for the last lease to release. This form is used for cold-session
+     state-only calls, revocable sandbox proxies, detached shells,
+     repository-index members, and in-flight tool contexts. Canceling the
+     wait does not reopen the gate.
+   - **Refusing:** Only session registry entry removal uses this form.
+     `TryRetireIfIdle` checks for outstanding leases and enters `Retiring` in
+     one atomic step. A busy result (`false`, “admission busy”) changes
+     nothing: new admissions still succeed. `RetireWhenIdleAsync` makes the
+     same attempt and, if busy, subscribes to the next release under the
+     same lock before waiting and retrying. Canceling a busy wait stops
+     retries without closing admissions.
+
+   Each `AdmissionLease` releases exactly once, including concurrent or mixed
+   synchronous and asynchronous disposal. Waiters share notification sources
+   with asynchronous continuations. Cancellation belongs to each waiter and
+   is registered outside the bookkeeping lock. A release detaches any
+   relevant signals under the lock and completes them afterward: scheduling
+   a continuation can synchronously enter a host dispatcher.
 5. **Commit and registration gates.** `CommitGate.Close` sets the closed
    flag without waiting. Under the async mutex, the second flag check
    decides whether the commit is admitted. An admitted callback can run
@@ -67,21 +81,20 @@ chooses when to publish a result, close a gate, and wait for outstanding work.
 - A separate freshness check followed by an unlocked write permits replacement
   between the two operations. Keeping a synchronous lock across acquisition
   instead violates [ADR-0008](0008-executors-owned-tasks-and-async-discipline.md).
-- Ordinary unsigned ordering fails at wrap. A single mutex for registrations
-  would serialize unrelated asynchronous operations.
+- A single mutex for registrations would serialize unrelated asynchronous
+  operations.
 
 ## Consequences
 
 Registry and identity commit callbacks must be short, synchronous, and must
 not replace their own fence. A commit must not await its own gate's drain.
-Drain callers supply a cancellation token for their teardown budget. These
-primitives start no background tasks and read no clock.
-
-Sessions, State and Persistence §8.1 separately calls for refusing a
-session removal attempt while admission is busy. `RetireAsync` follows the
-draining P4 rule; it does not implement that session-specific removal policy.
+Callers of either retirement wait supply a cancellation token for their
+explicit teardown budget (P10); the refusing retry loop uses that same
+budget for every attempt. These primitives start no background tasks and
+read no clock.
 
 [Concurrency tests](../../test/Galaxy.Base.Tests/Concurrency/) exercise stale
-results, wraparound, cancellation, and close races. Seeded stress tests run
-on every OS, schedule workers through `OwnedTaskScope`, and report the seed
-on failure.
+results, epoch exhaustion, cancellation, and both forms of retirement.
+Seeded gate races run a bounded number of rounds by default.
+Set `GALAXY_GATE_STRESS=1` for more rounds locally. The tests schedule
+workers through `OwnedTaskScope` and report the seed on failure.

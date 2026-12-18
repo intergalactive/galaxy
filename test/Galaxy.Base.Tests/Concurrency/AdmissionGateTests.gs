@@ -49,7 +49,7 @@ public class AdmissionGateTests {
             SynchronizationContext.SetSynchronizationContext(previous)
         }
         last.Dispose()
-        await retirement
+        await retirement.WaitAsync(TestLiveness.Watchdog)
         Assert.False(lockHeld, "The dispatcher ran inside the admission lock.")
         Assert.True(refused, "Post must see the gate retiring.")
         Assert.True(drained, "Post must see the last admission already released.")
@@ -69,7 +69,7 @@ public class AdmissionGateTests {
         Assert.False(retirement.IsCompleted)
         Assert.False(repeated.IsCompleted)
         last.Dispose()
-        await Task.WhenAll(retirement, repeated)
+        await Task.WhenAll(retirement, repeated).WaitAsync(TestLiveness.Watchdog)
         await gate.RetireAsync(CancellationToken.None)
         Assert.Null(gate.TryAdmit())
     }
@@ -82,10 +82,52 @@ public class AdmissionGateTests {
         let abandoned = gate.RetireAsync(caller.Token)
         let other = gate.RetireAsync(CancellationToken.None)
         caller.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> abandoned)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> abandoned).WaitAsync(TestLiveness.Watchdog)
         Assert.False(other.IsCompleted)
         Assert.Null(gate.TryAdmit())
         held.Dispose()
-        await other
+        await other.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    @Fact
+    public func RefusedRetirementLeavesAdmissionsOpenUntilAnIdleRetrySucceeds() {
+        let gate = AdmissionGate()
+        using let first = gate.TryAdmit()!!
+        Assert.False(gate.TryRetireIfIdle())
+        using let second = gate.TryAdmit()!!
+        first.Dispose()
+        Assert.False(gate.TryRetireIfIdle())
+        second.Dispose()
+        Assert.True(gate.TryRetireIfIdle())
+        Assert.Null(gate.TryAdmit())
+    }
+
+    @Fact
+    public async func RefusingRetirementRetriesUntilIdleWithoutClosingAdmissionsWhileBusy() Task {
+        let gate = AdmissionGate()
+        using let first = gate.TryAdmit()!!
+        using let budget = CancellationTokenSource(TestLiveness.Watchdog)
+        let retirement = gate.RetireWhenIdleAsync(budget.Token)
+        using let second = gate.TryAdmit()!!
+        first.Dispose()
+        Assert.False(retirement.IsCompleted)
+        using let third = gate.TryAdmit()!!
+        second.Dispose()
+        third.Dispose()
+        await retirement.WaitAsync(TestLiveness.Watchdog)
+        Assert.Null(gate.TryAdmit())
+    }
+
+    @Fact
+    public async func RefusingRetirementBudgetExpiryDoesNotCloseAdmissions() Task {
+        let gate = AdmissionGate()
+        using let held = gate.TryAdmit()!!
+        using let budget = CancellationTokenSource()
+        let abandoned = gate.RetireWhenIdleAsync(budget.Token)
+        budget.Cancel()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> abandoned).WaitAsync(TestLiveness.Watchdog)
+        held.Dispose()
+        using let admitted = gate.TryAdmit()!!
+        Assert.False(gate.TryRetireIfIdle())
     }
 }

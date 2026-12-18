@@ -9,7 +9,7 @@ import Xunit
 
 public class ClientOptionsTests {
     @Fact
-    public func ReportsThreeIndependentProblemsOnThreeLines() {
+    public func ReportsASummaryFollowedByEachProblemOnItsOwnLine() {
         let error = Assert.Throws[GalaxyClientOptionsException](() -> {
             let _ = GalaxyClient(GalaxyClientOptions{
                 DataDirectory: "relative",
@@ -22,7 +22,8 @@ public class ClientOptionsTests {
         Assert.StartsWith("DataDirectory ", error.Problems[0])
         Assert.StartsWith("SessionIdleTimeoutSeconds ", error.Problems[1])
         Assert.StartsWith("RuntimeMemoryLimitBytes ", error.Problems[2])
-        Assert.Equal(error.Problems.ToArray(), error.Message.Split('\n'))
+        Assert.StartsWith("Invalid client options.\n", error.Message)
+        Assert.Equal(error.Problems.ToArray(), error.Message.Split('\n').Skip(1).ToArray())
     }
 
     @Fact
@@ -111,6 +112,40 @@ public class ClientOptionsTests {
     }
 
     @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func EnvCollisionUsesLaunchNormalizationOnWindowsButPreservesCaseOnUnix(windows bool) {
+        let env = Dictionary[string, string](StringComparer.Ordinal)
+        env.Add("ſDK_SETTING", "long-s")
+        env.Add("SDK_SETTING", "ascii")
+        let problems = List[string]()
+        ClientConfiguration.ValidateEnv(OptionCollections.SnapshotEnv(env), "Env", problems, windows)
+
+        if windows {
+            Assert.StartsWith("Env contains duplicate keys", Assert.Single(problems))
+        } else {
+            Assert.Empty(problems)
+        }
+
+        if windows == (Path.DirectorySeparatorChar == '\\') {
+            let options = GalaxyClientOptions{DataDirectory: UnusedAbsolutePath(), Env: env}
+            if windows {
+                let error = Assert.Throws[GalaxyClientOptionsException](() -> { let _ = GalaxyClient(options) })
+                Assert.StartsWith("Env contains duplicate keys", Assert.Single(error.Problems))
+                let single = Dictionary[string, string]()
+                single.Add("ſDK_SETTING", "long-s")
+                options.Env = single
+                let client = GalaxyClient(options)
+                Assert.Equal("long-s", client.Configuration.Options.Env!!["SDK_SETTING"])
+            } else {
+                let client = GalaxyClient(options)
+                Assert.Equal("long-s", client.Configuration.Options.Env!!["ſDK_SETTING"])
+                Assert.Equal("ascii", client.Configuration.Options.Env!!["SDK_SETTING"])
+            }
+        }
+    }
+
+    @Theory
     @InlineData("\\\\server", false)
     @InlineData("\\\\server\\", false)
     @InlineData("\\\\server\\\\share", false)
@@ -120,11 +155,17 @@ public class ClientOptionsTests {
     @InlineData("\\\\?\\UNC\\server", false)
     @InlineData("\\\\?\\UNC\\server\\", false)
     @InlineData("\\\\?\\UNC\\server\\\\share", false)
+    @InlineData("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}", false)
+    @InlineData("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}/dir", false)
+    @InlineData("\\\\?\\Volume{z1234567-89ab-cdef-0123-456789abcdef}\\dir", false)
+    @InlineData("\\\\?\\Volume01234567-89ab-cdef-0123-456789abcdef\\dir", false)
     @InlineData("\\\\server\\share", true)
     @InlineData("\\\\server\\share\\dir", true)
     @InlineData("\\\\?\\C:\\dir", true)
     @InlineData("\\\\?\\UNC\\server\\share", true)
     @InlineData("\\\\?\\UNC\\server\\share\\dir", true)
+    @InlineData("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\", true)
+    @InlineData("\\\\?\\volume{01234567-89AB-CDEF-0123-456789ABCDEF}\\dir", true)
     public func WindowsQualifiedPathsRequireCompleteRoots(path string, expected bool) {
         Assert.Equal(expected, WindowsPath.HasAbsoluteRoot(path))
         if Path.DirectorySeparatorChar == '\\' {
@@ -168,7 +209,9 @@ public class ClientOptionsTests {
     public func ChecksSecretKeyShapeIndependentlyOfRuntimeAvailability() {
         let fileKey = SecretStoreKey(SecretStoreKeyKind.File, file: UnusedAbsolutePath())
         let descriptorKey = SecretStoreKey(SecretStoreKeyKind.FileDescriptor, fileDescriptor: 3)
-        for key in []SecretStoreKey{fileKey, descriptorKey, SecretStoreKey(SecretStoreKeyKind.Dpapi)} {
+        let windows = Path.DirectorySeparatorChar == '\\'
+        let platformKey = windows ? SecretStoreKey(SecretStoreKeyKind.Dpapi) : descriptorKey
+        for key in []SecretStoreKey{fileKey, platformKey} {
             let _ = GalaxyClient(GalaxyClientOptions{
                 DataDirectory: UnusedAbsolutePath(), SecretStore: SecretStore(SecretStoreKind.EncryptedFile, key)
             })
@@ -185,8 +228,27 @@ public class ClientOptionsTests {
                 let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: UnusedAbsolutePath(), SecretStore: store})
             })
             Assert.All(error.Problems, problem -> Assert.StartsWith("SecretStore.", problem))
-            Assert.Equal(store.Key == incompatible ? 2 : 1, error.Problems.Count)
+            Assert.Equal(store.Key == incompatible ? (windows ? 3 : 2) : 1, error.Problems.Count)
         }
+    }
+
+    @Fact
+    public func AggregatesUnsupportedSecretKeyKindWithOtherOptionsProblems() {
+        let windows = Path.DirectorySeparatorChar == '\\'
+        let key = windows ? SecretStoreKey(SecretStoreKeyKind.FileDescriptor, fileDescriptor: 3) :
+            SecretStoreKey(SecretStoreKeyKind.Dpapi)
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+            let _ = GalaxyClient(GalaxyClientOptions{
+                DataDirectory: "relative",
+                SecretStore: SecretStore(SecretStoreKind.EncryptedFile, key),
+                RuntimeMemoryLimitBytes: 0
+            })
+        })
+
+        Assert.Equal(3, error.Problems.Count)
+        Assert.StartsWith("DataDirectory ", error.Problems[0])
+        Assert.StartsWith("SecretStore.Key.Kind " + (windows ? "FileDescriptor" : "Dpapi"), error.Problems[1])
+        Assert.StartsWith("RuntimeMemoryLimitBytes ", error.Problems[2])
     }
 
     @Fact

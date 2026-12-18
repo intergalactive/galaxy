@@ -1,9 +1,14 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TrimMode>full</TrimMode>
-    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
   </PropertyGroup>
 
   <ItemGroup>
@@ -11,5 +16,7 @@
     <TrimmerRootAssembly Include="Galaxy.Sdk" />
     <TrimmerRootAssembly Include="Galaxy.Base.Strings" />
   </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
 </Project>

@@ -3,9 +3,14 @@ package Galaxy.Sdk
 import System
 import System.Collections.Generic
 import System.Collections.ObjectModel
+import System.IO
 import System.Linq
 
 internal shared class OptionCollections {
+    internal prop WindowsEnvironment bool -> Path.DirectorySeparatorChar == '\\'
+
+    internal func NormalizeEnvKey(key string, windows bool) string -> windows ? key.ToUpperInvariant() : key
+
     internal func CopyList(values IReadOnlyList[string]?) IReadOnlyList[string]? {
         if let source = values {
             return Array.AsReadOnly(source.ToArray())
@@ -25,7 +30,7 @@ internal shared class OptionCollections {
         let pairs IReadOnlyList[KeyValuePair[string, string]] = source
         let copy = Dictionary[string, string](source.Count, StringComparer.Ordinal)
         for entry in pairs {
-            copy.Add(entry.Key, entry.Value)
+            copy.Add(NormalizeEnvKey(entry.Key, WindowsEnvironment), entry.Value)
         }
         return ReadOnlyDictionary[string, string](copy)
     }

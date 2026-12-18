@@ -18,12 +18,22 @@ internal shared class WindowsPath {
             if path.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase) {
                 return HasUncRoot(path, 8)
             }
-            return HasDriveRoot(path, 4)
+            return HasDriveRoot(path, 4) || HasVolumeRoot(path)
         }
         if path.Length >= 4 && (path[2] == '?' || path[2] == '.') && IsSeparator(path[3]) {
             return false
         }
         return HasUncRoot(path, 2)
+    }
+
+    private func HasVolumeRoot(path string) bool {
+        let prefix = "\\\\?\\Volume"
+        let guidLength = 38
+        let rootEnd = prefix.Length + guidLength
+        return path.Length > rootEnd && path[rootEnd] == '\\' &&
+            path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            path[prefix.Length] == '{' && path[rootEnd - 1] == '}' &&
+            Guid.TryParseExact(path.Substring(prefix.Length, guidLength), "B", out _)
     }
 
     private func HasDriveRoot(path string, start int32) bool {

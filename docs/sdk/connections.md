@@ -29,10 +29,10 @@ framing. WebSocket and local-socket connections are not supported here.
 | Options | Rules |
 | --- | --- |
 | `DataDirectory`, `ConfigSources` | Absolute paths. Configuration sources are checked in order and must exist at startup. |
-| `SecretStore` | Memory by default; may also be file, OS keychain, or encrypted file with a valid key source. Key availability is checked at startup. |
+| `SecretStore` | Memory by default; may also be file, OS keychain, or encrypted file with a valid key source. DPAPI keys require Windows; file descriptor keys require a non-Windows platform. Key availability and unwrapping are checked at startup. |
 | `ProxyMode`, `LogLevel`, `FileLogging` | Optional launch settings. The runtime supplies the defaults when unset. |
 | `SessionIdleTimeoutSeconds`, `RuntimeMemoryLimitBytes` | Idle timeout is nonnegative; zero disables it. A supplied memory limit must be positive. |
-| `WorkingDirectory`, `Env` | Child process settings; do not set `Env` together with `RuntimeConnection`'s `env`. |
+| `WorkingDirectory`, `Env` | Child process settings; do not set `Env` together with `RuntimeConnection`'s `env`. Windows launch keys are normalized to invariant uppercase; Unix keys are case-sensitive. |
 | `ApplicationName`, `ApplicationVersion`, `IntegrationName`, `IntegrationVersion`, `Experimental` | Optional connection identity and experimental opt-in. |
 
 An external runtime's launcher owns its configuration: do not set its data

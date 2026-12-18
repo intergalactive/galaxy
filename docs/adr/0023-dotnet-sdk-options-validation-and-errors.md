@@ -25,6 +25,8 @@ state, or configuration from the application's environment.
 - Move the [Tier-2 catalog](0039-tier2-string-catalog-and-test-map.md) to the
   dependency-free `Galaxy.Base.Strings` assembly, targeting the same
   frameworks as the SDK. It remains the sole owner of indexed text.
+  The assembly move is intentionally breaking before 1.0; Galaxy has not
+  shipped and has no compiled consumers, so no type forwarders are provided.
   Promote `S16-012`, `S16-021`, and `S16-022` and verify their owning SDK
   tests against the compiled test map. Validation problems without catalog
   entries remain developer-facing diagnostics, not stable interface wording.
@@ -32,10 +34,13 @@ state, or configuration from the application's environment.
   validates shapes and conflicts in a stable order. Nullable launch options
   preserve absence versus explicit defaults such as `FileLogging = false`.
   Preserve raw environment entries until validation finishes so null keys and
-  key collisions are reported alongside other problems. Path and address
-  checks are lexical only; Windows UNC roots require both server and share,
-  and extended drive roots require a backslash after the colon. Existence,
-  permissions, DNS, process startup, and token generation are deferred. Extra
+  key collisions are reported alongside other problems. Windows environment
+  keys use invariant uppercase in validation and the launch snapshot; Unix
+  keys are case-sensitive. Path and address checks are lexical only; Windows
+  UNC roots require both server and share, and extended drive and volume GUID
+  roots require a backslash at the root. Reject DPAPI keys on non-Windows
+  systems and descriptor keys on Windows without checking key availability.
+  Existence, permissions, DNS, process startup, and token generation are deferred. Extra
   runtime arguments are checked as strings, not parsed a second time as runtime
   flags.
 - The client owns the validated connection configuration. Launchers consume

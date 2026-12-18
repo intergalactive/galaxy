@@ -42,7 +42,7 @@ internal class ClientConfiguration {
             }
             let problems = List[string]()
             ValidateLaunchOptions(snapshot, connection.OwnsRuntime, problems)
-            ValidateEnv(env, "Env", problems)
+            ValidateEnv(env, "Env", problems, OptionCollections.WindowsEnvironment)
             ValidateConnection(connection, env != nil, problems)
             var address RuntimeAddress? = nil
             if connection.Kind == RuntimeConnectionKind.Uri {
@@ -151,7 +151,7 @@ internal class ClientConfiguration {
             if hasClientEnv && connection.EnvEntries != nil {
                 problems.Add("Env and Connection.Env cannot both be set.")
             }
-            ValidateEnv(connection.EnvEntries, "Connection.Env", problems)
+            ValidateEnv(connection.EnvEntries, "Connection.Env", problems, OptionCollections.WindowsEnvironment)
             if let port = connection.Port {
                 if port < 0 || port > 65535 {
                     problems.Add("Connection.Port must be between 0 and 65535 (zero requests an ephemeral port).")
@@ -185,7 +185,14 @@ internal class ClientConfiguration {
         }
 
         private func ValidateSecretKey(key SecretStoreKey, problems List[string]) {
+            let windows = Path.DirectorySeparatorChar == '\\'
+            if key.Kind == SecretStoreKeyKind.Dpapi && !windows {
+                problems.Add("SecretStore.Key.Kind Dpapi is supported only on Windows.")
+            }
             if key.Kind == SecretStoreKeyKind.FileDescriptor {
+                if windows {
+                    problems.Add("SecretStore.Key.Kind FileDescriptor is not supported on Windows.")
+                }
                 if (key.FileDescriptor ?? -1) < 0 {
                     problems.Add("SecretStore.Key.FileDescriptor must be a nonnegative descriptor.")
                 }
@@ -205,18 +212,17 @@ internal class ClientConfiguration {
             }
         }
 
-        private func ValidateEnv(env EnvironmentEntries?, name string, problems List[string]) {
+        internal func ValidateEnv(env EnvironmentEntries?, name string, problems List[string], windows bool) {
             guard let entries = env else { return }
-            let windows = Path.DirectorySeparatorChar == '\\'
-            let seen = HashSet[string](windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            let seen = HashSet[string](StringComparer.Ordinal)
             for entry in entries.OrderBy(item -> item.Key, StringComparer.Ordinal) {
                 let key = entry.Key
                 if key == nil || key.Length == 0 || key.IndexOf('=') >= 0 || key.IndexOf('\0') >= 0 {
                     problems.Add("$name contains a key that is null, empty, or contains '=' or NUL.")
                 }
-                if key != nil && !seen.Add(key) {
+                if key != nil && !seen.Add(OptionCollections.NormalizeEnvKey(key, windows)) {
                     problems.Add(windows
-                        ? "$name contains duplicate keys when compared case-insensitively on Windows."
+                        ? "$name contains duplicate keys after invariant uppercase normalization on Windows."
                         : "$name contains duplicate keys.")
                 }
                 let value = entry.Value

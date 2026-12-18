@@ -16,7 +16,9 @@ public class GalaxyClientOptionsException : ArgumentException {
         init(problems.ToArray())
     }
 
-    private init(problems []string) : base(string.Join("\n", problems)) {
+    private init(problems []string) : base(
+        problems.Length == 0 ? "Invalid client options." : "Invalid client options.\n" + string.Join("\n", problems)
+    ) {
         Problems = Array.AsReadOnly(problems)
     }
 }

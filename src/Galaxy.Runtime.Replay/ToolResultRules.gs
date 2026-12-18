@@ -128,28 +128,9 @@ internal class InterruptedToolResultRule : IReplayNormalizationRule {
     public prop Name string -> "tool-interrupted-forms"
     public prop Order int32 -> 38
 
-    private let shellReconfiguring Regex = Regex(
-        "^(?:Error:\\s*)?(?:Shell context is reconfiguring(?:\\.?|[,;:\\s]+(?:command\\s+interrupted|please\\s+retry|try\\s+again)[^.\\r\\n]*\\.?)|Cannot\\s+(?:run|execute)\\s+(?:command\\s+)?while\\s+(?:the\\s+)?shell\\s+context\\s+is\\s+reconfiguring\\.?)$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-    )
-    private let unknownAttachedShell Regex = Regex(
-        "^(?:Error:\\s*)?Unknown attached[- ]shell handle(?::\\s*\\S+|\\s+\\S+)?\\.?$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-    )
-
     public func Apply(state ReplayNormalizationState) {
         let canonical = CatalogRecognizers.InterruptedToolText()
-        state.TransformToolTexts(nil, text -> {
-            let trimmed = text.Trim()
-            if trimmed == canonical ||
-               CatalogRecognizers.IsShellNotFound(trimmed) ||
-               CatalogRecognizers.IsAbort(trimmed) ||
-               shellReconfiguring.IsMatch(trimmed) ||
-               unknownAttachedShell.IsMatch(trimmed) {
-                return canonical
-            }
-            return text
-        }, soleText: true)
+        state.TransformToolTexts(nil, text -> if CatalogRecognizers.IsInterruption(text) { canonical } else { text }, soleText: true)
     }
 }
 

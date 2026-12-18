@@ -807,6 +807,17 @@
       ]
     },
     {
+      "id": "S01-074",
+      "slots": {
+        "value": "value"
+      },
+      "parts": [
+        {
+          "text": "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace"
+        }
+      ]
+    },
+    {
       "id": "S02-001",
       "slots": {},
       "parts": [
@@ -1005,6 +1016,19 @@
       "parts": [
         {
           "text": "Another connection already holds the runtime-scope network provider."
+        }
+      ]
+    },
+    {
+      "id": "S02-021",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Message nesting exceeds 1000 levels"
+        },
+        {
+          "separator": "·",
+          "text": "Message id exceeds 4096 bytes"
         }
       ]
     },
@@ -1782,6 +1806,15 @@
       "parts": [
         {
           "text": "Decision provider <name> failed (<reason>); <consumers> use the built-in rules until it recovers."
+        }
+      ]
+    },
+    {
+      "id": "S05-033",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Session aborted"
         }
       ]
     },
@@ -5414,6 +5447,27 @@
         {
           "separator": "⏎",
           "text": "invalid environment variable name"
+        }
+      ]
+    },
+    {
+      "id": "S08-163",
+      "slots": {},
+      "parts": [
+        {
+          "text": "SQL execution stopped at the 60-second limit. The running statement and any open transaction were rolled back; statements committed earlier stay applied."
+        }
+      ]
+    },
+    {
+      "id": "S08-164",
+      "slots": {},
+      "literals": [
+        "shell context is being reconfigured; retry the command"
+      ],
+      "parts": [
+        {
+          "text": "<shell context is being reconfigured; retry the command>"
         }
       ]
     },

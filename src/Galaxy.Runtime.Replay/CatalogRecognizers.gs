@@ -14,10 +14,10 @@ internal shared class CatalogRecognizers {
     private let completedNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_027, 0)
     private let failedNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_027, 1)
     private let idleNotification Regex = BuildAgentNotificationMatcher(StringKeys.S11_028, 0)
-    private let shellNotFound Regex = BuildExactSlotMatcher(StringKeys.S08_031, 0, "id", "[^\\s\\r\\n]+")
-    private let abortMessagePattern string = BuildAbortMessagePattern()
-    private let requestAborted Regex = Regex("\\A" + abortMessagePattern + "\\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
-    private let handlerAborted (Regex, Regex) = BuildHandlerAbortedMatchers()
+    private let sessionAborted string = InterfaceStrings.Format(StringKeys.S05_033)
+    private let interruptionText string = InterfaceStrings.Format(StringKeys.S18_019)
+    private let literalInterruptions HashSet[string] = BuildLiteralInterruptions()
+    private let handlerAborted (Regex, string) = BuildHandlerAbortedMatcher()
     private let backgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S18_029)
     private let subagentBackgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S11_006)
     private let largeOutputHeader Regex = BuildLargeOutputHeaderMatcher()
@@ -26,29 +26,20 @@ internal shared class CatalogRecognizers {
     private let readAgentQueuedNote Regex = BuildInlineSlotMatcher(StringKeys.SX_045, 5, "n", "[0-9]+")
     private let readAgentHeading Regex = BuildReadAgentHeadingMatcher()
 
-    internal func InterruptedToolText() string {
-        // S03-001 is an alias of S18-019; reading through the catalog avoids embedding literal text.
-        return InterfaceStrings.Format(StringKeys.S18_019)
-    }
+    internal func InterruptedToolText() string -> interruptionText
 
     internal func CompactionOpeningPrefix() string -> compactionPrefix
 
-    internal func IsShellNotFound(text string) bool -> shellNotFound.IsMatch(text)
-
-    internal func IsAbort(text string) bool {
-        if requestAborted.IsMatch(text) {
+    internal func IsInterruption(text string) bool {
+        if literalInterruptions.Contains(text) {
             return true
         }
-        let body = if text.StartsWith("<error>", StringComparison.OrdinalIgnoreCase) &&
-                      text.EndsWith("</error>", StringComparison.OrdinalIgnoreCase) {
-            text.Substring(7, text.Length - 15)
-        } else { text }
-        let (prefix, cause) = handlerAborted
-        let match = prefix.Match(body)
+        let (prefix, suffix) = handlerAborted
+        let match = prefix.Match(text)
         if !match.Success {
             return false
         }
-        let bytes = Encoding.UTF8.GetBytes(body.Substring(match.Length))
+        let bytes = Encoding.UTF8.GetBytes(text.Substring(match.Length))
         try {
             var reader = Utf8JsonReader(bytes.AsSpan())
             if !reader.Read() {
@@ -56,7 +47,7 @@ internal shared class CatalogRecognizers {
             }
             reader.Skip()
             let end = Convert.ToInt32(reader.BytesConsumed)
-            return cause.IsMatch(Encoding.UTF8.GetString(bytes, end, bytes.Length - end))
+            return string.Equals(Encoding.UTF8.GetString(bytes, end, bytes.Length - end), suffix, StringComparison.Ordinal)
         } catch (JsonException) {
             return false
         }
@@ -128,27 +119,22 @@ internal shared class CatalogRecognizers {
 
     internal func MatchLargeOutputPath(text string) Group -> largeOutputHeader.Match(text).Groups["path"]
 
-    private func BuildAbortMessagePattern() string {
-        let variants = List[string]()
-        for text in InterfaceStrings.Resolve(StringKeys.S05_006).Texts {
-            variants.Add(Regex.Escape(text.TrimEnd('.')).Replace(Regex.Escape("Error: "), "Error:\\s*", StringComparison.Ordinal))
-        }
-        variants.Add("(?:Error:\\s*)?Session aborted")
-        return "(?:" + string.Join("|", variants) + ")\\.?"
+    private func BuildLiteralInterruptions() HashSet[string] {
+        let values = HashSet[string](InterfaceStrings.Resolve(StringKeys.S05_006).Texts, StringComparer.Ordinal)
+        let _ = values.Add(interruptionText)
+        let _ = values.Add(sessionAborted)
+        let _ = values.Add(InterfaceStrings.Format(StringKeys.S08_164))
+        return values
     }
 
-    private func BuildHandlerAbortedMatchers() (Regex, Regex) {
+    private func BuildHandlerAbortedMatcher() (Regex, string) {
         let template = InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-            StringSlot("tool", "{TOOL}"), StringSlot("json", "{JSON}"), StringSlot("message value", "{MESSAGE}")
+            StringSlot("tool", "{TOOL}"), StringSlot("json", "{JSON}"), StringSlot("message value", sessionAborted)
         })
         let marker = template.IndexOf("{JSON}", StringComparison.Ordinal)
         let prefix = Regex.Escape(template.Substring(0, marker))
             .Replace(Regex.Escape("{TOOL}"), "[^`\\r\\n]+", StringComparison.Ordinal)
-        let cause = Regex.Escape(template.Substring(marker + "{JSON}".Length))
-            .Replace(Regex.Escape("Error: "), "(?:Error:\\s*)?", StringComparison.Ordinal)
-            .Replace(Regex.Escape("{MESSAGE}"), abortMessagePattern, StringComparison.Ordinal)
-        let options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
-        return (Regex("\\A" + prefix, options), Regex("\\A" + cause + "\\z", options))
+        return (Regex("\\A" + prefix, RegexOptions.CultureInvariant), template.Substring(marker + "{JSON}".Length))
     }
 
     private func MatchBackgroundStart(text string) Match {
@@ -169,23 +155,6 @@ internal shared class CatalogRecognizers {
             throw InvalidOperationException("$id[$variant]: expected slot $slot.")
         }
         return pattern.Substring(0, idx)
-    }
-
-    private func BuildExactSlotMatcher(id string, variant int32, slotName string, valuePattern string) Regex {
-        let pattern = InterfaceStrings.Resolve(id).Patterns[variant]
-        let builder = StringBuilder("^")
-        var cursor = 0
-        for match in slotToken.Matches(pattern) {
-            let _ = builder.Append(Regex.Escape(pattern.Substring(cursor, match.Index - cursor)))
-            if match.Groups[1].Value == slotName {
-                let _ = builder.Append("(?<value>").Append(valuePattern).Append(")")
-            } else {
-                let _ = builder.Append("[^\\r\\n]+")
-            }
-            cursor = match.Index + match.Length
-        }
-        let _ = builder.Append(Regex.Escape(pattern.Substring(cursor))).Append("$")
-        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
     }
 
     private func BuildInlineSlotMatcher(id string, variant int32, slotName string, valuePattern string) Regex {

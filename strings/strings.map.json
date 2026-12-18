@@ -35,6 +35,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S05-033": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
+  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -71,12 +77,6 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
-  "S08-031": {
-    "sliceId": "P01.14",
-    "testAssembly": "Galaxy.Runtime.Replay.Tests",
-    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
-    "testMethod": "ShellNotFoundCatalogTextAndRecognizerNormalizeToInterrupted"
-  },
   "S08-064": {
     "sliceId": "P05.64",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -88,6 +88,12 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "XmlWrappersAreNotSlots"
+  },
+  "S08-164": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
   "S11-006": {
     "sliceId": "P01.14",

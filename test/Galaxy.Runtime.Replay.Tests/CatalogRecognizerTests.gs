@@ -20,34 +20,18 @@ public class CatalogRecognizerTests {
         let canonicalRequest = ReplayRequestNormalizer.NormalizeJson(
             "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(InterfaceStrings.Format(StringKeys.S03_001))}}]}"
         )
+        let sessionAborted = InterfaceStrings.Format(StringKeys.S05_033)
         let interruptionForms = []string{
             InterfaceStrings.Format(StringKeys.S18_019),
-            "Session aborted",
-            "Error: Session aborted.",
+            sessionAborted,
+            InterfaceStrings.Format(StringKeys.S08_164),
             InterfaceStrings.Format(StringKeys.S05_006, 0),
             InterfaceStrings.Format(StringKeys.S05_006, 1),
             InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
                 StringSlot("tool", "view"), StringSlot("json", "{\"path\":\"a.gs\"}"),
-                StringSlot("message value", "Session aborted")
+                StringSlot("message value", sessionAborted)
             }),
-            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-                StringSlot("tool", "view"), StringSlot("json", "{}"), StringSlot("message value", "Session aborted")
-            }).Replace("due to error: Error: ", "due to error: ", StringComparison.Ordinal),
-            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-                StringSlot("tool", "view"), StringSlot("json", "{\n  \"note\": \"é due to error: Session aborted\"\n}"),
-                StringSlot("message value", "Session aborted")
-            }),
-            InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-                StringSlot("tool", "view"), StringSlot("json", "{}"),
-                StringSlot("message value", InterfaceStrings.Format(StringKeys.S05_006, 0))
-            }),
-            "<error>" + InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-                StringSlot("tool", "view"), StringSlot("json", "{}"),
-                StringSlot("message value", InterfaceStrings.Format(StringKeys.S05_006, 1))
-            }) + "</error>",
-            "Cannot run command while shell context is reconfiguring.",
-            "shellId: 42 not found or was never created. Please supply a valid shell ID.",
-            "Unknown attached-shell handle: sh-9"
+            HandlerFailure("{\n  \"note\": \"é due to error: Error: $sessionAborted\"\n}", sessionAborted)
         }
         for form in interruptionForms {
             let candidate = ReplayRequestNormalizer.NormalizeJson(
@@ -56,14 +40,41 @@ public class CatalogRecognizerTests {
             let diff = ReplayRequestComparer.Compare(canonicalRequest, candidate)
             Assert.True(diff.IsEqual, "Expected interruption form '$form' to match canonical text.\n${diff.FormatReport()}")
         }
-        let unrelatedError = InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
-            StringSlot("tool", "view"), StringSlot("json", "{}"),
-            StringSlot("message value", "Permission denied due to error: Session aborted")
+    }
+
+    private func HandlerFailure(arguments string, cause string) string ->
+        InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+            StringSlot("tool", "view"), StringSlot("json", arguments), StringSlot("message value", cause)
         })
-        let unrelated = ReplayRequestNormalizer.NormalizeJson(
-            "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(unrelatedError)}}]}"
-        )
-        Assert.Equal(unrelatedError, unrelated.Messages[0]!!["content"]!!.GetValue[string]())
+
+    @Fact
+    public func UnlistedInterruptionFormsStayDistinct() {
+        let aborted = InterfaceStrings.Format(StringKeys.S05_033)
+        let handler = HandlerFailure("{}", aborted)
+        let log = InterfaceStrings.Format(StringKeys.S08_012, 1, []StringSlot{
+            StringSlot("tool", "view"), StringSlot("json", "{}")
+        })
+        let canonical = InterfaceStrings.Format(StringKeys.S18_019)
+        let negatives = []string{
+            "$aborted.", "session aborted", "Error: $aborted", " $aborted", "$aborted\n", canonical + " ",
+            InterfaceStrings.Format(StringKeys.S05_006, 0).TrimEnd('.'),
+            handler.Replace("due to error: Error: ", "due to error: ", StringComparison.Ordinal),
+            handler.Replace("Failed to execute", "failed to execute", StringComparison.Ordinal),
+            handler + "\n", "prefix $handler", "<error>$handler</error>", log,
+            HandlerFailure("{}", InterfaceStrings.Format(StringKeys.S05_006, 0)),
+            HandlerFailure("{}", "Permission denied due to error: Error: $aborted"),
+            HandlerFailure("not JSON", aborted),
+            "Cannot run command while shell context is reconfiguring.",
+            "shellId: 42 not found or was never created. Please supply a valid shell ID.",
+            "Unknown attached-shell handle: sh-9",
+            "{\"resultType\":\"success\",\"textResultForLlm\":${JsonString(aborted)}}"
+        }
+        for text in negatives {
+            let request = ReplayRequestNormalizer.NormalizeJson(
+                "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(text)}}]}"
+            )
+            Assert.Equal(text, request.Messages[0]!!["content"]!!.GetValue[string]())
+        }
     }
 
     @Fact
@@ -251,26 +262,6 @@ public class CatalogRecognizerTests {
         )
         Assert.Contains(ReplayPlaceholders.AgentIdle, idleWithTail.ToJson(), StringComparison.Ordinal)
         Assert.False(ReplayRequestComparer.Compare(idleWithTail, idleWithChangedTail).IsEqual)
-    }
-
-    @Fact
-    public func ShellNotFoundCatalogTextAndRecognizerNormalizeToInterrupted() {
-        Assert.Equal(
-            "shellId: <id> not found or was never created. Please supply a valid shell ID.",
-            InterfaceStrings.Resolve(StringKeys.S08_031).Pattern
-        )
-        let notFound = InterfaceStrings.Format(StringKeys.S08_031, []StringSlot{
-            StringSlot("id", "42")
-        })
-        Assert.Equal("shellId: 42 not found or was never created. Please supply a valid shell ID.", notFound)
-
-        let expected = ReplayRequestNormalizer.NormalizeJson(
-            "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${JsonString(InterfaceStrings.Format(StringKeys.S18_019))}}]}"
-        )
-        let actual = ReplayRequestNormalizer.NormalizeJson(
-            "{\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":${JsonString(notFound)}}]}"
-        )
-        Assert.True(ReplayRequestComparer.Compare(expected, actual).IsEqual)
     }
 
     @Fact

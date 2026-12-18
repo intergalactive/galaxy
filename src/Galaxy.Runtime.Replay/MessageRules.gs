@@ -855,6 +855,11 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
         if ReplayJson.GetStringOrEmpty(obj, "resultType") == "success" &&
            obj.TryGetPropertyValue("textResultForLlm", out let inner) {
             if ReplayJson.TryGetString(inner, out let innerText) {
+                // An envelope around interruption text is not a whole-result interruption.
+                if CatalogRecognizers.IsInterruption(innerText) {
+                    value = ""
+                    return false
+                }
                 value = if ReplayJson.TryParseJsonContainer(innerText, out let parsed) { ReplayJson.WriteSortedCompact(parsed) } else { innerText }
                 return true
             }
@@ -877,7 +882,9 @@ internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
             if ReplayJson.TryParseJsonContainer(text, out _) {
                 return text
             }
-            return text.Trim()
+            let trimmed = text.Trim()
+            // Do not turn a near miss into an exact whole-result interruption.
+            return if trimmed != text && CatalogRecognizers.IsInterruption(trimmed) { text } else { trimmed }
         }, decodeJson: false)
     }
 }

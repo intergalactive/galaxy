@@ -8,10 +8,11 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
+    public let S05_033 string = "S05-033"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
     public let S08_012 string = "S08-012"
-    public let S08_031 string = "S08-031"
+    public let S08_164 string = "S08-164"
     public let S11_006 string = "S11-006"
     public let S11_027 string = "S11-027"
     public let S11_028 string = "S11-028"
@@ -36,6 +37,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
+        StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S07_001,
@@ -53,11 +55,10 @@ public shared class InterfaceStrings {
             "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
         }, "", []SlotBinding{SlotBinding("tool", "tool"), SlotBinding("json", "json"), SlotBinding("message", "message value")}),
         StringEntry.Alias("S08-013", "S18-027", 2),
-        StringEntry(StringKeys.S08_031, "shellId: <id> not found or was never created. Please supply a valid shell ID.",
-            "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry.Literal(StringKeys.S08_164, "<shell context is being reconfigured; retry the command>"),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",
             " The agent supports multi-turn conversations. <S11-020> <S11-021>"

@@ -41,14 +41,13 @@ reflection.
    (`ReplayToolResultNormalizer`, scoped to one tool name or all tools) execute
    in rule `S4.13`, strictly after all built-in normalizers.
 3. **Catalog-backed recognizers and promoted tier-2 IDs.** Promote `S05-001`,
-   `S05-006`, `S07-001`, `S08-001`, `S08-012`, `S08-031`, `S11-006`,
+   `S05-006`, `S05-033`, `S07-001`, `S08-001`, `S08-012`, `S08-164`, `S11-006`,
    `S11-027`–`S11-030`, `S18-029`, and `SX-045` through the
    [catalog promotion path](../../strings/README.md). Preserve the existing
    `S03-001` alias of `S18-019` and reuse `S18-027` for spill headers. Build
    recognizers of catalog wording in `CatalogRecognizers` from
-   `InterfaceStrings`, not duplicate product literals. Legacy interruption
-   forms without catalog keys and third-party `gh` output still have explicit
-   replay patterns. Each promoted ID has a reachable key reference in its
+   `InterfaceStrings`, not duplicate product literals. Third-party `gh`
+   output has its own replay patterns. Each promoted ID has a reachable key reference in its
    owning behavior test in `Galaxy.Runtime.Replay.Tests`.
 4. **Canonical request shape, pure string path normalization, and deep JSON
    diagnostics.**
@@ -81,9 +80,14 @@ reflection.
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
      JSON boundaries still apply to notice stripping after flattening. Whole
-     tool interruption forms require a scalar or one text part; handler errors
-     require a complete JSON argument and a matching full cause, with an
-     optional `Error:` prefix on the cause.
+     tool interruption forms require a scalar or one text part. Per
+     [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the
+     exact set is `S18-019` (alias `S03-001`), `S05-033`, `S08-012` with a
+     complete JSON argument and `S05-033` as its message, both `S05-006`
+     forms, and `S08-164`. Match the full catalog text as written, including
+     the handler template's `Error: ` prefix; do not accept case or
+     punctuation variants, legacy wording, or wrappers. `S08-031` is an
+     invalid shell-ID error, not an interruption.
    - Per-test tool callbacks receive the whole result after built-in rules.
      Set `decodeJsonStringValues: true` to opt in to decoded value callbacks.
      Tool filters can match the pre-alias tool name.

@@ -308,18 +308,21 @@ public class GenerationTests {
     }
 
     @Theory
+    @InlineData("server", "preview", "server", "[\"object\",\"null\"]")
+    @InlineData("session", "sample", "session", "[\"null\",\"object\"]")
     @InlineData("clientGlobal", "settings.read", "settings", "[\"object\",\"null\"]")
     @InlineData("clientSession", "providerToken.acquire", "providerToken", "[\"null\",\"object\"]")
-    public func GenerationProfileRejectsNullableCallbackParams(group string, method string, feature string, type string) {
+    public func GenerationProfileRejectsNullableRpcParams(group string, key string, feature string, type string) {
         using let schema = SchemaFixture()
-        let leaf = schema.Leaf(group, method, method, "experimental", feature)
+        let method = if group == "session" { "session.$key" } else { key }
+        let leaf = schema.Leaf(group, key, method, "experimental", feature)
         leaf["params"] = JsonNode.Parse(
             "{\"type\":$type,\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
         schema.Save()
         Assert.Empty(SchemaLint.Check(schema.Dir))
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
-        Assert.Equal("SG028 api.schema.json#/$group/$method/params/type: nullable callback parameters are unsupported " +
+        Assert.Equal("SG028 api.schema.json#/$group/$key/params/type: nullable RPC parameters are unsupported " +
                      "in the interim contract generation profile (#43).", error)
         Assert.False(Directory.Exists(output))
     }

@@ -18,8 +18,18 @@ public data class ProcessSnapshotEntry(
     ParentPid int32,
     ProcessGroupId int32,
     SessionId int32,
-    StartTimeToken string
+    StartTimeToken string,
+    HasMembershipEvidence bool = false
 )
+
+@Flags
+internal enum DarwinMembershipSource {
+    None = 0,
+    ProcessGroup = 1,
+    Session = 2
+}
+
+internal data class DarwinMembershipEvidence(Source DarwinMembershipSource, StartTimeToken string?)
 
 internal enum ProcessReadState {
     Present,
@@ -55,10 +65,14 @@ public shared class ProcessTreeScanner {
         tracked []DescendantEntry,
         out complete bool,
         adoptionRootPid int32 = -1,
-        isRootStillBound Func[bool]? = nil
+        isRootStillBound Func[bool]? = nil,
+        darwinMembership Dictionary[int32, DarwinMembershipEvidence]? = nil
     ) []DescendantEntry {
         let snapshot = if OperatingSystem.IsMacOS() {
-            ReadProcessSnapshotMacOS(rootPid, processGroupId, sessionId, sessionStart, tracked)
+            ReadProcessSnapshotMacOS(
+                rootPid, processGroupId, sessionId, sessionStart, tracked,
+                darwinMembership ?? Dictionary[int32, DarwinMembershipEvidence]()
+            )
         } else if OperatingSystem.IsLinux() {
             ReadProcessSnapshotLinux()
         } else {
@@ -299,23 +313,20 @@ public shared class ProcessTreeScanner {
     }
 
     private func ReadProcessSnapshotMacOS(
-        rootPid int32, pgid int32, sid int32?, sessionStart string?, tracked []DescendantEntry
+        rootPid int32, pgid int32, sid int32?, sessionStart string?, tracked []DescendantEntry,
+        evidence Dictionary[int32, DarwinMembershipEvidence]
     ) ProcessSnapshot {
-        let entries = Dictionary[int32, ProcessSnapshotEntry]()
-        let expanded = HashSet[int32]()
-        let candidates = HashSet[int32]()
-        let queue = Queue[int32]()
-        let enqueue = (pid int32) -> {
-            if pid > 1 && candidates.Add(pid) {
-                queue.Enqueue(pid)
+        let observed = Dictionary[int32, DarwinMembershipSource]()
+        let observe = (pid int32, source DarwinMembershipSource) -> {
+            if pid > 1 && pid != rootPid {
+                observed[pid] = if observed.TryGetValue(pid, out let previous) { source | previous } else { source }
             }
         }
         var complete = true
-        enqueue(rootPid)
         if pgid > 1 {
             if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, pgid, out let members) {
                 for pid in members {
-                    enqueue(pid)
+                    observe(pid, DarwinMembershipSource.ProcessGroup)
                 }
             } else {
                 complete = false
@@ -332,7 +343,7 @@ public shared class ProcessTreeScanner {
                     }
                     let observedSid = UnixPtyNative.DarwinGetSessionId(pid)
                     if observedSid == ownedSid {
-                        enqueue(pid)
+                        observe(pid, DarwinMembershipSource.Session)
                     } else if observedSid < 0 && Marshal.GetLastPInvokeError() != UnixPtyNative.Esrch {
                         complete = false
                     }
@@ -341,21 +352,84 @@ public shared class ProcessTreeScanner {
                 complete = false
             }
         }
+        let snapshot = ReadDarwinCandidates(
+            rootPid, pgid, sid, sessionStart, tracked, observed, evidence,
+            (pid int32) -> {
+                let (state, entry) = ReadSnapshotEntry(pid, out let zombie, sid != nil)
+                return (state, entry, zombie)
+            },
+            (pid int32) -> {
+                let ok = UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPpidOnly, pid, out let children)
+                return (ok, children)
+            }
+        )
+        return ProcessSnapshot(snapshot.Entries, complete && snapshot.Complete)
+    }
+
+    internal func RememberDarwinMembership(
+        evidence Dictionary[int32, DarwinMembershipEvidence], pid int32, source DarwinMembershipSource
+    ) {
+        let combined = if evidence.TryGetValue(pid, out let previous) { source | previous.Source } else { source }
+        // A PID-only observation cannot exclude reuse since the last bound start token.
+        evidence[pid] = DarwinMembershipEvidence(combined, nil)
+    }
+
+    internal func ReadDarwinCandidates(
+        rootPid int32, pgid int32, sid int32?, sessionStart string?, tracked []DescendantEntry,
+        observed Dictionary[int32, DarwinMembershipSource], evidence Dictionary[int32, DarwinMembershipEvidence],
+        read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)],
+        listChildren Func[int32, (bool, []int32)]
+    ) ProcessSnapshot {
+        let entries = Dictionary[int32, ProcessSnapshotEntry]()
+        let expanded = HashSet[int32]()
+        let candidates = HashSet[int32]()
+        let queue = Queue[int32]()
+        let enqueue = (pid int32) -> {
+            if pid > 1 && candidates.Add(pid) {
+                queue.Enqueue(pid)
+            }
+        }
+        var complete = true
+        enqueue(rootPid)
+        for pid in observed.Keys {
+            enqueue(pid)
+        }
+        for pid in evidence.Keys {
+            enqueue(pid)
+        }
         for entry in tracked {
             enqueue(entry.Pid)
         }
 
         while queue.Count > 0 {
             let pid = queue.Dequeue()
-            let (state, entry) = ReadSnapshotEntry(pid, out let zombie, sid != nil)
+            let (state, entry, zombie) = read(pid)
             if state == ProcessReadState.Disappeared {
+                let _ = evidence.Remove(pid)
                 continue
             }
-            if entry == nil {
+            let freshlyObserved = observed.TryGetValue(pid, out let source)
+            if state != ProcessReadState.Present || entry == nil || string.IsNullOrEmpty(entry.StartTimeToken) {
+                if freshlyObserved {
+                    RememberDarwinMembership(evidence, pid, source)
+                }
                 complete = false
                 continue
             }
-            entries.Add(pid, entry)
+            var combined = source
+            if evidence.TryGetValue(pid, out let previous) &&
+                (previous.StartTimeToken == nil || previous.StartTimeToken == entry.StartTimeToken) {
+                combined = combined | previous.Source
+            }
+            let retain = combined != DarwinMembershipSource.None
+            if retain {
+                evidence[pid] = DarwinMembershipEvidence(combined, entry.StartTimeToken)
+            } else {
+                let _ = evidence.Remove(pid)
+            }
+            entries.Add(pid, ProcessSnapshotEntry(
+                pid, entry.ParentPid, entry.ProcessGroupId, entry.SessionId, entry.StartTimeToken, retain
+            ))
             if zombie {
                 continue
             }
@@ -366,12 +440,13 @@ public shared class ProcessTreeScanner {
                 // Membership without a consistent start token is not safe to discard.
                 complete = false
             }
-            if pid != rootPid && !inGroupOrSession && !expanded.Contains(entry.ParentPid) &&
+            if pid != rootPid && !retain && !inGroupOrSession && !expanded.Contains(entry.ParentPid) &&
                 !tracked.Any(e -> e.Pid == pid && e.StartTimeToken == entry.StartTimeToken) {
                 continue
             }
             let _ = expanded.Add(pid)
-            if UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPpidOnly, pid, out let children) {
+            let (listed, children) = listChildren(pid)
+            if listed {
                 for child in children {
                     enqueue(child)
                 }
@@ -474,10 +549,12 @@ public shared class ProcessTreeScanner {
                 list.Add(proc)
             }
 
-            if rootPid > 1 && proc.Pid != rootPid && sessionStart != nil {
+            if rootPid > 1 && proc.Pid != rootPid {
                 let matchesPgrp = processGroupId > 1 && proc.ProcessGroupId == processGroupId
                 let matchesSid = sessionId != nil && sessionId.Value > 1 && proc.SessionId == sessionId.Value
-                if (matchesPgrp || matchesSid) && StartedNoEarlierThan(proc.StartTimeToken, sessionStart) {
+                if proc.HasMembershipEvidence ||
+                    ((matchesPgrp || matchesSid) && sessionStart != nil &&
+                     StartedNoEarlierThan(proc.StartTimeToken, sessionStart)) {
                     sessionMembers[proc.Pid] = proc
                 }
             }
@@ -511,7 +588,7 @@ public shared class ProcessTreeScanner {
             DrainBfsQueue(queue, childrenByParent, visited, descendants, matchesIdentity)
         }
 
-        // Seed surviving session/group members whose parent is no longer in the session
+        // Seed observed session/group members whose parent is no longer in the session
         // (e.g. reparented to PID 1 or a subreaper after root exit).
         for kv in sessionMembers {
             let member = kv.Value

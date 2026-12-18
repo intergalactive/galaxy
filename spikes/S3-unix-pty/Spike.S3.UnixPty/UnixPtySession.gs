@@ -98,6 +98,7 @@ public class UnixPtySession : IDisposable {
     private let masterFdLock object = Object()
     private let outputLock object = Object()
     private let trackedDescendants Dictionary[string, DescendantEntry] = Dictionary[string, DescendantEntry](StringComparer.Ordinal)
+    private let darwinMembership Dictionary[int32, DarwinMembershipEvidence] = Dictionary[int32, DarwinMembershipEvidence]()
     private let signaledIdentities HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let outputWaiters List[(string, TaskCompletionSource[bool])] = List[(string, TaskCompletionSource[bool])]()
     private let outputBuffer MemoryStream = MemoryStream()
@@ -512,7 +513,8 @@ public class UnixPtySession : IDisposable {
                 List[DescendantEntry](trackedDescendants.Values).ToArray(),
                 out let scanComplete,
                 if reserved { supervisorPid } else { -1 },
-                if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil }
+                if hasBoundRootIdentity { () -> PollRootPidFd(0, out _) == 0 } else { nil },
+                darwinMembership
             )
             if reserved && !HasReservationLocked() {
                 // Discard observations made while ownership could have changed.
@@ -729,12 +731,16 @@ public class UnixPtySession : IDisposable {
         if !UnixPtyNative.TryListDarwinPids(UnixPtyNative.DarwinPgrpOnly, reservedPgid, out let members) {
             return false
         }
+        var empty = true
         for pid in members {
             if pid != rootPid {
-                return false
+                if pid > 1 {
+                    ProcessTreeScanner.RememberDarwinMembership(darwinMembership, pid, DarwinMembershipSource.ProcessGroup)
+                }
+                empty = false
             }
         }
-        return true
+        return empty
     }
 
     private func BuildCleanupException(

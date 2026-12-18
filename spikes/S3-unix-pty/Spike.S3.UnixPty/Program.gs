@@ -685,6 +685,57 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinMembershipHandoff() {
+        let observed = Dictionary[int32, DarwinMembershipSource]()
+        observed[20] = DarwinMembershipSource.ProcessGroup
+        observed[30] = DarwinMembershipSource.Session
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        var refresh = 0
+        let read Func[int32, (ProcessReadState, ProcessSnapshotEntry?, bool)] = (pid int32) -> {
+            if pid == 10 {
+                return (ProcessReadState.Present, ProcessSnapshotEntry(10, 1, 10, 10, "10"), true)
+            }
+            if pid == 30 && refresh == 0 {
+                return (ProcessReadState.Failed, nil, false)
+            }
+            if pid == 30 && refresh == 2 {
+                return (ProcessReadState.Disappeared, nil, false)
+            }
+            // Both members have reparented and left the observed group/session.
+            let token = if pid == 20 && refresh == 2 { "40" } else { pid.ToString() }
+            return (ProcessReadState.Present, ProcessSnapshotEntry(pid, 1, pid, pid, token), false)
+        }
+        for i in 0 ... 3 {
+            refresh = i
+            let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
+                10, 10, 10, "10", Array.Empty[DescendantEntry](), observed, evidence, read,
+                (_ int32) -> (true, Array.Empty[int32]())
+            )
+            let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
+                10, 10, 10, "10", Array.Empty[DescendantEntry](), () -> snapshot.Entries,
+                (_ DescendantEntry) -> true
+            )
+            if i == 0 {
+                if snapshot.Complete || captured.Length != 1 || captured[0].Pid != 20 ||
+                    !evidence.TryGetValue(30, out let pending) ||
+                    pending.Source != DarwinMembershipSource.Session || pending.StartTimeToken != nil {
+                    throw InvalidOperationException("The escaped group member must be captured and the unreadable session member kept pending.")
+                }
+            } else if i == 1 {
+                if !snapshot.Complete || captured.Length != 2 ||
+                    !captured.Any(e -> e.Pid == 20 && e.StartTimeToken == "20") ||
+                    !captured.Any(e -> e.Pid == 30 && e.StartTimeToken == "30") ||
+                    evidence[20].Source != DarwinMembershipSource.ProcessGroup ||
+                    evidence[30].Source != DarwinMembershipSource.Session {
+                    throw InvalidOperationException("Later refreshes must retain both identities and their original membership evidence.")
+                }
+            } else if !snapshot.Complete || captured.Length != 0 || evidence.Count != 0 {
+                throw InvalidOperationException("A vanished or replaced identity must not block cleanup.")
+            }
+            observed.Clear()
+        }
+    }
+
     public func VerifySnapshotCompleteness() {
         let owned = ProcessSnapshotEntry(42, 2, 42, 42, "50")
         let read Func[int32, (ProcessReadState, ProcessSnapshotEntry?)] = (pid int32) -> if pid == 42 {

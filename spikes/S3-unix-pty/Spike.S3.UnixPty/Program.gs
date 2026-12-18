@@ -704,6 +704,31 @@ public shared class SpikeS3AcceptanceChecks {
         }
     }
 
+    public func VerifyDarwinMembershipAfterClockRollback() {
+        let tracker = DescendantTracker()
+        let evidence = Dictionary[int32, DarwinMembershipEvidence]()
+        for escaped in []bool{false, true} {
+            let complete = ScanSyntheticDarwin(tracker, evidence, (pid int32) -> {
+                let ppid = if !escaped && pid == 40 { 10 } else { 1 }
+                let pgid = if !escaped && pid == 20 { 10 } else { pid }
+                let sid = if !escaped && (pid == 20 || pid == 30) { 10 } else { pid }
+                return (ProcessReadState.Present, ProcessSnapshotEntry(
+                    pid, ppid, pgid, sid, if pid == 10 { "10" } else { "9" }), false)
+            }, (parent DescendantEntry) -> (true, if !escaped && parent.Pid == 10 {
+                []int32{40}
+            } else { Array.Empty[int32]() }), if !escaped { []int32{20, 30} } else { Array.Empty[int32]() })
+            if !complete || tracker.Active().Length != 3 ||
+                !tracker.IsActive(DescendantEntry(20, 1, "9")) ||
+                !tracker.IsActive(DescendantEntry(30, 1, "9")) ||
+                !tracker.IsActive(DescendantEntry(40, 1, "9")) ||
+                evidence[20].Source != (DarwinMembershipSource.ProcessGroup | DarwinMembershipSource.Session) ||
+                evidence[30].Source != DarwinMembershipSource.Session ||
+                evidence[40].Source != DarwinMembershipSource.ParentQuery {
+                throw InvalidOperationException("Clock rollback must not invalidate corroborated membership, even after scope changes.")
+            }
+        }
+    }
+
     private func ScanSyntheticDarwin(
         tracker DescendantTracker,
         evidence Dictionary[int32, DarwinMembershipEvidence],
@@ -713,12 +738,12 @@ public shared class SpikeS3AcceptanceChecks {
     ) bool {
         let tracked = tracker.Active()
         let snapshot = ProcessTreeScanner.ReadDarwinCandidates(
-            10, 10, 10, "10", tracked, evidence, pending ?? Array.Empty[int32](), read, listChildren,
+            10, 10, 10, tracked, evidence, pending ?? Array.Empty[int32](), read, listChildren,
             (_ DescendantEntry) -> true,
             (pid int32, token string?) -> tracker.ObserveIdentity(pid, token)
         )
         for entry in ProcessTreeScanner.CaptureVerifiedDescendants(
-            10, 10, 10, "10", tracked, () -> snapshot.Entries, (_ DescendantEntry) -> true
+            10, 10, 10, tracked, () -> snapshot.Entries, (_ DescendantEntry) -> true
         ) {
             tracker.Record(entry)
         }

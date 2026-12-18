@@ -516,7 +516,6 @@ public class UnixPtySession : IDisposable {
                 if reserved || hasBoundRootIdentity { rootPid } else { -1 },
                 if reserved { reservedPgid } else { -1 },
                 if reserved { sessionId } else { nil },
-                sessionStart,
                 descendantTracker.Active(),
                 out let scanComplete,
                 if reserved { supervisorPid } else { -1 },

@@ -386,7 +386,7 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         }
         var checks = 0
         let discarded = ProcessTreeScanner.CaptureVerifiedDescendants(
-            -1, -1, nil, nil, tracked, () -> table,
+            -1, -1, nil, tracked, () -> table,
             (_ DescendantEntry) -> {
                 checks += 1
                 return checks == 1
@@ -395,13 +395,13 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         Assert.Equal(2, checks)
         Assert.Empty(discarded)
         let kept = ProcessTreeScanner.CaptureVerifiedDescendants(
-            -1, -1, nil, nil, tracked, () -> table, (_ DescendantEntry) -> true
+            -1, -1, nil, tracked, () -> table, (_ DescendantEntry) -> true
         )
         Assert.Equal(DescendantEntry(5252, 2, "100"), Assert.Single(kept))
     }
 
     @Fact
-    public func ProcessTreeScanner_RejectsReusedIntermediateAndChildOlderThanParent() {
+    public func ProcessTreeScanner_LinuxRejectsReusedIntermediateAndStaleParentEdge() {
         let table = []ProcessSnapshotEntry{
             ProcessSnapshotEntry(10, 1, 10, 10, "9"),
             ProcessSnapshotEntry(20, 10, 20, 20, "10"),
@@ -412,14 +412,15 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         }
         var intermediateChecks = 0
         let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
-            10, -1, nil, nil, Array.Empty[DescendantEntry](), () -> table,
+            10, -1, nil, Array.Empty[DescendantEntry](), () -> table,
             (entry DescendantEntry) -> {
                 if entry.Pid == 20 {
                     intermediateChecks += 1
                     return intermediateChecks == 1
                 }
                 return true
-            }
+            },
+            -1, true
         )
         Assert.Equal(2, intermediateChecks)
         Assert.DoesNotContain(captured, e -> e.Pid == 30 || e.Pid == 50)
@@ -433,7 +434,7 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
         }
         var snapshots = 0
         let captured = ProcessTreeScanner.CaptureVerifiedDescendants(
-            10, 10, 10, "10", tracked,
+            10, 10, 10, tracked,
             () -> {
                 snapshots += 1
                 return []ProcessSnapshotEntry{
@@ -451,20 +452,26 @@ public class UnixPtySpikeTests : IClassFixture[NativeAotSpikeFixture] {
                 }
             },
             (_ DescendantEntry) -> true,
-            70
+            70, true
         )
         Assert.Equal(1, snapshots)
-        Assert.Equal(5, captured.Length)
+        Assert.Equal(6, captured.Length)
         Assert.Equal(DescendantEntry(21, 3, "21"), captured[0])
         Assert.Equal(DescendantEntry(31, 2, "31"), captured[1])
         Assert.Contains(captured, e -> e.Pid == 50)
         Assert.Contains(captured, e -> e.Pid == 51)
+        Assert.Contains(captured, e -> e.Pid == 52)
         Assert.Contains(captured, e -> e.Pid == 55)
     }
 
     @Fact
     public func ProcessTreeScanner_RetainsCorroboratedDarwinMembersThatLeaveScope() {
         SpikeS3AcceptanceChecks.VerifyDarwinMembershipHandoff()
+    }
+
+    @Fact
+    public func ProcessTreeScanner_RetainsCorroboratedDarwinMembersAfterClockRollback() {
+        SpikeS3AcceptanceChecks.VerifyDarwinMembershipAfterClockRollback()
     }
 
     @Fact

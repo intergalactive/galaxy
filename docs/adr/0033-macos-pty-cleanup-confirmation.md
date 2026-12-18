@@ -26,8 +26,10 @@ candidate. A root exit status is not a cleanup result.
   Read full identity metadata only for these candidates and tracked PIDs.
   An identity is durably owned only when a read binds its start token to
   membership in the owned group or session, or to a parent whose owned
-  identity is verified around the parent query and at binding. A PID-only
-  observation never replaces a bound identity. Uncorroborated observations and
+  identity is verified around the parent query and at binding. Darwin start
+  tokens use wall-clock time and are compared only for exact identity, never
+  for creation order. A PID-only observation never replaces a bound identity.
+  Uncorroborated observations and
   results from an unverified parent query make the current scan unconfirmed
   but do not persist. A corroborated identity stays tracked if it changes scope.
   Stop probing a captured identity once its PID disappears or its start token

@@ -77,7 +77,7 @@ public class BundleTests {
         let error = apiDefinitions.GetProperty("JsonRpcError")
         let requestId = apiDefinitions.GetProperty("RequestId")
         Assert.Equal(
-            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId"},
+            []string{"id", "timestamp", "parentId", "type", "data", "ephemeral", "agentId", "checkpoint"},
             envelope.GetProperty("properties").EnumerateObject().Select(p -> p.Name).ToArray()
         )
         Assert.Equal(

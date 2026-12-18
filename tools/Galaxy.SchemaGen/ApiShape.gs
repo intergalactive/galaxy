@@ -112,7 +112,8 @@ internal class ApiReferences {
 
     internal func IsSchemaSite(node JsonElement) bool -> schemas.ContainsKey(node) || booleanSchemas.Contains(node)
 
-    internal func CheckCompatTargets(file string, errors List[string]) {
+    internal func CheckCompatTargets(file string, errors List[string], targets HashSet[JsonElement],
+                                     positionalTargets HashSet[JsonElement]) {
         for entry in schemas {
             if Field(entry.Key, "$$dynamicRef").ValueKind != JsonValueKind.Undefined {
                 errors.Add("COMPAT $file${entry.Value.Path}/$$dynamicRef: dynamic references are unsupported.")
@@ -127,6 +128,10 @@ internal class ApiReferences {
                 if !IsLocalReference(text) {
                     errors.Add("COMPAT $location: external references are unsupported.")
                 } else if let target = Resolve(entry.Key, reference) {
+                    let _ = targets.Add(target)
+                    if text.StartsWith('#') && Uri.UnescapeDataString(text.Substring(1)).StartsWith('/') {
+                        let _ = positionalTargets.Add(target)
+                    }
                     // A dynamic binding can change when a reusable fragment is reached from another resource.
                     if keyword == "$$recursiveRef" && HasRecursiveAnchor(target) {
                         errors.Add("COMPAT $location: dynamic recursive references cannot establish compatibility.")

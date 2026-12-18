@@ -15,19 +15,23 @@ import System.Threading.Tasks
 internal shared class WindowsContainment {
     private func Snapshot(job SafeFileHandle, process SafeFileHandle) string {
         let exit = TryExitCode(process)
+        let status = exit?.ToString(CultureInfo.InvariantCulture) ?? "-"
+        if exit != nil && ActiveProcesses(job) == 0 {
+            return "$status -"
+        }
         var slots = 16
         for {
             let size = 8 + slots * IntPtr.Size
             let info = Marshal.AllocHGlobal(size)
             try {
                 if WindowsNative.QueryJob(job, 3, info, uint32(size), 0) != 0 {
-                    let result = StringBuilder(exit?.ToString(CultureInfo.InvariantCulture) ?? "-")
+                    let result = StringBuilder(status)
                     let count = Marshal.ReadInt32(info, 4)
                     for i in 0 ... count {
                         let pid = int32(Marshal.ReadIntPtr(info, 8 + i * IntPtr.Size))
                         let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
                     }
-                    return result.Append(" -").ToString()
+                    return result.Append(if count == 0 && ActiveProcesses(job) != 0 { " +" } else { " -" }).ToString()
                 }
                 if Marshal.GetLastPInvokeError() != 234 {
                     Check(0)
@@ -103,12 +107,24 @@ internal shared class WindowsContainment {
             owned = nil
             return (job, 0)
         } catch (ex Exception) {
-            try {
-                writer.WriteLine("error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}")
-            } catch (IOException) { }
-            return (nil, if launched { 1 } else { ContainmentSupervisor.PreLaunchFailure })
+            ReportError(writer, ex)
+            if launched {
+                // The reply reports the command failure; the exit status reports job cleanup.
+                let job = owned
+                owned = nil
+                return (job, 0)
+            }
+            return (nil, ContainmentSupervisor.PreLaunchFailure)
         } finally {
             owned?.Dispose()
+        }
+    }
+
+    private func ReportError(writer StreamWriter, error Exception) {
+        try {
+            writer.WriteLine("error:${error.Message.Replace('\n', ' ').Replace('\r', ' ')}")
+        } catch (IOException) {
+        } catch (ObjectDisposedException) {
         }
     }
 
@@ -283,15 +299,25 @@ internal shared class WindowsContainment {
 internal shared class WindowsJobDrain {
     internal async func ConfirmAsync(terminate Action, activeProcesses Func[uint32], elapsed Func[TimeSpan],
                                      pause Func[TimeSpan, Task], timeout TimeSpan) Task[bool] {
-        terminate()
+        if activeProcesses() == 0 {
+            return true
+        }
+        try {
+            terminate()
+        } catch (Win32Exception) {
+            if activeProcesses() == 0 {
+                return true
+            }
+            rethrow
+        }
         let cadence = TimeSpan.FromMilliseconds(10)
         for {
+            if activeProcesses() == 0 {
+                return true
+            }
             let remaining = timeout - elapsed()
             if remaining <= TimeSpan.Zero {
                 return false
-            }
-            if activeProcesses() == 0 {
-                return elapsed() < timeout
             }
             await pause(if remaining < cadence { remaining } else { cadence })
         }

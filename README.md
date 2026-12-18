@@ -6,7 +6,7 @@ Galaxy Agent Runtime.
 
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives ([executors and owned tasks](docs/adr/0008-executors-owned-tasks-and-async-discipline.md), [stale-work fences and closeable gates](docs/adr/0012-concurrency-patterns-p1-to-p5.md)).
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
-- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core and typed seam registry (references `Galaxy.Base` only).
+- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, and typed seam registry (references `Galaxy.Base` and `Galaxy.Contracts`).
 - `src/Galaxy.Runtime.Replay/` — Replay request normalization and exact comparison of canonical requests ([ADR-0010](docs/adr/0010-replay-request-normalizers.md)).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
@@ -60,6 +60,8 @@ generated files. See [ADR-0006](docs/adr/0006-contract-schema-bundle-and-lint.md
 for schema lint and digest rules, [ADR-0007](docs/adr/0007-generated-contracts.md)
 for wire types and SDK generation, and
 [ADR-0011](docs/adr/0011-schema-compat-and-golden-gates.md) for the gates.
+See [ADR-0014](docs/adr/0014-event-envelope-persistence-and-stability.md)
+for envelope validation, event markers and persistence.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).

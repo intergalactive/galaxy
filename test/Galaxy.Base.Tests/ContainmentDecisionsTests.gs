@@ -4,7 +4,9 @@ import Galaxy.Base.Processes
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.IO
+import System.Text
 import System.Threading.Tasks
 import Xunit
 
@@ -12,8 +14,9 @@ public class ContainmentDecisionsTests {
     @Theory
     @InlineData(0, true)
     @InlineData(2, true)
-    @InlineData(4, false)
-    public async func WindowsJobDrainConfirmsOnlyAnEmptyJobBeforeTheDeadline(nonEmptyReads int32, expected bool) Task {
+    @InlineData(4, true)
+    @InlineData(5, false)
+    public async func WindowsJobDrainConfirmsAnEmptyJobThroughTheFinalPoll(nonEmptyReads int32, expected bool) Task {
         let timeout = TimeSpan.FromMilliseconds(25)
         var clock = TimeSpan.Zero
         var reads = 0
@@ -21,7 +24,6 @@ public class ContainmentDecisionsTests {
         let drained = await WindowsJobDrain.ConfirmAsync(
             () -> { terminations++ },
             () -> {
-                Assert.Equal(1, terminations)
                 reads++
                 return if reads <= nonEmptyReads { 1U } else { 0U }
             },
@@ -31,10 +33,84 @@ public class ContainmentDecisionsTests {
                 return Task.CompletedTask
             }, timeout)
         Assert.Equal(expected, drained)
-        Assert.Equal(1, terminations)
+        Assert.Equal(if nonEmptyReads == 0 { 0 } else { 1 }, terminations)
         if !expected {
             Assert.Equal(timeout, clock)
         }
+    }
+
+    @Theory
+    @InlineData(0, true)
+    @InlineData(1, false)
+    public async func WindowsJobDrainChecksWhetherTheJobEmptiedDuringAFailedTermination(remaining uint32, drained bool) Task {
+        var reads = 0
+        let failure = Win32Exception(5)
+        let result = WindowsJobDrain.ConfirmAsync(
+            () -> { throw failure },
+            () -> {
+                reads++
+                return if reads == 1 { 1U } else { remaining }
+            },
+            () -> TimeSpan.Zero, _ -> throw InvalidOperationException(), TimeSpan.FromSeconds(5))
+        if drained {
+            Assert.True(await result)
+        } else {
+            Assert.Same(failure, await Assert.ThrowsAsync[Win32Exception](() -> result))
+        }
+    }
+
+    @Theory
+    @InlineData(0, false)
+    @InlineData(0, true)
+    @InlineData(1, true)
+    public async func WindowsControlLossRequiresSupervisorCleanupConfirmation(supervisorCode int32, closeWriter bool) Task {
+        using let control = MemoryStream(Encoding.UTF8.GetBytes("42 123 -\n"))
+        let reader = StreamReader(control)
+        let writer = StreamWriter(Stream.Null)
+        var waits = 0
+        let exited = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let supervisor = ContainmentSupervisor(() -> {
+            waits++
+            return exited.Task
+        }, control,
+            Stream.Null, Stream.Null, Stream.Null, reader, writer, 42, true)
+        let first = await supervisor.SnapshotAsync()
+        Assert.Equal(42, first.ExitCode)
+        Assert.True(first.HasLiveMembers)
+        if closeWriter {
+            writer.Dispose()
+        }
+        let final = supervisor.SnapshotAsync()
+        Assert.False(final.IsCompleted)
+        exited.SetResult(supervisorCode)
+        if supervisorCode == 0 {
+            let snapshot = await final
+            Assert.Equal(42, snapshot.ExitCode)
+            Assert.False(snapshot.HasLiveMembers)
+            await supervisor.ReleaseAsync()
+        } else {
+            let failure = await Assert.ThrowsAsync[IOException](() -> final)
+            Assert.Contains("exit code 1", failure.Message, StringComparison.Ordinal)
+            Assert.Same(failure, await Assert.ThrowsAsync[IOException](() -> supervisor.ReleaseAsync()))
+        }
+        Assert.Equal(1, waits)
+    }
+
+    @Theory
+    @InlineData("- -\n", "")
+    @InlineData("42 -\n", "error:job query failed\n")
+    public async func WindowsControlLossDoesNotHideMissingRootStatusOrProtocolErrors(first string, next string) Task {
+        using let control = MemoryStream(Encoding.UTF8.GetBytes(first + next))
+        let supervisor = ContainmentSupervisor(() -> Task.FromResult(0), control,
+            Stream.Null, Stream.Null, Stream.Null, StreamReader(control), StreamWriter(Stream.Null), 42, true)
+        let _ = await supervisor.SnapshotAsync()
+        if next.Length == 0 {
+            let _ = await Assert.ThrowsAsync[EndOfStreamException](() -> supervisor.SnapshotAsync())
+        } else {
+            let error = await Assert.ThrowsAsync[IOException](() -> supervisor.SnapshotAsync())
+            Assert.Equal("job query failed", error.Message)
+        }
+        await supervisor.ReleaseAsync()
     }
 
     @Theory

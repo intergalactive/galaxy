@@ -10,6 +10,8 @@ internal class CompatSchemaIndex {
     private let references ApiReferences = ApiReferences()
     private let position ApiPosition = ApiPosition("#", "#")
     private let registrationErrors List[string] = List[string]()
+    private let targets HashSet[JsonElement] = HashSet[JsonElement]()
+    private let positionalTargets HashSet[JsonElement] = HashSet[JsonElement]()
     private let rules SchemaRules
 
     shared {
@@ -98,7 +100,7 @@ internal class CompatSchemaIndex {
     }
 
     internal func Validate(file string, errors List[string]) {
-        references.CheckCompatTargets(file, errors)
+        references.CheckCompatTargets(file, errors, targets, positionalTargets)
         for error in registrationErrors {
             if error.EndsWith("duplicate anchor in this schema resource.", StringComparison.Ordinal) {
                 errors.Add("COMPAT $file $error")
@@ -116,4 +118,15 @@ internal class CompatSchemaIndex {
     }
 
     internal func IsSchemaSite(site JsonElement) bool -> references.IsSchemaSite(site)
+
+    internal func IsReferenceTarget(node JsonElement) bool -> targets.Contains(node)
+
+    internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
+        ContainsTarget(node, if positionalOnly { positionalTargets } else { targets })
+
+    private func ContainsTarget(node JsonElement, selected HashSet[JsonElement]) bool {
+        return selected.Count != 0 && (selected.Contains(node) ||
+            (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(entry -> ContainsTarget(entry.Value, selected))) ||
+            (node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(entry -> ContainsTarget(entry, selected))))
+    }
 }

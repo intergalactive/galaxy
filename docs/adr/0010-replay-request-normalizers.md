@@ -60,9 +60,11 @@ reflection.
      empty arguments to `{}`.
    - Working-directory and Windows relative-path normalization use pure string
      and invariant regex logic with no OS-dependent `Path` calls. Match
-     Windows drive and UNC paths case-insensitively and Unix paths case-sensitively,
-     on every host. The unqualified “case-insensitive” in 19 §3 needs
-     clarification to avoid equating distinct Unix paths.
+     Windows drive and backslash UNC paths case-insensitively and Unix paths
+     case-sensitively on every host. Treat a `//host/share` prefix as UNC only
+     when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
+     explicit recording metadata; otherwise it is Unix. The unqualified
+     “case-insensitive” in 19 §3 needs clarification.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.

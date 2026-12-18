@@ -375,13 +375,14 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
     )
 
     public func Apply(state ReplayNormalizationState) {
-        let workdir = state.Options.WorkingDirectory
+        let options = state.Options
+        let normalizePath Func[string, string] = path -> ReplayJson.NormalizePathValue(path, options.WorkingDirectory, options.WindowsPathFlavor)
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "assistant" {
                 if msg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
                     for callNode in calls {
                         if callNode is JsonObject callObj {
-                            NormalizeToolCall(callObj, workdir)
+                            NormalizeToolCall(callObj, normalizePath)
                         }
                     }
                 }
@@ -389,12 +390,12 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
         }
     }
 
-    private func NormalizeToolCall(callObj JsonObject, workdir string) {
+    private func NormalizeToolCall(callObj JsonObject, normalizePath Func[string, string]) {
         if callObj.TryGetPropertyValue("custom", out let customNode) && customNode is JsonObject customObj {
             if ReplayJson.GetStringOrEmpty(customObj, "name") == "apply_patch" &&
                customObj.TryGetPropertyValue("input", out let inputNode) &&
                ReplayJson.TryGetString(inputNode, out let rawPatch) {
-                let updated = NormalizePatchHeaders(rawPatch, workdir)
+                let updated = NormalizePatchHeaders(rawPatch, normalizePath)
                 if updated != rawPatch {
                     customObj["input"] = JsonValue.Create(updated)
                 }
@@ -407,11 +408,11 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
                 return
             }
             if parsed is JsonObject argsObj {
-                var changed = NormalizePathProperties(argsObj, workdir)
+                var changed = NormalizePathProperties(argsObj, normalizePath)
                 if name == "apply_patch" {
                     for key in []string{"input", "patch"} {
                         if argsObj.TryGetPropertyValue(key, out let patchNode) && ReplayJson.TryGetString(patchNode, out let rawPatch) {
-                            let updated = NormalizePatchHeaders(rawPatch, workdir)
+                            let updated = NormalizePatchHeaders(rawPatch, normalizePath)
                             if updated != rawPatch {
                                 argsObj[key] = JsonValue.Create(updated)
                                 changed = true
@@ -426,12 +427,12 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
         }
     }
 
-    private func NormalizePatchHeaders(patchText string, workdir string) string {
+    private func NormalizePatchHeaders(patchText string, normalizePath Func[string, string]) string {
         return patchHeader.Replace(patchText, m ->
-            m.Groups[1].Value + ReplayJson.NormalizePathValue(m.Groups[2].Value, workdir))
+            m.Groups[1].Value + normalizePath(m.Groups[2].Value))
     }
 
-    private func NormalizePathProperties(obj JsonObject, workdir string) bool {
+    private func NormalizePathProperties(obj JsonObject, normalizePath Func[string, string]) bool {
         var changed = false
         let keys = List[string]()
         for pair in obj {
@@ -441,7 +442,7 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
             let current = obj[key]
             if pathArgKeys.Contains(key) {
                 if ReplayJson.TryGetString(current, out let pathValue) {
-                    let updated = ReplayJson.NormalizePathValue(pathValue, workdir)
+                    let updated = normalizePath(pathValue)
                     if updated != pathValue {
                         obj[key] = JsonValue.Create(updated)
                         changed = true
@@ -449,7 +450,7 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
                 } else if current is JsonArray pathArray {
                     for idx in 0 ... pathArray.Count {
                         if ReplayJson.TryGetString(pathArray[idx], out let elem) {
-                            let updated = ReplayJson.NormalizePathValue(elem, workdir)
+                            let updated = normalizePath(elem)
                             if updated != elem {
                                 pathArray[idx] = JsonValue.Create(updated)
                                 changed = true
@@ -458,13 +459,13 @@ internal class PatchAndPathArgumentsRule : IReplayNormalizationRule {
                     }
                 }
             } else if current is JsonObject nestedObj {
-                if NormalizePathProperties(nestedObj, workdir) {
+                if NormalizePathProperties(nestedObj, normalizePath) {
                     changed = true
                 }
             } else if current is JsonArray nestedArr {
                 for idx in 0 ... nestedArr.Count {
                     if nestedArr[idx] is JsonObject elemObj {
-                        if NormalizePathProperties(elemObj, workdir) {
+                        if NormalizePathProperties(elemObj, normalizePath) {
                             changed = true
                         }
                     }

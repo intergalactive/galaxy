@@ -59,14 +59,17 @@ public class ReplayNormalizationOptions {
     public let WorkingDirectory string
     public let SessionDirectory string
     public let ExtraToolNormalizers IReadOnlyList[ReplayToolResultNormalizer]
+    public let WindowsPathFlavor bool
 
     public init(
         workingDirectory string = "",
         sessionDirectory string = "",
-        extraToolNormalizers IEnumerable[ReplayToolResultNormalizer]? = nil
+        extraToolNormalizers IEnumerable[ReplayToolResultNormalizer]? = nil,
+        windowsPathFlavor bool = false
     ) {
         WorkingDirectory = workingDirectory ?? ""
         SessionDirectory = sessionDirectory ?? ""
+        WindowsPathFlavor = windowsPathFlavor
         ExtraToolNormalizers = if extraToolNormalizers == nil {
             Array.AsReadOnly[ReplayToolResultNormalizer](Array.Empty[ReplayToolResultNormalizer]())
         } else {

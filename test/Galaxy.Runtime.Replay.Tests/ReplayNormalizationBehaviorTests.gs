@@ -90,6 +90,33 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func DoubleSlashWorkdirsNeedExplicitWindowsFlavorToIgnoreCase() {
+        let jsonString Func[string, string] = value -> JsonValue.Create(value).ToJsonString()
+        let path = "//USR/Share/App.gs"
+        let expectedCanonicalPath = ReplayPlaceholders.Workdir + "/App.gs"
+        let header = "*** Update File: "
+        let rawArguments = "{\"path\":${jsonString(path)}}"
+        let request = "{\"messages\":[{\"role\":\"user\",\"content\":\"Read //usr/share/App.gs and $path\"}," +
+            "{\"role\":\"assistant\",\"tool_calls\":[" +
+            "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":${jsonString(rawArguments)}}}," +
+            "{\"id\":\"c2\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":${jsonString(header + path + "\r\n")}}}]}]}"
+        for windows in []bool{false, true} {
+            let options = if windows {
+                ReplayNormalizationOptions(workingDirectory: "//usr/share", windowsPathFlavor: true)
+            } else {
+                ReplayNormalizationOptions(workingDirectory: "//usr/share")
+            }
+            let result = ReplayRequestNormalizer.NormalizeJson(request, options)
+            let expected = if windows { expectedCanonicalPath } else { path }
+            Assert.Equal("Read $expectedCanonicalPath and $expected", result.Messages[0]!!["content"]!!.GetValue[string]())
+            let calls = result.Messages[1]!!["tool_calls"]!!
+            let arguments = calls[0]!!["function"]!!["arguments"]!!.GetValue[string]()
+            Assert.Equal(expected, JsonNode.Parse(arguments)!!["path"]!!.GetValue[string]())
+            Assert.Equal(header + expected + "\r\n", calls[1]!!["custom"]!!["input"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
     public func ResponseFormatFlatteningMatchesAcrossWrapperStylesAndPreservesDifferences() {
         let chatShape = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true,\"name\":\"out\",\"schema\":{\"properties\":{\"b\":{\"type\":\"string\"},\"a\":{\"type\":\"integer\"}},\"type\":\"object\"}}}}"
         let responsesShape = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"response_format\":{\"name\":\"out\",\"schema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"string\"}}},\"strict\":true,\"type\":\"json_schema\"}}"

@@ -175,15 +175,17 @@ internal shared class ReplayJson {
     private func IsWindowsDrivePath(path string) bool ->
         path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '/'
 
-    private func IsUncPath(path string) bool {
-        if !path.StartsWith("//", StringComparison.Ordinal) {
+    private func IsUncPath(rawPath string, canonical string, windowsPathFlavor bool) bool {
+        let spelling = rawPath.TrimStart()
+        if canonical.Length < 5 || (!spelling.StartsWith("\\\\", StringComparison.Ordinal) &&
+           !(windowsPathFlavor && spelling.StartsWith("//", StringComparison.Ordinal))) {
             return false
         }
-        let hostEnd = path.IndexOf('/', 2)
-        return hostEnd > 2 && hostEnd + 1 < path.Length && path[hostEnd + 1] != '/'
+        let hostEnd = canonical.IndexOf('/', 2)
+        return hostEnd > 2 && hostEnd + 1 < canonical.Length && canonical[hostEnd + 1] != '/'
     }
 
-    internal func NormalizePathValue(path string, workingDirectory string) string {
+    internal func NormalizePathValue(path string, workingDirectory string, windowsPathFlavor bool) string {
         if string.IsNullOrEmpty(path) {
             return path
         }
@@ -212,7 +214,8 @@ internal shared class ReplayJson {
             }
             return normalized
         }
-        let comparison = if IsWindowsDrivePath(workdir) || IsUncPath(workdir) { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+        let windows = IsWindowsDrivePath(workdir) || IsUncPath(workingDirectory, workdir, windowsPathFlavor)
+        let comparison = if windows { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
         if normalized.StartsWith(workdir, comparison) {
             if normalized.Length == workdir.Length {
                 return ReplayPlaceholders.Workdir
@@ -224,7 +227,7 @@ internal shared class ReplayJson {
         return normalized
     }
 
-    internal func BuildDirectoryPattern(directory string) Regex? {
+    internal func BuildDirectoryPattern(directory string, windowsPathFlavor bool) Regex? {
         let canonical = NormalizeWorkingDirectoryPrefix(directory)
         if canonical.Length == 0 {
             return nil
@@ -239,8 +242,7 @@ internal shared class ReplayJson {
         }
         let segments = canonical.Split('/')
         let builder = StringBuilder()
-        let unc = IsUncPath(canonical)
-        if unc {
+        if canonical.StartsWith("//", StringComparison.Ordinal) {
             let _ = builder.Append("(?<![A-Za-z0-9_./\\\\:-])")
         } else if canonical.StartsWith('/') {
             let _ = builder.Append("(?<![A-Za-z0-9_./\\\\-])")
@@ -255,7 +257,8 @@ internal shared class ReplayJson {
                 let _ = builder.Append(Regex.Escape(segments[i]))
             }
         }
-        let options = if IsWindowsDrivePath(canonical) || unc { RegexOptions.CultureInvariant | RegexOptions.IgnoreCase } else { RegexOptions.CultureInvariant }
+        let windows = IsWindowsDrivePath(canonical) || IsUncPath(directory, canonical, windowsPathFlavor)
+        let options = if windows { RegexOptions.CultureInvariant | RegexOptions.IgnoreCase } else { RegexOptions.CultureInvariant }
         return Regex(builder.ToString(), options)
     }
 

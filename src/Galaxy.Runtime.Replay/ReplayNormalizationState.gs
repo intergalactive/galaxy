@@ -57,8 +57,8 @@ public class ReplayNormalizationState {
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory)
         CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory)
-        WorkingDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.WorkingDirectory)
-        SessionDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.SessionDirectory)
+        WorkingDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.WorkingDirectory, options.WindowsPathFlavor)
+        SessionDirectoryPattern = ReplayJson.BuildDirectoryPattern(options.SessionDirectory, options.WindowsPathFlavor)
     }
 
     internal func TransformUserTexts(transform Func[string, string], markRemovalOnChange bool) {

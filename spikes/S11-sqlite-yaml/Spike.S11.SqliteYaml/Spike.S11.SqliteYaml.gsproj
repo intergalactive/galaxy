@@ -1,0 +1,28 @@
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Spike.S11.SqliteYaml</AssemblyName>
+    <RootNamespace>Spike.S11.SqliteYaml</RootNamespace>
+    <TrimMode>full</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Spike.S11.Tests" />
+    <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+
+</Project>

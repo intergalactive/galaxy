@@ -22,10 +22,12 @@ Adapt [echo.json](echo.json) to point `path` and `argv` at a trusted, disposable
 target. The harness deliberately kills the cold target and its descendants
 once per trial. `workingDirectory` is relative to the invoking directory.
 `env` overrides inherited environment
-variables. The adapter sends `probeFrame` as a UTF-8 line with LF, skipping
-stdout lines until one equals `replyPredicate` (default: the probe itself).
+variables. By default the adapter sends `probeFrame` as a UTF-8 line with LF,
+skipping stdout lines until one equals `replyPredicate` (default: the probe
+itself). Set `"framing": "content-length"` to send and match UTF-8 bodies with
+byte-counted `Content-Length` headers and a CRLF blank line.
 Use a repeatable request. A `null` or omitted `shutdownTrigger` closes stdin;
-otherwise the harness sends the trigger line. The library accepts a
+otherwise the harness sends the trigger using the selected framing. The library accepts a
 `Func[string, bool]` for replies that need parsing rather than exact equality.
 
 Set `--form jit|aot|r2r`, `--rid`, `--runner-label` and `--commit` to describe
@@ -106,4 +108,19 @@ fences in `spikes/S7-build-form/VERDICT.md`:
   even when no target row fails.
 - `Recommended Form`: exactly `aot` or `r2r`.
 
-The S7 decision remains pending S11 measurements.
+The [S11 workflow](../.github/workflows/spike-s11.yml) collects S7 evidence on
+the same native RIDs, separate from the nightly echo fixture. See the
+[verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations,
+current evidence and the open build-form and packaging decision.
+Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;
+the v1 benchmark report records timings and memory, not package bytes.
+
+The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
+`galaxy-spikecheck --p00-exit` before the full CI and smoke benchmark matrices
+on the same `main` commit. It uses the
+[JSON verdict files](../spikes/README.md) to check acceptance and blockers
+and cross-checks target coverage against the verdict tables.
+
+The draft is manual-only and is not configured as a required check. It does
+not collect S7 measurements or verify that linked upstream issues are fixed;
+confirm those separately before recording exit.

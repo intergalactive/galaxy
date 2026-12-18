@@ -1,0 +1,11 @@
+{
+  "spike": "S4",
+  "p00Acceptance": "pass",
+  "targets": {
+    "linux-x64": "excluded", "linux-arm64": "excluded",
+    "linux-musl-x64": "excluded", "linux-musl-arm64": "excluded",
+    "osx-x64": "excluded", "osx-arm64": "excluded",
+    "win-x64": "pass", "win-arm64": "pass"
+  },
+  "blocks": []
+}

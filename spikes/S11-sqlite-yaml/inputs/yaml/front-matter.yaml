@@ -1,0 +1,27 @@
+---
+# Agent skill front matter fixture
+name: galaxy-researcher
+version: "1.2.0"
+description: >
+  Investigates repository architecture
+  and summarizes findings concisely.
+
+  Preserves paragraph breaks cleanly.
+enabled: true
+max_turns: 12
+empty_override: null
+literal_null_word: "null"
+blank_field:
+homepage: https://example.org/docs#overview # inline comment after URL
+notes: 'Single-quoted ''escaped'' # not a comment'
+prompt_template: |-
+  You are a careful analyst.
+  Always cite: "file:line" # literal hash inside block scalar
+tools:
+- read_file
+- grep_search
+- name: run_query
+  timeout_ms: 5000
+  allowed_modes: [readonly, explain]
+retry_policy: {attempts: 3, backoff: "exponential", jitter: true}
+---

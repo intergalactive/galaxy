@@ -1,0 +1,50 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TrimMode>full</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EnableRequestDelegateGenerator>false</EnableRequestDelegateGenerator>
+    <_S8Project>../../S8-tree-sitter/Spike.S8.TreeSitter</_S8Project>
+    <_S9Project>../../S9-quickjs/Spike.S9.QuickJs</_S9Project>
+    <_S10Project>../../S10-kestrel-ws/Spike.S10.KestrelWs</_S10Project>
+    <_S11Project>../../S11-sqlite-yaml/Spike.S11.SqliteYaml</_S11Project>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <Compile Include="$(_S8Project)/Native.gs;$(_S8Project)/ShellParser.gs" />
+    <Compile Include="$(_S9Project)/Native.gs;$(_S9Project)/Interpreter.gs" />
+    <Compile Include="$(_S10Project)/*.gs" Exclude="$(_S10Project)/Entry.gs" />
+    <Compile Include="$(_S11Project)/*.gs" Exclude="$(_S11Project)/Entry.gs" />
+    <EmbeddedResource Include="$(_S9Project)/sandbox.js" LogicalName="sandbox.js" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+  <Import Project="$(_S8Project)/native/Native.targets" />
+  <Import Project="../../S9-quickjs/native/QuickJs.targets" />
+
+  <ItemGroup>
+    <!-- Keep the two ReadyToRun native dependencies visible as shipping sidecars. -->
+    <Content Update="$(_S8Native)$(_S8Shared);$(_S9Dir)$(_S9Dynamic)" ExcludeFromSingleFile="true" />
+    <Content Update="$(_S8Native)core/LICENSE;$(_S8Native)bash/LICENSE;$(_S8Native)powershell/LICENSE;../../S9-quickjs/native/UPSTREAM.md"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="$(_S9Dir)$(_S9Source)/LICENSE" Link="licenses/quickjs.txt"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <Target Name="ExcludeUnsupportedWebGenerators" AfterTargets="_GsharpResolveAnalyzers">
+    <ItemGroup>
+      <GsharpAnalyzer Remove="@(GsharpAnalyzer)"
+                      Condition="'%(GsharpAnalyzer.FileName)' == 'Microsoft.AspNetCore.App.SourceGenerators' or
+                                 '%(GsharpAnalyzer.FileName)' == 'Microsoft.Extensions.Validation.ValidationsGenerator'" />
+    </ItemGroup>
+  </Target>
+</Project>

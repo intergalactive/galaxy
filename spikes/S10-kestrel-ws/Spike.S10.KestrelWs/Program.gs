@@ -17,7 +17,7 @@ import System.Security.Authentication
 import System.Threading
 import System.Threading.Tasks
 
-func Main(args[]string) {
+func RunKestrelSpike(args []string) {
     using let runtime = RuntimeClock.CreateForProcess()
     let options = Options(args)
     using let certificate = Certificate(options, runtime.Clock)

@@ -1,0 +1,3 @@
+<Project>
+  <Import Project="../S11-sqlite-yaml/Directory.Packages.props" />
+</Project>

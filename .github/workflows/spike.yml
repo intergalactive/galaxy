@@ -26,6 +26,10 @@ on:
         required: false
         default: ""
         type: string
+      benchmark_s11:
+        description: "Benchmark the S11 Release publish and its ReadyToRun counterpart."
+        default: false
+        type: boolean
 
 concurrency:
   group: spike-${{ github.workflow }}-${{ inputs.spike_id }}-${{ github.event.pull_request.number || github.ref }}
@@ -51,6 +55,7 @@ jobs:
           SPIKE_ID: ${{ inputs.spike_id }}
           RUN_MODE: ${{ inputs.run_mode }}
           OS_SCOPE: ${{ inputs.os_scope }}
+          BENCHMARK_S11: ${{ inputs.benchmark_s11 }}
         run: |
           set -euo pipefail
           if [[ "$RUN_MODE" == *$'\n'* || "$RUN_MODE" == *$'\r'* ]] || [[ "$RUN_MODE" != "test" && "$RUN_MODE" != "run" ]]; then
@@ -65,6 +70,17 @@ jobs:
             echo "ERROR: Invalid inputs.os_scope. Expected single-line 'all', 'unix', or 'windows'." >&2
             exit 1
           fi
+          if [[ "$BENCHMARK_S11" == "true" && ( "$SPIKE_ID" != "S11" || "$RUN_MODE" != "test" ) ]]; then
+            echo "ERROR: benchmark_s11 requires S11 in test mode." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: ${{ inputs.benchmark_s11 }}
+
+      - name: Test S7 package completion checks
+        if: ${{ inputs.benchmark_s11 }}
+        run: python3 -m unittest discover -s spikes/S7-build-form -p 'test_*.py'
 
   spike:
     name: ${{ inputs.spike_id }} / ${{ matrix.rid }} (${{ matrix.runner_mode }})
@@ -135,6 +151,7 @@ jobs:
       project_path: ${{ inputs.project_path }}
       run_mode: ${{ inputs.run_mode }}
       test_filter: ${{ inputs.test_filter }}
+      benchmark_s11: ${{ inputs.benchmark_s11 }}
 
   validate-verdicts:
     name: validate-verdicts

@@ -20,7 +20,8 @@ func Check(ok bool, what string) {
 
 func CheckLiteralDefaults() {
     let wire = JsonSerializer.Serialize(LiteralDefaults(), RpcJsonContext.Default.LiteralDefaults)
-    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\"}", "required literal reference defaults: $wire")
+    Check(wire == "{\"authored\":\"fixed\",\"inherited\":\"sample\",\"viaConstAlias\":\"fixed\",\"viaEnumAlias\":\"fixed\"}",
+          "required literal reference defaults: $wire")
 }
 
 func CheckInvoice() {
@@ -820,6 +821,22 @@ func CheckProjectedSessionBinding() {
           JsonSerializer.Serialize(parameters, info) == wire, "projected params bind only emitted fields without mutating caller data")
 }
 
+func CheckProjectedRawSessionBinding() {
+    let parameters = SessionProjectedRawIdParams{Note: "sample"}
+    parameters.AdditionalProperties.Add("sessionId", JsonElement.Parse("\"extension\""))
+    parameters.AdditionalProperties.Add("extra", JsonElement.Parse("7"))
+    let transport = RecordingTransport()
+    let _ = SessionRpcProxy(transport, "bound\"id").ProjectedRawIdAsync(parameters, CancellationToken.None).GetAwaiter().GetResult()
+    Check(transport.LastMethod == "session.projectedRawId" &&
+          transport.Parameters.GetProperty("sessionId").GetString() == "bound\"id" &&
+          transport.Parameters.GetProperty("note").GetString() == "sample" &&
+          transport.Parameters.GetProperty("extra").GetInt32() == 7 &&
+          transport.Parameters.EnumerateObject().Count() == 3 &&
+          parameters.SessionId.ValueKind == JsonValueKind.Undefined &&
+          parameters.AdditionalProperties["sessionId"].GetString() == "extension",
+          "projected raw session ID is bound before serialization without changing the caller")
+}
+
 func CheckNullableResults() {
     let transport = RecordingTransport{ReplyJson: "null"}
     let proxy = ServerRpcProxy(transport)
@@ -923,6 +940,7 @@ func Main() {
     CheckComposedSessionBinding()
     CheckNullableSessionIdBinding()
     CheckProjectedSessionBinding()
+    CheckProjectedRawSessionBinding()
     CheckNullableResults()
     CheckTransport()
     Console.WriteLine("contract fixture passed")

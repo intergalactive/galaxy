@@ -259,11 +259,20 @@
     },
     "CallerLabel": { "type": "string" },
     "FixtureMode": { "type": "string", "enum": ["sample"] },
+    "FixtureModeConstAlias": {
+      "$id": "fixture-mode-const",
+      "$defs": { "Text": { "type": "string" } },
+      "$ref": "#/$defs/Text",
+      "const": "fixed"
+    },
+    "FixtureModeEnumAlias": { "$ref": "#/definitions/CallerLabel", "enum": ["fixed"] },
     "LiteralDefaults": {
-      "required": ["authored", "inherited"],
+      "required": ["authored", "inherited", "viaConstAlias", "viaEnumAlias"],
       "properties": {
         "authored": { "$ref": "#/definitions/CallerLabel", "const": "fixed" },
-        "inherited": { "$ref": "#/definitions/FixtureMode" }
+        "inherited": { "$ref": "#/definitions/FixtureMode" },
+        "viaConstAlias": { "$ref": "#/definitions/FixtureModeConstAlias" },
+        "viaEnumAlias": { "$ref": "#/definitions/FixtureModeEnumAlias" }
       }
     },
     "EmptyResult": { "type": "null" },
@@ -647,6 +656,20 @@
         "properties": { "sessionId": { "type": "string" } },
         "anyOf": [
           { "type": "object", "properties": { "note": { "type": "string" } } },
+          { "type": "null", "properties": { "phantom": { "type": "string" } } }
+        ]
+      },
+      "result": { "type": "object" }
+    },
+    "projectedRawId": {
+      "rpcMethod": "session.projectedRawId", "description": "Projected params with a constrained session ID",
+      "stability": "experimental", "feature": "session",
+      "params": {
+        "additionalProperties": true,
+        "required": ["sessionId"],
+        "properties": { "sessionId": { "type": "string" } },
+        "anyOf": [
+          { "type": "object", "properties": { "sessionId": { "type": "string", "minLength": 1 }, "note": { "type": "string" } } },
           { "type": "null", "properties": { "phantom": { "type": "string" } } }
         ]
       },

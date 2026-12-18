@@ -155,7 +155,7 @@ internal class RpcEmitter {
             var value = "parameters"
             let bindSerialized = session && wire.BindsSerializedSession(leaf.ParamsName)
             if session && !bindSerialized {
-                let shape = ObjectShape(references, Field(leaf.Schema, "params"))
+                let shape = wire.ProjectedDtoShape(leaf.ParamsName) ?? ObjectShape(references, Field(leaf.Schema, "params"))
                 let copy = List[string]()
                 for wire in shape.Fields.Keys {
                     let member = Identifier(wire)

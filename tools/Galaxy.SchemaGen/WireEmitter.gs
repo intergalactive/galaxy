@@ -15,6 +15,7 @@ internal partial class WireEmitter {
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
+    private let projectedDtos Dictionary[string, ObjectShape] = Dictionary[string, ObjectShape](StringComparer.Ordinal)
     private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let rawSessionIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
@@ -85,6 +86,7 @@ internal partial class WireEmitter {
 
     internal func BindsSerializedSession(name string) bool -> bindSerialized.Contains(name)
     internal func HasRawSessionId(name string) bool -> rawSessionIds.Contains(name)
+    internal func ProjectedDtoShape(name string) ObjectShape? -> projectedDtos.GetValueOrDefault(name)
 
     internal func Emit(root JsonElement, name string, node JsonElement, allowDefinitionReuse bool = false, anchor JsonElement? = nil) {
         if allowDefinitionReuse && registered.Contains(name) && ReferenceName(root, node) == name {
@@ -92,7 +94,7 @@ internal partial class WireEmitter {
         }
         Register(name)
         let (branch, branchAnchor, projection) = ValueBranch(references, node, anchor)
-        let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
+        let (schema, schemaAnchor, _) = FollowSchema(references, branch, branchAnchor)
         let key = if projection != nil { (node, references.UpdateDynamicAnchor(node, anchor)) }
                   else { TypeKey(references, branch, branchAnchor) }
         if !activeNames.TryAdd(key, name) {
@@ -105,8 +107,10 @@ internal partial class WireEmitter {
                     Scalar(name, schema, representation)
                 } else if let shape = ProjectNullableObject(node, anchor, branch, branchAnchor, schema, choice) {
                     ObjectDto(root, name, shape)
-                    // Bind the projected payload without reconstructing the discarded arms.
-                    let _ = bindSerialized.Add(name)
+                    projectedDtos.Add(name, shape)
+                    if !shape.Fields.ContainsKey("sessionId") {
+                        let _ = bindSerialized.Add(name)
+                    }
                 } else {
                     Scalar(name, schema, "JsonElement")
                 }
@@ -151,7 +155,7 @@ internal partial class WireEmitter {
             }
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
-            let schema = ResolveSchema(references, field, anchor)
+            let (_, _, literal) = FollowSchema(references, field, anchor, collectStringLiteral: required)
             let allowsNull = AllowsNull(references, field, anchor)
             var kind = if shape.ConflictingFields.Contains(wire) {
                 "JsonElement"
@@ -187,8 +191,7 @@ internal partial class WireEmitter {
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
             members.Add("    public prop $member $typeName\n")
-            let literal = StringLiteralOrNone(field) ?? StringLiteral(schema)
-            let value = if required && kind == "string" && literal != "" { Quote(literal) } else { initial }
+            let value = if kind == "string" && literal != nil && literal != "" { Quote(literal) } else { initial }
             initializers.Add("        $member = $value")
             order++
         }
@@ -213,7 +216,7 @@ internal partial class WireEmitter {
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
         let (branch, branchAnchor, projection) = ValueBranch(references, field, anchor)
-        let (schema, schemaAnchor) = FollowSchema(references, branch, branchAnchor)
+        let (schema, schemaAnchor, _) = FollowSchema(references, branch, branchAnchor)
         if let choice = projection {
             let representation = ProjectedNumericRepresentation(references, field, anchor, branch, branchAnchor, schema, wire)
             if representation != "" {
@@ -479,20 +482,28 @@ func ReferenceKeyword(schema JsonElement) string {
     return if Field(schema, "$$recursiveRef").ValueKind == JsonValueKind.String { "$$recursiveRef" } else { "" }
 }
 
-func FollowSchema(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) (JsonElement, JsonElement?) {
+func FollowSchema(
+    references ApiReferences, node JsonElement, inheritedAnchor JsonElement?, collectStringLiteral bool = false
+) (JsonElement, JsonElement?, string?) {
     var schema = node
     var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     let seen = HashSet[(JsonElement, JsonElement?)]()
-    var keyword = ReferenceKeyword(schema)
-    while keyword != "" {
+    var literal string? = nil
+    while true {
+        if collectStringLiteral && literal == nil {
+            literal = StringLiteralOrNone(schema)
+        }
+        let keyword = ReferenceKeyword(schema)
+        if keyword == "" {
+            break
+        }
         if !seen.Add((schema, anchor)) {
             throw InvalidDataException("Cyclic schema alias '${Text(schema, keyword)}'.")
         }
         schema = Target(references, schema, keyword, anchor)
         anchor = references.UpdateDynamicAnchor(schema, anchor)
-        keyword = ReferenceKeyword(schema)
     }
-    return (schema, anchor)
+    return (schema, anchor, literal)
 }
 
 func ResolveSchema(references ApiReferences, node JsonElement, anchor JsonElement? = nil) JsonElement {

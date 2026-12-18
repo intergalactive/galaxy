@@ -4,12 +4,13 @@ on:
   pull_request:
     paths:
       - "spikes/S9-quickjs/**"
-      - "src/Galaxy.Base/**"
-      - "test/Galaxy.Testing.Common/**"
       - "tools/Galaxy.SpikeCheck/**"
       - "ci/runners.md"
       - ".github/workflows/spike.yml"
       - ".github/workflows/spike-s9.yml"
+      - "global.json"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
   push:
     branches: [main]
     paths:

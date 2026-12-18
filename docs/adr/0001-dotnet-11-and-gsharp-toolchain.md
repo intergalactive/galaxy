@@ -17,7 +17,8 @@ first commit so reflection-based patterns never take root.
 1. **Pinned SDKs (`global.json`):**
    - Pin `.NET SDK` to `11.0.101` (`rollForward: latestPatch`,
      `allowPrerelease: false`) and target `net11.0` across runtime libraries,
-     executables, tests, and fixtures.
+     executables, tests, and fixtures by default. See [ADR-0023](0023-dotnet-sdk-options-validation-and-errors.md)
+     for the SDK package's consumer targets.
    - Pin `Gsharp.NET.Sdk` to `0.6.85` under `msbuild-sdks`. This version bundles
      the `gsgen` source-generator host (`tools/gsgen/gsgen.dll`) and targets
      `.NET 11` cleanly.
@@ -33,7 +34,7 @@ first commit so reflection-based patterns never take root.
    - Enforce LF line endings via `.gitattributes` and `.editorconfig`.
 
 3. **Strict One-Way Project Layering:**
-   - Tier 1 (`src/Galaxy.Base`): zero project references.
+   - Tier 1 (`src/Galaxy.Base`, `src/Galaxy.Base.Strings`): zero project references.
    - Tier 2 (`src/Galaxy.Runtime.Core`): references `Galaxy.Base` only.
    - Tier 3 (`src/Galaxy.Runtime`): references `Galaxy.Base` and
      `Galaxy.Runtime.Core` (and optional feature leaves added later).
@@ -46,7 +47,9 @@ first commit so reflection-based patterns never take root.
    - Every project under `src/` builds with `IsAotCompatible=true`,
      `IsTrimmable=true`, `EnableTrimAnalyzer=true`, `EnableAotAnalyzer=true`,
      `EnableSingleFileAnalyzer=true`, and
-     `JsonSerializerIsReflectionEnabledByDefault=false`.
+     `JsonSerializerIsReflectionEnabledByDefault=false`. The SDK and string
+     catalog's `netstandard2.0` compatibility targets are the exceptions to
+     trim/AOT support.
    - Explicitly set `ILLinkWarningLevel=5`, `ILLinkTreatWarningsAsErrors=true`,
      `IlcTreatWarningsAsErrors=true`, `TrimmerSingleWarn=false`, and
      `IlcSingleWarn=false`.

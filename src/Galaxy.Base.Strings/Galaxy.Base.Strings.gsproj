@@ -1,0 +1,24 @@
+<Project Sdk="Gsharp.NET.Sdk" TreatAsLocalProperty="PublishAot;PublishTrimmed">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <Description>The shared Galaxy interface string catalog and formatter.</Description>
+    <TargetFrameworks>net8.0;net10.0;net11.0;netstandard2.0</TargetFrameworks>
+    <TargetFramework />
+    <LanguageTargets Condition="'$(TargetFramework)' == ''">$(MSBuildToolsPath)/Microsoft.Common.CrossTargeting.targets</LanguageTargets>
+    <GsharpNoExtensions>true</GsharpNoExtensions>
+    <GsharpNoChannelsRuntime>true</GsharpNoChannelsRuntime>
+    <GsharpNoValuesRuntime>true</GsharpNoValuesRuntime>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <PublishAot>false</PublishAot>
+    <PublishTrimmed>false</PublishTrimmed>
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+</Project>

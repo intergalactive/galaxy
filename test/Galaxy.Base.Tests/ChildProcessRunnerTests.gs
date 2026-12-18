@@ -624,8 +624,10 @@ public class ChildProcessRunnerTests {
             }
         }
 
+        let diagnostics = ChildClockDiagnostics(options)
         using let running = ChildProcessRunner.Start(options)
-        let grandchildPid = await grandchildReady.Task.WaitAsync(TimeSpan.FromSeconds(30))
+        let grandchildPid = await diagnostics.WaitAsync("grandchild PID stdout readiness", grandchildReady.Task,
+            TimeSpan.FromSeconds(30))
         let childPid = running.ProcessId
 
         Assert.True(IsProcessRunning(childPid), "Expected child process $childPid to be running before timeout.")
@@ -634,11 +636,35 @@ public class ChildProcessRunnerTests {
         // Advance the controllable clock past the runner's timeout (no wall-clock wait).
         clock.Advance(TimeSpan.FromSeconds(30))
 
-        let result = await running.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        let result = await diagnostics.WaitAsync("child exit and pipe drain after timeout clock advance",
+            running.WaitForExitAsync(), TimeSpan.FromSeconds(15))
         Assert.True(result.TimedOut)
 
+        let grandchildExit = Stopwatch.StartNew()
         let grandchildDead = await WaitForProcessExitAsync(grandchildPid, TimeSpan.FromSeconds(10))
-        Assert.True(grandchildDead, "Expected grandchild process $grandchildPid to be killed with the child process tree.")
+        Assert.True(grandchildDead, diagnostics.Describe("grandchild $grandchildPid exit after tree kill", grandchildExit.Elapsed))
+    }
+
+    @Fact
+    public async func ChildClockTimeoutIdentifiesPhaseAndIncludesBoundedOutputTails() Task {
+        let options = ChildProcessOptions("unused")
+        var ready = false
+        options.OnStdoutLine = line -> { ready = line == "WAITING" }
+        let diagnostics = ChildClockDiagnostics(options)
+        options.OnStdoutLine!!("discard this prefix" + "".PadLeft(2048, 'x'))
+        options.OnStdoutLine!!("WAITING")
+        options.OnStderrLine!!("fixture stderr")
+        Assert.True(ready)
+
+        let pending = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let error = await Assert.ThrowsAsync[TimeoutException](async () -> {
+            let _ = await diagnostics.WaitAsync("fixture readiness", pending.Task, TimeSpan.Zero)
+        })
+        Assert.Contains("fixture readiness", error.Message, StringComparison.Ordinal)
+        Assert.Contains("elapsed=", error.Message, StringComparison.Ordinal)
+        Assert.Contains("WAITING", error.Message, StringComparison.Ordinal)
+        Assert.Contains("fixture stderr", error.Message, StringComparison.Ordinal)
+        Assert.DoesNotContain("discard this prefix", error.Message, StringComparison.Ordinal)
     }
 
     shared {
@@ -732,5 +758,41 @@ public class ChildProcessRunnerTests {
             await Task.Delay(25)
         }
         return !IsProcessRunning(pid)
+    }
+}
+
+internal class ChildClockDiagnostics {
+    private const TailLimit int32 = 2048
+    private var stdout string = ""
+    private var stderr string = ""
+
+    internal init(options ChildProcessOptions) {
+        let onStdout = options.OnStdoutLine
+        options.OnStdoutLine = line -> {
+            Volatile.Write(ref stdout, AppendTail(stdout, line))
+            onStdout?.Invoke(line)
+        }
+        let onStderr = options.OnStderrLine
+        options.OnStderrLine = line -> {
+            Volatile.Write(ref stderr, AppendTail(stderr, line))
+            onStderr?.Invoke(line)
+        }
+    }
+
+    internal async func WaitAsync[T](phase string, task Task[T], bound TimeSpan) Task[T] {
+        let watch = Stopwatch.StartNew()
+        try {
+            return await task.WaitAsync(bound)
+        } catch (error TimeoutException) {
+            throw TimeoutException(Describe("$phase (limit $bound)", watch.Elapsed), error)
+        }
+    }
+
+    internal func Describe(phase string, elapsed TimeSpan) string ->
+        "$phase; elapsed=$elapsed\nchild stdout tail:\n${Volatile.Read(in stdout)}\nchild stderr tail:\n${Volatile.Read(in stderr)}"
+
+    private func AppendTail(previous string, line string) string {
+        let text = previous + line + "\n"
+        return text.Substring(Math.Max(0, text.Length - TailLimit))
     }
 }

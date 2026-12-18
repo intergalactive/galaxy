@@ -1,0 +1,17 @@
+<Project>
+
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>GoChanProbeFixture</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+
+</Project>

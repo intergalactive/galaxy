@@ -69,7 +69,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
-        dotnet test Galaxy.slnx -c Release --no-build `
+        dotnet test Galaxy.slnx -c Release --no-build -m:1 `
             --logger "trx;LogFileName=results-$TargetRid.trx" `
             --nologo
         $testExitCode = $LASTEXITCODE

@@ -15,6 +15,8 @@
   the current host-event isolation scope. It writes to the bounded host log
   reader, never to the connection's protocol writer or the session event stream.
   Contention on routing or session lookup drops the record without waiting.
+  Session lookup and mailbox offer share one critical section. The typed
+  record is in-process only; the stable wire payload stays opaque.
   The earlier raw host-event injection path cannot publish kind `log`.
 - Redact messages, identifiers, field names and values before structured log
   delivery. Replace URL user info as a whole; do not retain the user name.
@@ -24,8 +26,9 @@
   any `=` rather than assuming it separates a label from the username.
   Scan named proxy assignments first, even inside URL queries; only the
   assignment's value is masked. `NO_PROXY` is not a proxy assignment.
-  Honor matching quotes and allow apostrophes and semicolons in unquoted
-  user info. Assignments without user info still go through URL scanning.
+  Honor matching quotes. Otherwise scan the whole token up to whitespace or
+  a double quote, including apostrophes, semicolons, ampersands and commas.
+  Assignments without user info still go through URL scanning.
   Bootstrap diagnostics redact caller text before applying the wrapper's
   escaping rules. The redactor's existing boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
@@ -59,8 +62,9 @@
   to break ties. Retention and heartbeat are best-effort.
 - Allow up to 200 ms of retry delays while acquiring the directory lock at
   startup or before a background append. Once acquired, rotation and append
-  run only once, even after partial failure. A truncated batch ends at a
-  UTF-8 scalar boundary.
+  run only once, even after partial failure. Reserve truncation marker space
+  before accepting a complete record. A truncated batch ends at a UTF-8
+  scalar boundary.
 - The spec requires nonblocking, counted drops but does not choose host queue
   sizes. Reject records conservatively estimated above 64 KiB before
   serialization, check the actual serialized size, and cap queued payload and

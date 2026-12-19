@@ -87,7 +87,7 @@ internal class JsonRedactor {
                     if let parent = path {
                         child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
                     }
-                    let proxy = logFields && IsProxyField(field.Name)
+                    let proxy = logFields && ProxyLogRedaction.IsProxyField(field.Name)
                     Write(writer, field.Value, depth, budget, child, proxy)
                 }
                 writer.WriteEndObject()
@@ -147,11 +147,6 @@ internal class JsonRedactor {
             return RedactionFilter.Marker
         }
     }
-
-    private func IsProxyField(name string) bool ->
-        name.Equals("proxyUrl", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("http_proxy", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("https_proxy", StringComparison.OrdinalIgnoreCase)
 
     private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget, proxyValue bool) {
         let decoded = element.GetString()!!

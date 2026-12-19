@@ -383,22 +383,24 @@ public class WrapperArgumentTests {
 
     private func WrapperDll() string -> typeof(WrapperCommand).Assembly.Location
 
-    private func PrivateDataDirectory(temp TestTempDirectory) string {
-        let dir = Directory.CreateDirectory(temp.ChildPath("data"))
-        if OperatingSystem.IsWindows() {
-            using let user = WindowsIdentity.GetCurrent()
-            let security = DirectorySecurity()
-            security.SetOwner(user.User!!)
-            security.SetAccessRuleProtection(true, false)
-            for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
-                SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
-                security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+    shared {
+        internal func PrivateDataDirectory(temp TestTempDirectory) string {
+            let dir = Directory.CreateDirectory(temp.ChildPath("data"))
+            if OperatingSystem.IsWindows() {
+                using let user = WindowsIdentity.GetCurrent()
+                let security = DirectorySecurity()
+                security.SetOwner(user.User!!)
+                security.SetAccessRuleProtection(true, false)
+                for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+                    SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+                    security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+                }
+                FileSystemAclExtensions.SetAccessControl(dir, security)
+            } else {
+                File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
             }
-            FileSystemAclExtensions.SetAccessControl(dir, security)
-        } else {
-            File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            return dir.FullName
         }
-        return dir.FullName
     }
 }

@@ -101,10 +101,6 @@
         },
         "allOf": [
           {
-            "if": { "properties": { "kind": { "const": "log" } } },
-            "then": { "properties": { "payload": { "$ref": "#/definitions/RuntimeLogRecord" } } }
-          },
-          {
             "if": { "properties": { "kind": { "enum": ["remote_pairing_request", "ahp_pairing_request"] } } },
             "then": {
               "properties": {

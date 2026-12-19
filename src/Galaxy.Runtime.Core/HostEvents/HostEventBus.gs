@@ -160,8 +160,8 @@ internal class EngineHostEvents : IDisposable {
 
     internal func TryPublishRuntimeLog(sessionId string, safeId string, payload []uint8) bool {
         guard let sink = logs else { return false }
-        if !engine.Process.HostEvents.TryAddressLog(this) || !engine.TryFindLogSession(sessionId) { return false }
-        return sink.TryOffer(safeId, payload)
+        if !engine.Process.HostEvents.TryAddressLog(this) { return false }
+        return engine.TryOfferSessionLog(sessionId, sink, safeId, payload)
     }
 
     private func Handoff(event HostEvent, body ReadOnlyMemory[uint8]) {

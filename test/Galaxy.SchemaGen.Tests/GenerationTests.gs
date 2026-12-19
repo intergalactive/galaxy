@@ -98,11 +98,10 @@ public class GenerationTests {
     }
 
     @Fact
-    public func HostEventProjectionCertifiesLogAndPairingAssertionsAndRawPayload() {
+    public func HostEventProjectionCertifiesPairingAssertionsAndRawPayload() {
         using let schema = SchemaFixture()
         let parameters = schema.Api["clientGlobal"]!!["host.event"]!!["params"]!!
-        let assertions = parameters["allOf"]!!
-        let pairing = assertions[1]!!["then"]!!["properties"]!!["payload"]!!
+        let pairing = parameters["allOf"]!![0]!!["then"]!!["properties"]!!["payload"]!!
         pairing["description"] = JsonValue.Create("Pairing request data.")
         let kinds = parameters["properties"]!!["kind"]!!["enum"]!!.AsArray()
         kinds.Add(JsonValue.Create("ordinary_event"))
@@ -119,13 +118,6 @@ public class GenerationTests {
         let error = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
         Assert.Contains("api.schema.json#/clientGlobal/host.event/params/allOf", error)
         pairing["required"] = required
-        let log = assertions[0]!!["then"]!!["properties"]!!
-        let shape = log["payload"]!!.DeepClone()
-        log["payload"] = JsonNode.Parse("{\"type\":\"string\"}")
-        schema.Save()
-        let logError = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
-        Assert.Contains("api.schema.json#/clientGlobal/host.event/params/allOf", logError)
-        log["payload"] = shape
         let special = Assert.Single(kinds.Where(kind -> kind!!.GetValue[string]() == "remote_pairing_request"))
         let _ = kinds.Remove(special)
         schema.Save()

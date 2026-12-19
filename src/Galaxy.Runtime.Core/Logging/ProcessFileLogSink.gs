@@ -113,22 +113,15 @@ internal class ProcessFileLogSink {
     }
 
     private func AddLine(batch MemoryStream, line string) bool {
-        let available = ProcessLogFiles.SegmentBytes - int32(batch.Length)
+        let available = ProcessLogFiles.SegmentBytes - marker.Length - int32(batch.Length)
         let size = Encoding.UTF8.GetByteCount(line)
         if size <= available {
             let bytes = Encoding.UTF8.GetBytes(line)
             batch.Write(bytes)
             return true
         }
-        let prefixLimit = ProcessLogFiles.SegmentBytes - marker.Length
-        if batch.Length > prefixLimit {
-            let buffer = batch.GetBuffer()
-            var end = prefixLimit
-            while (buffer[end] & 0xC0) == 0x80 { end-- }
-            batch.SetLength(end)
-            batch.Position = end
-        } else if batch.Length < prefixLimit {
-            let prefix = [prefixLimit - int32(batch.Length)]uint8
+        if available > 0 {
+            let prefix = [available]uint8
             let _ = Utf8.FromUtf16(line.AsSpan(), prefix.AsSpan(), out _, out let used)
             batch.Write(prefix.AsSpan(0, used))
         }

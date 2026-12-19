@@ -7,6 +7,7 @@ import System.Text
 import System.Text.RegularExpressions
 
 internal shared class ProxyLogRedaction {
+    private let assignmentNames HashSet[string] = BuildAssignmentNames()
     private let assignmentPattern string = BuildAssignmentPattern()
     private let assignments Regex = Regex(assignmentPattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
@@ -27,7 +28,10 @@ internal shared class ProxyLogRedaction {
         return MaskAuthorities(MaskAssignments(text, budget, handled), budget, handled)
     }
 
-    private func BuildAssignmentPattern() string {
+    internal func IsProxyField(name string) bool ->
+        name.Equals("proxyUrl", StringComparison.OrdinalIgnoreCase) || assignmentNames.Contains(name)
+
+    private func BuildAssignmentNames() HashSet[string] {
         let names = HashSet[string](StringComparer.OrdinalIgnoreCase)
         for name in []string{"http_proxy", "https_proxy", "all_proxy", "ftp_proxy"} {
             let _ = names.Add(name)
@@ -38,10 +42,14 @@ internal shared class ProxyLogRedaction {
             if let fallback = knob.FallbackName { let _ = names.Add(fallback) }
         }
         let _ = names.Remove("no_proxy")
+        return names
+    }
+
+    private func BuildAssignmentPattern() string {
         let keys = List[string]()
-        for name in names { keys.Add(Regex.Escape(name)) }
+        for name in assignmentNames { keys.Add(Regex.Escape(name)) }
         return "\\b(?:" + string.Join("|", keys) + ")\\s*[=:]\\s*" +
-            "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"&,]*))"
+            "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"]*))"
     }
 
     private func MaskAssignments(text string, budget MatchBudget?, handled HashSet[int32]) string {

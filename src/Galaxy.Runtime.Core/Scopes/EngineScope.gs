@@ -178,11 +178,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
-    internal func TryFindLogSession(publicId string) bool {
+    internal func TryOfferSessionLog(publicId string, mailbox HostLogMailbox, safeId string, payload []uint8) bool {
         if !Monitor.TryEnter(SessionGate) { return false }
         try {
             return !closed && publicSessions.TryGetValue(publicId, out let session) &&
-                sessions.Contains(session) && !session.IsClosing && !session.CallerCancellation.IsCancellationRequested
+                sessions.Contains(session) && !session.IsClosing && !session.CallerCancellation.IsCancellationRequested &&
+                mailbox.TryOffer(safeId, payload)
         } finally {
             Monitor.Exit(SessionGate)
         }

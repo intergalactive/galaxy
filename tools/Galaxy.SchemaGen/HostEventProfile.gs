@@ -19,10 +19,8 @@ internal shared class HostEventProfile {
     private let sessionShape JsonElement = Arm("session", "sessionId", "{\"$$ref\":\"#/definitions/SessionId\"}")
     private let connectionShape JsonElement = Arm("connection", "connectionId",
         "{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295}")
-    private let payloadAssertions JsonElement = JsonElement.Parse(
-        "[{\"if\":{\"properties\":{\"kind\":{\"const\":\"log\"}}}," +
-        "\"then\":{\"properties\":{\"payload\":{\"$$ref\":\"#/definitions/RuntimeLogRecord\"}}}}," +
-        "{\"if\":{\"properties\":{\"kind\":{\"enum\":[\"remote_pairing_request\",\"ahp_pairing_request\"]}}}," +
+    private let pairing JsonElement = JsonElement.Parse(
+        "[{\"if\":{\"properties\":{\"kind\":{\"enum\":[\"remote_pairing_request\",\"ahp_pairing_request\"]}}}," +
         "\"then\":{\"properties\":{\"scope\":{\"$$ref\":\"#$Connection\"},\"payload\":{\"type\":\"object\"," +
         "\"required\":[\"pairingId\",\"requestId\",\"clientName\",\"remoteAddress\"],\"properties\":{" +
         "\"pairingId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"clientName\":{\"type\":\"string\"}," +
@@ -83,7 +81,7 @@ internal shared class HostEventProfile {
         let expectedParams = JsonElement.Parse(
             "{\"type\":\"object\",\"required\":[\"kind\",\"payload\",\"scope\"],\"additionalProperties\":false," +
             "\"properties\":{\"scope\":{\"$$ref\":\"#$Scope\"},\"kind\":{\"type\":\"string\",\"enum\":" +
-            values.GetRawText() + "},\"payload\":{\"x-raw-json\":true}},\"allOf\":" + payloadAssertions.GetRawText() + "}")
+            values.GetRawText() + "},\"payload\":{\"x-raw-json\":true}},\"allOf\":" + pairing.GetRawText() + "}")
         return GenerationProfile.AssertionDifference(GenerationProfile.AssertionShape(expectedParams, true), shaped, location)
     }
 }

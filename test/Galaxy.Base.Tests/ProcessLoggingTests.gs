@@ -31,7 +31,8 @@ public class ProcessLoggingTests {
         }
         for (alias, level) in aliases { Assert.Equal(level, RuntimeLogLevels.Parse(alias)) }
         using let dir = TestTempDirectory("logging-options")
-        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", dir.Path, "--log-dir="})
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-dir="})
         Assert.Null(error)
         Assert.Null(plan!!.LogDirectory)
         Assert.Equal(RuntimeLogLevel.Info, RuntimeLogLevels.Resolve(plan!!.LogLevel))
@@ -41,29 +42,30 @@ public class ProcessLoggingTests {
         let clock = ManualTimeProvider()
         let logger = NewProcess().Logging
         let env = LogEnv("true")
-        Assert.False(logger.TryConfigureFile(dir.Path, nil, false, env, clock, out _))
-        Assert.False(Directory.Exists(dir.ChildPath("logs")))
+        Assert.False(logger.TryConfigureFile(data, nil, false, env, clock, out _))
+        Assert.False(Directory.Exists(Path.Combine(data, "logs")))
         logger.SetCeiling(RuntimeLogLevel.None)
-        Assert.False(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out _))
-        Assert.False(Directory.Exists(dir.ChildPath("logs")))
+        Assert.False(logger.TryConfigureFile(data, nil, true, env, clock, out _))
+        Assert.False(Directory.Exists(Path.Combine(data, "logs")))
         logger.SetCeiling(RuntimeLogLevel.Info)
-        Assert.True(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out let daemonFile))
-        Assert.False(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out _))
+        Assert.True(logger.TryConfigureFile(data, nil, true, env, clock, out let daemonFile))
+        Assert.False(logger.TryConfigureFile(data, nil, true, env, clock, out _))
         Finish(daemonFile.StopAsync())
     }
 
     @Fact
     public async func FileDebugDoesNotRaiseTheProcessCeilingAndSpanSessionIdsDoNotRoute() Task {
         using let dir = TestTempDirectory("logging-levels")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
         let clock = ManualTimeProvider()
         let process = NewProcess()
         let logger = process.Logging
-        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", dir.Path, "--log-level", "warn"})
+        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-level", "warn"})
         Assert.Null(error)
         logger.SetCeiling(RuntimeLogLevels.Resolve(plan!!.LogLevel))
         using let stderr = StringWriter()
         Assert.True(logger.TryRegisterStderr(stderr))
-        Assert.True(logger.TryConfigureFile(dir.Path, nil, false, LogEnv("1", debug: "1"), clock, out let file))
+        Assert.True(logger.TryConfigureFile(data, nil, false, LogEnv("1", debug: "1"), clock, out let file))
         Assert.True(logger.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, captureHostLogs: true)
         using let session = engine.OpenSession(CancellationToken.None)
@@ -110,16 +112,18 @@ public class ProcessLoggingTests {
             let id = JsonEncodedText.Encode(session.PublicId).ToString()
             let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
                 "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"," +
-                "\"proxyUrl\":\"known-canary@known.example\"}")
+                "\"proxyUrl\":\"known-canary@known.example\",\"ALL_PROXY\":\"all-field-canary@all.example\"," +
+                "\"FTP_PROXY\":\"ftp-field-canary@ftp.example\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
                 " bare user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123" +
                 " username user-canary@user.example:123 equals left-canary=right-canary:pw@extra@equals.example:123" +
-                " HTTP_PROXY=assignment-canary@proxy https://outer.example/?https_proxy=http://u:query-canary@query.example&q=keep@example" +
+                " HTTP_PROXY=assignment-canary@proxy https://outer.example/?https_proxy=http://u:query-canary@query.example&q=keep" +
                 " HTTP_PROXY=http://u:apostrophe'canary@apostrophe.example" +
                 " HTTPS_PROXY=http://u:semicolon;canary@semicolon.example" +
                 " FTP_PROXY='http://u:quoted&canary@quoted.example'" +
-                " ALL_PROXY=http://u&fallback-canary@fallback.example", fields, engine)
+                " ALL_PROXY='http://u'&fallback-canary@fallback.example" +
+                " FTP_PROXY=http://u:amp&comma,canary@punctuation.example", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -154,11 +158,14 @@ public class ProcessLoggingTests {
             Assert.Contains("\"proxyUrl\":\"http://******@known.example\"", output)
             Assert.Contains("HTTP_PROXY=******@proxy", output)
             Assert.Contains("https://outer.example/?https_proxy=http://******@query.example", output)
-            Assert.Contains("q=keep@example", output)
+            Assert.Contains("q=keep", output)
             Assert.Contains("HTTP_PROXY=http://******@apostrophe.example", output)
             Assert.Contains("HTTPS_PROXY=http://******@semicolon.example", output)
             Assert.Contains("http://******@quoted.example", output)
-            Assert.Contains("ALL_PROXY=http://******@fallback.example", output)
+            Assert.Contains("http://******@fallback.example", output)
+            Assert.Contains("FTP_PROXY=http://******@punctuation.example", output)
+            Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
+            Assert.Contains("\"FTP_PROXY\":\"http://******@ftp.example\"", output)
             Assert.DoesNotContain("bare-canary", output)
             Assert.DoesNotContain("quote-canary", output)
             Assert.DoesNotContain("user-canary", output)
@@ -280,8 +287,10 @@ public class ProcessLoggingTests {
         Assert.NotEqual(archive, rotated.ActivePath)
     }
 
-    @Fact
-    public func OversizedBatchEndsWithTheMarkerInsideTheSegment() {
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func OversizedBatchEndsWithTheMarkerInsideTheSegment(multibyte bool) {
         using let dir = TestTempDirectory("logging-oversize")
         let clock = ManualTimeProvider()
         let files = ProcessLogFiles(dir.Path, nil, nil, clock)
@@ -289,9 +298,10 @@ public class ProcessLoggingTests {
         let sink = ProcessFileLogSink(files, clock, () -> { discarded++ }, _ -> true)
         let marker = "\n[oversized log batch truncated]\n"
         let prefix = String('x', ProcessLogFiles.SegmentBytes - marker.Length - 1)
-        Assert.True(sink.TryOffer(prefix + "😀" + String('x', 256)))
+        let line = if multibyte { prefix + "😀" + String('x', 256) } else { String('x', ProcessLogFiles.SegmentBytes) }
+        Assert.True(sink.TryOffer(line))
         Finish(sink.StopAsync())
-        Assert.Equal(ProcessLogFiles.SegmentBytes - 1, FileInfo(files.ActivePath).Length)
+        Assert.Equal(ProcessLogFiles.SegmentBytes - (if multibyte { 1 } else { 0 }), FileInfo(files.ActivePath).Length)
         using let stream = File.OpenRead(files.ActivePath)
         let _ = stream.Seek(-64, SeekOrigin.End)
         using let tail = StreamReader(stream)

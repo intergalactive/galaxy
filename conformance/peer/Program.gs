@@ -154,20 +154,25 @@ func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, state
     },
         NativeStdio.AvailableStdin, TimeProvider.System)
     let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
-    return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs, watchdog), transport, stdoutStream)
+    return FinishIncarnationAsync(PeerLifetime.RunAsync(engine, script, timeoutMs, watchdog, TimeProvider.System),
+        transport, stdoutStream)
 }
 
-async func RunEngineAsync(engine PeerEngine, script JsonElement, timeoutMs int32, watchdog ITimer) Task[int32] {
-    using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
-    let _ = watchdog.Change(TimeSpan.FromMilliseconds(int64(timeoutMs) + 250), Timeout.InfiniteTimeSpan)
-    try {
-        let outcome = await engine.RunAsync(script, lifetime.Token)
-        return outcome.ExitCode
-    } catch (OperationCanceledException) {
-        if lifetime.IsCancellationRequested {
-            throw TimeoutException("peer timed out after $timeoutMs ms")
+internal shared class PeerLifetime {
+    internal async func RunAsync(
+        engine PeerEngine, script JsonElement, timeoutMs int32, watchdog ITimer, clock TimeProvider
+    ) Task[int32] {
+        using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs), clock)
+        let _ = watchdog.Change(TimeSpan.FromMilliseconds(int64(timeoutMs) + 250), Timeout.InfiniteTimeSpan)
+        try {
+            let outcome = await engine.RunAsync(script, lifetime.Token)
+            return outcome.ExitCode
+        } catch (OperationCanceledException) {
+            if lifetime.IsCancellationRequested {
+                throw TimeoutException("peer timed out after $timeoutMs ms")
+            }
+            rethrow
         }
-        rethrow
     }
 }
 

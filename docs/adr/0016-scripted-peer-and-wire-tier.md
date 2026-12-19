@@ -105,6 +105,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   busy loops), cancels cleanly if peer stdin disconnects outside
   `closeTransport` or the peer's bounded run timeout expires, and terminates
   cleanly on the runner's terminal `{"eof": true}` sentinel.
+  The executable uses system time for the run deadline. Tests exercise native
+  stdin EOF with a longer peer deadline than the test's hang guard, and advance
+  a manual clock to verify the run deadline separately.
 - Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
   own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
   written atomically via temp file + flush + move so concurrent incarnations

@@ -24,6 +24,8 @@
   any `=` rather than assuming it separates a label from the username.
   Scan named proxy assignments first, even inside URL queries; only the
   assignment's value is masked. `NO_PROXY` is not a proxy assignment.
+  Honor matching quotes and allow apostrophes and semicolons in unquoted
+  user info. Assignments without user info still go through URL scanning.
   Bootstrap diagnostics redact caller text before applying the wrapper's
   escaping rules. The redactor's existing boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))

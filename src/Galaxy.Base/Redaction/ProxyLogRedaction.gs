@@ -23,7 +23,8 @@ internal shared class ProxyLogRedaction {
 
     internal func Mask(text string, budget MatchBudget? = nil) string {
         if !text.Contains('@') { return text }
-        return MaskAuthorities(MaskAssignments(text, budget), budget)
+        let handled = HashSet[int32]()
+        return MaskAuthorities(MaskAssignments(text, budget, handled), budget, handled)
     }
 
     private func BuildAssignmentPattern() string {
@@ -39,10 +40,12 @@ internal shared class ProxyLogRedaction {
         let _ = names.Remove("no_proxy")
         let keys = List[string]()
         for name in names { keys.Add(Regex.Escape(name)) }
-        return "\\b(?:" + string.Join("|", keys) + ")\\s*[=:]\\s*[\"']?(?<value>[^\\s\"'&;,]*)"
+        return "\\b(?:" + string.Join("|", keys) + ")\\s*[=:]\\s*" +
+            "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"&,]*))"
     }
 
-    private func MaskAssignments(text string, budget MatchBudget?) string {
+    private func MaskAssignments(text string, budget MatchBudget?, handled HashSet[int32]) string {
+        var shift = 0
         return assignments.Replace(text, match -> {
             let value = match.Groups["value"]
             let lastAt = value.Value.LastIndexOf('@')
@@ -51,16 +54,30 @@ internal shared class ProxyLogRedaction {
             let schemeLength = if separator > 0 && separator < lastAt &&
                 Uri.CheckSchemeName(value.Value.Substring(0, separator)) { separator + 3 } else { 0 }
             budget?.Count()
-            return match.Value.Substring(0, value.Index - match.Index + schemeLength) +
-                RedactionFilter.Marker + value.Value.Substring(lastAt)
+            let valueStart = value.Index - match.Index
+            let replacement = match.Value.Substring(0, valueStart + schemeLength) +
+                RedactionFilter.Marker + value.Value.Substring(lastAt) +
+                match.Value.Substring(valueStart + value.Length)
+            // The authority pass sees offsets in the rewritten text.
+            let _ = handled.Add(match.Index + shift)
+            shift += replacement.Length - match.Length
+            return replacement
         })
     }
 
-    private func MaskAuthorities(text string, budget MatchBudget?) string {
+    private func MaskAuthorities(text string, budget MatchBudget?, handled HashSet[int32]) string {
         let output = StringBuilder(text.Length)
         var start = 0
+        var search = 0
         var followsAuthority = false
-        for match in urls.Matches(text) {
+        while search < text.Length {
+            let match = urls.Match(text, search)
+            if !match.Success { break }
+            let value = match.Groups["value"]
+            if value.Success && !handled.Contains(match.Index) {
+                search = value.Index
+                continue
+            }
             let _ = output.Append(MaskGap(text.Substring(start, match.Index - start), budget, followsAuthority))
             followsAuthority = match.Groups["scheme"].Success
             let authority = match.Groups["authority"].Value
@@ -73,6 +90,7 @@ internal shared class ProxyLogRedaction {
                     .Append(authority.Substring(at))
             }
             start = match.Index + match.Length
+            search = start
         }
         let _ = output.Append(MaskGap(text.Substring(start), budget, followsAuthority))
         return output.ToString()

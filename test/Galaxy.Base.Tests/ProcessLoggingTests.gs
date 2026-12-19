@@ -115,7 +115,11 @@ public class ProcessLoggingTests {
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
                 " bare user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123" +
                 " username user-canary@user.example:123 equals left-canary=right-canary:pw@extra@equals.example:123" +
-                " HTTP_PROXY=assignment-canary@proxy https://outer.example/?https_proxy=http://u:query-canary@query.example&q=keep@example", fields, engine)
+                " HTTP_PROXY=assignment-canary@proxy https://outer.example/?https_proxy=http://u:query-canary@query.example&q=keep@example" +
+                " HTTP_PROXY=http://u:apostrophe'canary@apostrophe.example" +
+                " HTTPS_PROXY=http://u:semicolon;canary@semicolon.example" +
+                " FTP_PROXY='http://u:quoted&canary@quoted.example'" +
+                " ALL_PROXY=http://u&fallback-canary@fallback.example", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -151,6 +155,10 @@ public class ProcessLoggingTests {
             Assert.Contains("HTTP_PROXY=******@proxy", output)
             Assert.Contains("https://outer.example/?https_proxy=http://******@query.example", output)
             Assert.Contains("q=keep@example", output)
+            Assert.Contains("HTTP_PROXY=http://******@apostrophe.example", output)
+            Assert.Contains("HTTPS_PROXY=http://******@semicolon.example", output)
+            Assert.Contains("http://******@quoted.example", output)
+            Assert.Contains("ALL_PROXY=http://******@fallback.example", output)
             Assert.DoesNotContain("bare-canary", output)
             Assert.DoesNotContain("quote-canary", output)
             Assert.DoesNotContain("user-canary", output)
@@ -159,6 +167,10 @@ public class ProcessLoggingTests {
             Assert.DoesNotContain("known-canary", output)
             Assert.DoesNotContain("assignment-canary", output)
             Assert.DoesNotContain("query-canary", output)
+            Assert.DoesNotContain("apostrophe'canary", output)
+            Assert.DoesNotContain("semicolon;canary", output)
+            Assert.DoesNotContain("quoted&canary", output)
+            Assert.DoesNotContain("fallback-canary", output)
             Assert.Equal(0, logger.DroppedCount)
             return output
         })

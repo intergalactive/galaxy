@@ -1105,6 +1105,17 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func MemoryOnlyMetadataComparesAsAbsentButExplicitlyEmptyMetadataDoesNot() {
+        let absent = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}")
+        let memoryOnly = ReplayRequestNormalizer.NormalizeJson(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\",\"metadata\":{\"memory_ids\":[\"id\"],\"memorySnapshotId\":\"snap\"}}]}")
+        let empty = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\",\"metadata\":{}}]}")
+        Assert.True(ReplayRequestComparer.Compare(absent, memoryOnly).IsEqual)
+        Assert.Equal("{}", empty.Messages[0]!!["metadata"]!!.ToJsonString())
+        Assert.False(ReplayRequestComparer.Compare(absent, empty).IsEqual)
+    }
+
+    @Fact
     public func RegisteredAgentIdsDoNotRewriteNamedNonAgentToolResults() {
         let input = "{\"messages\":[" +
             "{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":\"Agent completed. agent_id: alpha, agent_type: explore, status: completed, description: Scan, elapsed: 9s, total_turns: 1\"}," +

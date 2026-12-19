@@ -433,8 +433,11 @@ internal class MemoriesBlockPreservationRule : IReplayNormalizationRule {
         for item in state.Messages {
             if item is JsonObject msg {
                 RemoveMemoryIds(msg)
-                if msg["metadata"] is JsonObject metadata {
+                if msg["metadata"] is JsonObject metadata && metadata.Count > 0 {
                     RemoveMemoryIds(metadata)
+                    if metadata.Count == 0 {
+                        let _ = msg.Remove("metadata")
+                    }
                 }
             }
         }

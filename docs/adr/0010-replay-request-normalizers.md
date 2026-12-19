@@ -111,7 +111,8 @@ reflection.
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
      JSON boundaries still apply to notice stripping after flattening.
-     Preserve unrelated message metadata when dropping memory IDs.
+     Preserve unrelated message metadata and already-empty metadata objects.
+     Drop a metadata object only when removing memory IDs makes it empty.
      Notice stripping treats LF and CRLF as complete line breaks and does
      not let a malformed opening consume a subsequent valid tag. Whole
      tool interruption forms require a scalar or one text part. Classify

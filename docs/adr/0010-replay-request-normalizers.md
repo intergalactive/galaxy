@@ -140,10 +140,10 @@ reflection.
      carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
      embedded JSON) and array order. Within nested JSON text, splice only
-     changed string values, retaining property order, duplicate keys, and
-     the spelling of untouched tokens. Both native and JSON-text tool results
-     skip image, file, and tool-reference objects and visit only the `text`
-     field in text parts. Where S2.18 unwraps a success envelope, only its
+     changed string values, retaining property order, duplicate keys, outer
+     padding, and the spelling of untouched tokens. Both native and JSON-text
+     tool results skip image, file, and tool-reference objects and visit only
+     the `text` field in text parts. Where S2.18 unwraps a success envelope, only its
      payload allocates aliases; retained envelopes keep their other fields
      eligible. Discarded spill previews and other replaced result text do
      not allocate aliases. Parallel results allocate aliases in assistant

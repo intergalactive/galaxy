@@ -166,10 +166,12 @@ internal shared class ReplayJson {
         if remainingDepth == 0 {
             return text
         }
-        if !IsJsonContainer(text) {
+        let withoutLeadingPadding = text.TrimStart()
+        let container = withoutLeadingPadding.TrimEnd()
+        if !IsJsonContainer(container) {
             return transform(text)
         }
-        let bytes = Encoding.UTF8.GetBytes(text)
+        let bytes = Encoding.UTF8.GetBytes(container)
         var reader = Utf8JsonReader(bytes.AsSpan())
         let _ = reader.Read()
         let tokens = List[(int32, int32, string)]()
@@ -195,7 +197,9 @@ internal shared class ReplayJson {
             cursor = end
         }
         output.Write(bytes, cursor, bytes.Length - cursor)
-        return Encoding.UTF8.GetString(output.ToArray())
+        let leadingLength = text.Length - withoutLeadingPadding.Length
+        return text.Substring(0, leadingLength) + Encoding.UTF8.GetString(output.ToArray()) +
+            text.Substring(leadingLength + container.Length)
     }
 
     private func CollectToolStrings(ref reader Utf8JsonReader, output List[(int32, int32, string)]) {

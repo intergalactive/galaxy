@@ -59,6 +59,24 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func NestedMcpJsonPreservesUnicodePaddingAndSkipsOpaqueParts() {
+        let excluded = ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("excluded")))
+        let retained = ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("retained")))
+        let aliased = ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("mcp-server-0")))
+        let leading = "\u00a0 "
+        let trailing = "\t\u2003"
+        let opaque = leading + "{\"text\":$excluded,\"type\":\"image\"}" + trailing
+        let visible = leading + "{\"text\":$retained}" + trailing
+        let payload = "{\"a\":" + ReplayJson.WriteCompact(JsonValue.Create(opaque)) +
+            ",\"b\":" + ReplayJson.WriteCompact(JsonValue.Create(visible)) + "}"
+        let normalized = NormalizeMcpFixture(payload, false)
+        let content = normalized.Messages[0]!!["content"]!!
+        Assert.False(normalized.Mappings.McpServerIds.ContainsKey("excluded"))
+        Assert.Equal(opaque, content["a"]!!.GetValue[string]())
+        Assert.Equal(leading + "{\"text\":$aliased}" + trailing, content["b"]!!.GetValue[string]())
+    }
+
+    @Fact
     public func NoticeRemovalPreservesLineSpacingForLfAndCrlf() {
         for newline in []string{"\n", "\r\n"} {
             for gap in []string{newline, newline + newline} {

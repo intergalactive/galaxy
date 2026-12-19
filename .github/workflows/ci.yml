@@ -292,6 +292,9 @@ jobs:
   schema-gates:
     name: schema-gates
     needs: changes
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/schema-recheck.yml
     with:
       checkpoint: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}

@@ -19,5 +19,12 @@ lightweight PR can satisfy the check without running the product matrix;
 that is not phase-exit evidence. Record the verdict from the merge commit
 on `main` in a follow-up.
 
+Adding or removing `schema-break-ok` does not refresh `checkpoint-p01`.
+Once **CI** finishes for the PR's current head SHA, re-run that workflow.
+Use **Re-run failed jobs**
+(`gh run rerun <run-id> --failed`) if the schema job failed; otherwise use
+**Re-run all jobs** (`gh run rerun <run-id>`) so the schema job runs again.
+The compatibility gate reads the current PR labels on every attempt.
+
 The workflow publishes the check; it does not change branch protection.
 See [the phase-exit policy issue](https://github.com/intergalactive/galaxy/issues/49).

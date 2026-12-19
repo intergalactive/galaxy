@@ -2,6 +2,8 @@ name: Schema recheck
 
 on:
   pull_request:
+    # After changing schema-break-ok, re-run CI for this PR's head: failed jobs
+    # if the schema job failed, otherwise all jobs. Only CI refreshes checkpoint-p01.
     types: [labeled, unlabeled]
   workflow_call:
     inputs:
@@ -14,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -116,11 +119,19 @@ jobs:
         shell: bash
         env:
           COMPAT_BASE_REF: ${{ steps.detect.outputs.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           : "${COMPAT_BASE_REF:?Missing schema compatibility baseline}"
           EXTRA_ARGS=()
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] ||
-             [ "$(jq '[.pull_request.labels[].name] | index("schema-break-ok") != null' "$GITHUB_EVENT_PATH")" = "true" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            WAIVED="$(gh api "repos/$GITHUB_REPOSITORY/pulls/${PR_NUMBER:?Missing pull request number}" \
+              --jq '[.labels[].name] | index("schema-break-ok") != null')"
+          else
+            WAIVED=true
+          fi
+          if [ "$WAIVED" = true ]; then
             EXTRA_ARGS+=(--waive-experimental)
           fi
           dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll \

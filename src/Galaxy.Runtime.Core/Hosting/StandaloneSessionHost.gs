@@ -88,7 +88,14 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
             if !prompts.Pending.TryAdd(id, WeakReference[SessionAttachment](selected)) {
                 throw InvalidOperationException("The shell authentication request id is already pending.")
             }
-            return SendRequestAsync(selected, route.Method, args, token)
+            var queued = false
+            try {
+                let (accepted, pending) = QueueRequest(selected, route.Method, args, token)
+                queued = accepted
+                return AwaitRequestAsync(pending)
+            } finally {
+                if !queued { let _ = prompts.Pending.Remove(id) }
+            }
         }
     }
 

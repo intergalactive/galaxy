@@ -135,9 +135,15 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func IssueCallback(method string, args JsonElement, sessionId string?, token CancellationToken,
-                                target SessionAttachment? = nil) Task[CallbackReply] {
+    internal func IssueCallback(method string, args JsonElement, sessionId string?, token CancellationToken) Task[CallbackReply] {
+        let (_, reply) = QueueCallback(method, args, sessionId, token, nil)
+        return reply
+    }
+
+    internal func QueueCallback(method string, args JsonElement, sessionId string?, token CancellationToken,
+                                target SessionAttachment?) (bool, Task[CallbackReply]) {
         var closeWriter = false
+        var queued bool
         var id int64
         let waiter = TaskCompletionSource[CallbackReply](TaskCreationOptions.RunContinuationsAsynchronously)
         lock callbackIssueGate {
@@ -164,11 +170,12 @@ internal class ConnectionScope : IDisposable {
                 }
                 callbackId = id
                 callbacks.Add(id, waiter)
-                if !writer!!.TryEnqueue(body) { closeWriter = RefuseCallbackWriterLocked() }
+                queued = writer!!.TryEnqueue(body)
+                if !queued { closeWriter = RefuseCallbackWriterLocked() }
             }
         }
         if closeWriter { FinishClose() }
-        return WaitForReplyAsync(id, waiter.Task, token)
+        return (queued, WaitForReplyAsync(id, waiter.Task, token))
     }
 
     private async func WaitForReplyAsync(id int64, reply Task[CallbackReply], token CancellationToken) Task[CallbackReply] {

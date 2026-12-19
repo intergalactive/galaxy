@@ -160,6 +160,40 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func ShellPromptCanRetryAfterNoEnqueueButKeepsItsPinAfterReplyCancellation() Task {
+        let request = "shellAuthentication.request"
+        let cancel = "shellAuthentication.cancel"
+        let effect = "shell_authentication_request"
+        let host = StandaloneSessionHost(SessionHostEffectRouting.Standalone.WithShellAuthentication())
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, CallbackRegistration([]string{request, cancel})))
+        await using let engine = process.OpenEngine(LaunchConfiguration(),
+            contract: []NativeContractRoute{EngineRoute(request), EngineRoute(cancel)}, clock: ManualTimeProvider())
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection, publicId: "bound")
+        using let attachment = connection.FindOwningAttachment(session)!!
+        host.DeclareCapability(attachment, "shell-authentication")
+        let args = JsonElement.Parse("{\"requestId\":\"retry\"}")
+
+        let inactive = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            session.InvokeHostEffectAsync(effect, args, CancellationToken.None))
+        Assert.Equal(RequestErrorCode.ConnectionInactive, inactive.Error.Code)
+
+        await using let peer = CallbackPeer(connection)
+        using let replyCancellation = CancellationTokenSource()
+        let pending = session.InvokeHostEffectAsync(effect, args, replyCancellation.Token)
+        Assert.Equal(request, (await peer.ReadAsync(watchdog)).GetProperty("method").GetString())
+        replyCancellation.Cancel()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(watchdog))
+        Assert.Equal("$/cancelRequest", (await peer.ReadAsync(watchdog)).GetProperty("method").GetString())
+
+        let dismissal = session.InvokeHostEffectAsync("shell_authentication_cancel", args, CancellationToken.None)
+        let frame = await peer.ReadAsync(watchdog)
+        Assert.Equal(cancel, frame.GetProperty("method").GetString())
+        await peer.ReplyAsync(frame, watchdog)
+        let _ = Assert.IsType[CallbackResult](await dismissal.WaitAsync(watchdog))
+    }
+
+    @Fact
     public async func StandaloneServerDrainsBothEventPathsWithOneWorkerLifetime() Task {
         let process = RuntimeHost.Process
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())

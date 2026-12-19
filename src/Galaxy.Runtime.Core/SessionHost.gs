@@ -34,8 +34,16 @@ public open class SessionHost {
 
     internal async func SendRequestAsync(target SessionAttachment, method string, args JsonElement,
                                          token CancellationToken) Task[CallbackReply] {
-        let reply = await target.Session.Engine.Requests.SendCallbackAsync(target.Connection, method, args,
-            target.Session.PublicId, token, target).ConfigureAwait(false)
+        let (_, pending) = QueueRequest(target, method, args, token)
+        return await AwaitRequestAsync(pending).ConfigureAwait(false)
+    }
+
+    internal func QueueRequest(target SessionAttachment, method string, args JsonElement,
+                               token CancellationToken) (bool, Task[CallbackReply]) ->
+        target.Session.Engine.Requests.QueueCallback(target.Connection, method, args, target.Session.PublicId, token, target)
+
+    internal async func AwaitRequestAsync(pending Task[CallbackReply]) Task[CallbackReply] {
+        let reply = await pending.ConfigureAwait(false)
         if reply is CallbackClosed { throw OutboundCallback.ClosedError() }
         return reply
     }

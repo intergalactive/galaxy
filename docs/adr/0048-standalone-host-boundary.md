@@ -27,9 +27,10 @@ boundary without exposing the effects owned by later features.
   declare the same capability, choose the most recent live declaration and
   never replay a request after a failed hand-off. A related request such as
   dismissal consumes the attachment generation pinned by the prompt's request
-  ID, not the current provider. A detached and reattached connection does not
-  revive that attachment. The shell feature retires pins for operations that end
-  without a dismissal.
+  ID, not the current provider. A prompt that never enters the writer queue
+  releases its pin; cancellation or failure after enqueue preserves it. A
+  detached and reattached connection does not revive that attachment. The shell
+  feature retires pins for operations that end without a dismissal.
 - The standalone host registers the push delivery path on session adoption.
   Session delivery and process/connection host events share the existing
   per-server queue, worker and cancellation lifetime. The `session.event`

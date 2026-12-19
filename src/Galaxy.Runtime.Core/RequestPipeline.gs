@@ -35,7 +35,7 @@ internal class RequestDispatch {
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply ConnectResult?
-    internal prop OnReplyFlushed Action?
+    internal prop SessionLease AdmissionLease?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -67,7 +67,7 @@ internal class RequestDispatch {
     }
 
     internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
-                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, Action?, bool],
+                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
         var enqueued bool
@@ -77,11 +77,10 @@ internal class RequestDispatch {
                 let router = connection.Engine.Router
                 handshake.Features = List[string](if connection.HasExperimentalOptIn { router.Features } else { router.StableFeatures })
                 let response = JsonSerializer.SerializeToElement(handshake, RpcJsonContext.Default.ConnectResult)
-                enqueued = publish(WriteResponse(request, response, nil), notifications, nil)
+                enqueued = publish(WriteResponse(request, response, nil), notifications, true)
             }
         } else {
-            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil,
-                error == nil ? OnReplyFlushed : nil)
+            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, false)
         }
         if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(token)
@@ -287,10 +286,14 @@ internal class RequestPipeline {
                     }
                 }
             }
+            let onFlushed Action? = if error == nil && !connection.IsDirect &&
+                request.Method == ServerShutdown.Method && engine.Queries != nil { engine.Shutdown.MarkReplyFlushed } else { nil }
             await dispatch.CompleteAsync(connection, request.Message, result, error,
-                (body, notifications, flushed) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications, flushed),
+                (body, notifications, handshakeReply) -> connection.FinishInbound(id, lifetime, outbound, body,
+                    retained, notifications, onFlushed, handshakeReply),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
+            dispatch.SessionLease?.Dispose()
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
         }
@@ -347,11 +350,11 @@ internal class RequestPipeline {
             }
             return InvokeBodyAsync(connection, method, parameters, token)
         }
-        return InvokeSessionAsync(connection, request, metadata, lifetime, admission, token)
+        return InvokeSessionAsync(connection, request, metadata, dispatch, lifetime, admission, token)
     }
 
     private async func InvokeSessionAsync(connection ConnectionScope, request Request, metadata NativeContractRoute,
-        lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        dispatch RequestDispatch, lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
@@ -373,7 +376,7 @@ internal class RequestPipeline {
             lease = await enter.Invoke(session.Scope, admission).ConfigureAwait(false)
         }
         let (bound, admitted) = ResolveGuardedSession(connection, request, metadata, session.Scope, admission, lease)
-        using let active = admitted
+        dispatch.SessionLease = admitted
         using let held = lease
         lifetime.EnterHandler(token)
         let result = await InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method).ConfigureAwait(false)

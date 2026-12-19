@@ -350,11 +350,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private async func FinishHostCloseAsync(finalizing Task) Task {
-        try {
-            await finalizing.ConfigureAwait(false)
-        } finally {
-            await ReleaseHostEventsAsync(HostEvents.FlushAsync(Limits.ServerShutdownTimeout, Clock)).ConfigureAwait(false)
-        }
+        let finalizerFailure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
+        finalizerFailure?.Throw()
+        flushFailure?.Throw()
+    }
+
+    private func StartHostEventsFlush() Task {
+        try { return HostEvents.FlushAsync(Limits.ServerShutdownTimeout, Clock) }
+        catch (error Exception) { return Task.FromException(error) }
     }
 
     private async func ReleaseHostEventsAsync(flushing Task) Task {

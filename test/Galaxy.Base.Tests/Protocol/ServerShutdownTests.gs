@@ -19,11 +19,14 @@ public class ServerShutdownTests {
     private let watchdog TimeSpan = TimeSpan.FromSeconds(3)
 
     @Fact
-    public async func TokenGatedShutdownRequiresAuthenticationAndConnect() Task {
+    public async func TokenGatedShutdownRequiresAuthenticationAndQueuedConnectSuccess() Task {
         let host = RecordingHost()
         host.ReleasePreparation.SetResult()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        let hooks = RequestPipelineHooks{BeforeHandshakeReply: (request, _) ->
+            request.Message.Id.GetInt32() == 3 ? Task.FromException(InvalidOperationException("connect reply failed")) :
+                Task.CompletedTask}
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), requestHooks: hooks)
         using let connection = engine.OpenConnection(tokenRequired: true)
         let replies = Channel.CreateUnbounded[JsonElement]()
         let pipe = Pipe()
@@ -40,9 +43,17 @@ public class ServerShutdownTests {
             Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
             Assert.Empty(host.Calls)
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(3, "connect") + "\n")).AsTask().WaitAsync(watchdog)
+            let failedConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(-32603, failedConnect.GetProperty("error").GetProperty("code").GetInt32())
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(4, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let afterFailedConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(-32001, afterFailedConnect.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            Assert.Empty(host.Calls)
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(5, "connect") + "\n")).AsTask().WaitAsync(watchdog)
             let connected = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.True(connected.GetProperty("result").GetProperty("ok").GetBoolean())
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(4, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(6, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let allowed = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal("{}", allowed.GetProperty("result").GetRawText())
         } finally {
@@ -158,6 +169,57 @@ public class ServerShutdownTests {
         } finally {
             let _ = release.TrySetResult()
         }
+    }
+
+    @Fact
+    public async func HostFinalizerFailureWinsOverLogFlushTimeout() Task {
+        let failure = InvalidOperationException("finalizer failed")
+        let host = RecordingHost(finish: (_ EngineScope) -> Task.FromException(failure))
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        let clock = ShutdownClock()
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let origin = engine.HostEvents.EnterOrigin()
+        using let releasePump = ManualResetEventSlim()
+        let pumpBlocked = Signal()
+        Assert.True(engine.HostEvents.TryPost(() -> {
+            pumpBlocked.SetResult()
+            let _ = releasePump.Wait(watchdog)
+        }))
+        try {
+            await pumpBlocked.Task.WaitAsync(watchdog)
+            let close = process.HostShutdownAsync(engine.ServerId)
+            await clock.TimerCreated.Task.WaitAsync(watchdog)
+            Assert.False(close.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            Assert.False(await close.WaitAsync(watchdog))
+        } finally {
+            releasePump.Set()
+        }
+        let reported = await Assert.ThrowsAsync[InvalidOperationException](
+            () -> engine.DisposeAsync(clock).AsTask().WaitAsync(watchdog))
+        Assert.Same(failure, reported)
+    }
+
+    @Fact
+    public async func DirectShutdownInsideFramedRequestDoesNotSignalItsReplyFlushed() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let direct = engine.OpenDirectConnection()
+        let method = "fixture.shutdown"
+        let hooks = RequestPipelineHooks{DispatchLifecycle: (_, _, _, token) ->
+            direct.Dispatch(ServerShutdown.Method, default(JsonElement), nil, token) as NativeResult}
+        let routes = []NativeContractRoute{
+            NativeContractRoute(method, "server", method, true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", true)
+        }
+        using let framed = process.OpenEngine(LaunchConfiguration(), contract: routes, requestHooks: hooks)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, framed, replies.Writer)
+        await SendTrackedAsync(process, connection, RequestBody(1, method))
+        let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.True(reply.TryGetProperty("result", out let result), reply.GetRawText())
+        Assert.Equal("{}", result.GetRawText())
+        Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+        Assert.False(engine.Shutdown.ReplyFlushed.IsCompleted)
     }
 
     @Fact
@@ -345,6 +407,42 @@ public class ServerShutdownTests {
         Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
         Assert.True(session.IsClosing)
         Assert.Equal(1, Volatile.Read(in disposals))
+    }
+
+    @Fact
+    public async func SessionShutdownWaitsForAfterResponseWork() Task {
+        let postStarted = Signal()
+        let releasePost = Signal()
+        let disposing = Signal()
+        let settled = Signal()
+        let releaseHandler = Signal()
+        settled.SetResult()
+        releaseHandler.SetResult()
+        let registrar = DrainFixture(Signal(), settled, releaseHandler, Signal(), afterResponse: (token CancellationToken) -> {
+            postStarted.SetResult()
+            return releasePost.Task.WaitAsync(token)
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
+            disposing.SetResult()
+            return Task.CompletedTask
+        })
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, engine, replies.Writer)
+        try {
+            await SendTrackedAsync(process, connection, RequestBody(1, "fixture.work", "{\"sessionId\":\"leased\"}"))
+            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await postStarted.Task.WaitAsync(watchdog)
+            let shutdown = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
+            Assert.False(disposing.Task.IsCompleted)
+            releasePost.SetResult()
+            await shutdown.WaitAsync(watchdog)
+            Assert.True(disposing.Task.IsCompletedSuccessfully)
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+        } finally {
+            let _ = releasePost.TrySetResult()
+        }
     }
 
     @Fact
@@ -648,11 +746,13 @@ public class ServerShutdownTests {
     }
 
     private class DrainFixture(entered TaskCompletionSource, settled TaskCompletionSource, release TaskCompletionSource,
-                               disposeSettled TaskCompletionSource, releaseDisposerSettlement TaskCompletionSource? = nil)
+                               disposeSettled TaskCompletionSource, releaseDisposerSettlement TaskCompletionSource? = nil,
+                               afterResponse Func[CancellationToken, Task]? = nil)
             : INativeHandlerRegistrar {
         public prop FeatureId string -> "fixture"
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) {
             registry.RegisterSession("fixture.work", async (_, _, token) -> {
+                if afterResponse != nil { RuntimeContext.Dispatch.Current!!.RunAfterResponse(afterResponse) }
                 entered.SetResult()
                 await settled.Task.WaitAsync(token)
                 await release.Task.WaitAsync(token)

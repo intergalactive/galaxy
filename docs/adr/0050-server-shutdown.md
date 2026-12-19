@@ -12,8 +12,8 @@ remain alive and retain control over final host release.
 ## Decision
 
 - `runtime.shutdown` goes through the generated native router. Token-gated
-  callers must be authenticated and have completed `connect`; shutdown does
-  not require local authority.
+  callers must be authenticated, and the engine must have queued their
+  successful `connect` reply. Shutdown does not require local authority.
   The lifecycle host authorizes each caller, then the engine starts or joins a
   single owned shutdown worker. `force` does not alter non-daemon shutdown.
 - Latching and session adoption use the same gate. Request-phase reads are
@@ -23,7 +23,8 @@ remain alive and retain control over final host release.
   during server shutdown still reports orphaning but does not reap sessions
   out of order.
 - After preparation, walk a snapshot ordered by ordinal public session ID.
-  Wait for each session's admitted wire and direct handlers before disposal.
+  Wait for each session's admitted handlers, including wire after-response
+  work, before disposal.
   Matching settlements use a separate lease gate that stays open during
   disposal. When the disposer exits, seal that gate and drain its handlers
   before closing the session or releasing host resources. Close with
@@ -34,11 +35,12 @@ remain alive and retain control over final host release.
   shutdown stage, use a queue barrier to drain pending events and logs without
   stopping the pump. Cache only a successful result.
 - The ordered writer signals `ServerShutdown.ReplyFlushed` only after a
-  successful shutdown response reaches the sink and its flush completes. A
-  failed write does not signal it. No listener or process-exit policy lives in
-  the engine. The embedder closes its connections and explicitly calls
-  `HostShutdownAsync`. Host shutdown and both disposal paths share one teardown
-  claim under the session gate. The claim prevents retries and gives the current
+  successful framed shutdown response reaches the sink and its flush
+  completes. A failed write or direct call does not signal it. No listener
+  or process-exit policy lives in the engine. The embedder closes its
+  connections and explicitly calls `HostShutdownAsync`. Host shutdown and both
+  disposal paths share one teardown claim under the session gate. The claim
+  prevents retries and gives the current
   attempt's owned scope, including cancellation callbacks, up to five seconds
   to drain before removing the host. Async disposal joins the claim outside
   the gate. Calls from inside the finalizer do not join their own teardown.
@@ -46,7 +48,8 @@ remain alive and retain control over final host release.
   Async disposal waits for finalization before starting drain waits and reports
   a finalizer failure only after joining the drains.
   An explicit host shutdown transfers pending logs from remaining sessions
-  before sealing the pump and flushing accepted logs. Plain disposal still
+  before sealing the pump and flushing accepted logs. If finalization and
+  flushing both fail, report the finalizer failure. Plain disposal still
   cancels the pump. There is no separate process-log sink or telemetry owner
   to flush yet.
 - `ServerShutdownAsync` shares the operation and anchors its 30-second

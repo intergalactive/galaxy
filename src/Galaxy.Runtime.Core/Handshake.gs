@@ -46,7 +46,7 @@ internal shared class Handshake {
         let engine = connection.Engine
         let config = DescribeLaunch(engine.LaunchConfiguration)
         token.ThrowIfCancellationRequested()
-        connection.CompleteHandshake(identity, kinds, purpose, RequestsOptIn(args))
+        connection.RecordHandshakeClient(identity, kinds, purpose, RequestsOptIn(args))
         return ConnectResult{
             Ok: true,
             ProtocolVersion: ContractInfo.ProtocolVersion,

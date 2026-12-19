@@ -48,7 +48,6 @@ internal sealed class ServerShutdown {
             await engine.Process.SessionHost.AuthorizeRuntimeShutdownAsync(connection, token).ConfigureAwait(false)
             let attempt = engine.Shutdown.Start(token)
             await attempt.Completion.WaitAsync(token).ConfigureAwait(false)
-            if let dispatch = RuntimeContext.Dispatch.Current { dispatch.OnReplyFlushed = engine.Shutdown.MarkReplyFlushed }
             return JsonSerializer.SerializeToElement(RuntimeShutdownResult(), RpcJsonContext.Default.RuntimeShutdownResult)
         }
     }
@@ -190,7 +189,7 @@ internal sealed class ServerShutdown {
 
     internal prop CurrentAttemptLocked Attempt? -> current
 
-    private func MarkReplyFlushed() { let _ = replyFlushed.TrySetResult() }
+    internal func MarkReplyFlushed() { let _ = replyFlushed.TrySetResult() }
 
     private async func RunAsync(token CancellationToken) Task {
         let host = engine.Process.SessionHost

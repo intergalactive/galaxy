@@ -45,8 +45,12 @@ internal class ConnectionScope : IDisposable {
     private var authenticated bool
     internal let TokenRequired bool
     private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
-    internal prop PassesShutdownTokenGate bool ->
-        !TokenRequired || (Volatile.Read(in handshakeCompleted) && Volatile.Read(in authenticated))
+    internal prop PassesShutdownTokenGate bool {
+        get {
+            if !TokenRequired { return true }
+            lock Engine.SessionGate { return handshakeCompleted && authenticated }
+        }
+    }
     internal let IsExtension bool
     internal let Transport ConnectionTransport
     internal let SupervisedHost bool
@@ -117,9 +121,8 @@ internal class ConnectionScope : IDisposable {
         closeDrain = drained.Task.Unwrap()
     }
 
-    internal func CompleteHandshake(info JsonElement?, kinds []string, purpose string?, optIn bool) {
+    internal func RecordHandshakeClient(info JsonElement?, kinds []string, purpose string?, optIn bool) {
         RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
-        Volatile.Write(ref handshakeCompleted, true)
     }
 
     internal func RecordClient(info JsonElement?, supportsClientTasks bool, optIn bool, purpose string? = nil,
@@ -373,11 +376,13 @@ internal class ConnectionScope : IDisposable {
 
     internal func FinishInbound(id (JsonValueKind, string), request InboundRequestLifetime,
         output OutboundFrameWriter, body ReadOnlyMemory[uint8], retained InboundJsonRpcMessage?,
-        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action?) bool {
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action?, handshakeReply bool) bool {
         request.Settle()
         lock Engine.SessionGate {
             RemoveInboundLocked(id, request)
-            return output.TryEnqueueReply(body, retained, notifications, onFlushed)
+            let queued = output.TryEnqueueReply(body, retained, notifications, onFlushed)
+            if queued && handshakeReply { handshakeCompleted = true }
+            return queued
         }
     }
 

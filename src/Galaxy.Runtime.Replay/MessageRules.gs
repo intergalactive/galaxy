@@ -117,10 +117,29 @@ internal shared class MessageBlockHelper {
                string.CompareOrdinal(text, start, opening, 0, opening.Length) != 0 {
                 continue
             }
-            let tagEnd = text.IndexOf('>', boundary)
-            if tagEnd < 0 {
+            var tagEnd = boundary
+            var quote = '\0'
+            while tagEnd < text.Length {
+                let c = text[tagEnd]
+                if quote != '\0' {
+                    if c == quote {
+                        quote = '\0'
+                    }
+                } else if c == '>' || c == '<' {
+                    break
+                } else if c == '"' || c == '\'' {
+                    quote = c
+                }
+                tagEnd += 1
+            }
+            if tagEnd == text.Length {
                 scannedPositions += text.Length - search
                 break
+            }
+            if text[tagEnd] == '<' {
+                scannedPositions += tagEnd - search
+                search = tagEnd
+                continue
             }
             let close = text.IndexOf(closing, tagEnd + 1, StringComparison.Ordinal)
             if close < 0 {
@@ -413,12 +432,18 @@ internal class MemoriesBlockPreservationRule : IReplayNormalizationRule {
         // Memory lines inside <memories>...</memories> stay verbatim; only memory-id metadata is ignored.
         for item in state.Messages {
             if item is JsonObject msg {
-                let _ = msg.Remove("memoryIds")
-                let _ = msg.Remove("memory_ids")
-                let _ = msg.Remove("memorySnapshotId")
-                let _ = msg.Remove("metadata")
+                RemoveMemoryIds(msg)
+                if msg["metadata"] is JsonObject metadata {
+                    RemoveMemoryIds(metadata)
+                }
             }
         }
+    }
+
+    private func RemoveMemoryIds(obj JsonObject) {
+        let _ = obj.Remove("memoryIds")
+        let _ = obj.Remove("memory_ids")
+        let _ = obj.Remove("memorySnapshotId")
     }
 }
 
@@ -471,13 +496,17 @@ internal class BackgroundAgentNotificationRule : IReplayNormalizationRule {
     }
 }
 
+internal shared class SkillContextBlocks {
+    internal let Complete Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+}
+
 internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
     public prop Id string -> "S2.14"
     public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
     public prop Name string -> "skill-context-strip-frontmatter"
     public prop Order int32 -> 20
 
-    private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
     private let frontmatter Regex = Regex(
         "(\\A<skill-context\\b[^>]*>\\s*Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
         RegexOptions.CultureInvariant
@@ -487,7 +516,7 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
         if state.IsNormalizedReplay {
             return
         }
-        state.TransformUserTexts(text -> skillBlock.Replace(text, m ->
+        state.TransformUserTexts(text -> SkillContextBlocks.Complete.Replace(text, m ->
             frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false, joinPlainParts: true)
     }
 }
@@ -498,14 +527,13 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
     public prop Name string -> "skill-context-sort-additional-files"
     public prop Order int32 -> 21
 
-    private let skillBlock Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>", RegexOptions.CultureInvariant)
     private let additionalFiles Regex = Regex(
         "(Additional skill files[^\\r\\n]*:\\r?\\n)((?:[ \\t]*- [^\\r\\n]+(?:\\r?\\n|$))+)",
         RegexOptions.CultureInvariant
     )
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> skillBlock.Replace(text, block -> additionalFiles.Replace(block.Value, section -> {
+        state.TransformUserTexts(text -> SkillContextBlocks.Complete.Replace(text, block -> additionalFiles.Replace(block.Value, section -> {
             let header = section.Groups[1].Value
             let rawLines = section.Groups[2].Value
             let hadTrailingNewline = rawLines.EndsWith('\n')
@@ -527,7 +555,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     public prop Order int32 -> 22
 
     private const closingTag string = "</skill-context>"
-    private let openTag Regex = Regex("<skill-context(?=[\\s>])[^>]*>", RegexOptions.CultureInvariant)
+    private let openTag Regex = Regex("<skill-context(?:>|\\s[^>]*>)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let attributes Regex = Regex(
         "\\s+(?<key>[^\\s=<>/]+)\\s*=\\s*(?:\"(?<value>[^\"]*)\"|'(?<value>[^']*)')",
         RegexOptions.CultureInvariant
@@ -687,6 +715,9 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             return ("", "")
         }
         let spelling = root.Groups["path"].Value
+        if HasDotSegments(spelling) {
+            return ("", "")
+        }
         let path = if spelling.EndsWith('/') { spelling } else { spelling + "/" }
         if hashes.Count == 0 || path.Length <= 1 {
             return (path, path)
@@ -703,7 +734,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         }
         // The declared root identifies the skill directory; matching descendants are resource names.
         let path = uri.Groups["path"].Value
-        if rootPath.Length == 0 {
+        if rootPath.Length == 0 || HasDotSegments(path) {
             return value
         }
         if path == rootPath.TrimEnd('/') {
@@ -713,6 +744,16 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             return value
         }
         return uri.Groups["scheme"].Value + alias + aliasedRootPath + path.Substring(rootPath.Length) + uri.Groups["tail"].Value
+    }
+
+    private func HasDotSegments(path string) bool {
+        for segment in path.Split('/') {
+            let decoded = segment.Replace("%2e", ".", StringComparison.OrdinalIgnoreCase)
+            if decoded == "." || decoded == ".." {
+                return true
+            }
+        }
+        return false
     }
 }
 

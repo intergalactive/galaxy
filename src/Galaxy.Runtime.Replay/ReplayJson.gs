@@ -372,7 +372,13 @@ internal shared class ReplayJson {
     private func ConvertObject(element JsonElement) JsonObject {
         let obj = JsonObject()
         for prop in element.EnumerateObject() {
-            obj[prop.Name] = ElementToNode(prop.Value)
+            var name string
+            try {
+                name = prop.Name
+            } catch (ex InvalidOperationException) {
+                throw JsonException("JSON property name cannot be decoded.", ex)
+            }
+            obj[name] = ElementToNode(prop.Value)
         }
         return obj
     }

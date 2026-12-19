@@ -823,6 +823,18 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func McpUrisWithDotSegmentsKeepTheirOriginalSpelling() {
+        for path in []string{"guide/../sibling/SKILL.md", "guide/./SKILL.md", "guide/.%2E/sibling/SKILL.md"} {
+            let uri = "mcp://srv/work/$path"
+            let block = "<skill-context source=\"mcp\" name=\"docs:guide\" server-id=\"srv\" " +
+                "root-uri=\"mcp://srv/work/guide/\" uri=\"$uri\">Instructions</skill-context>"
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(block)).Messages[0]!!["content"]!!.GetValue[string]()
+            Assert.Contains("root-uri=\"mcp://mcp-server-0/work/guide/\"", normalized, StringComparison.Ordinal)
+            Assert.Contains(" uri=\"$uri\"", normalized, StringComparison.Ordinal)
+        }
+    }
+
+    @Fact
     public func ResponseFormatDistinguishesAbsenceNullAndBooleanValues() {
         let omitted = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[]}")
         let explicitNull = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[],\"response_format\":null}")
@@ -849,6 +861,21 @@ public class ReplayNormalizationBehaviorTests {
         let input = "{\"messages\":[{\"role\":\"user\",\"content\":[\"before <reminder>split\",\"notice</reminder> after\"]}]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(input)
         Assert.Equal("before  after", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func MalformedNoticeDoesNotConsumeTheNextOpeningTag() {
+        let text = "Document <reminder syntax.\n<reminder label=\"literal < and >\"><!-- hidden --></reminder>\nKeep."
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+        Assert.Equal("Document <reminder syntax.\nKeep.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func TruncatedSkillContextsKeepFrontmatterAndUnsortedFiles() {
+        let openings = string.Concat(System.Linq.Enumerable.Repeat("<skill-context>", 16384))
+        let text = openings + "\nBase directory for this skill: /guide\n---\nkeep: true\n---\nAdditional skill files:\n- z\n- a"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+        Assert.Equal(text, normalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -962,6 +989,11 @@ public class ReplayNormalizationBehaviorTests {
         let expected = "{\"a_bad\":\"\\ud800\",\"z_path\":\"${ReplayPlaceholders.Workdir}/file.gs\"}"
         Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Contains("\"content\":" + expected, normalized.ToJson(), StringComparison.Ordinal)
+
+        let badKey = "{ \"nested\": { \"\\ud800\": 1 } }"
+        let encodedBadKey = JsonValue.Create(badKey).ToJsonString()
+        let textOutput = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"content\":$encodedBadKey}]}")
+        Assert.Equal(badKey, textOutput.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -1059,6 +1091,29 @@ public class ReplayNormalizationBehaviorTests {
         let normalized = ReplayRequestNormalizer.NormalizeJson(request.ToJsonString())
         Assert.Equal("<memories>\n  <reminder>remember the `bash` tool and read_bash</reminder>  \n</memories>\n\nUse the `${ReplayPlaceholders.Shell}` tool and ${ReplayPlaceholders.ReadShell}",
             normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func MemoryIdsAreIgnoredWithoutDroppingOtherMetadata() {
+        let template = "{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\",\"memoryIds\":[\"outer\"]," +
+            "\"metadata\":{\"memory_ids\":[\"inner\"],\"source\":\"SOURCE\"}}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(template.Replace("SOURCE", "one", StringComparison.Ordinal))
+        Assert.Equal("{\"source\":\"one\"}", normalized.Messages[0]!!["metadata"]!!.ToJsonString())
+        Assert.Null(normalized.Messages[0]!!["memoryIds"])
+        let different = ReplayRequestNormalizer.NormalizeJson(template.Replace("SOURCE", "two", StringComparison.Ordinal))
+        Assert.False(ReplayRequestComparer.Compare(normalized, different).IsEqual)
+    }
+
+    @Fact
+    public func RegisteredAgentIdsDoNotRewriteNamedNonAgentToolResults() {
+        let input = "{\"messages\":[" +
+            "{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":\"Agent completed. agent_id: alpha, agent_type: explore, status: completed, description: Scan, elapsed: 9s, total_turns: 1\"}," +
+            "{\"role\":\"tool\",\"name\":\"view\",\"content\":\"literal alpha\"}," +
+            "{\"role\":\"tool\",\"content\":\"literal alpha\"}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(input)
+        Assert.Equal("api-agent", normalized.Mappings.AgentIds["alpha"])
+        Assert.Equal("literal alpha", normalized.Messages[1]!!["content"]!!.GetValue[string]())
+        Assert.Equal("literal api-agent", normalized.Messages[2]!!["content"]!!.GetValue[string]())
     }
 
     @Fact

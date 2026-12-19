@@ -105,12 +105,15 @@ reflection.
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Path rewrites also decode nested
      JSON containers inside those values, preserving untouched tokens.
-     Undecodable string tokens remain
-     unchanged. Apply memory protection after identifying JSON boundaries:
+     Undecodable string values remain unchanged; an undecodable property name
+     prevents conversion of embedded JSON text to a structured value.
+     Apply memory protection after identifying JSON boundaries:
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
-     JSON boundaries still apply to notice stripping after flattening, and
-     stripping treats LF and CRLF as complete line breaks. Whole
+     JSON boundaries still apply to notice stripping after flattening.
+     Preserve unrelated message metadata when dropping memory IDs.
+     Notice stripping treats LF and CRLF as complete line breaks and does
+     not let a malformed opening consume a subsequent valid tag. Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.
@@ -147,6 +150,8 @@ reflection.
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.
      Raw agent IDs are always registered separately from allocated alias names.
+     Bare-ID rewriting applies to agent results and unnamed results, not
+     results with a resolved non-agent tool name.
      Re-normalize a result with `NormalizedReplayRequest.ToReplayInput()` so
      its aliases are not mistaken for raw IDs. Serialized wire JSON does not
      carry that provenance.
@@ -161,15 +166,16 @@ reflection.
      not allocate aliases. Parallel results allocate aliases in assistant
      tool-call order after notice-only messages have been dropped.
      Scan skill blocks across adjacent user text parts without crossing
-     memory, image, or structured JSON boundaries. Remove frontmatter only
+     memory, image, or structured JSON boundaries. Match complete skill blocks
+     without rescanning truncated openings. Remove frontmatter only
      beneath the base-directory header at the start of the skill body.
      Sort additional file lines by separator-normalized text, using the
      original line as an ordinal tie-breaker without changing its spelling.
      Strip the leading plan marker only on the first pass.
      Aliases only change identity attributes and
      the declared MCP skill root and its descendants on that server, even if
-     the root directory differs from the skill name. Other resources and
-     instructions stay unchanged.
+     the root directory differs from the skill name. URIs with dot segments
+     and other resources and instructions stay unchanged.
      Compaction recognition checks the start of the joined user message, and
      compaction payloads already represented
      by a canonical SHA-256 digest are not hashed again.

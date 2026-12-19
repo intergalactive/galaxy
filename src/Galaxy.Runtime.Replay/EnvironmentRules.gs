@@ -304,6 +304,8 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                             RegisterIdsFromText(text, register, isTask)
                             return text
                         })
+                    } else if !string.IsNullOrEmpty(normalizedTool) || !string.IsNullOrEmpty(rawTool) {
+                        continue
                     }
                     state.TransformMessageTextParts(msg, text -> {
                         // S4.04 consumes the raw ID itself; do not make it resolve an alias as a raw ID.

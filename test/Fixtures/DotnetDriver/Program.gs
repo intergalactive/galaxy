@@ -231,11 +231,9 @@ internal class PeerInstance {
         try {
             stdin.Dispose()
             // The runner owns both the explicit stop deadline and EOF grace.
+            // A scripted exit can be nonzero; the runner verifies the recorded verdict.
             await process.WaitForExitAsync(token)
             await pumps.WaitAsync(token)
-            if process.ExitCode != 0 {
-                throw IOException("peer exited with code ${process.ExitCode}")
-            }
         } catch (OperationCanceledException) {
             if token.IsCancellationRequested {
                 await KillAndReapAsync()

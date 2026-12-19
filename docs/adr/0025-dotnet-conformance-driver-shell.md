@@ -84,12 +84,13 @@ The [fixture host](../../test/Fixtures/DotnetDriver/Program.gs) calls the
 same shell entry point with test registrations. Its client uses
 `WireConnection` to pass `connection.path` and each argument unchanged to
 `ProcessStartInfo`, reuses the peer's Content-Length codec, and owns all three
-redirected streams. An explicit stop closes stdin and waits for clean process
+redirected streams. An explicit stop closes stdin and waits for process
 exit and both read pumps within the runner's step deadline. Normal driver EOF
 also closes peer stdin and waits for script completion under the runner's
-containment deadline. Cancellation or driver failure forces cleanup and never
-returns a successful stop outcome. Each process owns its
-stderr drain, reply pump and request IDs. Cancellation queues
+containment deadline. A nonzero exit can be scripted; the runner checks the
+recorded peer verdict rather than the process exit code. Cancellation or
+driver failure forces cleanup and never returns a successful stop outcome.
+Each process owns its stderr drain, reply pump and request IDs. Cancellation queues
 `$/cancelRequest` without interrupting a frame; the pump discards a late
 reply only for a cancelled ID. Stop detaches the old instance before waiting,
 so a restart cannot redirect its drain to a new process. The fixture exercises

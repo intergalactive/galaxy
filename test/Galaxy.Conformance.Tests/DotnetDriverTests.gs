@@ -361,14 +361,18 @@ public class DotnetDriverTests {
         Assert.True(result.Failure == nil, result.Failure)
     }
 
-    @Fact
-    public async func NormalEofLetsPeerFinishItsScriptWithoutClientStop() Task {
+    @Theory
+    @InlineData(0, false)
+    @InlineData(7, false)
+    @InlineData(7, true)
+    public async func PeerCanFinishItsScriptDuringShutdown(exitCode int32, stop bool) Task {
+        let exit = if exitCode == 0 { "" } else { ",{\"exit\":{\"code\":$exitCode}}" }
         await RunWireAsync(
             "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"result\":{\"message\":\"done\"}}}",
             "[{\"expect\":{\"method\":\"ping\",\"as\":\"ping\"}}," +
             "{\"reply\":{\"to\":\"ping\",\"result\":{\"ok\":true,\"message\":\"done\"}}}," +
-            "{\"wait\":{\"ms\":1000}}]",
-            stop: false)
+            "{\"wait\":{\"ms\":1000}}$exit]",
+            stop: stop)
     }
 
     @Theory

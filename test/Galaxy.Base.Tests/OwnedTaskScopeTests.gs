@@ -379,10 +379,10 @@ public class OwnedTaskScopeTests {
         let timeoutEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let decisionContended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let allowExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let publish = ManualResetEventSlim(false)
+        let publish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let taskScope = OwnedTaskScope(clock, () -> {
             let _ = timeoutEntered.TrySetResult()
-            Assert.True(publish.Wait(TestLiveness.Watchdog))
+            publish.Task.GetAwaiter().GetResult()
         }, () -> {
             let _ = decisionContended.TrySetResult()
         })
@@ -399,7 +399,7 @@ public class OwnedTaskScopeTests {
             Assert.False(shutdown.IsCompleted)
         } finally {
             let _ = allowExit.TrySetResult()
-            publish.Set()
+            publish.SetResult()
             await advance.WaitAsync(TestLiveness.Watchdog)
         }
         let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown).WaitAsync(TestLiveness.Watchdog)

@@ -177,7 +177,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    public async func DisposeAsync() ValueTask {
+    public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
+
+    internal async func DisposeAsync(clock TimeProvider) ValueTask {
+        ArgumentNullException.ThrowIfNull(clock)
         ownedWork.ThrowIfReentrantShutdown()
         let closing = BeginClose()
         for session in closing {
@@ -186,7 +189,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
             Task.WhenAll(connections),
-            Task.WhenAll(closing.Select(session -> session.DisposeAsync().AsTask()))
+            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask()))
         ).ConfigureAwait(false)
     }
 }

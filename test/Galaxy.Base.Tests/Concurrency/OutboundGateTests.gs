@@ -66,7 +66,7 @@ public class OutboundGateTests {
         release.Set()
         worker.Join()
         Assert.Null(threadFault)
-        let result = await closeTask
+        let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
         Assert.True(result.IsQuiesced)
@@ -82,49 +82,37 @@ public class OutboundGateTests {
     public async func CloseOverBudgetStopsWaitingAtExactExpiryAndCanRetryAfterCallbackExits() Task {
         let clock = ManualTimeProvider()
         let gate = OutboundGate(clock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
-        var threadFault Exception? = nil
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = StartHeldDispatch(gate, entered, release.Task)
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            let closeTask = gate.CloseAsync(OutboundGate.DefaultCloseTimeout)
+            Assert.False(closeTask.IsCompleted)
 
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
-        })
-        worker.Start()
-        entered.Wait()
+            clock.Advance(TimeSpan.FromMilliseconds(4999))
+            Assert.False(closeTask.IsCompleted)
 
-        let closeTask = gate.CloseAsync(OutboundGate.DefaultCloseTimeout)
-        Assert.False(closeTask.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let timedOut = await closeTask.WaitAsync(TestLiveness.Watchdog)
 
-        clock.Advance(TimeSpan.FromMilliseconds(4999))
-        Assert.False(closeTask.IsCompleted)
+            Assert.Equal(OutboundCloseOutcome.TimedOut, timedOut.Outcome)
+            Assert.True(timedOut.IsTimedOut)
+            Assert.False(timedOut.IsQuiesced)
+            Assert.Equal(1, timedOut.InFlightCount)
+            Assert.Equal(OutboundGate.DefaultCloseTimeout, timedOut.Elapsed)
+            Assert.True(gate.IsClosed)
+            Assert.False(gate.IsTombstone)
 
-        clock.Advance(TimeSpan.FromMilliseconds(1))
-        let timedOut = await closeTask
+            // Zero-budget close also returns TimedOut while the callback is still running.
+            let zeroWait = gate.Close()
+            Assert.Equal(OutboundCloseOutcome.TimedOut, zeroWait.Outcome)
+        } finally {
+            release.SetResult()
+        }
+        await worker.WaitAsync(TestLiveness.Watchdog)
 
-        Assert.Equal(OutboundCloseOutcome.TimedOut, timedOut.Outcome)
-        Assert.True(timedOut.IsTimedOut)
-        Assert.False(timedOut.IsQuiesced)
-        Assert.Equal(1, timedOut.InFlightCount)
-        Assert.Equal(OutboundGate.DefaultCloseTimeout, timedOut.Elapsed)
-        Assert.True(gate.IsClosed)
-        Assert.False(gate.IsTombstone)
-
-        // Zero-budget close also returns TimedOut while the callback is still running.
-        let zeroWait = gate.Close()
-        Assert.Equal(OutboundCloseOutcome.TimedOut, zeroWait.Outcome)
-
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
-
-        let retried = await gate.CloseAsync(OutboundGate.DefaultCloseTimeout)
+        let retried = await gate.CloseAsync(OutboundGate.DefaultCloseTimeout).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(OutboundCloseOutcome.Quiesced, retried.Outcome)
         Assert.True(retried.IsQuiesced)
         Assert.True(gate.IsTombstone)
@@ -237,7 +225,7 @@ public class OutboundGateTests {
         release.Set()
         worker.Join()
         Assert.Null(threadFault)
-        let result = await closeTask
+        let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
         Assert.False(lockHeldInPost, "OutboundGate completed its drain waiter while holding its internal lock.")
@@ -248,37 +236,26 @@ public class OutboundGateTests {
     public async func CancellingOneCloserDoesNotBreakOtherConcurrentClosers() Task {
         let clock = ManualTimeProvider()
         let gate = OutboundGate(clock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
-        var threadFault Exception? = nil
-
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
-        })
-        worker.Start()
-        entered.Wait()
-
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = StartHeldDispatch(gate, entered, release.Task)
         using let cts = CancellationTokenSource()
-        let cancelledCloser = gate.CloseAsync(OutboundGate.DefaultCloseTimeout, cts.Token)
-        let survivingCloser = gate.CloseAsync(OutboundGate.DefaultCloseTimeout, CancellationToken.None)
+        var survivingCloser Task[OutboundCloseResult]? = nil
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            let cancelledCloser = gate.CloseAsync(OutboundGate.DefaultCloseTimeout, cts.Token)
+            survivingCloser = gate.CloseAsync(OutboundGate.DefaultCloseTimeout, CancellationToken.None)
 
-        cts.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> cancelledCloser)
-        Assert.False(survivingCloser.IsCompleted)
-        Assert.False(gate.IsTombstone)
+            cts.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> cancelledCloser).WaitAsync(TestLiveness.Watchdog)
+            Assert.False(survivingCloser.IsCompleted)
+            Assert.False(gate.IsTombstone)
+        } finally {
+            release.SetResult()
+        }
+        await worker.WaitAsync(TestLiveness.Watchdog)
 
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
-
-        let result = await survivingCloser
+        let result = await survivingCloser.WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
         Assert.True(gate.IsTombstone)
     }
@@ -398,7 +375,7 @@ public class OutboundGateTests {
         for thread in dispatchThreads {
             thread.Join()
         }
-        let results = await Task.WhenAll(closers)
+        let results = await Task.WhenAll(closers).WaitAsync(TestLiveness.Watchdog)
 
         Assert.Empty(dispatchErrors)
         Assert.Equal(0, gate.InFlightCount)
@@ -464,38 +441,26 @@ public class OutboundGateTests {
         let baseClock = ManualTimeProvider()
         let driftingClock = DriftOnSecondReadTimeProvider(baseClock, TimeSpan.FromSeconds(2))
         let gate = OutboundGate(driftingClock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
-        var threadFault Exception? = nil
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = StartHeldDispatch(gate, entered, release.Task)
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            // 5 s budget with 2 s already elapsed before arming the timer => timer must be armed for 3 s.
+            let closeTask = gate.CloseAsync(TimeSpan.FromSeconds(5))
+            Assert.False(closeTask.IsCompleted)
 
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
-        })
-        worker.Start()
-        entered.Wait()
+            baseClock.Advance(TimeSpan.FromMilliseconds(2999))
+            Assert.False(closeTask.IsCompleted)
 
-        // 5 s budget with 2 s already elapsed before arming the timer => timer must be armed for 3 s.
-        let closeTask = gate.CloseAsync(TimeSpan.FromSeconds(5))
-        Assert.False(closeTask.IsCompleted)
-
-        baseClock.Advance(TimeSpan.FromMilliseconds(2999))
-        Assert.False(closeTask.IsCompleted)
-
-        baseClock.Advance(TimeSpan.FromMilliseconds(1))
-        let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
-        Assert.Equal(OutboundCloseOutcome.TimedOut, result.Outcome)
-        Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed)
-
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
+            baseClock.Advance(TimeSpan.FromMilliseconds(1))
+            let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(OutboundCloseOutcome.TimedOut, result.Outcome)
+            Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed)
+        } finally {
+            release.SetResult()
+        }
+        await worker.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Theory
@@ -509,37 +474,32 @@ public class OutboundGateTests {
         let gate = OutboundGate(clock)
         using let cancel = CancellationTokenSource()
         let watchdog = TestLiveness.Watchdog
-        using let armReturned = ManualResetEventSlim(false)
+        let armReturned = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var retryAtCancellation = TimeSpan.Zero
         if cancelWhileTicking {
             clock.OnRead = (read int32) -> {
                 if read == 12 {
-                    if armReturned.Wait(watchdog) {
-                        retryAtCancellation = clock.LastRequested
-                        cancel.Cancel()
-                    }
+                    armReturned.Task.GetAwaiter().GetResult()
+                    retryAtCancellation = clock.LastRequested
+                    cancel.Cancel()
                 }
             }
         }
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let release = ManualResetEventSlim(false)
-        let exited = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let dispatch = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            var released = false
-            let ran = gate.TryDispatch(() -> {
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let dispatch = TestLiveness.RunDedicated[bool](() ->
+            gate.TryDispatch(() -> {
                 entered.SetResult()
-                released = release.Wait(watchdog)
-            })
-            exited.SetResult(ran && released)
-        })
-        dispatch.Start()
+                release.Task.GetAwaiter().GetResult()
+            }))
         try {
             await entered.Task.WaitAsync(watchdog)
             let started = clock.GetTimestamp()
             let roundsToZero = quantumMilliseconds > 1L
             let budget = if cancelWhileTicking { 100.0 } else if roundsToZero { 0.5 } else { 2.5 }
-            let close = gate.CloseAsync(TimeSpan.FromMilliseconds(budget), cancel.Token)
-            armReturned.Set()
+            let close = await TestLiveness.RunDedicated[Task[OutboundCloseResult]](
+                () -> gate.CloseAsync(TimeSpan.FromMilliseconds(budget), cancel.Token)).WaitAsync(watchdog)
+            armReturned.SetResult()
             if cancelWhileTicking {
                 let ex = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> close.WaitAsync(watchdog))
                 Assert.Equal(cancel.Token, ex.CancellationToken)
@@ -557,7 +517,7 @@ public class OutboundGateTests {
             }
             Assert.Equal(1, gate.PendingWaiterCount)
             if drainBeforeDeadline {
-                release.Set()
+                release.SetResult()
             } else {
                 clock.Inner.Advance(TimeSpan.FromMilliseconds(quantumMilliseconds))
             }
@@ -566,8 +526,9 @@ public class OutboundGateTests {
                 result.Outcome)
             Assert.Equal(0, gate.PendingWaiterCount)
         } finally {
-            release.Set()
-            Assert.True(await exited.Task.WaitAsync(watchdog))
+            let _ = armReturned.TrySetResult()
+            let _ = release.TrySetResult()
+            Assert.True(await dispatch.WaitAsync(watchdog))
         }
     }
 
@@ -579,41 +540,44 @@ public class OutboundGateTests {
         let secondGate = OutboundGate(second)
         let watchdog = TestLiveness.Watchdog
         let budget = TimeSpan.FromSeconds(1)
-        using let release = ManualResetEventSlim(false)
-        using let barrier = Barrier(2)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let samples = CrossedDeadlineSamples()
         let enteredFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let enteredSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let firstDispatch = StartDispatchForCrossedTimeout(firstGate, enteredFirst, release, watchdog)
-        let secondDispatch = StartDispatchForCrossedTimeout(secondGate, enteredSecond, release, watchdog)
+        let firstDispatch = StartHeldDispatch(firstGate, enteredFirst, release.Task)
+        let secondDispatch = StartHeldDispatch(secondGate, enteredSecond, release.Task)
         try {
             await Task.WhenAll(enteredFirst.Task, enteredSecond.Task).WaitAsync(watchdog)
             let firstClose = firstGate.CloseAsync(budget)
             let secondClose = secondGate.CloseAsync(budget)
-            first.CrossNextSample(second, barrier, budget, watchdog)
-            second.CrossNextSample(first, barrier, budget, watchdog)
-            release.Set()
+            Assert.False(firstClose.IsCompleted)
+            Assert.False(secondClose.IsCompleted)
+            first.CrossNextSample(second, samples, budget)
+            second.CrossNextSample(first, samples, budget)
+            release.SetResult()
+            await samples.BothEntered.Task.WaitAsync(watchdog)
+            samples.Release()
 
             let results = await Task.WhenAll(firstClose, secondClose).WaitAsync(watchdog)
             for result in results {
                 Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
             }
-            Assert.True(firstDispatch.Join(watchdog))
-            Assert.True(secondDispatch.Join(watchdog))
+            await Task.WhenAll(firstDispatch, secondDispatch).WaitAsync(watchdog)
+            await Task.WhenAll(first.Crossed.Task, second.Crossed.Task).WaitAsync(watchdog)
         } finally {
-            release.Set()
+            let _ = release.TrySetResult()
+            samples.Release()
         }
     }
 
-    private func StartDispatchForCrossedTimeout(
-        gate OutboundGate, entered TaskCompletionSource, release ManualResetEventSlim, watchdog TimeSpan
-    ) Thread {
-        let thread = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
+    private func StartHeldDispatch(
+        gate OutboundGate, entered TaskCompletionSource, release Task
+    ) Task {
+        return TestLiveness.RunDedicated(() -> {
             using let lease = gate.TryBeginDispatch()!!
             entered.SetResult()
-            let _ = release.Wait(watchdog)
+            release.GetAwaiter().GetResult()
         })
-        thread.Start()
-        return thread
     }
 
     private class DelayedTimerTimeProvider : TimeProvider {
@@ -635,19 +599,20 @@ public class OutboundGateTests {
         let clock = DelayedTimerTimeProvider()
         let gate = OutboundGate(clock)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let release = ManualResetEventSlim(false)
-        let dispatch = Task.Run(() -> {
-            using let lease = gate.TryBeginDispatch()!!
-            entered.SetResult()
-            release.Wait()
-        })
-        await entered.Task
-        let close = gate.CloseAsync(TimeSpan.FromSeconds(5))
-        clock.Clock.Advance(TimeSpan.FromSeconds(5))
-        release.Set()
-        await dispatch
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let dispatch = StartHeldDispatch(gate, entered, release.Task)
+        var close Task[OutboundCloseResult]? = nil
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            close = gate.CloseAsync(TimeSpan.FromSeconds(5))
+            Assert.False(close.IsCompleted)
+            clock.Clock.Advance(TimeSpan.FromSeconds(5))
+        } finally {
+            release.SetResult()
+        }
+        await dispatch.WaitAsync(TestLiveness.Watchdog)
 
-        Assert.Equal(OutboundCloseOutcome.TimedOut, (await close).Outcome)
+        Assert.Equal(OutboundCloseOutcome.TimedOut, (await close.WaitAsync(TestLiveness.Watchdog)).Outcome)
         Assert.Equal(0, gate.PendingWaiterCount)
     }
 
@@ -674,7 +639,7 @@ public class OutboundGateTests {
 
         let weakRefs = RunCancelledCloseWaitsAndCaptureWeakRefs(gate, 1000)
         for task in weakRefs.Item1 {
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task).WaitAsync(TestLiveness.Watchdog)
         }
         weakRefs.Item1.Clear()
 

@@ -730,8 +730,9 @@ public class RecursiveReadWriteLockTests {
     @Fact
     public async func CallerScopePreservesOwnershipAndRankForGuardReturnedByAsyncHelper() Task {
         let checker = LockOrderChecker(true)
-        let rw = RecursiveReadWriteLock.CreateSessionLock(nil, checker)
-        let lower = OrderedMutex.CreateEventInterestMutex(nil, checker)
+        let clock = ManualTimeProvider()
+        let rw = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
+        let lower = OrderedMutex.CreateEventInterestMutex(clock, checker)
         using let single = SingleThreadSyncContext("p9-helper-owner")
         let result = single.RunAsync[bool](async () -> {
             using let outer = LockOwnerScope.Enter()
@@ -761,8 +762,9 @@ public class RecursiveReadWriteLockTests {
     public async func ParallelBranchesOfOneOwnerSerializeEqualRankGrants() Task {
         using let ownerScope = LockOwnerScope.Enter()
         let checker = LockOrderChecker(true)
-        let first = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "first")
-        let second = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "second")
+        let clock = ManualTimeProvider()
+        let first = RecursiveReadWriteLock.CreateSessionLock(clock, checker, "first")
+        let second = RecursiveReadWriteLock.CreateSessionLock(clock, checker, "second")
         let rankGate = ReadRankGate(ownerScope)
         let secondGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(second)!!
         let watchdog = TestLiveness.Watchdog
@@ -952,7 +954,7 @@ public class RecursiveReadWriteLockTests {
         let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
         let mutex = OrderedMutex.CreateEventInterestMutex(clock)
         let sampled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let resume = ManualResetEventSlim(false)
+        let resume = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let ownerScope = LockOwnerScope.Enter()
         using let holder IDisposable = if mode == "mutex" {
             (mutex.TryAcquire() as IDisposable)!!
@@ -961,9 +963,7 @@ public class RecursiveReadWriteLockTests {
         }
         clock.AdvanceOnSecondSample(() -> {
             sampled.SetResult()
-            if !resume.Wait(watchdog) {
-                throw InvalidOperationException("Test did not resume the clock sample.")
-            }
+            resume.Task.GetAwaiter().GetResult()
         }, false)
         await using let workers = OwnedTaskScope(clock)
         let attempt = workers.Spawn((token CancellationToken) ->
@@ -974,7 +974,7 @@ public class RecursiveReadWriteLockTests {
             Assert.True(if mode == "mutex" { mutex.IsHeld } else { rw.IsWriteLockHeld })
             holder.Dispose()
         } finally {
-            resume.Set()
+            resume.SetResult()
         }
         let ex = await Assert.ThrowsAsync[TimeoutException](() -> attempt.Completion).WaitAsync(watchdog)
         Assert.Contains("Timed out acquiring", ex.Message, StringComparison.Ordinal)
@@ -1116,7 +1116,7 @@ public class RecursiveReadWriteLockTests {
         let marker = AsyncLocal[string]()
         marker.Value = "preserved"
         using let read = rw.TryAcquireRead()!!
-        await using let tasks = OwnedTaskScope(TimeProvider.System)
+        await using let tasks = OwnedTaskScope(ManualTimeProvider())
         let worker = tasks.Spawn[bool](async (token) -> {
             using let independent = LockOwnerScope.Enter()
             Assert.Equal("preserved", marker.Value)
@@ -1328,12 +1328,33 @@ public class RecursiveReadWriteLockTests {
         Assert.Equal(0, rw.PendingWaiterCount)
     }
 
+    private class ReadRetryClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let RetryThread TaskCompletionSource[int32] =
+            TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        private var observe int32 = 0
+
+        internal func ObserveNextSample() -> Volatile.Write(ref observe, 1)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Exchange(ref observe, 0) != 0 {
+                RetryThread.SetResult(Environment.CurrentManagedThreadId)
+            }
+            return Inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
     @Fact
     public async func ContendedAcquireOnCapturedSynchronizationContextPreservesOwnershipDepthRecursionAndOrdering() Task {
-        let clock = ManualTimeProvider()
+        let clock = ReadRetryClock()
         let checker = LockOrderChecker(true)
         let sessionLock = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
-        let eventInterest = OrderedMutex.CreateEventInterestMutex(clock, checker)
+        let eventInterest = OrderedMutex.CreateEventInterestMutex(clock.Inner, checker)
         let probeLock = RecursiveReadWriteLock()
         using let uiContext = SingleThreadSyncContext("p9-captured-ctx")
 
@@ -1354,7 +1375,7 @@ public class RecursiveReadWriteLockTests {
             }
         })
         holderThread.Start()
-        await using let tasks = OwnedTaskScope(clock)
+        await using let tasks = OwnedTaskScope(clock.Inner)
         let readSuspended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let queuedWriterStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var queuedWriterTask Task[bool]? = nil
@@ -1373,7 +1394,7 @@ public class RecursiveReadWriteLockTests {
                 // The FIFO worker can only process this callback after the await has suspended.
                 uiContext.Post((_) -> readSuspended.SetResult(), nil)
                 using let readGuard = await pendingRead
-                // Must resume and own the read guard ON the captured SynchronizationContext thread.
+                // Verify caller ownership after the await as well as retry placement below.
                 Assert.Equal(uiContext.ThreadId, Environment.CurrentManagedThreadId)
                 Assert.Equal(1, sessionLock.CurrentReadDepth)
 
@@ -1400,12 +1421,16 @@ public class RecursiveReadWriteLockTests {
             })
             let _ = await Task.WhenAny(readSuspended.Task, uiWork).WaitAsync(TestLiveness.Watchdog)
             Assert.True(readSuspended.Task.IsCompletedSuccessfully)
+            Assert.Equal(1, sessionLock.PendingWaiterCount)
+            // Only the read retry can sample this clock between arming and the next acquisition.
+            clock.ObserveNextSample()
         } finally {
             releaseHolder.Set()
             Assert.True(holderThread.Join(TestLiveness.Watchdog))
         }
 
         Assert.Null(holderFault)
+        Assert.Equal(uiContext.ThreadId, await clock.RetryThread.Task.WaitAsync(TestLiveness.Watchdog))
         Assert.True(await uiWork.WaitAsync(TestLiveness.Watchdog))
         Assert.True(await queuedWriterTask!!.WaitAsync(TestLiveness.Watchdog))
     }
@@ -1740,9 +1765,6 @@ public class RecursiveReadWriteLockTests {
             return inner.CreateTimer(callback, state, dueTime, period)
         }
 
-        internal func AdvanceWatchdog() {
-            inner.Advance(TimeSpan.FromSeconds(2))
-        }
     }
 
     @Theory
@@ -1758,26 +1780,26 @@ public class RecursiveReadWriteLockTests {
         using let heldWrite = rw.TryAcquireWrite()!!
         using let heldMutex = mutex.TryAcquire()!!
         using let worker = SingleThreadSyncContext("p9-timer-arm")
+        using let cancel = CancellationTokenSource()
         let pending = worker.RunAsync[bool](async () -> {
             using let ownerScope = LockOwnerScope.Enter()
             if mode == "read" {
-                using let acquired = await rw.AcquireReadAsync(timeout, CancellationToken.None)
+                using let acquired = await rw.AcquireReadAsync(timeout, cancel.Token)
             } else if mode == "write" {
-                using let acquired = await rw.AcquireWriteAsync(timeout, nil, CancellationToken.None)
+                using let acquired = await rw.AcquireWriteAsync(timeout, nil, cancel.Token)
             } else {
-                using let acquired = await mutex.AcquireAsync(timeout, CancellationToken.None)
+                using let acquired = await mutex.AcquireAsync(timeout, cancel.Token)
             }
             return true
         })
-        let _ = await worker.RunAsync[bool](() -> Task.FromResult(true))
-        let created = Volatile.Read(in clock.TimersCreated)
-        if created != 0 {
-            clock.AdvanceWatchdog()
+        try {
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending).WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(0, Volatile.Read(in clock.TimersCreated))
+            Assert.Equal(0, rw.PendingWaiterCount)
+            Assert.Equal(0, mutex.PendingWaiterCount)
+        } finally {
+            cancel.Cancel()
         }
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending)
-        Assert.Equal(0, created)
-        Assert.Equal(0, rw.PendingWaiterCount)
-        Assert.Equal(0, mutex.PendingWaiterCount)
     }
 
     @Theory

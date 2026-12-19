@@ -350,6 +350,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     public func ShutdownAsync(timeout TimeSpan, clock TimeProvider) Task {
         ArgumentNullException.ThrowIfNull(clock)
         let (shouldCancel, completion) = BeginShutdownWait(timeout)
+        if timeout > TimeSpan.Zero {
+            try {
+                return completion.WaitAsync(timeout, clock)
+            } finally {
+                if shouldCancel { TriggerCancelAsync() }
+            }
+        }
         if shouldCancel { TriggerCancelAsync() }
         return completion.WaitAsync(timeout, clock)
     }

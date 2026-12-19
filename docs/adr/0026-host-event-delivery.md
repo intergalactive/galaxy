@@ -57,8 +57,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   fields. Raw payload validation counts the containers already open in the
   writer. Unexpected encoding or delivery exceptions fail only the affected
   host event. Failure to encode a reliable RPC frame or the final frame
-  faults writer completion after flushing earlier writes. Sink write and
-  flush failures remain connection-fatal.
+  seals writer admission immediately and faults completion after flushing
+  earlier writes. Sink write and flush failures remain connection-fatal.
   Retire failed offers before posting diagnostics. A bounded diagnostic queue
   uses the shared `Trace` lock off the delivery path, isolates failures by
   listener, and counts dropped records on overflow without retaining payload

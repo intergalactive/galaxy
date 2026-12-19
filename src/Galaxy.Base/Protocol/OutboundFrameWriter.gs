@@ -184,6 +184,7 @@ public class OutboundFrameWriter {
                     if !frame.BestEffort {
                         let message = frame.IsFinal ? "The final frame could not be encoded." : "An outbound frame could not be encoded."
                         fatalEncodeFailure = IOException(message, failure)
+                        let _ = CompleteQueue(fatalEncodeFailure)
                         break
                     }
                     DeliveryDiagnostics.Report("Galaxy.Base.Protocol.OutboundFrameWriter", failure)

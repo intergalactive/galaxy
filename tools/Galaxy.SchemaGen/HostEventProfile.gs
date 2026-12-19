@@ -71,8 +71,9 @@ internal shared class HostEventProfile {
         }
         let kinds = HashSet[string](StringComparer.Ordinal)
         for value in values.EnumerateArray() {
-            if value.ValueKind != JsonValueKind.String { return "$location/properties/kind/enum" }
-            let _ = kinds.Add(value.GetString()!!)
+            if value.ValueKind != JsonValueKind.String || !kinds.Add(value.GetString()!!) {
+                return "$location/properties/kind/enum"
+            }
         }
         for required in []string{"log", "remote_pairing_request", "ahp_pairing_request", "pairing_offer_closed"} {
             if !kinds.Contains(required) { return "$location/properties/kind/enum" }

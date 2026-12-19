@@ -252,7 +252,7 @@ internal class RpcEmitter {
                 helpers.Add("                parameters.Scope = JsonSerializer.Deserialize(address, RpcJsonContext.Default.HostEventScope)")
                 helpers.Add("            }")
                 helpers.Add("            if repaired.TryGetProperty(\"kind\", out let kind) {")
-                helpers.Add("                parameters.Kind = JsonSerializer.Deserialize(kind, RpcJsonContext.Default.HostEventParamsKind)")
+                helpers.Add("                parameters.Kind = JsonSerializer.Deserialize(kind, RpcJsonContext.Default.${leaf.ParamsName}Kind)")
                 helpers.Add("            }")
                 helpers.Add("            parameters.Payload = ContractWire.ReadRawMember(original, \"payload\", RpcJsonContext.Default.Options.MaxDepth)")
                 helpers.Add("            return ContractWire.CompleteAsync(handler.${method}Async(parameters, token))")

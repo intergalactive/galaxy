@@ -82,20 +82,31 @@ public class OutboundFrameWriterTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func RejectedFinalFrameFlushesEarlierWritesAndFaultsCompletion(encoderCancellation bool) Task {
+    @InlineData(false, true)
+    @InlineData(true, true)
+    @InlineData(false, false)
+    public async func RejectedReliableOrFinalFrameSealsAdmissionBeforeFlushing(encoderCancellation bool, finalFrame bool) Task {
         await using let tasks = OwnedTaskScope()
         using let stream = MemoryStream()
-        let sink = GatedStreamSink(stream, TimeProvider.System)
+        let releaseFlush = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sink = GatedStreamSink(stream, TimeProvider.System, releaseFlush.Task)
         let fault = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(2, encoderCancellation), sink, fault.SetResult)
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
         try {
-            await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
-            Assert.True(writer.CompleteWithFinalFrame(Bytes([]uint8{2})))
+            try {
+                await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+                Assert.True(finalFrame ? writer.CompleteWithFinalFrame(Bytes([]uint8{2})) : writer.TryEnqueue(Bytes([]uint8{2})))
+            } finally {
+                sink.ReleaseFirstWrite.SetResult()
+            }
+            await sink.FirstFlushStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.False(writer.IsAccepting)
+            Assert.False(writer.TryEnqueue(Bytes([]uint8{3})))
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.False(fault.Task.IsCompleted)
         } finally {
-            sink.ReleaseFirstWrite.SetResult()
+            releaseFlush.SetResult()
         }
         let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
         Assert.Same(failure, await fault.Task.WaitAsync(TimeSpan.FromSeconds(15)))
@@ -420,14 +431,17 @@ public class OutboundFrameWriterTests {
 
     private class GatedStreamSink : IOutboundFrameSink {
         private let inner StreamFrameSink
+        private let flushGate Task?
         private var pendingCount int32 = 0
         private var first bool = true
         internal let Batches List[int32] = List[int32]()
         internal let FirstWriteStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let ReleaseFirstWrite TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let FirstFlushStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
-        internal init(stream Stream, clock TimeProvider) {
+        internal init(stream Stream, clock TimeProvider, flushGate Task? = nil) {
             inner = StreamFrameSink(stream, clock)
+            this.flushGate = flushGate
         }
 
         public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
@@ -440,10 +454,12 @@ public class OutboundFrameWriterTests {
             pendingCount += 1
         }
 
-        public func FlushAsync(cancellationToken CancellationToken) ValueTask {
+        public async func FlushAsync(cancellationToken CancellationToken) ValueTask {
             Batches.Add(pendingCount)
             pendingCount = 0
-            return inner.FlushAsync(cancellationToken)
+            let _ = FirstFlushStarted.TrySetResult()
+            if let gate = flushGate { await gate }
+            await inner.FlushAsync(cancellationToken)
         }
     }
 

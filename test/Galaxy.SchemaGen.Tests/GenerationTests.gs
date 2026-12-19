@@ -107,6 +107,11 @@ public class GenerationTests {
         kinds.Add(JsonValue.Create("ordinary_event"))
         schema.Save()
         Assert.Empty(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        kinds.Add(JsonValue.Create("ordinary_event"))
+        schema.Save()
+        let duplicateKind = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        Assert.Contains("api.schema.json#/clientGlobal/host.event/params/properties/kind/enum", duplicateKind)
+        kinds.RemoveAt(kinds.Count - 1)
         let required = pairing["required"]!!.DeepClone()
         pairing["required"] = JsonNode.Parse("[\"pairingId\"]")
         schema.Save()
@@ -118,6 +123,18 @@ public class GenerationTests {
         schema.Save()
         let missingKind = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
         Assert.Contains("api.schema.json#/clientGlobal/host.event/params/properties/kind/enum", missingKind)
+    }
+
+    @Fact
+    public func RawHostEventHandlerUsesTheOutgoingKindMetadataForSharedWireNames() {
+        using let schema = SchemaFixture()
+        let _ = schema.Leaf("server", "host.event", "host.event", "experimental", "host")
+        schema.Save()
+        let (files, errors) = ContractGenerator.GenerateFiles(schema.Dir)
+        Assert.Empty(errors)
+        let handlers = System.Text.Encoding.UTF8.GetString(files!!["ClientHandlers.g.gs"])
+        Assert.Contains("transport.RegisterRaw(\"host.event\"", handlers)
+        Assert.Contains("JsonSerializer.Deserialize(kind, RpcJsonContext.Default.Outgoing_HostEvent_ParamsKind)", handlers)
     }
 
     @Fact

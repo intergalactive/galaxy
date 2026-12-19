@@ -9,6 +9,18 @@ import System.Threading.Tasks
 import Xunit
 
 public class OwnedTaskScopeTests {
+    private class ShutdownTimerClock(token CancellationToken, rejectTimer bool) : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+
+        internal func Advance(delta TimeSpan) { clock.Advance(delta) }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            Assert.False(token.IsCancellationRequested)
+            if rejectTimer { throw InvalidOperationException("Shutdown timer unavailable.") }
+            return clock.CreateTimer(callback, state, dueTime, period)
+        }
+    }
+
     private class ScopeCleanup : IAsyncDisposable {
         private let taskScope OwnedTaskScope
         private let release TaskCompletionSource?
@@ -705,6 +717,26 @@ public class OwnedTaskScopeTests {
             Assert.False(token.IsCancellationRequested)
         })
         await handle.Completion.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ClockAwareShutdownArmsBeforeCancellationAndCancelsEvenIfArmingFails(rejectTimer bool) Task {
+        let taskScope = OwnedTaskScope()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let cleanup = ScopeCleanup(taskScope, release)
+        let budget = TimeSpan.FromSeconds(1)
+        let clock = ShutdownTimerClock(taskScope.Token, rejectTimer)
+        using let registration = taskScope.Token.Register(() -> clock.Advance(budget))
+        let _ = taskScope.Spawn(_ -> release.Task)
+
+        if rejectTimer {
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> taskScope.ShutdownAsync(budget, clock))
+            Assert.True(taskScope.Token.IsCancellationRequested)
+        } else {
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> taskScope.ShutdownAsync(budget, clock)).WaitAsync(TestLiveness.Watchdog)
+        }
     }
 
     @Fact

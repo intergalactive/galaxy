@@ -10,3 +10,6 @@ Galaxy.Base "Galaxy"
 
 # The Core seam name overlaps the ACP mode label.
 Galaxy.Runtime.Core "Autopilot"
+
+# The JSON-RPC 2.0 standard -32700 message overlaps the ACP parse-error label.
+Galaxy.Base "Parse error"

@@ -38,7 +38,7 @@
 
   <ItemGroup Condition="'$(TargetFramework)' != '' and '$(TargetFramework)' != 'net11.0'">
     <Compile Remove="**/*.gs" />
-    <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs;Strings/*.gs" />
+    <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="System.IO.Pipelines" />
@@ -46,6 +46,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">

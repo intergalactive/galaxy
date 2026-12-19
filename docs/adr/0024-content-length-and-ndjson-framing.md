@@ -86,6 +86,13 @@ dependency. Both framings use the envelope rules, writer and limits from
 
 ## Consequences
 
+- `Galaxy.Base` references `Galaxy.Base.Strings` so the framing layer can format
+  the catalog's S02-008 and S02-021 messages. Bases may depend on other bases
+  ([ADR-0005](0005-layering-exposure-and-seam-registry.md)); `Galaxy.Base.Strings`
+  keeps zero references, and ADR-0001's tier rule is amended accordingly. The
+  JSON-RPC 2.0 standard `-32700` text `Parse error` is allowlisted for
+  `Galaxy.Base` because it overlaps an ACP catalog label.
+
 The [language-neutral framing vectors](../../conformance/vectors/framing/README.md)
 can also be run by SDK suites. Launch and dynamically added listeners can
 choose a codec with the same selector without adding policy to either codec.

@@ -64,3 +64,20 @@ NativeAOT. The .NET 8 asset provides compatibility for existing consumers;
 it does not extend .NET 8 runtime support. The internal RPC engine supports
 JSON over Content-Length and NDJSON and does not log request or response
 payloads. The SDK does not yet expose runtime start or RPC methods.
+
+## Wire handshake
+
+When speaking the wire protocol on a framed runtime connection, send
+`connect` first. The reply reports
+protocol version, runtime version, task kinds, JSON encoding, live framing,
+available features, contract digest, and the launcher’s effective runtime
+configuration. The live framing can differ from the launch framing.
+
+Send `experimental: true` in `connect` to enable experimental methods.
+`purpose: "mcp-server"` requires the opt-in in the same request. Without
+opt-in, experimental methods and fields receive `-32020`
+(`EXPERIMENTAL_NOT_ENABLED`). Use the returned features rather than probing
+for optional methods. When `secrets` is available, `secrets.addFilterValues`
+registers a batch of strings for process-lifetime redaction. A value larger
+than 8 KiB or a batch that would exceed 1,024 registered values causes the
+entire batch to fail.

@@ -9,6 +9,165 @@ import Xunit
 
 public class AuthoringProfileTests {
     private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
+    private const AdmissionBranchDiagnostic string = "annotate the property, or give each enclosing union branch a non-null type"
+    private const UnenforcedAdmissionDiagnostic string = "parameter admission does not enforce this annotation on every reachable path"
+
+    @Theory
+    @InlineData("\"description\":\"Untyped\"")
+    @InlineData("\"type\":[\"string\",\"null\"],\"const\":\"preview\"")
+    @InlineData("\"type\":[\"string\",\"null\"],\"if\":{\"type\":\"null\"},\"then\":false")
+    public func AnnotatedReferencedBranchesMustDeclareANonNullType(assertion string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
+            "{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/preview/anyOf/0: $AdmissionBranchDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func InlineFeatureAnnotationOnAnUntypedOpaqueBranchIsRejected() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"x-raw-json\":true,\"oneOf\":[" +
+            "{\"not\":{\"type\":\"null\"},\"x-feature\":\"sessions\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/preview/oneOf/0: $AdmissionBranchDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Theory
+    @InlineData("null")
+    @InlineData("object")
+    public func NestedAnnotationsRequireNonNullTypesOnAllEnclosingArms(type string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"oneOf\":[" +
+            "{\"type\":\"$type\",\"x-feature\":\"sessions\"},{\"type\":\"string\"}]}]}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
+            "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.Contains("SG028 api.schema.json#/server/session.choose/params/properties/preview/anyOf/0: $AdmissionBranchDiagnostic",
+            errors)
+        if type == "null" {
+            Assert.Equal(2, errors.Length)
+            Assert.Contains("SG028 api.schema.json#/$$defs/Wrapper/allOf/0/oneOf/0: $AdmissionBranchDiagnostic", errors)
+        } else {
+            Assert.Single(errors)
+        }
+    }
+
+    @Theory
+    @InlineData("https://example.test/preview.json", false)
+    @InlineData("preview.json", true)
+    public func UnionArmsCannotReferenceInBundleResourceIds(id string, viaLocalTarget bool) {
+        using let fixture = SchemaFixture()
+        let defs = JsonNode.Parse(
+            "{\"Preview\":{\"$$id\":\"$id\",\"x-raw-json\":true,\"type\":\"object\",\"x-stability\":\"experimental\"}}")!!
+        fixture.Api["$$defs"] = defs
+        let uriRef = "{\"$$ref\":\"$id\"}"
+        if viaLocalTarget {
+            defs["Wrapper"] = JsonNode.Parse("{\"x-raw-json\":true,\"allOf\":[$uriRef]}")
+        }
+        let arm = if viaLocalTarget { "{\"$$ref\":\"#/$$defs/Wrapper\"}" } else { uriRef }
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"x-raw-json\":true," +
+            "\"anyOf\":[$arm,{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        let path = if viaLocalTarget { "#/$$defs/Wrapper/allOf/0" }
+            else { "#/server/session.choose/params/properties/preview/anyOf/0" }
+        Assert.Equal("SG028 api.schema.json$path/$$ref: use a local fragment reference in union arms",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Theory
+    @InlineData("$$recursiveRef", "\"#/$$defs/Preview\"")
+    @InlineData("$$dynamicRef", "\"#/$$defs/Preview\"")
+    @InlineData("$$recursiveAnchor", "true")
+    @InlineData("$$dynamicAnchor", "\"preview\"")
+    public func UnionArmsRejectRecursiveAndDynamicKeywordsBehindLocalReferences(keyword string, value string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":$value}]}," +
+            "\"Preview\":{\"type\":\"object\"}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
+            "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Wrapper/allOf/0/$keyword: " +
+            "recursive and dynamic references and anchors are not allowed in union arms",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func RecursiveParamsCannotDropAnnotationsOnLaterIterations() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["PreviewNode"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"next\":{\"$$ref\":\"#/definitions/PreviewNode\"}," +
+            "\"preview\":{\"type\":\"boolean\",\"x-stability\":\"experimental\"}}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/PreviewNode\"}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/definitions/PreviewNode/properties/preview/x-stability: $UnenforcedAdmissionDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func ParameterDictionaryValuesCannotReferenceInBundleResourceIds() {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Preview\":{\"$$id\":\"https://example.test/preview.json\",\"x-raw-json\":true,\"type\":\"string\",\"x-stability\":\"experimental\"}," +
+            "\"Entries\":{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"additionalProperties\":{\"$$ref\":\"https://example.test/preview.json\"}}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"entries\":{\"$$ref\":\"#/$$defs/Entries\"}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Entries/additionalProperties/$$ref: " +
+            "use a local fragment reference in parameter admission", Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func AdditionalPropertyValuesCannotHideReferencedAdmissionAnnotations() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["PreviewValue"] = JsonNode.Parse("{\"type\":\"string\",\"x-feature\":\"sessions\"}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"object\"," +
+            "\"additionalProperties\":{\"$$ref\":\"#/definitions/PreviewValue\"}}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/definitions/PreviewValue/x-feature: $UnenforcedAdmissionDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func PatternPropertiesCannotReuseAnAnnotationEmittedOnAnotherPath() {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Preview\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"properties\":{\"preview\":{\"$$ref\":\"#/$$defs/Preview\"}}," +
+            "\"patternProperties\":{\"^preview-\":{\"$$ref\":\"#/$$defs/Preview\"}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Preview/x-stability: $UnenforcedAdmissionDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func ConditionalParamsCannotHideAdmissionAnnotations() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"if\":{\"required\":[\"mode\"]},\"then\":{\"properties\":{\"preview\":{\"x-feature\":\"sessions\"}}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/then/properties/preview/x-feature: " +
+            UnenforcedAdmissionDiagnostic, Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
 
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!

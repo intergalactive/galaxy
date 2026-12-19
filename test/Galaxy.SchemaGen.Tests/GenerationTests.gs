@@ -15,6 +15,107 @@ public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
 
     @Fact
+    public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Normal\":{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"normal\"}}}," +
+            "\"Preview\":{\"type\":\"object\",\"required\":[\"kind\"],\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"," +
+            "\"properties\":{\"kind\":{\"const\":\"preview\"}}}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"oneOf\":[" +
+            "{\"$$ref\":\"#/$$defs/Normal\"},{\"$$ref\":\"#/$$defs/Preview\"}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(nil, false, \"kind\", \"preview\"", router, StringComparison.Ordinal)
+        Assert.Contains("NativeParamRule(nil, false, nil, nil, true, \"sessions\")", router, StringComparison.Ordinal)
+        Assert.DoesNotContain("NativeParamRule(nil, false, \"kind\", \"normal\"", router, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("preview", true)
+    @InlineData("normal", false)
+    public func NativeAdmissionDiscriminatorMustDistinguishAllArms(value string, succeeds bool) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"x-raw-json\":true,\"anyOf\":[" +
+            "{\"type\":\"object\",\"required\":[\"category\",\"mode\"],\"properties\":{\"category\":{\"const\":\"shared\"},\"mode\":{\"const\":\"normal\"}}}," +
+            "{\"type\":\"object\",\"required\":[\"category\",\"mode\"],\"x-stability\":\"experimental\"," +
+            "\"properties\":{\"category\":{\"const\":\"shared\"}},\"allOf\":[{\"properties\":{\"mode\":{\"const\":\"$value\"}}}]}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let errors = ContractGenerator.Generate(schema.Dir, output)
+        if succeeds {
+            Assert.Empty(errors)
+            let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+            Assert.Contains("NativeParamRule(nil, false, \"mode\", \"preview\", true", router, StringComparison.Ordinal)
+            Assert.DoesNotContain("NativeParamRule(nil, false, \"category\", \"shared\"", router, StringComparison.Ordinal)
+        } else {
+            Assert.Contains("parameter admission requires a unique required string discriminator", Assert.Single(errors), StringComparison.Ordinal)
+        }
+    }
+
+    @Fact
+    public func NativeAdmissionSkipsAnEmptyObjectDiscriminator() {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"x-raw-json\":true,\"anyOf\":[" +
+            "{\"type\":\"object\",\"required\":[\"\",\"mode\"],\"properties\":{\"\":{\"const\":\"normal\"},\"mode\":{\"const\":\"normal\"}}}," +
+            "{\"type\":\"object\",\"required\":[\"\",\"mode\"],\"x-stability\":\"experimental\"," +
+            "\"properties\":{\"\":{\"const\":\"preview\"},\"mode\":{\"const\":\"preview\"}}}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(nil, false, \"mode\", \"preview\", true", router, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
+        using let schema = SchemaFixture()
+        AddApiDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
+            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}}")
+        schema.Api["$$defs"] = JsonNode.Parse("{\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}," +
+            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/PreviewText\"},{\"type\":\"null\"}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(\"nullablePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)})})", router, StringComparison.Ordinal)
+        Assert.Contains("NativeParamRule(\"optionalPreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            router, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func NativeAdmissionMetadataUsesExplicitOpaqueBranchTypeDespiteOtherAssertions() {
+        using let schema = SchemaFixture()
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\",\"type\":\"object\"," +
+            "\"allOf\":[{\"not\":{\"type\":\"null\"}}]}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(\"opaquePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            router, StringComparison.Ordinal)
+        let dto = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public prop OpaquePreview JsonElement", dto, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,
@@ -207,6 +308,8 @@ public class GenerationTests {
     @InlineData("{\"Value\":{\"type\":\"string\"}}", "Value.Value")
     @InlineData("{\"OptionalMoney\":{\"type\":\"object\"}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{\"type\":\"object\"}}", "ContractRouterTable")
+    @InlineData("{\"NativeParamBranchMatch\":{\"type\":\"object\"}}", "NativeParamBranchMatch")
+    @InlineData("{\"NativeParamRule\":{\"type\":\"object\"}}", "NativeParamRule")
     @InlineData("{\"SessionEventBuilder\":{\"type\":\"object\"}}", "SessionEventBuilder")
     @InlineData("{\"SessionEventRecordValidator\":{\"type\":\"object\"}}", "SessionEventRecordValidator")
     @InlineData("{\"SessionEventPayloadStatus\":{\"type\":\"object\"}}", "SessionEventPayloadStatus")

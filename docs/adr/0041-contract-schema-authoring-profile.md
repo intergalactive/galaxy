@@ -39,8 +39,11 @@ opaque definition wrappers use `JsonElement`, independent of their inner
 schema. Generated event validators also stop at the opaque boundary; the
 schema bundle retains inner constraints for schema validation. Protocol lint
 checks locally available assertions inside opaque schemas without requiring
-external references there to resolve. Opacity does not erase a local protocol
-discriminator literal. For example, the JSON-RPC request ID
+external references there to resolve. The authoring profile still requires
+local JSON Pointer references within union arms and disallows recursive or
+dynamic references and anchors there, including in opaque schemas
+([ADR-0046](0046-connection-handshake.md)). Opacity does not erase a local
+protocol discriminator literal. For example, the JSON-RPC request ID
 remains string, number or null on the wire,
 but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.

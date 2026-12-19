@@ -20,6 +20,7 @@ internal shared class GenerationProfile {
         "\"propertyNames\":{\"not\":{\"enum\":[\"galaxyArchive\",\"galaxyTranscript\",\"galaxyTrajectory\"]}}}"))
 
     internal func Check(inputs SchemaInputs) {
+        AdmissionBranch.Check(inputs.References, inputs.Errors)
         let sites = List[(JsonElement, string)]()
         for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if inputs.Documents.TryGetValue(file, out let root) {

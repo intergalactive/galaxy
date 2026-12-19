@@ -3,6 +3,39 @@
   "title": "Galaxy JSON-RPC API",
   "description": "Server and client RPC surfaces, grouped by scope. Method owners add leaves to the corresponding group.",
   "server": {
+    "connect": {
+      "rpcMethod": "connect",
+      "description": "Negotiate a connection and report the effective runtime configuration.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "params": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string" },
+          "clientInfo": { "$ref": "#/definitions/ConnectClientInfo" },
+          "supportedTaskKinds": { "type": "array", "items": { "$ref": "#/definitions/ConnectTaskKind" } },
+          "encodings": { "type": "array", "items": { "type": "string" } },
+          "experimental": { "type": "boolean" },
+          "purpose": { "type": "string", "const": "mcp-server", "x-stability": "experimental" }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["ok", "protocolVersion", "version", "taskKinds", "encoding", "framing", "features", "contractDigest", "runtimeConfiguration"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "protocolVersion": { "type": "integer" },
+          "version": { "type": "string" },
+          "taskKinds": { "type": "array", "items": { "$ref": "#/definitions/ConnectTaskKind" } },
+          "encoding": { "type": "string", "enum": ["json", "msgpack"] },
+          "framing": { "$ref": "#/definitions/ConnectFraming" },
+          "features": { "type": "array", "items": { "type": "string" } },
+          "contractDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "runtimeConfiguration": { "$ref": "#/definitions/RuntimeConfiguration" }
+        }
+      }
+    },
     "ping": {
       "rpcMethod": "ping",
       "description": "Check runtime liveness and optionally echo a message.",
@@ -22,6 +55,22 @@
           "timestamp": { "type": "string", "format": "date-time" },
           "protocolVersion": { "type": "integer" }
         }
+      }
+    },
+    "secrets": {
+      "addFilterValues": {
+        "rpcMethod": "secrets.addFilterValues",
+        "description": "Atomically register values for process-lifetime secret redaction.",
+        "stability": "experimental",
+        "feature": "secrets",
+        "params": {
+          "type": "object",
+          "required": ["values"],
+          "properties": {
+            "values": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "result": { "type": "object" }
       }
     },
     "status": {
@@ -144,6 +193,59 @@
     }
   },
   "definitions": {
+    "ConnectClientInfo": {
+      "type": "object",
+      "properties": {
+        "editorName": { "type": "string" },
+        "editorVersion": { "type": "string" },
+        "extensionName": { "type": "string" },
+        "extensionVersion": { "type": "string" }
+      }
+    },
+    "ConnectTaskKind": { "type": "string", "enum": ["agent", "shell", "client"] },
+    "ConnectFraming": { "type": "string", "enum": ["content-length", "ndjson", "websocket"] },
+    "RuntimeConfiguration": {
+      "type": "object",
+      "required": ["dataDirectory", "configSources", "secretStore", "proxyMode", "logging", "managedPolicySources", "runtimeVersion", "framing", "offline", "ownerlessSessionSeconds", "automations"],
+      "properties": {
+        "dataDirectory": { "type": "string" },
+        "configSources": { "type": "array", "items": { "type": "string" } },
+        "secretStore": { "type": "string", "enum": ["memory", "file", "encrypted-file", "os-keychain"] },
+        "proxyMode": { "type": "string", "enum": ["environment", "ambient"] },
+        "logging": { "$ref": "#/definitions/RuntimeLogging" },
+        "managedPolicySources": { "type": "array", "items": { "$ref": "#/definitions/ManagedPolicySource" } },
+        "runtimeVersion": { "type": "string" },
+        "framing": { "$ref": "#/definitions/ConnectFraming" },
+        "offline": { "$ref": "#/definitions/RuntimeOffline" },
+        "ownerlessSessionSeconds": { "type": "integer", "minimum": 0 },
+        "automations": { "type": "boolean" }
+      }
+    },
+    "RuntimeLogging": {
+      "type": "object",
+      "required": ["level", "directory", "fileLogging"],
+      "properties": {
+        "level": { "type": "string", "enum": ["none", "error", "warn", "info", "debug", "trace"] },
+        "directory": { "type": "string" },
+        "fileLogging": { "type": "boolean" }
+      }
+    },
+    "ManagedPolicySource": {
+      "type": "object",
+      "required": ["kind", "location"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["file", "mdm", "registry"] },
+        "location": { "type": "string" }
+      }
+    },
+    "RuntimeOffline": {
+      "type": "object",
+      "required": ["enabled", "allowedHosts"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowedHosts": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "JsonRpcError": {
       "type": "object",
       "required": ["code", "message"],

@@ -84,23 +84,16 @@ reflection.
      already aliased. For catalog-shaped spill notices, use the complete
      `Saved to:` path slot, including spaces. Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
-     For S3.02, a quoted token is the complete, single-line contents of
-     matching double quotes, single quotes, or backticks. A name character
-     (a Unicode letter, number, combining mark, UTF-16 surrogate code unit,
-     or `_`) cannot precede the opening quote. Each relative component uses
-     name characters plus `. ( ) @ ~ + [ ] -`; ASCII spaces are allowed
-     internally but not at either edge. A single `/` or `\` separates
-     components, and a token may mix separators. Accept `.` or `..` followed
-     by one or more components, at least three components, or at least two
-     components where the last has a nonempty base and a final extension of
-     name characters.
-     Do not rewrite any quoted token containing a root marker: `/`, `~`,
-     an ASCII drive letter followed by `:` and a separator, UNC `\\`, or
-     `${workdir}/`. Recognize a root only at the start of the token or after
-     whitespace or prose punctuation (quotes, backticks, `= : , ; ! ? < > | { }`).
-     In particular, `/` immediately after `)` or `]` is a component separator,
-     not an absolute root. Rewrite backslashes only after the entire token
-     qualifies as a relative path.
+     S3.02 rewrites backslashes only in a whole, unquoted, whitespace-delimited
+     relative token such as `a\b\c` or `src/lib\App.gs`. Nonempty components use
+     Unicode letters, numbers, combining marks, UTF-16 surrogate code units,
+     or `.`, `_`, and `-`. A single `/` or `\` separates components, and at
+     least one separator must be a backslash for a rewrite. A rooted token
+     (leading `/`, `\`, or `~`, a drive designator, or UNC) and suffixes
+     embedded in ineligible tokens are not rewritten. S3.01 still handles
+     paths under the configured workdir. Quoted paths and paths with spaces
+     or other punctuation are outside S3.02's interim scope pending
+     [intergalactive/galaxy#104](https://github.com/intergalactive/galaxy/issues/104).
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Path rewrites also decode nested
      JSON containers inside those values, preserving untouched tokens.

@@ -1,80 +1,16 @@
 package Galaxy.Runtime.Replay
 
 import System
-import System.Text
-import System.Text.RegularExpressions
 
 internal shared class ReplayPathTokens {
     internal const nameCharacters string = "\\p{L}\\p{N}\\p{M}\\p{Cs}_"
     internal const componentStart string = "[" + nameCharacters + ".~@(\\[]"
     internal const leftBoundary string = "(?<![" + nameCharacters + "./\\\\:<-])"
 
-    private const quotedComponentChars string = nameCharacters + ".()@~+\\[\\]\\-"
-    private const quotedComponentChar string = "[" + quotedComponentChars + "]"
-    private const quotedComponent string = quotedComponentChar + "(?:[" + quotedComponentChars + " ]*" + quotedComponentChar + ")?"
-    private const quotedSeparator string = "[\\\\/]"
-
-    private let absoluteStart Regex = Regex(
-        leftBoundary + "(?:" + Regex.Escape(ReplayPlaceholders.Workdir) +
-        "/|[A-Za-z]:[\\\\/]|\\\\\\\\(?=" + componentStart + ")|//?(?=" + componentStart + "))",
-        RegexOptions.CultureInvariant
-    )
-    private let quotedToken Regex = Regex(
-        "(?<![" + nameCharacters + "])(?<quote>[\"'`])(?<content>(?:(?!\\k<quote>)[^\\r\\n])*)\\k<quote>",
-        RegexOptions.CultureInvariant
-    )
-    private let quotedPathRoot Regex = Regex(
-        "(?:\\A|(?<=[\\s\"'`=:,;!?<>|{}]))(?:[/~]|[A-Za-z]:[\\\\/]|\\\\\\\\|" +
-        Regex.Escape(ReplayPlaceholders.Workdir) + "/)",
-        RegexOptions.CultureInvariant
-    )
-    private let quotedRelativePath Regex = Regex(
-        "\\A(?:\\.{1,2}(?:" + quotedSeparator + quotedComponent + ")+|" +
-        quotedComponent + "(?:" + quotedSeparator + quotedComponent + "){2,}|" +
-        quotedComponent + "(?:" + quotedSeparator + quotedComponent + ")*" + quotedSeparator +
-        quotedComponent + "\\.[" + nameCharacters + "]+)\\z",
-        RegexOptions.CultureInvariant
-    )
-
     internal func IsSeparator(c char, windows bool) bool -> c == '/' || (windows && c == '\\')
 
     internal func QuoteBefore(text string, index int32) char ->
         if index > 0 && IsQuote(text[index - 1]) { text[index - 1] } else { '\0' }
-
-    internal func NormalizeQuotedRelativePath(text string) string ->
-        if !quotedPathRoot.IsMatch(text) && quotedRelativePath.IsMatch(text) { text.Replace('\\', '/') } else { text }
-
-    internal func TransformQuotedTokens(text string, quoted Func[string, string], unquoted Func[string, string]) string {
-        let output = StringBuilder(text.Length)
-        var cursor = 0
-        for token in quotedToken.Matches(text) {
-            let content = token.Groups["content"]
-            let quote = text[token.Index]
-            let _ = output.Append(unquoted(text.Substring(cursor, token.Index - cursor)))
-                .Append(quote).Append(quoted(content.Value)).Append(quote)
-            cursor = token.Index + token.Length
-        }
-        return output.Append(unquoted(text.Substring(cursor))).ToString()
-    }
-
-    internal func OutsideAbsolutePaths(text string, transform Func[string, string]) string {
-        var cursor = 0
-        let output = StringBuilder(text.Length)
-        while cursor < text.Length {
-            let match = absoluteStart.Match(text, cursor)
-            if !match.Success {
-                let _ = output.Append(transform(text.Substring(cursor)))
-                break
-            }
-            let end = ScanEnd(text, match.Index, match.Index + match.Length)
-            if match.Index > cursor {
-                let _ = output.Append(transform(text.Substring(cursor, match.Index - cursor)))
-            }
-            let _ = output.Append(text, match.Index, end - match.Index)
-            cursor = end
-        }
-        return output.ToString()
-    }
 
     internal func ScanEnd(text string, pathStart int32, tailStart int32) int32 {
         let quote = QuoteBefore(text, pathStart)

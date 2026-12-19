@@ -51,27 +51,18 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
-    public func QuotedPathGrammarPreservesRootsAndNestedJsonEscapes() {
-        let nested = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\"\", \"work\":\"/checkout/app.gs\"}"
-        let nestedExpected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir/src/App.gs\\\"\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
+    public func RelativePathRuleOnlyRewritesUnquotedOrdinaryTokens() {
+        let nested = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\" and src\\\\lib\\\\App.gs\", \"work\":\"/checkout/app.gs\"}"
+        let nestedExpected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\" and src/lib/App.gs\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
         for (label, text, expected, isNestedJson) in [](string, string, string, bool){
-            ("first-component spaces", "Open \"My Dir\\src\\App.gs\"", "Open \"My Dir/src/App.gs\"", false),
-            ("dot-relative and single quotes", "'..\\My Dir\\Lib.gs'", "'../My Dir/Lib.gs'", false),
-            ("mixed separators and backticks", "`src\\Other Dir/Lib.gs`", "`src/Other Dir/Lib.gs`", false),
-            ("parentheses and mixed separators", "\"src (old)/lib\\App.gs\"", "\"src (old)/lib/App.gs\"", false),
-            ("parentheses and backslashes", "\"src (old)\\lib\\App.gs\"", "\"src (old)/lib/App.gs\"", false),
-            ("parentheses and forward slashes", "\"src (old)/lib/App.gs\"", "\"src (old)/lib/App.gs\"", false),
-            ("brackets and mixed separators", "\"src [old]/lib\\App.gs\"", "\"src [old]/lib/App.gs\"", false),
-            ("tilde inside a component", "\"src~old/lib\\App.gs\"", "\"src~old/lib/App.gs\"", false),
-            ("absolute slash at token start", "\"/mnt/data\\literal.txt\"", "\"/mnt/data\\literal.txt\"", false),
-            ("absolute slash after prose", "\"say /mnt/data\\literal.txt\"", "\"say /mnt/data\\literal.txt\"", false),
-            ("absolute slash after punctuation", "\"say:/mnt/data\\literal.txt\"", "\"say:/mnt/data\\literal.txt\"", false),
-            ("home root at token start", "\"~\\data\\literal.txt\"", "\"~\\data\\literal.txt\"", false),
-            ("home root after prose", "\"say ~/data\\literal.txt\"", "\"say ~/data\\literal.txt\"", false),
-            ("drive root after prose", "'say C:\\mnt\\literal.txt'", "'say C:\\mnt\\literal.txt'", false),
-            ("UNC root after prose", "`say \\\\host\\share\\literal.txt`", "`say \\\\host\\share\\literal.txt`", false),
-            ("drive-relative root after prose", "\"say \\mnt\\data\\literal.txt\"", "\"say \\mnt\\data\\literal.txt\"", false),
-            ("quoted prose rather than a path", "\"say src\\keep.txt verbatim\"", "\"say src\\keep.txt verbatim\"", false),
+            ("ordinary tokens", "a\\b\\c src\\lib\\App.gs src/lib\\App.gs", "a/b/c src/lib/App.gs src/lib/App.gs", false),
+            ("one separator and dot-relative", "a\\b ..\\src", "a/b ../src", false),
+            ("quoted paths", "\"src (old)\\lib\\App.gs\" \"My Dir\\src\" 'a\\b' `src\\lib`", "\"src (old)\\lib\\App.gs\" \"My Dir\\src\" 'a\\b' `src\\lib`", false),
+            ("quoted prose", "\"say src\\keep.txt verbatim\" \"say /mnt/data\\literal.txt\" \"(/mnt/data\\literal.txt)\"", "\"say src\\keep.txt verbatim\" \"say /mnt/data\\literal.txt\" \"(/mnt/data\\literal.txt)\"", false),
+            ("escaped quotes inside quoted prose", "\"say \\\"keep a\\b unchanged\\\"\" c\\d", "\"say \\\"keep a\\b unchanged\\\"\" c/d", false),
+            ("punctuated tokens", "src(old)\\lib\\App.gs [src]\\lib\\App.gs src\\lib\\App.gs,", "src(old)\\lib\\App.gs [src]\\lib\\App.gs src\\lib\\App.gs,", false),
+            ("rooted tokens", "/mnt/data\\literal.txt C:\\x\\y ~\\data\\a \\\\host\\share\\a \\mnt\\data\\a", "/mnt/data\\literal.txt C:\\x\\y ~\\data\\a \\\\host\\share\\a \\mnt\\data\\a", false),
+            ("colon prefix", "prefix:src\\lib\\App.gs C:x\\y", "prefix:src\\lib\\App.gs C:x\\y", false),
             ("escaped nested tool JSON", nested, nestedExpected, true)
         } {
             if !isNestedJson {
@@ -88,16 +79,19 @@ public class ReplayNormalizationBehaviorTests {
                     let actual = obj["nested"]!!.GetValue[string]()
                     Assert.True(expected == actual, "[$label] Expected: $expected\nActual: $actual")
                 }
+                let workdir = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("C:\\x\\y"),
+                    ReplayNormalizationOptions(workingDirectory: "C:\\x"))
+                Assert.Equal("${ReplayPlaceholders.Workdir}/y", workdir.Messages[0]!!["content"]!!.GetValue[string]())
             }
         }
     }
 
     @Fact
-    public func RepairedNestedJsonReachesTheWorkdirFixedPointBeforeExtraCallbacks() {
-        let nested = "{\"path\":\"src\\My Dir\\App.gs\",\"work\":\"\\u002fcheckout/app.gs\"}"
+    public func DecodedNestedJsonReachesTheFixedPointBeforeExtraCallbacks() {
+        let nested = "{\"path\":\"src\\\\lib\\\\App.gs\",\"work\":\"\\u002fcheckout/app.gs\"}"
         let encoded = JsonValue.Create(nested).ToJsonString()
         let json = "{\"messages\":[{\"role\":\"tool\",\"name\":\"powershell\",\"content\":{\"nested\":$encoded}}]}"
-        let expected = "{\"path\":\"src/My Dir/App.gs\",\"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
+        let expected = "{\"path\":\"src/lib/App.gs\",\"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
         var invocations = 0
         let observer = ReplayToolResultNormalizer.ForTool("observe", "powershell", text -> {
             invocations += 1
@@ -107,16 +101,15 @@ public class ReplayNormalizationBehaviorTests {
         let normalized = ReplayRequestNormalizer.NormalizeJson(json, options)
         Assert.Equal(expected, normalized.Messages[0]!!["content"]!!["nested"]!!.GetValue[string]())
         Assert.Equal(1, invocations)
-        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(workingDirectory: "/checkout"), "Repaired nested JSON")
+        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(workingDirectory: "/checkout"), "Decoded nested JSON")
     }
 
     @Fact
     public func NormalizedToolPayloadsAreNotReclassifiedAsTransportEnvelopes() {
         let malformed = "{\"resultType\":\"success\",\"textResultForLlm\":\"src\\My Dir\\App.gs\"}"
-        let repaired = "{\"resultType\":\"success\",\"textResultForLlm\":\"src/My Dir/App.gs\"}"
         let inner = "{\"metadata\":\"keep me\",\"resultType\":\"success\",\"textResultForLlm\":\"payload\"}"
         let outer = "{\"resultType\":\"success\",\"textResultForLlm\":" + JsonValue.Create(inner).ToJsonString() + "}"
-        for (raw, expected) in [](string, string){(malformed, repaired), (outer, inner)} {
+        for (raw, expected) in [](string, string){(malformed, malformed), (outer, inner)} {
             let encoded = JsonValue.Create(raw).ToJsonString()
             for multipart in []bool{false, true} {
                 let content = if multipart { "[{\"type\":\"text\",\"text\":$encoded}]" } else { encoded }
@@ -124,6 +117,7 @@ public class ReplayNormalizationBehaviorTests {
                 let body = normalized.Messages[0]!!["content"]!!
                 let payload = if multipart { body[0]!!["text"]!! } else { body }
                 Assert.Equal(expected, payload.GetValue[string]())
+                ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Transport classification")
             }
         }
     }

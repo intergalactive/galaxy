@@ -55,7 +55,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         switch routes.Find(request.Effect) {
             case route is ForwardEffect {
                 if route.ShellPrompt != ShellPromptPhase.None {
-                    return await ForwardShellPromptAsync(session, route, request.Params, token).ConfigureAwait(false)
+                    return await AwaitRequestAsync(QueueShellPrompt(session, route, request.Params, token)).ConfigureAwait(false)
                 }
                 let target = FindCapability(session, route.Capability) ?? throw FallThrough()
                 return await SendRequestAsync(target, route.Method, request.Params, token).ConfigureAwait(false)
@@ -67,8 +67,8 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         }
     }
 
-    private func ForwardShellPromptAsync(session SessionScope, route ForwardEffect, args JsonElement,
-                                        token CancellationToken) Task[CallbackReply] {
+    private func QueueShellPrompt(session SessionScope, route ForwardEffect, args JsonElement,
+                                  token CancellationToken) Task[CallbackReply] {
         if args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("requestId", out let value) ||
             value.ValueKind != JsonValueKind.String || String.IsNullOrEmpty(value.GetString()) {
             throw ArgumentException("Shell authentication requires a request id.", nameof(args))
@@ -76,8 +76,12 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         let id = value.GetString()!!
         let slot = session.State.Get(shellPromptsKey)
         if route.ShellPrompt == ShellPromptPhase.Dismissal {
-            let target = if slot.TryGet(out let bindings) { bindings.Take(id) } else { nil }
-            return SendRequestAsync(target ?? throw OutboundCallback.ClosedError(), route.Method, args, token)
+            if !slot.TryGet(out let bindings) { throw OutboundCallback.ClosedError() }
+            lock bindings.Gate {
+                let target = bindings.TakeLocked(id) ?? throw OutboundCallback.ClosedError()
+                let (_, pending) = QueueRequest(target, route.Method, args, token)
+                return pending
+            }
         }
 
         let selected = FindCapability(session, route.Capability) ?? throw FallThrough()
@@ -92,7 +96,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
             try {
                 let (accepted, pending) = QueueRequest(selected, route.Method, args, token)
                 queued = accepted
-                return AwaitRequestAsync(pending)
+                return pending
             } finally {
                 if !queued { let _ = prompts.Pending.Remove(id) }
             }
@@ -101,7 +105,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
 
     internal func ForgetShellPrompt(session SessionScope, requestId string) {
         if session.State.Get(shellPromptsKey).TryGet(out let prompts) {
-            let _ = prompts.Take(requestId)
+            lock prompts.Gate { let _ = prompts.Pending.Remove(requestId) }
         }
     }
 
@@ -132,11 +136,9 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         internal let Pending Dictionary[string, WeakReference[SessionAttachment]] =
             Dictionary[string, WeakReference[SessionAttachment]](StringComparer.Ordinal)
 
-        internal func Take(id string) SessionAttachment? {
-            lock Gate {
-                if Pending.Remove(id, out let found) && found.TryGetTarget(out let target) { return target }
-                return nil
-            }
+        internal func TakeLocked(id string) SessionAttachment? {
+            if Pending.Remove(id, out let found) && found.TryGetTarget(out let target) { return target }
+            return nil
         }
     }
 

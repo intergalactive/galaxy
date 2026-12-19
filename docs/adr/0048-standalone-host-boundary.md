@@ -29,6 +29,8 @@ boundary without exposing the effects owned by later features.
   dismissal consumes the attachment generation pinned by the prompt's request
   ID, not the current provider. A prompt that never enters the writer queue
   releases its pin; cancellation or failure after enqueue preserves it. A
+  dismissal removes the pin and queues its frame under the same gate, so a
+  replacement prompt with the same ID cannot overtake it. A
   detached and reattached connection does not revive that attachment. The shell
   feature retires pins for operations that end without a dismissal.
 - The standalone host registers the push delivery path on session adoption.

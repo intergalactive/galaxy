@@ -28,7 +28,7 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 | Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. Required keys and keys named by `dependentRequired` must be generated properties or preserved as extension data, including on object references. |
 | String literal | Use a string `const` or a singleton string `enum`. A declared type must be `"string"`. Do not combine a literal with a multi-value enum or intersect it with another shape or choice. |
 | Enumeration | Use a string `enum` with at least two distinct values, or `type: "string"` with `x-extensible-enum` to list known values without restricting the wire to them. |
-| Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints. |
+| Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints; declare `dependentRequired` on the applicable variants, not on a union alias. |
 | Composition | Use a definition with a single shared base `$ref` and its own object properties. Write the own properties on the definition or in a separate `allOf` part. Do not redeclare a base property. If a composition uses typed `additionalProperties`, it may have only one restricting `additionalProperties` declaration. Put the complete value schema there; explicit `true` elsewhere does not restrict it. |
 | Nullable | Use a primitive type paired with `"null"` in `type`, or `anyOf: [{"$ref": "…"}, {"type": "null"}]` for a reference. Do not narrow a nullable reference choice with outer assertions. Nullable RPC parameters remain unsupported; nullable members and results are supported. |
 | Constraints | Value constraints such as `minimum`, `pattern`, `maxLength`, `format` and `minItems` do not select generated types. The generator does not validate instances. References outside opaque members use same-document pointer fragments. |
@@ -51,6 +51,9 @@ the variants, not only at the document root. Lint rejects root members whose
 types, fields, or requiredness are not represented in every applicable
 generated event. The shared `data` marker belongs on `SessionEventEnvelope`;
 declare payload constraints on the variants themselves.
+Root `dependentRequired` may reference extension keys only if every
+applicable projection preserves them. Private event bookkeeping is never
+preserved as extension data.
 
 Every event dispatch branch must use `SessionEventEnvelope` as its single
 `allOf` base reference. The envelope must declare and require `type` and

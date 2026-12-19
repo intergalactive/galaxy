@@ -43,6 +43,12 @@ func EventVariantProperties(references ApiReferences, variant JsonElement, envel
     return default(JsonElement)
 }
 
+func EventVariantPreservesExtras(references ApiReferences, variant JsonElement, envelope JsonElement) bool {
+    let own = EventVariantProperties(references, variant, envelope)
+    return (Field(variant, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object) ||
+           (Field(own, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object)
+}
+
 func EventTag(references ApiReferences, container JsonElement, branch JsonElement, name string) StringLiteralResolution {
     let anchor = references.UpdateDynamicAnchor(container, nil)
     if HasDiscriminatorMapConstraint(references, container, nil, name, skipChoice: true) ||

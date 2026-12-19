@@ -345,7 +345,7 @@ public class GenerationTests {
             }
             let schemaDir = Path.Combine(fixture, "schema")
             Assert.Empty(ContractGenerator.Generate(schemaDir, Path.Combine(project, "Generated")))
-            let inputs = SchemaInputs(schemaDir, false, true)
+            let inputs = SchemaLint.LoadForGeneration(schemaDir)
             let leaves = RpcMethods(inputs.Documents["api.schema.json"], inputs.References)
             let expected = leaves.Select(leaf -> "native route ${leaf.Scope} ${leaf.Method} ${string.Join("|", leaf.Path.Split('.'))}")
             let jitDir = Path.Combine(root, "jit")

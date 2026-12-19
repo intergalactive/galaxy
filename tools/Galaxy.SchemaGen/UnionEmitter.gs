@@ -103,9 +103,7 @@ internal partial class WireEmitter {
                     }
                 }
                 let variant = ResolveSchema(references, found.Envelope)
-                let ownSite = EventVariantProperties(references, variant, envelope)
-                let extras = (Field(variant, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object) ||
-                             (Field(ownSite, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object)
+                let extras = EventVariantPreservesExtras(references, variant, envelope)
                 if own.Fields.Count > 0 || extras {
                     own.Required.UnionWith(declared.Required)
                     variantFields.Add(tag, EventVariantEnvelope(own, extras))

@@ -171,19 +171,27 @@ internal shared class GenerationProfile {
     private func CheckEventRoot(document JsonElement, envelope JsonElement, common ObjectShape, variants HashSet[JsonElement],
                                 references ApiReferences, errors List[string]) {
         let root = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
-        let projections = List[ObjectShape]()
+        let projections = List[(ObjectShape, bool)]()
+        // The generated shared envelope always has named fields, even in legacy bundles.
+        let sharedExtras = common.RequiresRawAdditional() ||
+                           (common.Additional.ValueKind is JsonValueKind.True or JsonValueKind.Object)
         for variant in variants {
-            projections.Add(if EventMarkers(references, variant).Internal { common }
-                else { ObjectShape(references, variant, unconditionalOnly: true, opaqueRaw: true) })
+            if EventMarkers(references, variant).Internal {
+                projections.Add((common, sharedExtras))
+            } else {
+                let shape = ObjectShape(references, variant, unconditionalOnly: true, opaqueRaw: true)
+                projections.Add((shape, sharedExtras || EventVariantPreservesExtras(references, variant, envelope)))
+            }
         }
         if projections.Count == 0 || Field(document, "events").ValueKind == JsonValueKind.Object {
-            projections.Add(common)
+            projections.Add((common, sharedExtras))
         }
         let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
         for (wire, declarations) in root.Declarations {
             for (field, _, anchor) in declarations {
                 let projected = if wire == "data" { field.Equals(common.Fields.GetValueOrDefault(wire)) }
-                    else { projections.All(shape -> {
+                    else { projections.All(projection -> {
+                        let shape = projection.Item1
                         let owner = if common.Fields.ContainsKey(wire) { common } else { shape }
                         return owner.Fields.TryGetValue(wire, out let other) &&
                             (!root.Required.Contains(wire) || shape.Required.Contains(wire)) &&
@@ -208,12 +216,15 @@ internal shared class GenerationProfile {
                 for i in Enumerable.Range(0, required.GetArrayLength()) {
                     let wire = required[i].GetString()!!
                     if !root.Fields.ContainsKey(wire) &&
-                       !projections.All(shape -> shape.Fields.ContainsKey(wire) && shape.Required.Contains(wire)) {
+                       !projections.All(projection -> projection.Item1.Fields.ContainsKey(wire) && projection.Item1.Required.Contains(wire)) {
                         Error(errors, "$path/required/$i", "root event requirement is not projected; declare it on SessionEventEnvelope or the applicable variants")
                     }
                 }
             }
-            CheckProjectedDependencies(references, site, wire -> projections.All(shape -> shape.Fields.ContainsKey(wire)), errors)
+            CheckProjectedDependencies(references, site, wire -> projections.All(projection ->
+                projection.Item1.Fields.ContainsKey(wire) || (projection.Item2 &&
+                    !wire.StartsWith("__galaxy", StringComparison.Ordinal) &&
+                    !(wire is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory"))), errors)
         }
     }
 
@@ -336,6 +347,10 @@ internal shared class GenerationProfile {
 
     private func CheckRepresentation(references ApiReferences, node JsonElement, path string, errors List[string]) {
         let resolved = ResolveSchema(references, node)
+        if !node.Equals(resolved) && !IsRawJson(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array &&
+           Field(node, "dependentRequired").ValueKind == JsonValueKind.Object {
+            Error(errors, "$path/dependentRequired", "dependentRequired cannot constrain an alias of a discriminated union; declare it on the applicable variants")
+        }
         if !node.Equals(resolved) && !IsRawJson(resolved) && Field(resolved, "anyOf").ValueKind == JsonValueKind.Array {
             for field in node.EnumerateObject() {
                 if IsValueConstraint(field.Name) {

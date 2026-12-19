@@ -71,6 +71,17 @@ public class AuthoringProfileTests {
         Assert.StartsWith("SG028 session-events.schema.json#/dependentRequired/type:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
 
+        let envelope = root["definitions"]!!["SessionEventEnvelope"]!!
+        envelope["additionalProperties"] = JsonValue.Create(true)
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        root["dependentRequired"] = JsonNode.Parse("{\"type\":[\"galaxyArchive\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/dependentRequired/type:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let _ = envelope.AsObject().Remove("additionalProperties")
         root["dependentRequired"] = JsonNode.Parse("{\"type\":[\"agentId\"]}")
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
@@ -328,6 +339,25 @@ public class AuthoringProfileTests {
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
 
         record["additionalProperties"] = JsonValue.Create(true)
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Fact
+    public func DependentRequiredMustBeDeclaredOnUnionVariantsNotTheirAlias() {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!
+        definitions["Choice"] = JsonNode.Parse("{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/First\"},{\"$$ref\":\"#/definitions/Second\"}]}")
+        definitions["First"] = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"kind\"]," +
+            "\"properties\":{\"kind\":{\"const\":\"first\"},\"detail\":{\"type\":\"string\"}}}")
+        definitions["Second"] = JsonNode.Parse("{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"second\"}}}")
+        let alias = JsonNode.Parse("{\"$$ref\":\"#/definitions/Choice\",\"dependentRequired\":{\"kind\":[\"detail\"]}}")!!.AsObject()
+        definitions["ChoiceAlias"] = alias
+        fixture.Save()
+        Assert.StartsWith("SG028 api.schema.json#/definitions/ChoiceAlias/dependentRequired:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let _ = alias.Remove("dependentRequired")
         fixture.Save()
         Assert.Empty(SchemaLint.Check(fixture.Dir))
     }

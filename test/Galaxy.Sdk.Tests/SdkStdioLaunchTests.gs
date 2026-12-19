@@ -1,0 +1,132 @@
+package Galaxy.Sdk.Tests
+
+import Galaxy.Base.Strings
+import Galaxy.Sdk
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.IO
+import System.Runtime.InteropServices
+import Xunit
+
+public class SdkStdioLaunchTests {
+    @Fact
+    public func BuildsDefaultAndConfiguredArgv() {
+        let data = Path.Combine(AppContext.BaseDirectory, "data with spaces")
+        let configs = []string{Path.Combine(data, "first"), Path.Combine(data, "second")}
+        let defaults = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SessionIdleTimeoutSeconds: 0})
+        Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"},
+            SdkLaunchArguments.BuildStdio(defaults.Configuration))
+
+        let configured = GalaxyClient(GalaxyClientOptions{
+            Connection: RuntimeConnection.ForStdio(args: []string{"--offline"}, framing: RuntimeFraming.Ndjson),
+            DataDirectory: data, ConfigSources: configs, ProxyMode: ProxyMode.Ambient,
+            LogLevel: RuntimeLogLevel.Warning, SessionIdleTimeoutSeconds: 17
+        })
+        Assert.Equal([]string{"--offline", "--stdio", "--framing", "ndjson", "--data-dir", data,
+            "--config-source", configs[0], "--config-source", configs[1], "--secret-store", "memory",
+            "--proxy-mode", "ambient", "--log-level", "warning", "--session-idle-timeout", "17"},
+            SdkLaunchArguments.BuildStdio(configured.Configuration))
+    }
+
+    @Fact
+    public func SelectedFramingOverridesConflictingExtraArguments() {
+        let data = AppContext.BaseDirectory
+        let client = GalaxyClient(GalaxyClientOptions{
+            DataDirectory: data,
+            Connection: RuntimeConnection.ForStdio(args: []string{"--framing", "ndjson"}, framing: RuntimeFraming.ContentLength)
+        })
+        Assert.Equal([]string{"--framing", "ndjson", "--stdio", "--framing", "content-length", "--data-dir", data,
+            "--secret-store", "memory"}, SdkLaunchArguments.BuildStdio(client.Configuration))
+    }
+
+    @Fact
+    public func MapsSecretStoresWithoutKeyArguments() {
+        let data = AppContext.BaseDirectory
+        let rows = [](SecretStore, string){
+            (SecretStore(SecretStoreKind.Memory), "memory"),
+            (SecretStore(SecretStoreKind.File), "file"),
+            (SecretStore(SecretStoreKind.OsKeychain), "os-keychain"),
+            (SecretStore(SecretStoreKind.EncryptedFile, SecretStoreKey(SecretStoreKeyKind.File, file: Path.Combine(data, "key"))),
+                "encrypted-file")
+        }
+        for (store, token) in rows {
+            let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SecretStore: store})
+            Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", token},
+                SdkLaunchArguments.BuildStdio(client.Configuration))
+        }
+    }
+
+    @Fact
+    public func PrefersExplicitPathThenBundleAndUsesThreePipes() {
+        let data = AppContext.BaseDirectory
+        let explicitPath = Path.Combine(data, "explicit")
+        let bundle = Path.Combine(data, "bundle")
+        let defaultClient = GalaxyClient(GalaxyClientOptions{DataDirectory: data})
+        let explicitClient = GalaxyClient(GalaxyClientOptions{
+            DataDirectory: data, Connection: RuntimeConnection.ForStdio(path: explicitPath)
+        })
+        let start = SdkStdioLaunch.Prepare(explicitClient.Configuration, bundledRuntime: bundle).StartInfo
+        Assert.Equal(explicitPath, start.FileName)
+        Assert.Equal(bundle, SdkStdioLaunch.Prepare(defaultClient.Configuration, bundledRuntime: bundle).StartInfo.FileName)
+        Assert.Equal(Directory.GetCurrentDirectory(), start.WorkingDirectory)
+        Assert.False(start.UseShellExecute)
+        Assert.True(start.RedirectStandardInput && start.RedirectStandardOutput && start.RedirectStandardError)
+    }
+
+    @Fact
+    public func MissingAndNonDirectoryCwdFailBeforeSpawn() {
+        let cwd = AppContext.BaseDirectory
+        for invalid in []string{Path.Combine(cwd, "missing-" + Guid.NewGuid().ToString("N")), typeof(GalaxyClient).Assembly.Location} {
+            let client = ClientWithCwd(invalid)
+            let error = Assert.Throws[GalaxyStartupException](() -> { using let _ = client.SpawnStdio() })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_005, []StringSlot{StringSlot("path", invalid)}), error.Message)
+            Assert.Equal("Working directory $invalid does not exist or is not a directory", error.Message)
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Uses Unix directory search permissions.")
+    public func NonEnterableUnixCwdFailsBeforeSpawn() {
+        if OperatingSystem.IsWindows() { return }
+        // Root can enter directories without execute permission.
+        if EffectiveUid() == 0 { return }
+        let cwd = Path.Combine(AppContext.BaseDirectory, "cwd-" + Guid.NewGuid().ToString("N"))
+        let _ = Directory.CreateDirectory(cwd)
+        try {
+            File.SetUnixFileMode(cwd, UnixFileMode.UserRead | UnixFileMode.UserWrite)
+            let client = ClientWithCwd(cwd)
+            let error = Assert.Throws[GalaxyStartupException](() -> { using let _ = client.SpawnStdio() })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_006, []StringSlot{StringSlot("path", cwd)}), error.Message)
+            Assert.Equal("Working directory $cwd cannot be entered", error.Message)
+        } finally {
+            File.SetUnixFileMode(cwd, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            Directory.Delete(cwd)
+        }
+    }
+
+    @Fact
+    public func WindowsKeepsOrdinalFirstInheritedValueAndWarnsOnce() {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: AppContext.BaseDirectory})
+        let warnings = List[string]()
+        let parent = Dictionary[string, string](StringComparer.Ordinal)
+        parent.Add("Path", "losing-canary")
+        parent.Add("PATH", "winning-canary")
+        parent.Add("path", "also-losing-canary")
+        parent.Add("gALAXY_ASKPASS_ENDPOINT", "removed-canary")
+        let environment = SdkStdioLaunch.BuildEnvironment(client.Configuration, true, warnings.Add, parent)
+        Assert.Equal("winning-canary", environment["PATH"])
+        Assert.False(environment.ContainsKey("Path"))
+        Assert.False(environment.ContainsKey("GALAXY_ASKPASS_ENDPOINT"))
+        Assert.Equal("PATH", Assert.Single(warnings))
+    }
+
+    private func ClientWithCwd(cwd string) GalaxyClient -> GalaxyClient(GalaxyClientOptions{
+        WorkingDirectory: cwd, DataDirectory: AppContext.BaseDirectory,
+        Connection: RuntimeConnection.ForStdio(path: Path.Combine(AppContext.BaseDirectory, "unused-runtime"))
+    })
+
+    shared {
+        @DllImport("libc", EntryPoint: "geteuid")
+        private func EffectiveUid() uint32;
+    }
+}

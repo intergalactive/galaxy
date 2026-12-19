@@ -32,9 +32,15 @@ before publishing output, changing the current directory, or starting a host.
   documented values, including both proxy modes; their effects belong to launch.
   A data directory must already exist and belong to the current user; on Unix
   its group and other permission bits must be clear. On Windows, the wrapper
-  rejects a missing DACL or an access grant to any principal other than the
-  owner, Local System or built-in Administrators, including inherited ACEs.
-  Windows uses the same S01-037 diagnostic. Path preflight does not
+  rejects a missing DACL or an allow ACE that grants any right on the
+  directory to a principal other than the owner, Local System or built-in
+  Administrators. This includes inherited ACEs that apply to the directory
+  itself, but ignores `InheritOnly` ACEs such as `CREATOR OWNER` templates.
+  Deny ACEs do not offset allow ACEs; the scan fails closed rather than
+  computing effective access. Windows uses the same S01-037 diagnostic.
+  This is the interim policy pending
+  [intergalactive/galaxy#111](https://github.com/intergalactive/galaxy/issues/111).
+  Path preflight does not
   open or pin the directory for subsequent startup. It does not probe the OS
   keychain or open a secret store.
 - Use ordinal flag and value spellings. Where the contract is silent about

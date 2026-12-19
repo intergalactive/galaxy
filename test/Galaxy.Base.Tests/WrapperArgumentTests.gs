@@ -155,6 +155,27 @@ public class WrapperArgumentTests {
             "unsafe data directory '$escaped': it must be owned by the current user and not accessible to group or others")
     }
 
+    @OsFact(TestOs.Windows, "Needs Windows discretionary ACLs.")
+    public func WindowsLaunchValidationAcceptsInheritOnlyCreatorOwner() {
+        if !OperatingSystem.IsWindows() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        let dir = DirectoryInfo(PrivateDataDirectory(temp))
+        let creator = SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, nil)
+        let access = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Access)
+        access.AddAccessRule(FileSystemAccessRule(creator, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly,
+            AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(dir, access)
+
+        let rules = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Access)
+            .GetAccessRules(true, false, typeof(SecurityIdentifier))
+        Assert.Contains(rules.Cast[FileSystemAccessRule](), rule ->
+            rule.IdentityReference.Equals(creator) && rule.PropagationFlags == PropagationFlags.InheritOnly)
+        let (plan, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", dir.FullName})
+        Assert.Null(diagnostic)
+        Assert.NotNull(plan)
+    }
+
     @Fact
     public func TransportConflictOrderIsIndependentOfScanOrder() {
         let stdio = WrapperTransport.Stdio

@@ -39,8 +39,9 @@ public shared class LaunchDirectory {
         if owner == nil || !owner.Equals(identity.User) || dacl == nil { return false }
 
         for i in 0 ... dacl.Count {
-            // Inherited and inherit-only grants can expose the directory or the state written beneath it.
-            if let ace = dacl[i] as QualifiedAce {
+            let entry = dacl[i]
+            if (entry.AceFlags & AceFlags.InheritOnly) != AceFlags.None { continue }
+            if let ace = entry as QualifiedAce {
                 if ace.AceQualifier != AceQualifier.AccessAllowed || ace.AccessMask == 0 { continue }
                 let principal = ace.SecurityIdentifier
                 if !principal.Equals(owner) && !principal.IsWellKnown(WellKnownSidType.LocalSystemSid) &&

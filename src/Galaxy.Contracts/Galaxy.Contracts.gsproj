@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Galaxy.Runtime.Core" />
     <!-- Compile isolated build outputs, not the committed golden copy. -->
     <Compile Remove="Generated/**/*.gs" />
     <!-- Capture the host tool's actual output path, including custom artifact layouts. -->

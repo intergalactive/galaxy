@@ -1,3 +1,4 @@
 # Explicit bounded one-shot allowlist for synchronous blocking waits and polling loops in product assemblies.
 # Format: <Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>
 # Keep active entries sorted ordinally and LF-terminated. Empty means zero blocking waits or polling loops are permitted.
+Galaxy.Base|Galaxy.Base.IO.AtomicFileWriter|WaitForWindowsRetry(System.TimeSpan):Void|System.Threading.Thread::Sleep(System.TimeSpan):Void|Synchronous Windows rename retry only; at most three delays totaling 300 ms, without a managed lock or task wait (ADR-0032).

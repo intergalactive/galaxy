@@ -26,14 +26,19 @@ func EventTag(references ApiReferences, container JsonElement, branch JsonElemen
 }
 
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
-internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Container JsonElement, ConflictingData bool)
+internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Container JsonElement, ConflictingData bool,
+                                    Declarations List[(JsonElement, JsonElement, JsonElement?)]? = nil)
 
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
+    internal let AllCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
+    internal let VariantDefinitions HashSet[JsonElement] = HashSet[JsonElement]()
     private let seen HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let reportedMembers HashSet[JsonElement] = HashSet[JsonElement]()
     private let receipts SortedSet[string] = SortedSet[string](EventProtocolV1.Internal, StringComparer.Ordinal)
     private let pinned SortedSet[string] = SortedSet[string](EventProtocolV1.AlwaysEphemeral, StringComparer.Ordinal)
+
+    internal func IsAlwaysEphemeral(tag string) bool -> pinned.Contains(tag)
 
     internal func Check(root JsonElement, path string, errors List[string], references ApiReferences) {
         // Values of the events map are payloads, not envelopes. A payload field named
@@ -86,7 +91,13 @@ internal class EventCatalog {
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
             let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), container,
-                shape.RequiresRawField("data") || branchShape.RequiresRawField("data"))
+                shape.RequiresRawField("data") || branchShape.RequiresRawField("data"),
+                payloadShape.Declarations.GetValueOrDefault("data"))
+            if branch.GetPropertyCount() == 1 && Text(branch, "$$ref") != "" {
+                if let target = TryTarget(references, branch, "$$ref", anchor) {
+                    let _ = VariantDefinitions.Add(target)
+                }
+            }
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
     }
@@ -107,6 +118,7 @@ internal class EventCatalog {
             errors.Add("SG031 $path: empty or duplicate event discriminator '$tag'.")
             return
         }
+        AllCases.Add(tag, found)
         let markers = EventMarkers(references, node)
         if receipts.Contains(tag) && !markers.Internal {
             errors.Add("SG033 $path/visibility: '$tag' requires visibility: 'internal'.")

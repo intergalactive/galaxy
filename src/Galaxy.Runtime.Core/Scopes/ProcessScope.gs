@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
+import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
@@ -14,6 +15,7 @@ import System.Collections.Generic
 // instances let tests exercise the same registries without resetting globals.
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
+    internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
     internal let Registries ScopeSlots = ScopeSlots()
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()

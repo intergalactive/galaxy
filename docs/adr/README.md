@@ -39,6 +39,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0017](0017-event-union-record-checks-and-lifecycle-events.md) | Event Union, NativeAOT Record Checks, and Lifecycle/Diagnostic Events | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0019](0019-launch-configuration-and-feature-flags.md) | Explicit launch configuration and feature flags | Accepted | 2026-12-18 |
+| [0021](0021-redaction-filter-and-sink-canary.md) | Redaction Filter and Sink Canary | Accepted | 2026-12-18 |
 | [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
 | [0023](0023-dotnet-sdk-options-validation-and-errors.md) | .NET SDK Package, Options Validation, and Errors | Accepted | 2026-12-18 |
 | [0024](0024-content-length-and-ndjson-framing.md) | Content-Length and NDJSON framing | Accepted | 2026-12-18 |

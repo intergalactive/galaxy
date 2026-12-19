@@ -19,8 +19,10 @@ transport switches or process lifecycle.
   configuration, and value validation in the same order. The embedded host
   wraps the catalog reason in S01-026; the executable keeps its own prefix.
 - The caller joins one runtime-owned thread without holding a registry or
-  session lock. The thread captures the environment, configures logging and
-  constructs the standalone-host engine. The environment and launch settings,
+  session lock. If interrupted, the caller keeps joining, returns the worker's
+  actual result, and restores the pending interrupt. The thread captures the
+  environment, stages logging and constructs the standalone-host engine.
+  The environment and launch settings,
   UUID v4 instance identity, and host and server IDs are installed before the
   engine is visible in the process tables. Construction failure publishes no
   server. This exposes one reviewed startup operation, not the scope tables.
@@ -29,7 +31,8 @@ transport switches or process lifecycle.
   architecture check permits only the snapshot's direct call. It confers no
   new environment-based configuration. Reject Windows override key collisions,
   use upper-case keys, and select the ordinal-first process spelling while
-  logging one warning per duplicate key without values. Invalid entries are
+  emitting one redacted stderr warning per duplicate key without values,
+  even when the runtime log ceiling would suppress warnings. Invalid entries are
   discarded; no variable is copied to another name.
 - The launcher creates the data directory. Session state and disposable caches
   resolve to `session-state` and `cache` beneath it regardless of the host
@@ -43,7 +46,10 @@ transport switches or process lifecycle.
   The explicit file-logging bit enables the process sink unless the level is
   `none`. File-sink setup failures emit S01-027 and startup continues without
   file logging. A missing directory is never created by embedded startup;
-  the file sink can initialize when the launcher supplies it. Embedded engine
+  the file sink can initialize when the launcher supplies it. Only a
+  constructed engine publishes the staged sinks and level and enables their
+  background file maintenance. Failed construction releases sink reservations
+  before returning and leaves the previous logger unchanged. Embedded engine
   cleanup drains the sinks that startup registered. The existing executable's
   serving and shutdown integration remain separate.
 

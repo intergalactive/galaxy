@@ -138,16 +138,87 @@ public class EmbeddedHostStartTests {
     }
 
     @Fact
-    public async func EngineConstructionFailureReportsItsReasonAndPublishesNoIds() Task {
+    public async func EngineConstructionFailurePreservesLoggingAndAllowsFileLoggingOnRetry() Task {
         using let temp = TestTempDirectory("embedded-construction-failure")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        var attempts = 0
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
-            FailingRegistrar()))
+            StartRegistrar(() -> {
+                attempts++
+                if attempts == 1 { throw InvalidOperationException("injected engine failure") }
+            })))
         using let errors = StringWriter()
-        Assert.Equal(0U, await Start(process, []string{"--data-dir=$data"}, errors))
+        Assert.Equal(0U, await Start(process, []string{"--data-dir=$data", "--log-level=error"}, errors,
+            options: EmbeddedHostStart.FileLoggingOption))
         Assert.Equal("Failed to configure standalone runtime: injected engine failure" + Environment.NewLine, errors.ToString())
         Assert.Null(process.FindServer(1U))
         Assert.Null(process.FindHost(1U))
+        using let processLog = StringWriter()
+        Assert.True(process.Logging.TryRegisterStderr(processLog))
+        process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "prior info ceiling remains")
+        try {
+            using let retryErrors = StringWriter()
+            let id = await Start(process, []string{"--data-dir=$data"}, retryErrors, options: EmbeddedHostStart.FileLoggingOption)
+            Assert.NotEqual(0U, id)
+            let engine = process.FindServer(id)!!
+            let logDirectory = Path.Combine(data, "logs")
+            try {
+                Assert.Equal("", retryErrors.ToString())
+                let config = await Connect(process, id)
+                Assert.True(config.GetProperty("logging").GetProperty("fileLogging").GetBoolean())
+                let _ = Directory.CreateDirectory(logDirectory)
+                process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "file logger started on retry")
+            } finally {
+                await engine.DisposeAsync().AsTask().WaitAsync(limit)
+            }
+            let log = Assert.Single(Directory.GetFiles(logDirectory, "process-*.log"))
+            Assert.Contains("file logger started on retry", File.ReadAllText(log), StringComparison.Ordinal)
+        } finally {
+            await process.Logging.StopStderrAsync().WaitAsync(limit)
+        }
+        Assert.Contains("prior info ceiling remains", processLog.ToString(), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func InterruptedCallerWaitsForPublicationAndRetainsPendingInterrupt() Task {
+        using let temp = TestTempDirectory("embedded-interrupted-start")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        using let releaseWorker = ManualResetEventSlim()
+        let starting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let callerReady = TaskCompletionSource[Thread](TaskCreationOptions.RunContinuationsAsynchronously)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            StartRegistrar(() -> {
+                starting.SetResult()
+                if !releaseWorker.Wait(limit) { throw TimeoutException("startup gate did not open") }
+            })))
+        using let errors = StringWriter()
+        let call = TestLiveness.RunDedicated(() -> {
+            callerReady.SetResult(Thread.CurrentThread)
+            let id = EmbeddedHostStart.Start(process, Encode([]string{"--data-dir=$data"}), nil, 0U, errors,
+                EnvironmentKnobRegistry.Process, TimeProvider.System)
+            var interrupted = false
+            try { Thread.Sleep(1) } catch (ThreadInterruptedException) { interrupted = true }
+            return (id, interrupted)
+        })
+        try {
+            await starting.Task.WaitAsync(limit)
+            let caller = await callerReady.Task.WaitAsync(limit)
+            caller.Interrupt()
+            let held = Task.Delay(TimeSpan.FromMilliseconds(100))
+            Assert.Same(held, await Task.WhenAny(call, held).WaitAsync(limit))
+            Assert.Null(process.FindServer(1U))
+        } finally {
+            releaseWorker.Set()
+        }
+        let (id, interrupted) = await call.WaitAsync(limit)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            Assert.True(interrupted)
+            Assert.Equal("", errors.ToString())
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
     }
 
     @Theory
@@ -253,8 +324,10 @@ public class EmbeddedHostStartTests {
         Assert.Contains("from embedded host", File.ReadAllText(log), StringComparison.Ordinal)
     }
 
-    @OsFact(TestOs.Windows, "Exercises Windows environment key canonicalization.")
-    public async func WindowsSnapshotRejectsOverrideCollisionsAndKeepsOrdinalFirstProcessSpelling() Task {
+    @OsTheory(TestOs.Windows, "Exercises Windows environment key canonicalization.")
+    @InlineData("info")
+    @InlineData("error")
+    public async func WindowsSnapshotRejectsOverrideCollisionsAndKeepsOrdinalFirstProcessSpelling(level string) Task {
         using let temp = TestTempDirectory("embedded-windows-env")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         using let errors = StringWriter()
@@ -265,10 +338,13 @@ public class EmbeddedHostStartTests {
             KeyValuePair[string, string]("Path", "collision-value-mixed"),
             KeyValuePair[string, string]("path", "collision-value-lower"),
             KeyValuePair[string, string]("PATH", "collision-value-upper"),
+            KeyValuePair[string, string]("COLLISION_SECRET", "collision-value-secret-upper"),
+            KeyValuePair[string, string]("Collision_Secret", "collision-value-secret-mixed"),
             KeyValuePair[string, string]("Overridden", "process")
         }
         let process = NewProcess()
-        let id = await Start(process, []string{"--data-dir=$data"}, errors, env: Utf8("{\"overridden\":\"override\"}"),
+        using let secret = process.Redaction.Register("COLLISION_SECRET")
+        let id = await Start(process, []string{"--data-dir=$data", "--log-level=$level"}, errors, env: Utf8("{\"overridden\":\"override\"}"),
             processEnvironment: processValues)
         Assert.NotEqual(0U, id)
         let engine = process.FindServer(id)!!
@@ -281,9 +357,13 @@ public class EmbeddedHostStartTests {
         } finally {
             await engine.DisposeAsync().AsTask().WaitAsync(limit)
         }
-        let warning = Assert.Single(errors.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        Assert.Contains("'PATH'", warning, StringComparison.Ordinal)
-        Assert.DoesNotContain("collision-value-", warning, StringComparison.Ordinal)
+        let warningText = errors.ToString()
+        let warnings = warningText.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        Assert.Equal(2, warnings.Length)
+        let _ = Assert.Single(warnings.Where(line -> line.Contains("'PATH'", StringComparison.Ordinal)))
+        let _ = Assert.Single(warnings.Where(line -> line.Contains("'******'", StringComparison.Ordinal)))
+        Assert.DoesNotContain("COLLISION_SECRET", warningText, StringComparison.Ordinal)
+        Assert.DoesNotContain("collision-value-", warningText, StringComparison.Ordinal)
     }
 
     private async func Connect(process ProcessScope, server uint32) Task[JsonElement] {
@@ -337,8 +417,8 @@ public class EmbeddedHostStartTests {
         public func TakeConnectionToken() string? -> nil
     }
 
-    private class FailingRegistrar : INativeHandlerRegistrar {
+    private class StartRegistrar(onRegister Action) : INativeHandlerRegistrar {
         public prop FeatureId string -> "launch-test"
-        public func RegisterNativeHandlers(registry NativeHandlerRegistry) { throw InvalidOperationException("injected engine failure") }
+        public func RegisterNativeHandlers(registry NativeHandlerRegistry) -> onRegister()
     }
 }

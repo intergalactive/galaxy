@@ -13,12 +13,22 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+internal class StagedHostLogging(level RuntimeLogLevel) {
+    internal let Level RuntimeLogLevel = level
+    internal let FileActivation TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal var Stderr StderrLogSink? = nil
+    internal var File ProcessFileLogSink? = nil
+    internal var FileDebug bool = false
+}
+
 internal class ProcessLogging {
     private let gate object = Object()
     private let redaction RedactionFilter
     private let inSink AsyncLocal[bool] = AsyncLocal[bool]()
     private var stderr StderrLogSink? = nil
     private var file ProcessFileLogSink? = nil
+    private var pendingStderr StagedHostLogging? = nil
+    private var pendingFile StagedHostLogging? = nil
     private var fileDebug bool = false
     private var captureHost int32 = 0
     private var ceiling int32 = RuntimeLogLevels.Rank(RuntimeLogLevel.Info)
@@ -33,7 +43,7 @@ internal class ProcessLogging {
 
     internal func TryRegisterStderr(writer TextWriter) bool {
         lock gate {
-            if stderr != nil { return false }
+            if stderr != nil || pendingStderr != nil { return false }
             Volatile.Write(ref stderr, StderrLogSink(writer, inSink, Drop))
             return true
         }
@@ -41,15 +51,13 @@ internal class ProcessLogging {
 
     internal func TryConfigureFile(dataDirectory string, logDirectory string?, requested bool,
                                   knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                  out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil,
-                                  createDirectory bool = true) bool {
+                                  out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil) bool {
         sink = nil
         if Volatile.Read(in ceiling) == 0 || (!requested && !knobs.ReadRuntimeProcessFileLogging()) { return false }
         lock gate {
-            if file != nil { return false }
+            if file != nil || pendingFile != nil { return false }
             fileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
-            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock,
-                createDirectory: createDirectory)
+            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock)
             let created = ProcessFileLogSink(files, clock, Drop, pidAlive ?? (pid -> ProcessLogFiles.IsProcessAlive(pid)))
             Volatile.Write(ref file, created)
             sink = created
@@ -62,19 +70,77 @@ internal class ProcessLogging {
         return Task.CompletedTask
     }
 
-    internal func StopHostLoggingAsync(ownsStderr bool, ownedFile ProcessFileLogSink?) Task {
-        let stderrCompletion = if ownsStderr { StopStderrAsync() } else { Task.CompletedTask }
-        let completion = if ownedFile != nil { Task.WhenAll(stderrCompletion, ownedFile.StopAsync()) } else { stderrCompletion }
-        return ReleaseHostSinksAsync(completion, ownsStderr, ownedFile)
+    internal func StageHostLogging(level RuntimeLogLevel, writer TextWriter) StagedHostLogging {
+        let staged = StagedHostLogging(level)
+        lock gate {
+            if stderr == nil && pendingStderr == nil {
+                staged.Stderr = StderrLogSink(writer, inSink, Drop)
+                pendingStderr = staged
+            }
+        }
+        return staged
     }
 
-    private async func ReleaseHostSinksAsync(completion Task, ownsStderr bool, ownedFile ProcessFileLogSink?) Task {
+    internal func TryStageHostFile(staged StagedHostLogging, dataDirectory string, logDirectory string,
+                                  knobs EnvironmentKnobRegistry, clock TimeProvider) bool {
+        lock gate {
+            if file != nil || pendingFile != nil { return false }
+            pendingFile = staged
+        }
+        try {
+            staged.FileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
+            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock, createDirectory: false)
+            staged.File = ProcessFileLogSink(files, clock, Drop, ProcessLogFiles.IsProcessAlive, staged.FileActivation.Task)
+            return true
+        } catch (Exception) {
+            lock gate { pendingFile = nil }
+            rethrow
+        }
+    }
+
+    internal func PublishHostLogging(staged StagedHostLogging) {
+        lock gate {
+            if Object.ReferenceEquals(pendingStderr, staged) {
+                Volatile.Write(ref stderr, staged.Stderr)
+                pendingStderr = nil
+            }
+            if Object.ReferenceEquals(pendingFile, staged) {
+                fileDebug = staged.FileDebug
+                Volatile.Write(ref file, staged.File)
+                pendingFile = nil
+            }
+            SetCeiling(staged.Level)
+            let _ = staged.FileActivation.TrySetResult(true)
+        }
+    }
+
+    internal func AbortHostLoggingAsync(staged StagedHostLogging) Task {
+        // A retry can reserve immediately; these unpublished sinks have no producers.
+        lock gate {
+            if Object.ReferenceEquals(pendingStderr, staged) { pendingStderr = nil }
+            if Object.ReferenceEquals(pendingFile, staged) { pendingFile = nil }
+        }
+        let _ = staged.FileActivation.TrySetResult(false)
+        return StopStagedSinksAsync(staged)
+    }
+
+    internal func StopHostLoggingAsync(staged StagedHostLogging) Task {
+        let completion = StopStagedSinksAsync(staged)
+        return ReleaseHostSinksAsync(completion, staged)
+    }
+
+    private func StopStagedSinksAsync(staged StagedHostLogging) Task {
+        let stderrCompletion = if let sink = staged.Stderr { sink.StopAsync() } else { Task.CompletedTask }
+        return if let sink = staged.File { Task.WhenAll(stderrCompletion, sink.StopAsync()) } else { stderrCompletion }
+    }
+
+    private async func ReleaseHostSinksAsync(completion Task, staged StagedHostLogging) Task {
         try {
             await completion.ConfigureAwait(false)
         } finally {
             lock gate {
-                if ownsStderr { Volatile.Write(ref stderr, nil) }
-                if ownedFile != nil && Object.ReferenceEquals(ownedFile, file) { Volatile.Write(ref file, nil) }
+                if Object.ReferenceEquals(staged.Stderr, stderr) { Volatile.Write(ref stderr, nil) }
+                if Object.ReferenceEquals(staged.File, file) { Volatile.Write(ref file, nil) }
             }
         }
     }

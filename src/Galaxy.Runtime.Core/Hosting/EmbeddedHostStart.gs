@@ -50,7 +50,21 @@ internal shared class EmbeddedHostStart {
         }
     }
 
-    private func WaitForStart(worker Thread) { worker.Join() }
+    private func WaitForStart(worker Thread) {
+        var interrupted = false
+        try {
+            for {
+                try {
+                    worker.Join()
+                    break
+                } catch (ThreadInterruptedException) {
+                    interrupted = true
+                }
+            }
+        } finally {
+            if interrupted { Thread.CurrentThread.Interrupt() }
+        }
+    }
 
     private func Decode(argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?, argv List[string],
                         overrides Dictionary[string, string], windows bool) bool {
@@ -100,34 +114,30 @@ internal shared class EmbeddedHostStart {
         let data = launch.DataDirectory!!
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
         let logging = process.Logging
-        logging.SetCeiling(launch.LogLevel)
-        let ownsStderr = logging.TryRegisterStderr(stderr)
-        var file ProcessFileLogSink? = nil
+        for key in duplicateKeys {
+            let safeKey = SafeSlot(process, key)
+            let warning = "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling."
+            WriteDiagnostic(stderr, process.Redaction.RedactRegistered(warning))
+        }
+        let staged = logging.StageHostLogging(launch.LogLevel, stderr)
         try {
             if (options & FileLoggingOption) != 0U && launch.LogLevel != RuntimeLogLevel.None {
                 try {
-                    if !logging.TryConfigureFile(data, logDirectory, true, knobs, clock, out file, createDirectory: false) {
+                    if !logging.TryStageHostFile(staged, data, logDirectory, knobs, clock) {
                         throw InvalidOperationException("The process file logger is already configured.")
                     }
                 } catch (error Exception) {
                     Report(stderr, "S01-027", SafeSlot(process, error.Message), variant: 2)
                 }
             }
-            for key in duplicateKeys {
-                logging.Write(RuntimeLogLevel.Warn, "host.start",
-                    "Duplicate process environment key '${LaunchDiagnostic.Escape(key)}'; keeping the ordinal-first spelling.", clock: clock)
-            }
             let instanceId = Guid.NewGuid()
             let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: launch.LogLevel,
                 logDirectory: logDirectory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
-                fileLoggingEnabled: file != nil)
-            let stopLogging = if ownsStderr || file != nil {
-                Func[Task](() -> logging.StopHostLoggingAsync(ownsStderr, file))
-            } else { nil }
+                fileLoggingEnabled: staged.File != nil)
             return process.OpenEngine(config, clock: clock, environment: environment, runtimeInstanceId: instanceId,
-                stopLogging: stopLogging).ServerId
+                hostLogging: staged).ServerId
         } catch (Exception) {
-            let cleanup = logging.StopHostLoggingAsync(ownsStderr, file)
+            let cleanup = logging.AbortHostLoggingAsync(staged)
             cleanup.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
                 if let fault = cleanup.Exception {
                     Report(stderr, "S01-027", SafeSlot(process, fault.GetBaseException().Message), variant: 3)
@@ -147,9 +157,12 @@ internal shared class EmbeddedHostStart {
 
     private func ReportFailure(stderr TextWriter, reason string) -> Report(stderr, "S01-026", reason)
 
-    private func Report(stderr TextWriter, id string, reason string, variant int32 = 0) {
+    private func Report(stderr TextWriter, id string, reason string, variant int32 = 0) ->
+        WriteDiagnostic(stderr, InterfaceStrings.Format(id, variant, []StringSlot{StringSlot("error", reason)}))
+
+    private func WriteDiagnostic(stderr TextWriter, text string) {
         try {
-            stderr.WriteLine(InterfaceStrings.Format(id, variant, []StringSlot{StringSlot("error", reason)}))
+            stderr.WriteLine(text)
         } catch (Exception) {
             // A broken caller-owned stderr must not replace the operation's failure sentinel.
         }

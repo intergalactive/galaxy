@@ -24,14 +24,17 @@ internal class ProcessFileLogSink {
     private let prune Task
     private let heartbeat ITimer
     private var queuedChars int64
+    private var retentionActive bool
 
-    internal init(files ProcessLogFiles, clock TimeProvider, dropped Action, pidAlive Func[int32, bool]) {
+    internal init(files ProcessLogFiles, clock TimeProvider, dropped Action, pidAlive Func[int32, bool],
+                  activation Task[bool]? = nil) {
         this.files = files
         this.clock = clock
         this.dropped = dropped
+        retentionActive = activation == nil
         heartbeat = clock.CreateTimer((_) -> Touch(), nil, heartbeatInterval, heartbeatInterval)
         worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
-        prune = HostEventWorkers.Start(() -> Task.Run(() -> files.Prune(pidAlive)))
+        prune = HostEventWorkers.Start(() -> Task.Run(() -> PruneWhenActiveAsync(pidAlive, activation)))
     }
 
     internal prop ActivePath string -> files.ActivePath
@@ -56,7 +59,14 @@ internal class ProcessFileLogSink {
     }
 
     private func Touch() {
+        if !Volatile.Read(in retentionActive) { return }
         try { files.Heartbeat() } catch (Exception) {}
+    }
+
+    private async func PruneWhenActiveAsync(pidAlive Func[int32, bool], activation Task[bool]?) Task {
+        if activation != nil && !await activation.ConfigureAwait(false) { return }
+        Volatile.Write(ref retentionActive, true)
+        files.Prune(pidAlive)
     }
 
     private async func DrainAsync() Task {

@@ -33,7 +33,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
-    private let stopLogging Func[Task]?
+    private let hostLogging StagedHostLogging?
     private var loggingClose Task = Task.CompletedTask
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
@@ -56,7 +56,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
-                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, stopLogging Func[Task]?) {
+                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?) {
         Process = process
         SetLaunchConfiguration(launch)
         RuntimeInstanceId = runtimeInstanceId
@@ -68,7 +68,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             CacheDirectory = nil
         }
         if environment != nil { Environment.SetOrThrow(environment) }
-        this.stopLogging = stopLogging
+        this.hostLogging = hostLogging
         ProviderGates = providerGates
         Clock = clock
         Router = router
@@ -278,7 +278,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func BeginLoggingClose() {
-        if let stop = stopLogging { loggingClose = stop() }
+        if let registration = hostLogging { loggingClose = Process.Logging.StopHostLoggingAsync(registration) }
     }
 
     public func Dispose() {

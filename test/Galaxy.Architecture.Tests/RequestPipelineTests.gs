@@ -1,5 +1,6 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
@@ -7,10 +8,12 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Conformance.Peer
 import Galaxy.Contracts
+import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
 import System.IO.Pipelines
+import System.Security.Cryptography
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -19,6 +22,60 @@ import System.Threading.Tasks
 import Xunit
 
 public class RequestPipelineTests {
+    @Fact
+    public async func ProductionPingAndStatusUseTheEngineClockAndBuildIdentity() Task {
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 19, 3, 4, 5, TimeSpan.Zero).AddTicks(1234567L))
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock)
+        let cases = [](string, string){
+            ("{}", "pong"),
+            ("{\"message\":\"\"}", "pong"),
+            ("{\"message\":\"hi\",\"future\":true}", "pong: hi")
+        }
+        var id = 0
+        for item in cases {
+            let (args, message) = item
+            id++
+            await host.SendAsync(RequestBody("$id", "ping", args))
+            let result = (await host.ReadAsync()).GetProperty("result")
+            Assert.Equal(message, result.GetProperty("message").GetString())
+            Assert.Equal("2026-12-19T03:04:05.1234567Z", result.GetProperty("timestamp").GetString())
+            Assert.Equal(1, result.GetProperty("protocolVersion").GetInt32())
+        }
+        await host.SendAsync(RequestBody("4", "status.get", "{\"future\":true}"))
+        let status = (await host.ReadAsync()).GetProperty("result")
+        Assert.Equal(BuildIdentity.Version, status.GetProperty("version").GetString())
+        Assert.Equal(1, status.GetProperty("protocolVersion").GetInt32())
+    }
+
+    @Fact
+    public async func ProductionSchemaRetrievalReturnsTheExactEmbeddedDocumentsAndRejectsOtherNames() Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), contract: NativeRouterTable.All)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        var id = 0
+        for name in []string{"api", "session-events", "lifecycle-diagnostics", "bundle"} {
+            let embedded = if name == "bundle" { ContractSchemaBundle.GetBundleBytes() }
+                else { ContractSchemaBundle.GetDocumentBytes(name) }
+            let digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(embedded))
+            id++
+            await host.SendAsync(RequestBody("$id", "runtime.getSchema", "{\"name\":\"$name\"}"))
+            let result = (await host.ReadAsync()).GetProperty("result")
+            Assert.Equal(name, result.GetProperty("name").GetString())
+            Assert.Equal(digest, result.GetProperty("digest").GetString())
+            Assert.Equal(embedded, Encoding.UTF8.GetBytes(result.GetProperty("schema").GetRawText()))
+            if name == "bundle" {
+                Assert.Equal(digest, engine.Queries!!.BundleDigest)
+            }
+        }
+        for args in []string{"{\"name\":\"remote\"}", "{\"name\":\"api.schema.json\"}", "{}", "{\"name\":7}"} {
+            id++
+            await host.SendAsync(RequestBody("$id", "runtime.getSchema", args))
+            Error(await host.ReadAsync(), "$id", -32602, "Invalid params")
+        }
+    }
+
     @Fact
     public async func SessionRequestsValidateAndStripTheirBindingBeforeInvocation() Task {
         let clock = ManualTimeProvider()

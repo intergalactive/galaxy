@@ -43,6 +43,9 @@ For the layer rules, Core API review process, and registration contract, see
 
 ## Contract schemas
 
+See [server queries](docs/protocol/server-queries.md) for liveness, version
+reporting, and retrieving the embedded contract over JSON-RPC.
+
 Edit the documents in `schema/`, not the generated resources. Validate them or
 inspect a standalone bundle from the repository root:
 

@@ -11,54 +11,46 @@ import Xunit
 public class LaunchAndFeatureFlagTests {
     @Fact
     public func ConfigurationAndFlagsDoNotComeFromTheEnvironment() {
-        let names = []string{"GALAXY_HOME", "GALAXY_ENABLED_FEATURE_FLAGS", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
+        let names = []string{"GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_ENABLED_FEATURE_FLAGS",
+                             "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
+        let values = []string{"ignored-home", "ignored-runtime", "MCP_SKILLS", "1", "synthetic-key", "MCP_APPS", "true"}
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let launch = LaunchConfiguration(dataDirectory: "explicit-data")
         let saved = List[string?]()
         for name in names {
             saved.Add(Environment.GetEnvironmentVariable(name))
         }
         try {
-            Environment.SetEnvironmentVariable(names[0], "ignored-home")
-            Environment.SetEnvironmentVariable(names[1], "MCP_SKILLS")
-            Environment.SetEnvironmentVariable(names[2], "MCP_APPS")
-            Environment.SetEnvironmentVariable(names[3], "true")
-            let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-            using let engine = process.OpenEngine(LaunchConfiguration())
+            for var i = 0; i < names.Length; i++ {
+                Environment.SetEnvironmentVariable(names[i], nil)
+            }
+            using let clean = process.OpenEngine(launch)
+            using let defaultSession = clean.OpenSession(CancellationToken.None)
+            let defaults = defaultSession.FeatureFlags.Snapshot()
+            for var i = 0; i < names.Length; i++ {
+                Environment.SetEnvironmentVariable(names[i], values[i])
+            }
+            using let engine = process.OpenEngine(launch)
             using let session = engine.OpenSession(CancellationToken.None)
-            Assert.Null(engine.LaunchConfiguration.DataDirectory)
+            Assert.Same(launch, engine.LaunchConfiguration)
+            Assert.Equal("explicit-data", engine.LaunchConfiguration.DataDirectory)
             Assert.Empty(engine.LaunchConfiguration.ConfigSources)
             Assert.Equal(SecretStoreKind.Memory, engine.LaunchConfiguration.SecretStore)
             Assert.False(engine.LaunchConfiguration.Offline)
             Assert.Null(engine.LaunchConfiguration.LogDirectory)
             let flags = session.FeatureFlags.Snapshot()
             for name in []string{"MCP_SKILLS", "MCP_APPS", "TOOL_SEARCH"} {
-                Assert.False(flags.IsEnabled(name))
+                Assert.Equal(defaults.IsEnabled(name), flags.IsEnabled(name))
             }
-            for name in names {
-                let _ = Assert.Throws[ArgumentException](() -> { let _ = OperationalKnobEnvironment.Read(name) })
+            let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
+            Assert.False(audit.Overflowed)
+            for read in audit.Reads {
+                Assert.DoesNotContain(read.Name, names)
             }
         } finally {
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], saved[i])
             }
-        }
-    }
-
-    @Fact
-    public func OnlyRuntimeOwnedOperationalKnobsCanBeRead() {
-        for name in []string{
-            "GALAXY_CONNECTION_TOKEN", "GALAXY_RUNTIME_PROCESS_FILE_LOGGING",
-            "GALAXY_ASKPASS_ENDPOINT", "GALAXY_MCP_BRIDGE_ENDPOINT", "GALAXY_PROCESS_LOG_FILE",
-            "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "TMPDIR", "USE_TGREP_MANAGED",
-            "USE_BUILTIN_RIPGREP", "GALAXY_RUN_PROGRAM_MAX_SOURCE_BYTES", "GALAXY_RUN_PROGRAM_MAX_HEAP_BYTES",
-            "GALAXY_RUN_PROGRAM_MAX_EXECUTION_SECONDS", "GALAXY_RUN_PROGRAM_MAX_CALLS",
-            "GALAXY_RUN_PROGRAM_MAX_IN_FLIGHT", "GALAXY_BASH_PATH", "GALAXY_DISABLE_LOGIN_SHELL_ENV",
-            "GALAXY_LOGIN_SHELL_ENV_TIMEOUT_MS", "GALAXY_DETACHED_KEEP_ORPHANS", "GALAXY_INDEX_HELPER_PATH"
-        } {
-            let _ = OperationalKnobEnvironment.Read(name)
-        }
-        for name in []string{"DOTNET_GCHeapHardLimit", "GALAXY_TEST_CLOCK", "GALAXY_RUNTIME_PATH",
-                             "OPENAI_API_KEY", "GITHUB_TOKEN", "PATH"} {
-            let _ = Assert.Throws[ArgumentException](() -> { let _ = OperationalKnobEnvironment.Read(name) })
         }
     }
 

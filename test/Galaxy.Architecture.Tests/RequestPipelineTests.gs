@@ -766,13 +766,13 @@ public class RequestPipelineTests {
         let ownerLocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var disposal Task
         lock engine.SessionGate {
-            disposal = Task.Run(() -> {
+            disposal = Task.Factory.StartNew(() -> {
                 lock ownerGate {
                     ownerLocked.SetResult()
                     registration.Dispose()
                 }
-            })
-            ownerLocked.Task.GetAwaiter().GetResult()
+            }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
+            ownerLocked.Task.WaitAsync(HangLimit).GetAwaiter().GetResult()
             // The owner cannot finish disposal until admission releases SessionGate.
             Assert.Null(RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
             Assert.False(disposal.IsCompleted)
@@ -1497,7 +1497,10 @@ public class RequestPipelineTests {
             }, clock: clock, hooks: hooks)
         using let connection = engine.OpenConnection()
         let host = WireHost(connection, clock: clock,
-            report: diagnostic -> { let _ = diagnostics.Writer.TryWrite(diagnostic) }, timeout: timeout)
+            report: diagnostic -> {
+                clock.ObservePhase(diagnostic.Phase)
+                let _ = diagnostics.Writer.TryWrite(diagnostic)
+            }, timeout: timeout)
         let writer = connection.RequestOutput
         var verified = false
         try {
@@ -1512,19 +1515,19 @@ public class RequestPipelineTests {
             await phase("peer_eof")
             Assert.Equal(ConnectionPhase.Closing, connection.Phase)
             await phase("notification_worker")
-            await clock.ExpectTimer(Limits.NotificationDrainTimeout, timeout, "notification drain")
+            await clock.ExpectTimer(Limits.NotificationDrainTimeout, timeout, "notification_worker")
             Assert.False(requestToken.IsCancellationRequested)
             releaseNotification.SetResult()
             await phase("notification_worker_complete")
             await phase("active_request_grace")
-            await clock.ExpectTimer(Limits.RequestCloseGrace, timeout, "request grace")
+            await clock.ExpectTimer(Limits.RequestCloseGrace, timeout, "active_request_grace")
             await AwaitBarrier(cancelled.Task, timeout, "request cancellation")
             Assert.False(pending.IsCompleted)
             clock.Advance(Limits.RequestCloseGrace)
             await phase("handle_close")
             if cleanupOutcome == "timed_out" {
                 await AwaitBarrier(cleanupStarted.Task, timeout, "cleanup hook entry")
-                await clock.ExpectTimer(Limits.ConnectionCloseCleanupTimeout, timeout, "cleanup")
+                await clock.ExpectTimer(Limits.ConnectionCloseCleanupTimeout, timeout, "handle_close")
                 clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
                 Assert.False(pending.IsCompleted)
                 Assert.False(running.IsCompleted)
@@ -1536,7 +1539,7 @@ public class RequestPipelineTests {
             await AwaitBarrier(CallbackError(pending, -32096, "connection closed"), timeout, "pending callback rejection")
             await phase("active_requests")
             if slowRequest {
-                await clock.ExpectTimer(Limits.RequestDrainTimeout, timeout, "request drain")
+                await clock.ExpectTimer(Limits.RequestDrainTimeout, timeout, "active_requests")
                 clock.Advance(Limits.RequestDrainTimeout - TimeSpan.FromTicks(1))
                 Assert.False(running.IsCompleted)
                 clock.Advance(TimeSpan.FromTicks(1))
@@ -1605,11 +1608,15 @@ public class RequestPipelineTests {
             let shutdown = engine.DisposeAsync(clock).AsTask()
             await callbackEntered.Task.WaitAsync(HangLimit)
             Assert.False(shutdown.IsCompleted)
-            advance = Task.Run(() -> clock.Advance(Limits.ConnectionCloseCleanupTimeout))
+            advance = Task.Factory.StartNew(() -> {
+                clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+                // The blocked reporter must not take the last worker along with the lifetime callback.
+                let _ = releaseCallback.TrySetResult()
+            }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
             await warningEntered.Task.WaitAsync(HangLimit)
             await shutdown.WaitAsync(HangLimit)
         } finally {
-            releaseCallback.SetResult()
+            let _ = releaseCallback.TrySetResult()
             releaseWarning.SetResult()
             await advance.WaitAsync(HangLimit)
         }
@@ -1621,6 +1628,25 @@ public class RequestPipelineTests {
         phases.Add(seen.Phase)
         Assert.True(seen.Phase == expected, "Expected $expected; sequence: ${string.Join(", ", phases)}")
         return seen
+    }
+
+    @Fact
+    public async func RequestDrainTimerBarrierIgnoresEarlierCleanupArm() Task {
+        let clock = TeardownClock()
+        clock.ObservePhase("handle_close")
+        let duration = Limits.RequestDrainTimeout
+        let cleanup = clock.CreateTimer(_ -> {}, nil, Limits.ConnectionCloseCleanupTimeout, Timeout.InfiniteTimeSpan)
+        cleanup.Dispose()
+
+        clock.ObservePhase("active_requests")
+        let armed = clock.ExpectTimer(duration, HangLimit, "active_requests")
+        let passedBeforeArm = armed.IsCompleted
+        let expired = Signal()
+        using let drain = clock.CreateTimer(_ -> expired.SetResult(), nil, duration, Timeout.InfiniteTimeSpan)
+        await armed
+        Assert.False(passedBeforeArm)
+        clock.Advance(duration)
+        Assert.True(expired.Task.IsCompletedSuccessfully)
     }
 
     @Fact
@@ -1796,22 +1822,38 @@ public class RequestPipelineTests {
 
     private class TeardownClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider(DateTimeOffset.MinValue)
-        private let armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+        private let armed Channel[(string, TimeSpan)] = Channel.CreateUnbounded[(string, TimeSpan)]()
+        private var phase string = ""
 
         internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        internal func ObservePhase(name string) -> Volatile.Write(ref phase, name)
         public override func GetTimestamp() int64 -> clock.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
-        internal async func ExpectTimer(duration TimeSpan, timeout TimeSpan? = nil, phase string = "teardown") Task {
-            Assert.Equal(duration, await AwaitBarrier(armed.Reader.ReadAsync().AsTask(), timeout ?? TimeSpan.FromSeconds(10),
-                "the $phase timer to arm"))
+        internal async func ExpectTimer(duration TimeSpan, timeout TimeSpan? = nil, expectedPhase string? = nil) Task {
+            using let cancellation = CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(10))
+            try {
+                for {
+                    let (armedPhase, dueTime) = await armed.Reader.ReadAsync(cancellation.Token).ConfigureAwait(false)
+                    // Cleanup can arm a timer even on success, and its duration matches the request drain's.
+                    if expectedPhase != nil && armedPhase != expectedPhase { continue }
+                    Assert.Equal(duration, dueTime)
+                    return
+                }
+            } catch (failure OperationCanceledException) when (cancellation.IsCancellationRequested) {
+                throw TimeoutException("Timed out waiting for the ${expectedPhase ?? "teardown"} timer to arm.", failure)
+            }
         }
         internal async func WaitForTimer(duration TimeSpan) Task {
-            while await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)) != duration {}
+            for {
+                let (_, dueTime) = await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+                if dueTime == duration { return }
+            }
         }
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let armedPhase = Volatile.Read(in phase)
             let timer = clock.CreateTimer(callback, state, dueTime, period)
-            let _ = armed.Writer.TryWrite(dueTime)
+            let _ = armed.Writer.TryWrite((armedPhase, dueTime))
             return timer
         }
     }

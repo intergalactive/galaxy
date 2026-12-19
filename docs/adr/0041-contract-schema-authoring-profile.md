@@ -60,6 +60,12 @@ to the shared envelope used by legacy payload maps. Private event bookkeeping
 is never preserved as envelope extension data; nested payloads do not apply
 that filter.
 
+Two cases deliberately fail closed. Lint does not infer a narrower event set
+from an `if`/`then` tag guard; declare the dependency key on every applicable
+projection or put the dependency on the intended variant. For a legacy
+envelope, declare dependency keys explicitly even if the converter supplies
+them by default (for example, `parentId`).
+
 Every event dispatch branch must use `SessionEventEnvelope` as its single
 `allOf` base reference. The envelope must declare and require `type` and
 `data`. Lint and generation use the composed object's effective required set:

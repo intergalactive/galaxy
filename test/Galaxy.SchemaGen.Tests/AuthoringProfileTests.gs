@@ -157,6 +157,52 @@ public class AuthoringProfileTests {
     }
 
     @Theory
+    @InlineData("$$ref")
+    @InlineData("$$recursiveRef")
+    public func MissingLocalEventDependencyTargetsFailAllLintGates(keyword string) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = EnvelopeFixture(path)
+        root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRecord")
+        root["definitions"]!!["OpaqueRecord"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":\"#/definitions/Missing\"}]}")
+        File.WriteAllText(path, root.ToJsonString())
+        let expected = "SG023 session-events.schema.json#/definitions/OpaqueRecord/allOf/0/$keyword: " +
+            "unresolved local schema reference '#/definitions/Missing'."
+        let output = Path.Combine(fixture.Dir, "generated")
+        Assert.Equal(expected, Assert.Single(SchemaLint.Check(fixture.Dir)))
+        Assert.Equal(expected, Assert.Single(ContractGenerator.Generate(fixture.Dir, output)))
+        Assert.Equal(expected, Assert.Single(SchemaBundle.Generate(fixture.Dir, "0.1.0", output)))
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func EventDependenciesFollowSiblingRecursiveRefsWithTheirDynamicAnchor(outerAnchor bool) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = EnvelopeFixture(path)
+        root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRecord")
+        let opaque = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"$$id\":\"urn:outer\",\"$$ref\":\"#/$$defs/Inner/$$defs/Probe\"," +
+            "\"$$defs\":{\"Inner\":{\"$$id\":\"urn:inner\",\"$$recursiveAnchor\":true," +
+            "\"dependentRequired\":{\"type\":[\"galaxyArchive\"]},\"$$defs\":{\"Safe\":{\"type\":\"object\"}," +
+            "\"Probe\":{\"$$ref\":\"#/$$defs/Safe\",\"$$recursiveRef\":\"#\"}}}}}")!!
+        opaque["$$recursiveAnchor"] = JsonValue.Create(outerAnchor)
+        root["definitions"]!!["OpaqueRecord"] = opaque
+        File.WriteAllText(path, root.ToJsonString())
+
+        let errors = SchemaLint.Check(fixture.Dir)
+        if outerAnchor {
+            Assert.Empty(errors)
+        } else {
+            Assert.StartsWith("SG028 session-events.schema.json#/definitions/OpaqueRecord/$$defs/Inner/dependentRequired/type:",
+                Assert.Single(errors), StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
     @InlineData("server", "x-protocol-version")
     @InlineData("remoteGateway", "protocolVersion")
     public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string, versionKey string) {

@@ -64,14 +64,19 @@ internal class ApiReferences {
         return position
     }
 
-    internal func CheckLocalTargets(errors List[string]) {
+    internal func CheckLocalTargets(errors List[string], validateRecursiveTargets bool = false) {
         for entry in schemas {
             let node = entry.Key
             for keyword in []string{"$$ref", "$$recursiveRef"} {
                 if node.TryGetProperty(keyword, out let reference) && reference.ValueKind == JsonValueKind.String {
                     let text = reference.GetString()!!
-                    if IsLocalReference(text) && Resolve(node, reference) == nil && UriReference.IsValid(text) {
-                        errors.Add("SG023 ${entry.Value.Path}/$keyword: unresolved local schema reference '$text'.")
+                    if IsLocalReference(text) && UriReference.IsValid(text) {
+                        let target = if validateRecursiveTargets && keyword == "$$recursiveRef" {
+                            ResolveRecursive(node, reference, nil)
+                        } else { Resolve(node, reference) }
+                        if target == nil {
+                            errors.Add("SG023 ${entry.Value.Path}/$keyword: unresolved local schema reference '$text'.")
+                        }
                     }
                 }
             }

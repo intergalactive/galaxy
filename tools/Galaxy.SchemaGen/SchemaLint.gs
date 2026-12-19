@@ -33,6 +33,9 @@ public shared class SchemaLint {
     internal func LoadForGeneration(schemaDir string) SchemaInputs {
         let inputs = SchemaInputs(schemaDir)
         if inputs.Errors.Count == 0 {
+            inputs.References.CheckLocalTargets(inputs.Errors, validateRecursiveTargets: true)
+        }
+        if inputs.Errors.Count == 0 {
             GenerationProfile.Check(inputs)
         }
         inputs.CheckEvents()

@@ -349,8 +349,8 @@ func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?,
         if !seen.Add((site, binding)) { continue }
         sites.Add((site, binding))
         if opaqueRaw && IsRawJson(site) { continue }
-        let keyword = ReferenceKeyword(site)
-        if keyword != "" {
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if Field(site, keyword).ValueKind != JsonValueKind.String { continue }
             let resolved = if !requireReferences { TryTarget(references, site, keyword, binding) }
                            else if opaqueRaw { Target(references, site, keyword, binding) }
                            else { AssertionTarget(references, site, keyword, binding) }

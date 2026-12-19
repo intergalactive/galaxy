@@ -171,9 +171,27 @@ internal shared class SdkUnixSpawn {
         if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
             throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
         }
-        // glibc rejects addclose at or above the current (soft) limit, even for an open fd.
-        let upper = int32(Math.Min(uint64(limits.Current), uint64(int32.MaxValue)))
-        let descriptors = SnapshotLinuxDescriptors(upper)
+        if LinuxUsesGlibc() {
+            // Legacy glibc rejects addclose at or above the soft limit, even for an open fd.
+            CloseGlibcDescriptors(actions, DescriptorBound(limits.Current), stdoutFd, stderrFd, stdinFd)
+        } else {
+            CloseMuslDescriptors(actions, DescriptorBound(limits.Maximum))
+        }
+    }
+
+    private func LinuxUsesGlibc() bool {
+        try {
+            let _ = LinuxGlibcVersion()
+            return true
+        } catch (EntryPointNotFoundException) {
+            return false
+        }
+    }
+
+    private func DescriptorBound(limit nuint) int32 -> int32(Math.Min(uint64(limit), uint64(int32.MaxValue)))
+
+    private func CloseGlibcDescriptors(actions nint, upper int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
+        let descriptors = SnapshotLinuxDescriptors()
         if descriptors == nil {
             for var fd = upper - 1; fd >= 3; fd-- {
                 AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd)
@@ -181,18 +199,32 @@ internal shared class SdkUnixSpawn {
             return
         }
         descriptors.Sort()
-        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
         for var index = descriptors.Count - 1; index >= 0; index-- {
-            AddLinuxCloseIfInherited(actions, descriptors[index], stdoutFd, stderrFd, stdinFd)
+            let fd = descriptors[index]
+            if fd < upper { AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd) }
         }
     }
 
-    private func SnapshotLinuxDescriptors(upper int32) List[int32]? {
+    private func CloseMuslDescriptors(actions nint, upper int32) {
+        let descriptors = SnapshotLinuxDescriptors() ??
+            throw IOException("Could not enumerate descriptors for Linux SDK child isolation.")
+        descriptors.Sort()
+        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
+        // Include descriptors already open above a subsequently lowered hard limit.
+        for var index = descriptors.Count - 1; index >= 0; index-- {
+            let fd = descriptors[index]
+            if fd < upper { break }
+            CheckCloseAction(LinuxClose(actions, fd))
+        }
+        // A range rather than a snapshot also closes descriptors opened concurrently.
+        for var fd = upper - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
+    }
+
+    private func SnapshotLinuxDescriptors() List[int32]? {
         try {
             let descriptors = List[int32]()
             for path in Directory.GetFileSystemEntries("/proc/self/fd") {
-                if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) &&
-                    fd >= 3 && fd < upper {
+                if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) && fd >= 3 {
                     descriptors.Add(fd)
                 }
             }
@@ -243,6 +275,8 @@ internal shared class SdkUnixSpawn {
     private func LinuxClose(actions nint, fd int32) int32;
     @DllImport("libc", EntryPoint: "getrlimit", SetLastError: true)
     private func LinuxGetLimit(resource int32, out limits SdkLinuxFileLimit) int32;
+    @DllImport("libc", EntryPoint: "gnu_get_libc_version")
+    private func LinuxGlibcVersion() nint;
     @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
     private func LinuxDescriptorFlags(fd int32, command int32) int32;
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")

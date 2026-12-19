@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -10,9 +11,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Galaxy.Base.Protocol;
 using Galaxy.Sdk;
+using Microsoft.Win32.SafeHandles;
+using PipeOptions = System.IO.Pipelines.PipeOptions;
 
 if (args is ["--linux-spawn-with-lowered-nofile"] && OperatingSystem.IsLinux())
     return await ProbeSpawnWithLoweredLimitAsync();
+
+if (args is ["--linux-spawn-closes-high-fd"] && OperatingSystem.IsLinux())
+    return await ProbeSpawnClosesHighDescriptorAsync();
 
 var options = new GalaxyClientOptions
 {
@@ -126,17 +132,61 @@ static async Task<int> ProbeSpawnWithLoweredLimitAsync()
     if (LinuxProbe.SetLimit(openFileLimit, ref limits) != 0)
         throw new InvalidOperationException("Could not lower the probe's soft descriptor limit.");
 
-    using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In, HandleInheritability.None);
+    using var pipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
     var output = pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
     var launch = new SdkProcessLaunch("/bin/echo", ["spawned"], false);
     var pid = launch.SpawnUnix(output, output, -1, false);
     pipe.DisposeLocalCopyOfClientHandle();
     using var reader = new StreamReader(pipe);
     var text = await reader.ReadToEndAsync();
-    int result, status;
-    do { result = LinuxProbe.Wait(pid, out status, 0); }
-    while (result == -1 && Marshal.GetLastPInvokeError() == 4);
-    return result == pid && status == 0 && text == "spawned\n" ? 0 : 1;
+    return LinuxProbe.Reap(pid) && text == "spawned\n" ? 0 : 1;
+}
+
+static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
+{
+    if (!LinuxProbe.SupportsClosingAboveSoftLimit())
+        return 0;
+
+    using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+    using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    using var unrelated = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    var unrelatedWriter = unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    int highFd = LinuxProbe.DuplicateInheritable(unrelatedWriter, 0, 256);
+    if (highFd < 0)
+        throw new InvalidOperationException("Could not duplicate the unrelated pipe above descriptor 255.");
+    using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
+    unrelated.DisposeLocalCopyOfClientHandle();
+
+    const int openFileLimit = 7;
+    if (LinuxProbe.GetLimit(openFileLimit, out var limits) != 0)
+        throw new InvalidOperationException("Could not read the probe's descriptor limits.");
+    limits.Current = 128;
+    if (LinuxProbe.SetLimit(openFileLimit, ref limits) != 0)
+        throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
+
+    var launch = new SdkProcessLaunch("/bin/cat", [], true);
+    int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    int pid = launch.SpawnUnix(outputFd, outputFd, input.ClientSafePipeHandle.DangerousGetHandle().ToInt32());
+    try
+    {
+        inherited.Dispose();
+        input.DisposeLocalCopyOfClientHandle();
+        output.DisposeLocalCopyOfClientHandle();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var buffer = new byte[1];
+        if (await unrelated.ReadAsync(buffer, 0, 1, deadline.Token).WaitAsync(deadline.Token) != 0)
+            throw new InvalidOperationException("The unrelated pipe did not reach EOF.");
+        input.WriteByte(42);
+        if (await output.ReadAsync(buffer, 0, 1, deadline.Token).WaitAsync(deadline.Token) != 1 || buffer[0] != 42)
+            throw new InvalidOperationException("The child did not echo stdin after the unrelated pipe reached EOF.");
+    }
+    finally
+    {
+        input.Dispose();
+        if (!LinuxProbe.Reap(pid))
+            throw new InvalidOperationException("The spawned child did not exit successfully.");
+    }
+    return 0;
 }
 
 file static class LinuxProbe
@@ -154,6 +204,26 @@ file static class LinuxProbe
     [DllImport("libc", EntryPoint = "setrlimit", SetLastError = true)]
     internal static extern int SetLimit(int resource, ref FileLimit limit);
 
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    internal static extern int DuplicateInheritable(int fd, int command, int target);
+
+    [DllImport("libc", EntryPoint = "gnu_get_libc_version")]
+    private static extern IntPtr GetGlibcVersion();
+
     [DllImport("libc", EntryPoint = "waitpid", SetLastError = true)]
-    internal static extern int Wait(int pid, out int status, int flags);
+    private static extern int Wait(int pid, out int status, int flags);
+
+    internal static bool SupportsClosingAboveSoftLimit()
+    {
+        try { return Version.Parse(Marshal.PtrToStringAnsi(GetGlibcVersion())!) >= new Version(2, 34); }
+        catch (EntryPointNotFoundException) { return true; } // musl
+    }
+
+    internal static bool Reap(int pid)
+    {
+        int result, status;
+        do { result = Wait(pid, out status, 0); }
+        while (result == -1 && Marshal.GetLastPInvokeError() == 4);
+        return result == pid && status == 0;
+    }
 }

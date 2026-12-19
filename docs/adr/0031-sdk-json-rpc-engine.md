@@ -117,15 +117,21 @@ the child pipe ends and owns reaping. The spawn primitive uses
 It requires a resolved executable path and does not change the parent's
 working directory. Without a stdin pipe the child reads from `/dev/null`.
 After remapping stdio, macOS uses the spawn close-on-exec default and
-Linux uses the libc close-from action when available. Older glibc and musl
-instead snapshot `/proc/self/fd`, or scan below the soft `RLIMIT_NOFILE`
-when `/proc` is unavailable. The fallback adds close actions only for
-open, inheritable descriptors below that limit, excluding the stdio
-sources (which are already close-on-exec). glibc rejects actions at or
-above the soft limit. The fallback can inherit descriptors that were
-already above a lowered soft limit, or that another thread opened
-without close-on-exec during launch. Hosts using the fallback should
-open unrelated descriptors with close-on-exec atomically.
+Linux uses the libc close-from action when available. On musl without
+that action, descending close actions cover the hard `RLIMIT_NOFILE`
+range and descriptors already open above a lowered hard limit. This
+covers concurrent opens within the range and does not depend on the soft
+limit. Without `/proc/self/fd`, this path fails rather than spawning with
+incomplete isolation.
+
+Legacy glibc cannot close descriptors at or above the soft
+`RLIMIT_NOFILE` via spawn file actions, even if they were opened before
+the limit was lowered. Its fallback snapshots `/proc/self/fd` or scans
+below the soft limit when `/proc` is unavailable. It adds close actions
+for inheritable descriptors below that limit, excluding the
+close-on-exec stdio sources. Descriptors opened concurrently without
+close-on-exec can still escape the snapshot. Hosts using legacy glibc
+should open unrelated descriptors with close-on-exec atomically.
 
 The launcher owns the stderr pump and supplies cancellation-aware read and
 echo endpoints. The pump runs during the child's lifetime. Once the launcher

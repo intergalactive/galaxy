@@ -47,13 +47,22 @@ public class SdkProcessLaunchTests {
 
     @Fact
     public async func LinuxLegacySpawnWorksWithASoftLimitBelowTheHardLimit() Task {
+        await RunLinuxProbeAsync("--linux-spawn-with-lowered-nofile")
+    }
+
+    @Fact
+    public async func LinuxSpawnClosesDescriptorsOpenedBeforeTheSoftLimitWasLowered() Task {
+        await RunLinuxProbeAsync("--linux-spawn-closes-high-fd")
+    }
+
+    private async func RunLinuxProbeAsync(argument string) Task {
         if !OperatingSystem.IsLinux() { return }
         let start = ProcessStartInfo{
             FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
             UseShellExecute: false, RedirectStandardError: true
         }
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"))
-        start.ArgumentList.Add("--linux-spawn-with-lowered-nofile")
+        start.ArgumentList.Add(argument)
         using let probe = Process.Start(start) ?? throw InvalidOperationException("Could not start the Linux spawn probe.")
         try {
             await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))

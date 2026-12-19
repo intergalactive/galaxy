@@ -112,11 +112,12 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Order int32 -> 32
 
     private const component string = "[" + ReplayPathTokens.nameCharacters + ".-]+"
-    // Shield quoted text before matching whole whitespace-delimited tokens.
+    // Shield quoted text and reject boundaries after whitespace escaped by an odd run of backslashes.
     private let quotedTextOrRelativePath Regex = Regex(
         "\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*(?:\"|\\\\?(?=[\\r\\n]|\\z))|`[^`\\r\\n]*(?:`|(?=[\\r\\n]|\\z))|" +
         "(?<![" + ReplayPathTokens.nameCharacters + "])'(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])*(?:'|\\\\?(?=[\\r\\n]|\\z))|" +
-        "(?<!\\S)(?<path>" + component + "(?:[\\\\/]" + component + ")+)(?!\\S)",
+        "(?<!\\S)(?<!(?<!\\\\)\\\\(?:\\\\\\\\)*(?:\\r\\n|\\s))" +
+        "(?<path>" + component + "(?:[\\\\/]" + component + ")+)(?!\\S)",
         RegexOptions.CultureInvariant
     )
 

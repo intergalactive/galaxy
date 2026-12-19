@@ -62,6 +62,8 @@ public class ReplayNormalizationBehaviorTests {
             ("escaped quotes inside quoted prose", "\"say \\\"keep a\\b unchanged\\\"\" c\\d", "\"say \\\"keep a\\b unchanged\\\"\" c/d", false),
             ("punctuated tokens", "src(old)\\lib\\App.gs [src]\\lib\\App.gs src\\lib\\App.gs,", "src(old)\\lib\\App.gs [src]\\lib\\App.gs src\\lib\\App.gs,", false),
             ("rooted tokens", "/mnt/data\\literal.txt C:\\x\\y ~\\data\\a \\\\host\\share\\a \\mnt\\data\\a", "/mnt/data\\literal.txt C:\\x\\y ~\\data\\a \\\\host\\share\\a \\mnt\\data\\a", false),
+            ("escaped whitespace continues the rooted token", "cat /mnt/My\\ Dir\\file.txt a\\b", "cat /mnt/My\\ Dir\\file.txt a/b", false),
+            ("escaped backslash leaves whitespace as a boundary", "cat /mnt/My\\\\ Dir\\file.txt", "cat /mnt/My\\\\ Dir/file.txt", false),
             ("colon prefix", "prefix:src\\lib\\App.gs C:x\\y", "prefix:src\\lib\\App.gs C:x\\y", false),
             ("escaped nested tool JSON", nested, nestedExpected, true)
         } {

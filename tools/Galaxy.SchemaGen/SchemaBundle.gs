@@ -10,7 +10,7 @@ import System.Text.Json
 
 public shared class SchemaBundle {
     public func Generate(schemaDir string, runtimeVersion string, outDir string) []string {
-        let inputs = SchemaInputs(schemaDir, false)
+        let inputs = SchemaLint.Load(schemaDir)
         if inputs.Errors.Count > 0 {
             return inputs.Errors.ToArray()
         }

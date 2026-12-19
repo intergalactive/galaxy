@@ -11,22 +11,7 @@ import System.Text.Encodings.Web
 import System.Text.Json
 import System.Text.RegularExpressions
 
-public shared class SuiteJson {
-    // The framing scenarios can contain 1,000 nested payload levels plus the harness envelope.
-    public func Parse(text string) JsonElement {
-        return ConformanceJson.Parse(text, 1100)
-    }
-
-    public func Read(path string) JsonElement {
-        try {
-            return Parse(UTF8Encoding(false, true).GetString(File.ReadAllBytes(path)))
-        } catch (e JsonException) {
-            throw InvalidDataException("$path: ${e.Message}", e)
-        }
-    }
-
-    public func Text(value JsonElement, field string) string -> value.GetProperty(field).GetString()!!
-
+internal shared class ScenarioJson {
     internal func ObservationMilliseconds(limit JsonElement) int32 {
         if !ExactJsonNumber.TryGetNonNegativeInt32(limit, out let ms) {
             throw InvalidDataException("withinMs must be an integer from 0 through 2147483647")
@@ -74,7 +59,7 @@ public shared class SuiteJson {
                 CheckScriptIntegers(peer, "$file: schema validation failed: /peer")
             }
         }
-        return ConformanceJson.WithCanonicalIntegers(scenario, 1100)
+        return ConformanceJson.WithCanonicalIntegers(scenario, SuiteJson.MaxDepth)
     }
 
     private func CheckExpectedCode(expectation JsonElement, path string) {
@@ -200,7 +185,7 @@ public class ConformanceSuite {
 
     private func Validate(schema JsonSchema, file string, scenario bool = false) JsonElement {
         let value = SuiteJson.Read(file)
-        let input = if scenario { SuiteJson.SchemaInput(value, file) } else { value }
+        let input = if scenario { ScenarioJson.SchemaInput(value, file) } else { value }
         let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
         if !result.IsValid {
             let messages = List[string]()

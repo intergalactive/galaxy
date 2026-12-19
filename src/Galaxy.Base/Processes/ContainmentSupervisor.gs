@@ -56,13 +56,18 @@ internal class ContainmentSupervisor : ContainmentBackend {
     }
 
     private func RequestAsync(command string, token CancellationToken) Task[string?] {
-        let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
-        deadline.CancelAfter(TimeSpan.FromSeconds(5))
-        if let shutdown = confirmedShutdown {
-            return FinishRequestAsync(CompletedReplyAsync(shutdown, deadline.Token), deadline)
+        if token.CanBeCanceled {
+            return RequestCoreAsync(command, token)
         }
-        return FinishRequestAsync(CollectReplyAsync(CaptureReplyAsync(QueueRequestAsync(command, deadline.Token)),
-                                                    deadline.Token), deadline)
+        let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        return FinishRequestAsync(RequestCoreAsync(command, deadline.Token), deadline)
+    }
+
+    private func RequestCoreAsync(command string, token CancellationToken) Task[string?] {
+        if let shutdown = confirmedShutdown {
+            return CompletedReplyAsync(shutdown, token)
+        }
+        return CollectReplyAsync(CaptureReplyAsync(QueueRequestAsync(command, token)), token)
     }
 
     private async func QueueRequestAsync(command string, token CancellationToken) Task[string] {
@@ -326,7 +331,9 @@ internal class ContainmentSupervisor : ContainmentBackend {
             IOException("The containment supervisor could not confirm cleanup (exit code $code).")
 
         internal func Client(name string, direction PipeDirection) NamedPipeClientStream {
-            return NamedPipeClientStream(".", name, direction, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+            // The dedicated supervisor uses blocking I/O. On Windows, synchronous
+            // operations on an overlapped pipe wait for ThreadPool completions.
+            return NamedPipeClientStream(".", name, direction, PipeOptions.CurrentUserOnly)
         }
 
         private async func ReadReplyAsync(reader StreamReader, token CancellationToken) Task[string] {

@@ -6,11 +6,63 @@ import System
 import System.Collections.Generic
 import System.ComponentModel
 import System.IO
+import System.IO.Pipes
 import System.Text
+import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class ContainmentDecisionsTests {
+    @Fact
+    public func WindowsSnapshotOmitsExitedRootAndStaleMembersButPreservesUncertainty() {
+        let snapshot = WindowsJobMembers.Format(42, 10, []int32{10, 11, 12, 13}, pid -> switch pid {
+            case 11: WindowsJobMemberState.Gone
+            case 12: WindowsJobMemberState.Live
+            case 13: WindowsJobMemberState.Unknown
+            default: throw InvalidOperationException("The root exit comes from its retained handle.")
+        }, () -> 4U)
+        Assert.Equal("42 12 ?13 -", snapshot)
+
+        let unreconciled = WindowsJobMembers.Format(42, 10, []int32{10}, _ -> throw InvalidOperationException(), () -> 1U)
+        Assert.Equal("42 +", unreconciled)
+    }
+
+    @Fact
+    public async func CancelledObservationLeavesTheExchangeForTheNextRequest() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(30))
+        using let cancellation = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
+        let name = "gx-pc-test-${Guid.NewGuid():N}"
+        using let owner = NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous)
+        using let responder = NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous)
+        let connected = owner.WaitForConnectionAsync(watchdog.Token)
+        await responder.ConnectAsync(watchdog.Token)
+        await connected
+        using let requests = StreamReader(responder)
+        let replies = StreamWriter(responder)
+        replies.AutoFlush = true
+        let writer = StreamWriter(owner)
+        writer.AutoFlush = true
+        let supervisor = ContainmentSupervisor(() -> Task.FromResult(0), owner, Stream.Null, Stream.Null, Stream.Null,
+                                               StreamReader(owner), writer, 10, OperatingSystem.IsWindows())
+        try {
+            let first = supervisor.SnapshotAsync(cancellation.Token)
+            Assert.Equal("list", await requests.ReadLineAsync(watchdog.Token))
+            cancellation.Cancel()
+            let failure = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> first)
+            Assert.Equal(cancellation.Token, failure.CancellationToken)
+
+            let retry = supervisor.SnapshotAsync(watchdog.Token)
+            await replies.WriteLineAsync("- -".AsMemory(), watchdog.Token)
+            Assert.Equal("list", await requests.ReadLineAsync(watchdog.Token))
+            await replies.WriteLineAsync("42 11 -".AsMemory(), watchdog.Token)
+            let observed = await retry
+            Assert.Equal(42, observed.ExitCode)
+            Assert.Equal(11, Assert.Single(observed.Members))
+        } finally {
+            await supervisor.ReleaseAsync()
+        }
+    }
+
     @Theory
     @InlineData(0, true)
     @InlineData(2, true)

@@ -13,11 +13,10 @@ import System.Text
 import System.Threading.Tasks
 
 internal shared class WindowsContainment {
-    private func Snapshot(job SafeFileHandle, process SafeFileHandle) string {
+    private func Snapshot(job SafeFileHandle, process SafeFileHandle, rootPid int32) string {
         let exit = TryExitCode(process)
-        let status = exit?.ToString(CultureInfo.InvariantCulture) ?? "-"
         if exit != nil && ActiveProcesses(job) == 0 {
-            return "$status -"
+            return "${exit.Value.ToString(CultureInfo.InvariantCulture)} -"
         }
         var slots = 16
         for {
@@ -25,13 +24,13 @@ internal shared class WindowsContainment {
             let info = Marshal.AllocHGlobal(size)
             try {
                 if WindowsNative.QueryJob(job, 3, info, uint32(size), 0) != 0 {
-                    let result = StringBuilder(status)
                     let count = Marshal.ReadInt32(info, 4)
+                    let pids = List[int32](count)
                     for i in 0 ... count {
-                        let pid = int32(Marshal.ReadIntPtr(info, 8 + i * IntPtr.Size))
-                        let _ = result.Append(' ').Append(pid.ToString(CultureInfo.InvariantCulture))
+                        pids.Add(int32(Marshal.ReadIntPtr(info, 8 + i * IntPtr.Size)))
                     }
-                    return result.Append(if count == 0 && ActiveProcesses(job) != 0 { " +" } else { " -" }).ToString()
+                    return WindowsJobMembers.Format(exit, rootPid, pids, pid -> ObserveMember(job, pid),
+                                                    () -> ActiveProcesses(job))
                 }
                 if Marshal.GetLastPInvokeError() != 234 {
                     Check(0)
@@ -41,6 +40,25 @@ internal shared class WindowsContainment {
             }
             slots *= 2
         }
+    }
+
+    private func ObserveMember(job SafeFileHandle, pid int32) WindowsJobMemberState {
+        using let member = WindowsNative.OpenProcess(0x00101000, 0, uint32(pid)) // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+        if member.IsInvalid {
+            return if Marshal.GetLastPInvokeError() == 87 { WindowsJobMemberState.Gone } else { WindowsJobMemberState.Unknown }
+        }
+        // Verify the identity using the same open handle we use for the wait.
+        // The PID may have been reused outside this job since enumeration.
+        if WindowsNative.IsProcessInJob(member, job, out let belongs) == 0 {
+            return WindowsJobMemberState.Unknown
+        }
+        if belongs == 0 {
+            return WindowsJobMemberState.Gone
+        }
+        let wait = WindowsNative.WaitForSingleObject(member, 0)
+        return if wait == 0 { WindowsJobMemberState.Gone }
+               else if wait == 258 { WindowsJobMemberState.Live }
+               else { WindowsJobMemberState.Unknown }
     }
 
     internal func TryExitCode(process SafeFileHandle) int32? {
@@ -103,7 +121,7 @@ internal shared class WindowsContainment {
             using let thread = SafeFileHandle(child.Thread, true)
             using let process = SafeFileHandle(child.Process, true)
             writer.WriteLine(child.Pid.ToString(CultureInfo.InvariantCulture))
-            Serve(job, process, reader, writer)
+            Serve(job, process, int32(child.Pid), reader, writer)
             owned = nil
             return (job, 0)
         } catch (ex Exception) {
@@ -154,14 +172,14 @@ internal shared class WindowsContainment {
         return info.ActiveProcesses
     }
 
-    private func Serve(job SafeFileHandle, process SafeFileHandle, reader StreamReader, writer StreamWriter) {
+    private func Serve(job SafeFileHandle, process SafeFileHandle, rootPid int32, reader StreamReader, writer StreamWriter) {
         for {
             let command = reader.ReadLine()
             if command == nil {
                 return
             }
             if command == "list" {
-                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> Snapshot(job, process)))
+                writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> Snapshot(job, process, rootPid)))
             } else if command == "kill" {
                 writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> {
                     Check(WindowsNative.TerminateJob(job, 1))
@@ -296,6 +314,33 @@ internal shared class WindowsContainment {
         if result == 0 {
             throw Win32Exception(Marshal.GetLastPInvokeError())
         }
+    }
+}
+
+internal enum WindowsJobMemberState {
+    Gone,
+    Live,
+    Unknown
+}
+
+internal shared class WindowsJobMembers {
+    internal func Format(exit int32?, rootPid int32, pids IReadOnlyList[int32], observe Func[int32, WindowsJobMemberState],
+                         activeProcesses Func[uint32]) string {
+        let result = StringBuilder(exit?.ToString(CultureInfo.InvariantCulture) ?? "-")
+        var any = false
+        for pid in pids {
+            let state = if pid == rootPid {
+                if exit == nil { WindowsJobMemberState.Live } else { WindowsJobMemberState.Gone }
+            } else { observe(pid) }
+            if state != WindowsJobMemberState.Gone {
+                any = true
+                let _ = result.Append(' ').Append(if state == WindowsJobMemberState.Unknown { "?" } else { "" })
+                              .Append(pid.ToString(CultureInfo.InvariantCulture))
+            }
+        }
+        // No visible survivors is not enough to confirm cleanup while the
+        // kernel still accounts for processes we could not enumerate as live.
+        return result.Append(if !any && activeProcesses() != 0 { " +" } else { " -" }).ToString()
     }
 }
 
@@ -456,4 +501,8 @@ internal shared class WindowsNative {
     internal func WaitForSingleObject(process SafeFileHandle, milliseconds uint32) uint32;
     @DllImport("kernel32.dll", EntryPoint: "GetExitCodeProcess", SetLastError: true)
     internal func GetExitCodeProcess(process SafeFileHandle, out code uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "OpenProcess", SetLastError: true)
+    internal func OpenProcess(access uint32, inherit int32, pid uint32) SafeFileHandle;
+    @DllImport("kernel32.dll", EntryPoint: "IsProcessInJob", SetLastError: true)
+    internal func IsProcessInJob(process SafeFileHandle, job SafeFileHandle, out belongs int32) int32;
 }

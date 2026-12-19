@@ -58,6 +58,7 @@ public class BenchmarkTests {
         Assert.Equal("test-host", doc.RootElement.GetProperty("runnerLabel").GetString())
         Assert.Equal("abc123", doc.RootElement.GetProperty("commit").GetString())
         Assert.Equal(1, doc.RootElement.GetProperty("n").GetInt32())
+        Assert.False(doc.RootElement.TryGetProperty("hotPath", out _))
     }
 
     @Fact
@@ -210,6 +211,24 @@ public class BenchmarkTests {
         using let report = JsonDocument.Parse(json)
         let metric = report.RootElement.GetProperty("hotPath").GetProperty("diff")
         Assert.Equal(options.N, metric.GetProperty("samples").GetArrayLength())
+    }
+
+    @Fact
+    public func RedactionThroughputReportUsesMedianLatencyForBothCases() {
+        let samples = Dictionary[string, []float64]()
+        for id in []string{HotPathSuite.RedactionId, HotPathSuite.SharedPrefixId} {
+            samples.Add(id, []float64{1.0, 3.0})
+        }
+        let trial = Trial(1.0, 1.0, 1.0, 1024L, 1024L, 1, 1.0)
+        let json = BenchmarkReport(options, []Trial{trial, trial}, samples).ToJson()
+        Assert.True(ValidateSchema(json), json)
+        using let report = JsonDocument.Parse(json)
+        let metrics = report.RootElement.GetProperty("hotPath")
+        for id in samples.Keys {
+            let metric = metrics.GetProperty(id)
+            Assert.Equal(2, metric.GetProperty("samples").GetArrayLength())
+            Assert.Equal(500.0, metric.GetProperty("medianMiBPerSecond").GetDouble())
+        }
     }
 
     @Fact

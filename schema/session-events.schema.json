@@ -6,15 +6,6 @@
     "SessionEvent": {
       "description": "Known lifecycle and diagnostic session records. Readers classify additional event types separately.",
       "type": "object",
-      "required": ["id", "timestamp", "parentId"],
-      "properties": {
-        "id": { "type": "string", "format": "uuid" },
-        "timestamp": { "type": "string", "format": "date-time" },
-        "parentId": { "type": ["string", "null"], "format": "uuid" },
-        "ephemeral": { "type": "boolean" },
-        "agentId": { "type": "string" },
-        "checkpoint": { "type": "boolean" }
-      },
       "oneOf": [
         { "$ref": "#/definitions/SessionStartRecord" },
         { "$ref": "#/definitions/SessionResumeRecord" },
@@ -31,7 +22,7 @@
     "SessionStartRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.start" },
         "data": { "$ref": "#/definitions/SessionStartData" }
@@ -40,7 +31,7 @@
     "SessionResumeRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.resume" },
         "data": { "$ref": "#/definitions/SessionResumeData" }
@@ -49,7 +40,7 @@
     "SessionShutdownRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.shutdown" },
         "data": { "$ref": "#/definitions/SessionShutdownData" }
@@ -58,17 +49,18 @@
     "SessionIdleRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data", "ephemeral"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
       "properties": {
         "type": { "type": "string", "const": "session.idle" },
         "data": { "$ref": "#/definitions/SessionIdleData" },
-        "ephemeral": { "type": "boolean", "const": true }
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
       }
     },
     "SessionRunSettledRecord": {
       "type": "object",
       "stability": "experimental",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.run_settled" },
         "data": { "$ref": "#/definitions/SessionRunSettledData" }
@@ -77,7 +69,7 @@
     "SessionHolderRegisteredRecord": {
       "type": "object",
       "stability": "experimental",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.holder_registered" },
         "data": { "$ref": "#/definitions/SessionHolderRegisteredData" }
@@ -86,17 +78,18 @@
     "AssistantIdleRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data", "ephemeral"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
       "properties": {
         "type": { "type": "string", "const": "assistant.idle" },
         "data": { "$ref": "#/definitions/AssistantIdleData" },
-        "ephemeral": { "type": "boolean", "const": true }
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
       }
     },
     "SessionErrorRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.error" },
         "data": { "$ref": "#/definitions/SessionErrorData" }
@@ -105,7 +98,7 @@
     "SessionWarningRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.warning" },
         "data": { "$ref": "#/definitions/SessionWarningData" }
@@ -114,7 +107,7 @@
     "SessionInfoRecord": {
       "type": "object",
       "stability": "stable",
-      "required": ["type", "data"],
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
       "properties": {
         "type": { "type": "string", "const": "session.info" },
         "data": { "$ref": "#/definitions/SessionInfoData" }
@@ -128,7 +121,7 @@
         "timestamp": { "type": "string", "format": "date-time" },
         "parentId": { "type": ["string", "null"], "format": "uuid" },
         "type": { "type": "string", "minLength": 1 },
-        "data": {},
+        "data": { "x-raw-json": true },
         "ephemeral": { "type": "boolean" },
         "agentId": { "type": "string" },
         "checkpoint": { "type": "boolean", "description": "True only inside a rotated journal's checkpoint prefix. Absent on live events." }
@@ -136,6 +129,7 @@
     },
     "SessionEventWriterEnvelope": {
       "description": "Canonical writer constraints. Historical readers accept a wider range of IDs and timestamps.",
+      "x-raw-json": true,
       "type": "object",
       "required": ["type", "data", "id", "timestamp", "parentId"],
       "properties": {
@@ -361,6 +355,7 @@
         "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"] },
         "verbosity": { "type": "string", "enum": ["low", "medium", "high"] },
         "contextTier": {
+          "x-raw-json": true,
           "type": ["string", "null"],
           "enum": ["default", "long_context", null]
         },
@@ -389,6 +384,7 @@
         "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"] },
         "verbosity": { "type": "string", "enum": ["low", "medium", "high"] },
         "contextTier": {
+          "x-raw-json": true,
           "type": ["string", "null"],
           "enum": ["default", "long_context", null]
         },

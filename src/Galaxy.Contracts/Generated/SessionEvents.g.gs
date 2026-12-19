@@ -1265,7 +1265,6 @@ public partial class SessionEventEnvelope {
 public sealed partial class SessionEvent {
     public let Envelope SessionEventEnvelope
     public let Type string
-    internal let hasRawData bool
     private let rawData JsonElement
     public prop RawData JsonElement {
         get {
@@ -1273,6 +1272,7 @@ public sealed partial class SessionEvent {
             return SerializeTypedData()
         }
     }
+    internal let hasRawData bool
     internal init(envelope SessionEventEnvelope, tag string, rawData JsonElement, hasRaw bool) {
         Envelope = envelope
         Type = tag
@@ -1332,62 +1332,102 @@ public sealed partial class SessionEvent {
 
 public class AssistantIdleEvent : SessionEvent {
     public let Data AssistantIdleData
-    public init(envelope SessionEventEnvelope, data AssistantIdleData) : base(envelope, "assistant.idle", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data AssistantIdleData) : base(envelope, "assistant.idle", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionErrorEvent : SessionEvent {
     public let Data SessionErrorData
-    public init(envelope SessionEventEnvelope, data SessionErrorData) : base(envelope, "session.error", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionErrorData, rawData JsonElement) : base(envelope, "session.error", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionErrorData) : base(envelope, "session.error", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionErrorData, rawData JsonElement) : base(envelope, "session.error", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionHolderRegisteredEvent : SessionEvent {
     public let Data SessionHolderRegisteredData
-    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData) : base(envelope, "session.holder_registered", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionHolderRegisteredData, rawData JsonElement) : base(envelope, "session.holder_registered", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionHolderRegisteredData) : base(envelope, "session.holder_registered", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionHolderRegisteredData, rawData JsonElement) : base(envelope, "session.holder_registered", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionIdleEvent : SessionEvent {
     public let Data SessionIdleData
-    public init(envelope SessionEventEnvelope, data SessionIdleData) : base(envelope, "session.idle", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionIdleData, rawData JsonElement) : base(envelope, "session.idle", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionIdleData) : base(envelope, "session.idle", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionIdleData, rawData JsonElement) : base(envelope, "session.idle", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionInfoEvent : SessionEvent {
     public let Data SessionInfoData
-    public init(envelope SessionEventEnvelope, data SessionInfoData) : base(envelope, "session.info", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionInfoData, rawData JsonElement) : base(envelope, "session.info", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionInfoData) : base(envelope, "session.info", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionInfoData, rawData JsonElement) : base(envelope, "session.info", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionResumeEvent : SessionEvent {
     public let Data SessionResumeData
-    public init(envelope SessionEventEnvelope, data SessionResumeData) : base(envelope, "session.resume", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionResumeData, rawData JsonElement) : base(envelope, "session.resume", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionResumeData) : base(envelope, "session.resume", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionResumeData, rawData JsonElement) : base(envelope, "session.resume", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionRunSettledEvent : SessionEvent {
     public let Data SessionRunSettledData
-    public init(envelope SessionEventEnvelope, data SessionRunSettledData) : base(envelope, "session.run_settled", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionRunSettledData, rawData JsonElement) : base(envelope, "session.run_settled", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionRunSettledData) : base(envelope, "session.run_settled", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionRunSettledData, rawData JsonElement) : base(envelope, "session.run_settled", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionShutdownEvent : SessionEvent {
     public let Data SessionShutdownData
-    public init(envelope SessionEventEnvelope, data SessionShutdownData) : base(envelope, "session.shutdown", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionShutdownData, rawData JsonElement) : base(envelope, "session.shutdown", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionShutdownData) : base(envelope, "session.shutdown", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionShutdownData, rawData JsonElement) : base(envelope, "session.shutdown", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionStartEvent : SessionEvent {
     public let Data SessionStartData
-    public init(envelope SessionEventEnvelope, data SessionStartData) : base(envelope, "session.start", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionStartData, rawData JsonElement) : base(envelope, "session.start", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionStartData) : base(envelope, "session.start", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionStartData, rawData JsonElement) : base(envelope, "session.start", rawData, true) {
+        Data = data
+    }
 }
 
 public class SessionWarningEvent : SessionEvent {
     public let Data SessionWarningData
-    public init(envelope SessionEventEnvelope, data SessionWarningData) : base(envelope, "session.warning", default(JsonElement), false) { Data = data }
-    internal init(envelope SessionEventEnvelope, data SessionWarningData, rawData JsonElement) : base(envelope, "session.warning", rawData, true) { Data = data }
+    public init(envelope SessionEventEnvelope, data SessionWarningData) : base(envelope, "session.warning", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionWarningData, rawData JsonElement) : base(envelope, "session.warning", rawData, true) {
+        Data = data
+    }
 }
 
 public class UnknownSessionEvent : SessionEvent {
@@ -1407,8 +1447,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
     shared {
     internal func Bind(envelope SessionEventEnvelope, rawRecord JsonElement) SessionEvent {
         let raw = envelope.Data
-        if raw.ValueKind == JsonValueKind.Undefined { throw JsonException("Missing event data.") }
         let tag = envelope.Type
+        if raw.ValueKind == JsonValueKind.Undefined { throw JsonException("Missing event data.") }
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
@@ -1434,7 +1474,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             }
         }
         let envelope = value.Envelope
-        let data = if value.hasRawData { value.RawData } else { value.SerializeTypedData() }
+        let data = value.RawData
         let wire = SessionEventEnvelope{Type: value.Type, Data: data, Ephemeral: envelope.Ephemeral, AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp, ParentId: envelope.ParentId, Checkpoint: envelope.Checkpoint}
         JsonSerializer.Serialize(writer, wire, SessionEventsJsonContext.Default.SessionEventEnvelope)
     }

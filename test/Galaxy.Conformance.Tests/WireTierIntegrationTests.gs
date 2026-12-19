@@ -7,6 +7,7 @@ import Galaxy.Conformance.SelfTest
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.IO.Pipelines
 import System.Text
@@ -356,6 +357,77 @@ public class WireTierIntegrationTests {
         let cli = await ChildProcessRunner.RunAsync(options)
         Assert.Equal(1, cli.ExitCode)
         Assert.Contains("--peer", cli.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func SelfTestDriver_ClientStopJoinsTheSinglePeerExitObserver() Task {
+        using let dir = TestTempDirectory("selftest-stop-exit")
+        let script = dir.ChildPath("script.json")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[]")
+        File.WriteAllText(state, "")
+
+        let path = JsonSerializer.Serialize(PeerPath())
+        let args = JsonSerializer.Serialize([]string{"--script", script, "--state-file", state, "--schema-bundle", BundlePath()})
+        let commands = Pipe()
+        using let stepWriter = StreamWriter(commands.Writer.AsStream(), UTF8Encoding(false))
+        using let input = StreamReader(commands.Reader.AsStream(), UTF8Encoding(false))
+        stepWriter.AutoFlush = true
+        await stepWriter.WriteLineAsync("{\"id\":\"new\",\"op\":\"client.new\",\"args\":{\"connection\":{\"path\":$path,\"args\":$args}}}")
+        await stepWriter.WriteLineAsync("{\"id\":\"start\",\"op\":\"client.start\",\"args\":{}}")
+        await stepWriter.WriteLineAsync("{\"id\":\"stop\",\"op\":\"client.stop\",\"args\":{}}")
+
+        let observingExit = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let completeExitWait = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let stopResponse = TaskCompletionSource[(string, bool)](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let output = StopResponseWriter(line -> {
+            let _ = stopResponse.TrySetResult((line, completeExitWait.Task.IsCompletedSuccessfully))
+        })
+        var waits = 0
+        let driver = SelfTestDriver(input, output, nil, (process Process, token CancellationToken) -> {
+            if Interlocked.Increment(ref waits) == 1 {
+                let _ = observingExit.TrySetResult(process.WaitForExitAsync())
+            }
+            return completeExitWait.Task.WaitAsync(token)
+        })
+        let run = driver.RunAsync()
+        let watchdog = TimeSpan.FromSeconds(30)
+        try {
+            let exit = await observingExit.Task.WaitAsync(watchdog)
+            await exit.WaitAsync(watchdog)
+            Assert.False(stopResponse.Task.IsCompleted)
+            let _ = completeExitWait.TrySetResult()
+            let (line, exitObservedAtResponse) = await stopResponse.Task.WaitAsync(watchdog)
+            Assert.True(exitObservedAtResponse, "client.stop responded before the peer exit wait completed")
+            Assert.Equal("{\"kind\":\"result\",\"step\":\"stop\",\"value\":[]}", line)
+        } finally {
+            let _ = completeExitWait.TrySetResult()
+            commands.Writer.Complete()
+            let _ = await run.WaitAsync(watchdog)
+        }
+
+        Assert.Equal(0, await run)
+        Assert.Equal(1, waits)
+        Assert.Equal(1, driver.DisposedProcessCount)
+        let verdict = PeerResultLog(PeerResultLog.DefaultVerdictsDir(state)).VerdictFilePath(0)
+        Assert.Equal("ok", SuiteJson.Text(SuiteJson.Parse(File.ReadAllText(verdict)), "status"))
+    }
+
+    private class StopResponseWriter : StringWriter {
+        private let onResponse Action[string]
+
+        internal init(onResponse Action[string]) {
+            this.onResponse = onResponse
+        }
+
+        public override func Write(value string?) {
+            if let line = value {
+                let observation = SuiteJson.Parse(line)
+                if observation.TryGetProperty("step", out let step) && step.GetString() == "stop" {
+                    onResponse(line)
+                }
+            }
+        }
     }
 
     @Fact

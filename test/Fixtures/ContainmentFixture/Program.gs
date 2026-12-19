@@ -4,6 +4,7 @@ import Galaxy.Base.Processes
 import System
 import System.Diagnostics
 import System.IO
+import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Threading
 import System.Threading.Tasks
@@ -26,6 +27,9 @@ async func Main(args []string) Task[int32] {
     if args[0] == "orphan" {
         let start = Self()
         start.ArgumentList.Add(if args[1] == "detach" { "detached-child" } else { "child" })
+        if args.Length > 2 {
+            start.ArgumentList.Add(args[2])
+        }
         using let child = Process.Start(start) ?? throw InvalidOperationException()
         let _ = await Console.In.ReadLineAsync()
         return 23
@@ -41,6 +45,16 @@ async func Main(args []string) Task[int32] {
             PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true })
         } else { nil }
         Console.WriteLine(Environment.ProcessId)
+        if args.Length > 1 {
+            using let release = NamedPipeClientStream(".", args[1], PipeDirection.In,
+                                                      PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+            await release.ConnectAsync()
+            let marker = []byte{0}
+            if await release.ReadAsync(marker.AsMemory()) != 1 || marker[0] != 1 {
+                return 4
+            }
+            Console.WriteLine("orphan stdout")
+        }
         await Task.Delay(Timeout.Infinite)
     }
     if args[0] == "self-test" && OperatingSystem.IsLinux() {

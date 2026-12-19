@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Bench.Tests" />
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />

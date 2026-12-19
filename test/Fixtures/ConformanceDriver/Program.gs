@@ -11,6 +11,9 @@ import System.Threading
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
+    if args.Length == 2 && args[0] == "wire-after-eof" {
+        return await WriteWireReplyAfterEofAsync(args[1] == "unexpected")
+    }
     if args.Length == 3 && args[0] == "tree-parent" {
         using let leaf = Spawn([]string{"tree-leaf", args[1], args[2], Environment.ProcessId.ToString()}, true)
         await Task.Delay(Timeout.InfiniteTimeSpan)
@@ -82,6 +85,20 @@ async func Main(args []string) Task[int32] {
         Console.WriteLine("{\"kind\":\"result\",\"step\":$step,\"value\":$count}")
     }
     return exitAfterEof
+}
+
+async func WriteWireReplyAfterEofAsync(unexpected bool) Task[int32] {
+    using let stdin = Console.OpenStandardInput()
+    await stdin.CopyToAsync(Stream.Null)
+    using let stdout = Console.OpenStandardOutput()
+    let id = if unexpected { 2 } else { 1 }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}"
+    await stdout.WriteAsync(Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body"))
+    if unexpected {
+        await stdout.WriteAsync([262144]uint8)
+        await Task.Delay(Timeout.InfiniteTimeSpan)
+    }
+    return 0
 }
 
 func Spawn(args []string, independentGroup bool = false) Process {

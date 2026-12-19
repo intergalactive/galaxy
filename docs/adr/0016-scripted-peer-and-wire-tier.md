@@ -148,7 +148,11 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 The runner launches the self-test driver under the same
 [launch-time containment](0040-launch-time-process-containment.md) as SDK
 drivers. The self-test driver owns and joins its peer pumps and pending RPC
-tasks. Both executables are included in the compiled async-discipline gates.
+tasks. Each peer pump is the sole process-exit observer. `client.stop` closes
+peer stdin and joins the pump so the peer can write its verdict and exit
+naturally. The runner's containment deadline guards hangs; a separate
+driver timer does not interrupt normal peer shutdown. Both executables are
+included in the compiled async-discipline gates.
 To run the suite locally after a Release build:
 
 ```bash

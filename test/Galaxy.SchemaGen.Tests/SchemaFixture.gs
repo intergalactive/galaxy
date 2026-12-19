@@ -24,11 +24,11 @@ internal class SchemaFixture : IDisposable {
         let parameters = if group == "session" || group == "clientSession" {
             "{\"type\":\"object\",\"properties\":{\"sessionId\":{\"type\":\"string\"}}}"
         } else {
-            "{}"
+            "{\"type\":\"object\"}"
         }
         let leaf = JsonNode.Parse(
             "{\"rpcMethod\":\"$method\",\"description\":\"Sample\",\"stability\":\"$stability\"," +
-            "\"feature\":\"$feature\",\"params\":$parameters,\"result\":{}}"
+            "\"feature\":\"$feature\",\"params\":$parameters,\"result\":{\"type\":\"object\"}}"
         )!!.AsObject()
         Api[group]!!.AsObject()[name] = leaf
         return leaf
@@ -40,10 +40,16 @@ internal class SchemaFixture : IDisposable {
 
     internal func Reject(rule string, location string) {
         Save()
-        let errors = SchemaLint.Check(Dir)
+        let errors = ProtocolErrors()
         Assert.Single(errors)
         Assert.StartsWith("$rule ", errors[0], StringComparison.Ordinal)
         Assert.Contains(location, errors[0], StringComparison.Ordinal)
+    }
+
+    internal func ProtocolErrors() []string {
+        let inputs = SchemaInputs(Dir)
+        inputs.CheckEvents()
+        return inputs.Errors.ToArray()
     }
 
     public func Dispose() {

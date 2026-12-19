@@ -64,8 +64,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return !CallerCancellation.IsCancellationRequested && !Tasks.IsShuttingDown &&
             Engine.HostEvents.CanPublishKind(kind) &&
             Engine.HostEvents.IsAddressed &&
-            HostEvents.TryEnqueue(HostEvent(kind, payload, this))
+            Engine.Process.SessionHost.TryPublishHostEvent(Engine.Process, HostEvent(kind, payload, this))
     }
+
+    internal func InvokeHostEffectAsync(effect string, args JsonElement, token CancellationToken,
+                                        callerExtensionId string? = nil) Task[CallbackReply] ->
+        Engine.Process.SessionHost.InvokeAsync(this,
+            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId), token)
 
     internal func TouchActivityLocked() {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())

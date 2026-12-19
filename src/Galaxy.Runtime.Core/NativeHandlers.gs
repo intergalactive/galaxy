@@ -35,6 +35,7 @@ public sealed class NativeHandlerRegistry {
     internal let LeafProvided HashSet[(string, string)] = HashSet[(string, string)]()
     internal let Outbound HashSet[(string, string)] = HashSet[(string, string)]()
     internal let EngineHandled HashSet[(string, string)] = HashSet[(string, string)]()
+    internal let EngineRequests HashSet[(string, string)] = HashSet[(string, string)]()
 
     internal init() { }
 
@@ -65,6 +66,11 @@ public sealed class NativeHandlerRegistry {
 
     internal func RegisterEngineHandled(methodScope string, method string) {
         let _ = EngineHandled.Add((methodScope, method))
+    }
+
+    internal func RegisterEngineRequest(methodScope string, method string) {
+        let _ = EngineRequests.Add((methodScope, method))
+        RegisterEngineHandled(methodScope, method)
     }
 
     private func Add(method string, handler NativeHandler) {

@@ -505,37 +505,43 @@ public class HostEventTests {
 
     @Fact
     public async func CallbackRefusalDoesNotCancelTheReliableEncodeFailureFlush() Task {
+        let timeout = TimeSpan.FromSeconds(5)
         let process = NewProcess()
-        await using let engine = process.OpenEngine(Launch())
+        using let engine = process.OpenEngine(Launch())
         using let connection = engine.OpenConnection()
         let pipe = Pipe()
-        let sink = GatedFailureFlushSink()
+        let rejected = RejectFrameMemory()
+        // Put the bad frame in the same writer batch without another worker handoff.
+        let sink = GatedFailureFlushSink(() -> {
+            Assert.True(connection.RequestOutput.TryEnqueue(rejected.Body))
+        }, timeout)
         let run = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, TimeProvider.System, () -> {}, CancellationToken.None)
         let writer = connection.RequestOutput
         let args = JsonElement.Parse("{}")
+        var verified = false
         try {
             let pending = connection.IssueCallback("fixture.callback", args, nil, CancellationToken.None)
-            await sink.WriteStarted.Task.WaitAsync(watchdog)
-            let rejected = RejectFrameMemory()
-            Assert.True(writer.TryEnqueue(rejected.Body))
-            sink.ReleaseWrite.SetResult()
-            let writerToken = await sink.FlushStarted.Task.WaitAsync(watchdog)
+            let first = await Task.WhenAny(sink.FlushStarted.Task, writer.Completion).WaitAsync(timeout)
+            Assert.Same(sink.FlushStarted.Task, first)
+            let writerToken = await sink.FlushStarted.Task.WaitAsync(timeout)
             let refused = connection.IssueCallback("fixture.callback", args, nil, CancellationToken.None)
-            let _ = Assert.IsType[CallbackClosed](await refused.WaitAsync(watchdog))
-            let _ = Assert.IsType[CallbackClosed](await pending.WaitAsync(watchdog))
+            let _ = Assert.IsType[CallbackClosed](await refused.WaitAsync(timeout))
+            let _ = Assert.IsType[CallbackClosed](await pending.WaitAsync(timeout))
             Assert.Equal(0, connection.PendingCallbacks)
             Assert.True(connection.IsOpen())
             Assert.False(writerToken.IsCancellationRequested)
             sink.ReleaseFlush.SetResult()
-            let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion).WaitAsync(watchdog)
+            let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion).WaitAsync(timeout)
             Assert.Same(rejected.Failure, failure.InnerException)
             Assert.True(sink.Flushed)
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run).WaitAsync(watchdog)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run).WaitAsync(timeout)
             Assert.False(connection.IsOpen())
+            verified = true
         } finally {
-            let _ = sink.ReleaseWrite.TrySetResult()
             let _ = sink.ReleaseFlush.TrySetResult()
             pipe.Writer.Complete()
+            try { await engine.DisposeAsync().AsTask().WaitAsync(timeout) }
+            catch (TimeoutException) when (!verified) { }
         }
     }
 
@@ -1286,7 +1292,7 @@ public class HostEventTests {
     private func NextOffer(host SessionHostRegistration) Task[SessionHostDelivery] ->
         host.Offers!!.ReadAsync().AsTask().WaitAsync(watchdog)
 
-    private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+    private func NewProcess() ProcessScope -> ProcessScope(HostScopeFixture.CreateRegistry())
 
     private async func PumpBarrier(engine EngineScope) Task {
         using let _ = engine.HostEvents.EnterOrigin()
@@ -1392,22 +1398,21 @@ public class HostEventTests {
         protected override func Dispose(disposing bool) {}
     }
 
-    private class GatedFailureFlushSink : IOutboundFrameSink {
-        internal let WriteStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        internal let ReleaseWrite TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private class GatedFailureFlushSink(beforeFlush Action, timeout TimeSpan) : IOutboundFrameSink {
         internal let FlushStarted TaskCompletionSource[CancellationToken] =
             TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         internal let ReleaseFlush TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Flushed bool = false
 
         public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
-            WriteStarted.SetResult()
-            return ValueTask(ReleaseWrite.Task.WaitAsync(cancellationToken))
+            cancellationToken.ThrowIfCancellationRequested()
+            beforeFlush()
+            return ValueTask.CompletedTask
         }
 
         public async func FlushAsync(cancellationToken CancellationToken) ValueTask {
             FlushStarted.SetResult(cancellationToken)
-            await ReleaseFlush.Task.WaitAsync(cancellationToken)
+            await ReleaseFlush.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false)
             Flushed = true
         }
     }

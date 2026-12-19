@@ -169,6 +169,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 if connection != nil {
                     let _ = connection.AddAttachmentLocked(session, false)
                 }
+                try {
+                    Process.SessionHost.SessionRouteRegistered(session)
+                } catch (Exception) {
+                    session.Dispose()
+                    rethrow
+                }
             }
             return session
         }

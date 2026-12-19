@@ -18,19 +18,19 @@ internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks
     Experimental bool = false, SupportedTaskKinds IReadOnlyList[string]? = nil) : IClientRequestContext
 
 internal class SessionAttachment : IDisposable {
-    private let connection ConnectionScope
+    internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool) {
-        this.connection = connection
+        Connection = connection
         Session = session
         Borrowed = borrowed
     }
 
-    internal prop IsAttached bool -> connection.IsAttached(this)
+    internal prop IsAttached bool -> Connection.IsAttached(this)
 
-    public func Dispose() -> connection.DetachSession(Session, this)
+    public func Dispose() -> Connection.DetachSession(Session, this)
 }
 
 internal enum HostEventWriterHandoff { NotRecipient, Queued, BeforeWriter, Expired, Cancelled }
@@ -135,6 +135,9 @@ internal class ConnectionScope : IDisposable {
         get { lock Engine.SessionGate { return phase } }
     }
 
+    // A close claim can fence callbacks before the phase changes during fatal drain.
+    internal prop CanRouteHostCapabilityLocked bool -> phase == ConnectionPhase.Active && closeReason == nil
+
     internal func MarkAuthenticated() {
         lock Engine.SessionGate {
             if phase == ConnectionPhase.Unauthenticated {
@@ -227,7 +230,14 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func IssueCallback(method string, args JsonElement, sessionId string?, token CancellationToken) Task[CallbackReply] {
+        let (_, reply) = QueueCallback(method, args, sessionId, token, nil)
+        return reply
+    }
+
+    internal func QueueCallback(method string, args JsonElement, sessionId string?, token CancellationToken,
+                                target SessionAttachment?) (bool, Task[CallbackReply]) {
         var closeWriter = false
+        var queued bool
         var id int64
         let waiter = TaskCompletionSource[CallbackReply](TaskCreationOptions.RunContinuationsAsynchronously)
         lock callbackIssueGate {
@@ -244,17 +254,26 @@ internal class ConnectionScope : IDisposable {
             if callbackId == int64.MaxValue { throw InvalidOperationException("Callback request ids exhausted.") }
             id = callbackId + 1L
             let body = OutboundCallback.Encode(id, method, args, sessionId)
-            callbackId = id
             lock Engine.SessionGate {
                 if closeReason != nil || callbackInputClosed {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
+                if target != nil && (!object.ReferenceEquals(target.Connection, this) ||
+                    !target.IsAttached || !Engine.IsSessionLiveLocked(target.Session)) {
+                    throw OutboundCallback.ClosedError()
+                }
+                callbackId = id
                 callbacks.Add(id, waiter)
-                if !writer!!.TryEnqueue(body) { closeWriter = RefuseCallbackWriterLocked() }
+                queued = writer!!.TryEnqueue(body)
+                if !queued {
+                    let _ = callbacks.Remove(id)
+                    waiter.SetResult(CallbackClosed())
+                    closeWriter = RefuseCallbackWriterLocked()
+                }
             }
         }
         if closeWriter { StopInput() }
-        return WaitForReplyAsync(id, waiter.Task, token)
+        return (queued, queued ? WaitForReplyAsync(id, waiter.Task, token) : waiter.Task)
     }
 
     private async func WaitForReplyAsync(id int64, reply Task[CallbackReply], token CancellationToken) Task[CallbackReply] {
@@ -457,10 +476,13 @@ internal class ConnectionScope : IDisposable {
         return handle
     }
 
-    internal func HasOwningAttachment(session SessionScope) bool {
+    internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {
-            return authenticated && CanOwnForCleanupLocked() &&
-                attachments.TryGetValue(session, out let current) && !current.Borrowed && Engine.IsSessionLiveLocked(session)
+            if authenticated && CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let current) &&
+               !current.Borrowed && Engine.IsSessionLiveLocked(session) { return current }
+            return nil
         }
     }
 

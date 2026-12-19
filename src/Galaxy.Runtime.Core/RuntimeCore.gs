@@ -2,12 +2,14 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Time
+import Galaxy.Runtime.Core.Hosting
 import System
 import System.IO
 import System.Threading.Tasks
 
 public shared class RuntimeCore {
     public func CreateDefaultClock() TimeProvider -> TimeProvider.System
+    public func CreateStandaloneHostProtocolEngine() IHostProtocolEngine -> StandaloneSessionHost()
 
     public func RedactDiagnostic(process ProcessScope, text string) string -> process.Redaction.RedactLogText(text)
 

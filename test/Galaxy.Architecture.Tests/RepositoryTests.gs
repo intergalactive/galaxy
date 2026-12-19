@@ -44,7 +44,7 @@ public class RepositoryTests {
     }
 
     @Fact
-    public func SourceRuntimeAssembliesRespectExplicitConfigurationGuard() {
+    public func SourceRuntimeAssembliesRespectConfigurationAndHostBoundaries() {
         let products = Directory.GetFiles(Path.Combine(root, "src"), "*.gsproj", SearchOption.AllDirectories)
         let builtPaths = List[string](Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
         let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase)
@@ -66,6 +66,7 @@ public class RepositoryTests {
             Assert.True(scanned.Add(name), "Duplicate runtime product: $name")
             let violations = ExplicitConfigurationGuard.Check(assembly)
             Assert.True(violations.Length == 0, string.Join("\n", violations))
+            Assert.Empty(HostCallbackGuard.Check(assembly))
         }
         for required in []string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime"} {
             Assert.Contains(required, scanned)

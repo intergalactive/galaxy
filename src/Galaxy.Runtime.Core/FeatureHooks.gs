@@ -24,7 +24,9 @@ public interface IExecutionTarget : IFeatureHook {
     prop Kind string { get; }
 }
 
-public interface IHostProtocolEngine : IFeatureHook { }
+public interface IHostProtocolEngine : IFeatureHook {
+    func CreateSessionHost() SessionHost;
+}
 public interface ICompaction : IFeatureHook { }
 public interface ICommandEngine : IFeatureHook { }
 public interface IPermissionRouting : IFeatureHook { }

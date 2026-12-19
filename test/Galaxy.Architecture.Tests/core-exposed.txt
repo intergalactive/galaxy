@@ -72,6 +72,7 @@ method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::PrepareForPersiste
 method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
 method Public Galaxy.Runtime.Core.IFeatureFlagConsumer::get_ConsumedFlags():[System.Runtime]System.Collections.Generic.IEnumerable`1<String>
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
+method Public Galaxy.Runtime.Core.IHostProtocolEngine::CreateSessionHost():Galaxy.Runtime.Core.SessionHost
 method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandlers(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
@@ -96,6 +97,7 @@ method Public static Galaxy.Runtime.Core.NativeHandlerErrors::ApplicationFailure
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Offline(String):[System.Runtime]System.Exception
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Structured(Int32, String, [System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>):[System.Runtime]System.Exception
 method Public static Galaxy.Runtime.Core.RuntimeCore::CreateDefaultClock():[System.Runtime]System.TimeProvider
+method Public static Galaxy.Runtime.Core.RuntimeCore::CreateStandaloneHostProtocolEngine():Galaxy.Runtime.Core.IHostProtocolEngine
 method Public static Galaxy.Runtime.Core.RuntimeCore::OpenStandaloneLogging(Galaxy.Runtime.Core.ProcessScope, String, String, [System.Runtime]System.Nullable`1<[Galaxy.Base]Galaxy.Base.Configuration.RuntimeLogLevel>, [System.Runtime]System.IO.TextWriter, [System.Runtime]System.TimeProvider):[System.Runtime]System.Func`1<[System.Runtime]System.Threading.Tasks.Task>
 method Public static Galaxy.Runtime.Core.RuntimeCore::RedactDiagnostic(Galaxy.Runtime.Core.ProcessScope, String):String
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
@@ -152,6 +154,7 @@ type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object where !0: [None]
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SessionHost : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SessionPathStyle : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook

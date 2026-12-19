@@ -11,12 +11,31 @@ internal class PrefixIndex {
         internal var Next int32
         internal var Failure int32
         internal var Hit int32
+        internal var Depth int32
     }
 
     private class Machine {
-        private let states List[State] = List[State](){State()}
+        private const PageShift int32 = 12
+        private const PageLength int32 = 1 << PageShift
+        // Grow in pages so compiling a large client index does not keep a
+        // doubled backing array or copy all existing states on expansion.
+        private let first List[State] = List[State](){State()}
+        private let pages List[[]State] = List[[]State]()
+        private var count int32 = 1
         private let branches List[Dictionary[char, int32]] = List[Dictionary[char, int32]]()
         private let ascii []int32 = [128]int32
+
+        private func At(state int32) State {
+            return if state < PageLength { first[state] } else { pages[(state >> PageShift) - 1][state & (PageLength - 1)] }
+        }
+
+        private func Set(state int32, value State) {
+            if state < PageLength {
+                first[state] = value
+            } else {
+                pages[(state >> PageShift) - 1][state & (PageLength - 1)] = value
+            }
+        }
 
         private func Child(node State, c char) int32 {
             if node.Next < 0 {
@@ -28,11 +47,21 @@ internal class PrefixIndex {
         internal func Add(value string, hit int32) {
             var current = 0
             for c in value {
-                var parent = states[current]
+                var parent = At(current)
                 var next = Child(parent, c)
                 if next == 0 {
-                    next = states.Count
-                    states.Add(State())
+                    next = count
+                    var child = State()
+                    child.Depth = parent.Depth + 1
+                    if next < PageLength {
+                        first.Add(child)
+                    } else {
+                        if (next & (PageLength - 1)) == 0 {
+                            pages.Add([PageLength]State)
+                        }
+                        Set(next, child)
+                    }
+                    count++
                     if parent.Next == 0 {
                         parent.Edge = c
                         parent.Next = next
@@ -45,53 +74,54 @@ internal class PrefixIndex {
                         }
                         branches[-parent.Next - 1].Add(c, next)
                     }
-                    states[current] = parent
+                    Set(current, parent)
                 }
                 current = next
             }
-            var terminal = states[current]
+            var terminal = At(current)
             terminal.Hit = hit
-            states[current] = terminal
+            Set(current, terminal)
         }
 
         internal func Step(state int32, c char) int32 {
             var current = state
             while current != 0 {
-                let node = states[current]
+                let node = At(current)
                 let next = Child(node, c)
                 if next != 0 {
                     return next
                 }
                 current = node.Failure
             }
-            return if int32(c) < 128 { ascii[int32(c)] } else { Child(states[0], c) }
+            return if int32(c) < 128 { ascii[int32(c)] } else { Child(At(0), c) }
         }
 
-        internal func Hit(state int32) int32 -> states[state].Hit
+        internal func Hit(state int32) int32 -> At(state).Hit
+        internal func Depth(state int32) int32 -> At(state).Depth
 
         private func Link(queue Queue[int32], parent int32, c char, child int32) {
-            var node = states[child]
+            var node = At(child)
             if parent != 0 {
-                node.Failure = Step(states[parent].Failure, c)
+                node.Failure = Step(At(parent).Failure, c)
                 // Shorter hits ending at the same character are entirely
                 // contained in the longest hit. Their union needs one range.
                 if node.Hit == 0 {
-                    node.Hit = states[node.Failure].Hit
+                    node.Hit = At(node.Failure).Hit
                 }
-                states[child] = node
+                Set(child, node)
             }
             queue.Enqueue(child)
         }
 
         internal func Build() {
             for i in 0 ... ascii.Length {
-                ascii[i] = Child(states[0], char(i))
+                ascii[i] = Child(At(0), char(i))
             }
             let queue = Queue[int32]()
             queue.Enqueue(0)
             while queue.Count != 0 {
                 let current = queue.Dequeue()
-                let node = states[current]
+                let node = At(current)
                 if node.Next > 0 {
                     Link(queue, current, node.Edge, node.Next)
                 } else if node.Next < 0 {
@@ -103,22 +133,9 @@ internal class PrefixIndex {
         }
     }
 
-    shared {
-        private let signatures Machine = TokenMachine()
-
-        private func TokenMachine() Machine {
-            let machine = Machine()
-            for i in 0 ... TokenPatterns.Signatures.Length {
-                machine.Add(TokenPatterns.Signatures[i].ToLowerInvariant(), i + 1)
-            }
-            machine.Build()
-            return machine
-        }
-    }
-
     private let literals Machine = Machine()
     private var longest int32 = 0
-    internal prop Tail int32 -> Math.Max(longest, 192)
+    internal prop Longest int32 -> longest
 
     internal func AddLiteral(value string) {
         longest = Math.Max(longest, value.Length)
@@ -148,31 +165,31 @@ internal class PrefixIndex {
         return false
     }
 
-    // Each accepted interval owns matches *starting* in it. Look ahead
-    // far enough to finish those literals, even into a later interval.
-    internal func Scan(text string, pass RedactionPass, start int32, end int32) {
-        var literalState = 0
-        var tokenState = 0
-        let literalStop = end + Math.Min(text.Length - end, longest)
-        // Scan the process-independent signatures once, including enough
-        // lookahead to validate adjacent fixed tokens and embedded key tags.
-        let tokenStop = if start == 0 { pass.Cut + Math.Min(text.Length - pass.Cut, 176) } else { 0 }
-        for i in start ... Math.Max(literalStop, tokenStop) {
-            let c = text[i]
-            if i < literalStop {
-                literalState = literals.Step(literalState, c)
-                if literalState != 0 {
-                    let length = literals.Hit(literalState)
-                    if length > 0 && i + 1 - length < end {
-                        pass.Mask(i + 1 - length, i + 1)
-                    }
-                }
+    internal func Step(state int32, c char) int32 -> literals.Step(state, c)
+    internal func Hit(state int32) int32 -> literals.Hit(state)
+    internal func Depth(state int32) int32 -> literals.Depth(state)
+
+    shared {
+        private let signatures Machine = TokenMachine()
+
+        private func TokenMachine() Machine {
+            let machine = Machine()
+            for i in 0 ... TokenPatterns.Signatures.Length {
+                machine.Add(TokenPatterns.Signatures[i].ToLowerInvariant(), i + 1)
             }
-            if i < tokenStop {
+            machine.Build()
+            return machine
+        }
+
+        internal func ScanTokens(text string, pass RedactionPass) {
+            var tokenState = 0
+            let tokenStop = pass.Cut + Math.Min(text.Length - pass.Cut, 176)
+            for i in 0 ... tokenStop {
+                let c = text[i]
                 let folded = if c >= 'A' && c <= 'Z' { char(int32(c) + 32) } else { c }
-                tokenState = PrefixIndex.signatures.Step(tokenState, folded)
+                tokenState = signatures.Step(tokenState, folded)
                 if tokenState != 0 {
-                    let hit = PrefixIndex.signatures.Hit(tokenState)
+                    let hit = signatures.Hit(tokenState)
                     if hit > 0 {
                         TokenPatterns.Check(text, i + 1, TokenPatterns.Signatures[hit - 1], pass)
                     }
@@ -180,8 +197,31 @@ internal class PrefixIndex {
             }
         }
     }
+}
+
+internal data class MatcherSnapshot(Client PrefixIndex, Rotating PrefixIndex) {
+    internal func SpansJsonSyntax(text string) bool {
+        return Client.SpansJsonSyntax(text) || Rotating.SpansJsonSyntax(text)
+    }
 
     internal func Redact(text string, budget MatchBudget) string {
         return RedactionPass().Run(this, text, text.Length, budget)
+    }
+
+    internal func Scan(text string, pass RedactionPass) {
+        var clientState = 0
+        var rotatingState = 0
+        for i in 0 ... text.Length {
+            if Client.Longest != 0 {
+                clientState = Client.Step(clientState, text[i])
+            }
+            if Rotating.Longest != 0 {
+                rotatingState = Rotating.Step(rotatingState, text[i])
+            }
+            let length = Math.Max(Client.Hit(clientState), Rotating.Hit(rotatingState))
+            if length > 0 {
+                pass.Mask(i + 1 - length, i + 1)
+            }
+        }
     }
 }

@@ -41,6 +41,12 @@ public class PatternTests {
     }
 
     @Fact
+    public func NestedQuotedPasswordCanClosePastTheOuterPassword() {
+        let value = "Password='prefix Pwd=\"inside' outside\""
+        Assert.Equal("******;next", filter.Redact(value + ";next"))
+    }
+
+    @Fact
     public func GithubRegistryAndDeviceTokenShapes() {
         Check("v1." + String('f', 40), "v1." + String('g', 40))
         for prefix in []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "npm_"} {

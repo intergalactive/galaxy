@@ -27,14 +27,18 @@ The marker is exactly `******`.
   and commits the entire batch under one lock only if it fits the 1,024-value
   process quota. `false` means reject the call (`-32602` at the RPC boundary).
   There is no connection-owned lease for these values.
-- Registration changes invalidate a cached [prefix index](../../src/Galaxy.Base/Redaction/PrefixIndex.gs).
-  A scan takes a snapshot under the registry lock and scans outside it. Raw
-  strings, standard padded Base64 of UTF-8 bytes, and JSON escapes (default
-  and relaxed `JsonEncodedText`) share the index. Matches are ordinal.
-- Two Aho-Corasick states advance in one forward pass: ordinal full-length
-  literals and ASCII-folded token signatures. Failure links preserve the
+- Process-lifetime client registrations and disposable registrations (including
+  provider rotations) use separate immutable [prefix indexes](../../src/Galaxy.Base/Redaction/PrefixIndex.gs).
+  A scan captures both indexes at one registry instant. On a cache miss the
+  registry captures the source entries under its lock, then compiles only the
+  changed index outside that lock. Provider changes never copy the client
+  index. Raw strings, standard padded Base64 of UTF-8 bytes, and JSON escapes
+  (default and relaxed `JsonEncodedText`) share each index. Matches are ordinal.
+- Aho-Corasick states advance forward for ordinal full-length literals and
+  ASCII-folded token signatures. Failure links preserve the
   longest matching suffix. No bucket of registrations is compared at a
-  shared prefix; only branching trie nodes allocate a dictionary. ASCII case
+  shared prefix; only branching trie nodes allocate a dictionary. States
+  grow in pages rather than copying the full backing array. ASCII case
   folding is for routing; case-sensitive shapes are rechecked. Fixed token
   boundaries can be confirmed by an immediately adjacent token. Quoted
   passwords support backslash and doubled-quote escaping.
@@ -42,25 +46,33 @@ The marker is exactly `******`.
   apply anchored, non-backtracking regexes to bounded candidate bodies, not
   to the whole input, and carry explicit lexical state for open arguments.
   The regexes are AOT-safe and do not request runtime code generation.
+  JWT candidates reuse scanned segment boundaries. Headers in different
+  segments can extend the mask; duplicate headers in one segment do not
+  rescan that segment. Nested passwords with different quote delimiters
+  can also extend the mask.
   Overlapping ranges are merged, including matches found out of order because
   a signature sits inside a key.
-- The [stream](../../src/Galaxy.Base/Redaction/StreamingRedactor.gs) processes
-  bounded blocks, retaining at least the longest encoded registration or 192
-  characters for fixed formats. Each write captures the active matcher.
-  A literal is protected by the snapshot at its first character, even when
-  it finishes after disposal, expiry or eviction. Retire earlier snapshots
-  as their intervals leave the buffer. Open variable-length credentials carry lexical
-  state and the already masked overlap, not an unbounded string. `Flush`,
-  `Complete` and `Dispose` are terminal and leave the destination open.
+- The [stream](../../src/Galaxy.Base/Redaction/StreamingRedactor.gs) advances
+  literal cursors as text is accepted, rather than rescanning the buffered
+  tail for each write's snapshot. A literal is protected by the snapshot at
+  its first character, even when it finishes after disposal, expiry or
+  eviction. An earlier cursor follows only candidates that started before
+  retirement and is dropped as soon as none remain. Buffered text covers
+  active literal prefixes and 192 characters of fixed-format lookahead;
+  open variable-length credentials carry lexical state and the already
+  masked overlap, not an unbounded string. `Flush`, `Complete` and `Dispose`
+  are terminal and leave the destination open.
 - [JSON](../../src/Galaxy.Base/Redaction/JsonRedactor.gs) is traversed with
   `JsonDocument` and `Utf8JsonWriter`. Only string values are filtered, not
   property names. Text scans buffer at most 4,096 matches before failing
   closed. Each outer JSON string shares a budget with its encoded JSON
   descendants. The ninth encoded document or match 4,097 replaces that outer
   string with the marker without losing siblings. Ordinary object/array
-  nesting is not encoded-string nesting. A registered match spanning JSON
-  syntax also masks the enclosing string; decoded values are checked
-  independently of how a serializer spelled an escape.
+  nesting is not encoded-string nesting. Both serialized text and decoded
+  leaves are checked, independently of how a serializer spelled an escape.
+  An unrewritable raw match (including one spanning JSON syntax) or an
+  embedded document beyond the parser's nesting limit masks the owning
+  string rather than falling back to literal scanning.
 - All strings are scanned by default. Only a trusted producer can authorize
   exact [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) paths through
   `trustedBase64Paths`. For an export, the producer identifies the nested

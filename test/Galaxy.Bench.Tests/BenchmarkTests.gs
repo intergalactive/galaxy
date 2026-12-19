@@ -214,6 +214,24 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public func RedactionThroughputReportUsesMedianLatencyForBothCases() {
+        let samples = Dictionary[string, []float64]()
+        for id in []string{HotPathSuite.RedactionId, HotPathSuite.SharedPrefixId} {
+            samples.Add(id, []float64{1.0, 3.0})
+        }
+        let trial = Trial(1.0, 1.0, 1.0, 1024L, 1024L, 1, 1.0)
+        let json = BenchmarkReport(options, []Trial{trial, trial}, samples).ToJson()
+        Assert.True(ValidateSchema(json), json)
+        using let report = JsonDocument.Parse(json)
+        let metrics = report.RootElement.GetProperty("hotPath")
+        for id in samples.Keys {
+            let metric = metrics.GetProperty(id)
+            Assert.Equal(2, metric.GetProperty("samples").GetArrayLength())
+            Assert.Equal(500.0, metric.GetProperty("medianMiBPerSecond").GetDouble())
+        }
+    }
+
+    @Fact
     public async func CompareCommand_FlagsTwoHundredMsAndStillExitsZero() Task {
         using let temp = TestTempDirectory("compare")
         let baseline = temp.ChildPath("baseline.json")

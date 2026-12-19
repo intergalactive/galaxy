@@ -72,6 +72,50 @@ public class StreamingTests {
     }
 
     @Fact
+    public func OverlappingJwtSegmentsExtendTheMaskAcrossADrain() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let token = "eyJhbGciOiA.eyJraWQiOiB.payload.signature"
+        Assert.Equal("<******>", filter.Redact("<$token>"))
+        for i in 0 ... token.Length + 1 {
+            let prefix = String('!', 8000 - i)
+            let suffix = String('!', 512)
+            using let output = StringWriter()
+            using let stream = filter.CreateStream(output)
+            stream.Write(prefix + token + suffix)
+            Assert.NotEmpty(output.ToString())
+            stream.Complete()
+            Assert.Equal(prefix + "******" + suffix, output.ToString())
+        }
+        using let continued = StringWriter()
+        using let writer = filter.CreateStream(continued)
+        writer.Write("eyJhbGciOiA.eyJraWQiOiB." + String('p', 16000))
+        Assert.Equal("******", continued.ToString())
+        writer.Write(".signature!")
+        writer.Complete()
+        Assert.Equal("******!", continued.ToString())
+    }
+
+    @Fact
+    public func ProviderRotationsShareClientIndexAndDoNotRescanLongClientTail() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let partial = String('x', 8190)
+        Assert.True(filter.AddClientValues([]string{partial + "yz"}))
+        let client = filter.Snapshot().Client
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(partial)
+        for i in 0 ... 32 {
+            using let lease = filter.RegisterProviderKey("host", "provider-key-$i")
+            Assert.Same(client, filter.Snapshot().Client)
+            stream.Write("x")
+        }
+        stream.Write("yz")
+        stream.Complete()
+        Assert.Equal(String('x', 32) + "******", output.ToString())
+        Assert.InRange(stream.LiteralSteps, 8190L + 32L + 2L, 8190L + 2L * 32L + 2L)
+    }
+
+    @Fact
     public func AcceptedSecretsSurviveDisposalExpiryAndRotationButLaterOccurrencesDoNot() {
         for mode in 0 ... 3 {
             let clock = ManualTimeProvider()

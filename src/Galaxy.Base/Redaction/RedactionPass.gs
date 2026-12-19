@@ -17,15 +17,15 @@ internal class TokenRun {
     private var closed bool = false
     private var dots int32 = 0
     private var segment bool = true
-    private var committed bool = false
-    internal var ScannedTo int32 = 0
-
-    internal init(kind RunKind) {
+    internal init(kind RunKind, jwtDots int32 = 0, jwtSegment bool = true) {
         Kind = kind
         waiting = kind != RunKind.Jwt
+        dots = jwtDots
+        segment = jwtSegment
     }
 
     internal prop Open bool -> !closed
+    internal prop Quote char -> quote
 
     internal func Consume(text string, start int32, finalWindow bool) int32 {
         var i = start
@@ -51,7 +51,6 @@ internal class TokenRun {
             }
         }
         let first = i
-        ScannedTo = first
         while i < text.Length {
             let c = text[i]
             if quote != char(0) {
@@ -69,13 +68,10 @@ internal class TokenRun {
                 }
                 escaped = !escaped && c == '\\'
             } else if Kind == RunKind.Jwt {
-                if dots == 0 {
-                    ScannedTo = i
-                }
                 if c == '.' && segment && dots < 2 {
                     dots++
                     segment = false
-                } else if char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_' || c == '=' {
+                } else if TokenRun.IsJwtChar(c) {
                     segment = true
                 } else {
                     break
@@ -92,11 +88,13 @@ internal class TokenRun {
         if i == first && quote == char(0) {
             return start
         }
-        if Kind == RunKind.Jwt && !committed && (dots != 2 || !segment) && (finalWindow || i < text.Length) {
-            return start
-        }
-        committed = true
         return i
+    }
+
+    shared {
+        internal func IsJwtChar(c char) bool {
+            return char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_' || c == '='
+        }
     }
 }
 
@@ -104,8 +102,12 @@ internal class RedactionPass {
     private data struct SpanMatch(Start int32, End int32)
 
     private let matches List[SpanMatch] = List[SpanMatch]()
+    private let counted HashSet[SpanMatch] = HashSet[SpanMatch]()
     private let continuing List[TokenRun] = List[TokenRun]()
     private let scanned Dictionary[RunKind, int32] = Dictionary[RunKind, int32]()
+    private let passwords Dictionary[char, int32] = Dictionary[char, int32]()
+    private let jwtSegments List[SpanMatch] = List[SpanMatch](3)
+    private var jwtHeaderEnd int32 = -1
     private let adjacent Dictionary[int32, int32] = Dictionary[int32, int32]()
     private var carry int32 = 0
     private var cut int32 = 0
@@ -141,26 +143,39 @@ internal class RedactionPass {
 
     internal func Mask(start int32, end int32) {
         if start < cut {
-            // A registered token can also be recognized by its signature.
-            if matches.Count != 0 {
-                let last = matches[matches.Count - 1]
-                if last.Start == start && last.End == end {
+            let hit = SpanMatch(start, end)
+            if let limit = budget {
+                // A registered token can also be recognized by its signature.
+                if !counted.Add(hit) {
                     return
                 }
+                limit.Count()
             }
-            budget?.Count()
-            matches.Add(SpanMatch(start, end))
+            matches.Add(hit)
         }
     }
 
     internal func Variable(text string, start int32, value int32, kind RunKind) {
+        if kind == RunKind.Jwt {
+            Jwt(text, start, value)
+            return
+        }
         if start >= cut {
             if adjacent.ContainsKey(start) && TokenRun(kind).Consume(text, value, false) > value {
                 ResolveBoundary(start)
             }
             return
         }
-        if scanned.TryGetValue(kind, out let until) && until > value {
+        if kind == RunKind.Password {
+            var arg = value
+            while arg < text.Length && (text[arg] == ' ' || text[arg] == '\t') {
+                arg++
+            }
+            let quote = if arg < text.Length && (text[arg] == '"' || text[arg] == '\'') { text[arg] } else { char(0) }
+            if passwords.GetValueOrDefault(quote) > arg {
+                return
+            }
+        } else if scanned.GetValueOrDefault(kind) > value {
             return
         }
         let run = TokenRun(kind)
@@ -172,21 +187,77 @@ internal class RedactionPass {
 
     private func Extend(text string, value int32, run TokenRun) int32 {
         let end = run.Consume(text, value, text.Length == cut)
-        // Repeated malformed JWT prefixes in a single segment share the
-        // same delimiter. Never re-scan that segment for each prefix.
-        scanned[run.Kind] = Math.Max(end, run.ScannedTo)
+        if run.Kind == RunKind.Password {
+            // A nested argument can start a different quote mode, or open
+            // a new quoted value at the outer argument's closing quote.
+            let bound = if run.Quote == char(0) { end } else { end - 1 }
+            passwords[run.Quote] = Math.Max(passwords.GetValueOrDefault(run.Quote), bound)
+        } else if run.Kind != RunKind.Jwt {
+            scanned[run.Kind] = Math.Max(scanned.GetValueOrDefault(run.Kind), end)
+        }
         if end == text.Length && cut < text.Length && run.Open {
             continuing.Add(run)
         }
         return end
     }
 
-    internal func Run(index PrefixIndex, text string, boundary int32, limit MatchBudget?,
-            previousWindows List[AcceptedWindow]? = nil) string {
+    private func SegmentEnd(text string, start int32) int32 {
+        // The next header can start in any of the three most recently
+        // scanned segments. Reuse those boundaries as the scan advances.
+        for segment in jwtSegments {
+            if start >= segment.Start && start <= segment.End {
+                return segment.End
+            }
+        }
+        var end = start
+        while end < text.Length && TokenRun.IsJwtChar(text[end]) {
+            end++
+        }
+        if jwtSegments.Count == 3 {
+            jwtSegments.RemoveAt(0)
+        }
+        jwtSegments.Add(SpanMatch(start, end))
+        return end
+    }
+
+    private func Jwt(text string, start int32, value int32) {
+        if start >= cut && !adjacent.ContainsKey(start) {
+            return
+        }
+        let first = SegmentEnd(text, value)
+        let duplicate = value <= jwtHeaderEnd
+        jwtHeaderEnd = first
+        if duplicate && !adjacent.ContainsKey(start) {
+            return
+        }
+        var end = first
+        var dots = 0
+        var nonempty = true
+        while dots < 2 && end < text.Length && text[end] == '.' && nonempty {
+            let next = end + 1
+            end = SegmentEnd(text, next)
+            nonempty = end > next
+            dots++
+        }
+        let incomplete = end == text.Length && cut < text.Length
+        if end > value && ((dots == 2 && nonempty) || incomplete) {
+            Token(start, end)
+            if incomplete && start < cut && !duplicate {
+                continuing.Add(TokenRun(RunKind.Jwt, dots, nonempty))
+            }
+        }
+    }
+
+    internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
+            literalHits List[StreamMatch]? = nil, offset int64 = 0) string {
         cut = boundary
         budget = limit
         matches.Clear()
+        counted.Clear()
         scanned.Clear()
+        passwords.Clear()
+        jwtSegments.Clear()
+        jwtHeaderEnd = -1
         adjacent.Clear()
         var cursor = carry
         if continuing.Count > 0 {
@@ -196,20 +267,15 @@ internal class RedactionPass {
                 cursor = Math.Max(cursor, Extend(text, carry, run))
             }
         }
-        var start = 0
-        if let windows = previousWindows {
-            for window in windows {
-                let stop = Math.Min(cut, window.End)
-                window.Index.Scan(text, this, start, stop)
-                start = stop
-                if start == cut {
-                    break
-                }
+        if let hits = literalHits {
+            for hit in hits {
+                Mask(int32(hit.Start - offset), int32(hit.End - offset))
             }
         }
-        if start < cut {
-            index.Scan(text, this, start, cut)
+        if let snapshot = index {
+            snapshot.Scan(text, this)
         }
+        PrefixIndex.ScanTokens(text, this)
         if cursor == 0 && matches.Count == 0 {
             return text.Substring(0, cut)
         }

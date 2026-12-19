@@ -49,12 +49,15 @@ public class RedactionFilter {
     }
 
     private let gate object = Object()
+    private let compileGate object = Object()
     private let clock TimeProvider
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
-    private var compiled PrefixIndex? = nil
+    private var clientIndex PrefixIndex? = nil
+    private var rotatingIndex PrefixIndex? = nil
+    private var rotationVersion int64 = 0
 
     public init(clock TimeProvider) {
         ArgumentNullException.ThrowIfNull(clock)
@@ -90,7 +93,7 @@ public class RedactionFilter {
             }
             if pending.Count != 0 {
                 clients.AddRange(pending)
-                compiled = nil
+                clientIndex = nil
             }
             return true
         }
@@ -154,7 +157,7 @@ public class RedactionFilter {
                 rotation.Add(entry)
             }
             if entry.Leases.Count == 0 {
-                compiled = nil
+                InvalidateRotation()
             }
             let _ = entry.Leases.Add(lease)
             entries.Add(lease, entry)
@@ -175,7 +178,7 @@ public class RedactionFilter {
                     let _ = providers.Remove(id)
                 }
             }
-            compiled = nil
+            InvalidateRotation()
         }
     }
 
@@ -195,22 +198,71 @@ public class RedactionFilter {
         }
     }
 
-    internal func Snapshot() PrefixIndex {
+    private func InvalidateRotation() {
+        rotatingIndex = nil
+        rotationVersion++
+    }
+
+    private func Cached() MatcherSnapshot? {
         lock gate {
             Prune(clock.GetUtcNow())
-            if let current = compiled {
-                return current
+            if clientIndex != nil && rotatingIndex != nil {
+                return MatcherSnapshot(clientIndex!!, rotatingIndex!!)
             }
-            let index = PrefixIndex()
-            for entry in HashSet[Entry](entries.Values) {
-                entry.Compile(index)
+            return nil
+        }
+    }
+
+    private func Build(entries IEnumerable[Entry]) PrefixIndex {
+        let index = PrefixIndex()
+        for entry in entries {
+            entry.Compile(index)
+        }
+        index.Build()
+        return index
+    }
+
+    internal func Snapshot() MatcherSnapshot {
+        if let current = Cached() {
+            return current
+        }
+        // Serialize builders, not updates. Both source sets are captured
+        // at the same instant, and stale builds are never published.
+        lock compileGate {
+            var client PrefixIndex? = nil
+            var rotating PrefixIndex? = nil
+            var clientEntries []Entry = []Entry{}
+            var rotatingEntries HashSet[Entry]? = nil
+            var clientCount = 0
+            var version int64 = 0
+            lock gate {
+                Prune(clock.GetUtcNow())
+                client = clientIndex
+                rotating = rotatingIndex
+                clientCount = clients.Count
+                version = rotationVersion
+                if client == nil {
+                    clientEntries = clients.ToArray()
+                }
+                if rotating == nil {
+                    rotatingEntries = HashSet[Entry](entries.Values)
+                }
             }
-            for entry in clients {
-                entry.Compile(index)
+            if client == nil {
+                client = Build(clientEntries)
             }
-            index.Build()
-            compiled = index
-            return index
+            if rotating == nil {
+                rotating = Build(rotatingEntries!!)
+            }
+            lock gate {
+                if clients.Count == clientCount {
+                    clientIndex = client
+                }
+                if rotationVersion == version {
+                    rotatingIndex = rotating
+                }
+            }
+            return MatcherSnapshot(client, rotating)
         }
     }
 }

@@ -37,6 +37,28 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func SerializedEscapeLiteralCannotBeIgnoredByDecodedLeaves() {
+        using let lease = filter.Register("\\u0041")
+        let embedded = "{\"text\":\"\\u0041\"}"
+        using let result = JsonDocument.Parse(filter.RedactJson("[${Quote(embedded)},\"unchanged\"]"))
+        Assert.Equal("******", result.RootElement[0].GetString())
+        Assert.Equal("unchanged", result.RootElement[1].GetString())
+        Assert.Equal("******", Extract(filter.RedactJson(embedded)))
+    }
+
+    @Fact
+    public func EmbeddedJsonParserDepthLimitMasksOnlyTheOwningString() {
+        using let lease = filter.Register("sensitive")
+        let leaf = "\"\\u0073ensitive\""
+        let allowed = String('[', 64) + leaf + String(']', 64)
+        Assert.Equal(String('[', 64) + "\"******\"" + String(']', 64), Extract(filter.RedactJson(Wrap(allowed))))
+        let tooDeep = "[$allowed]"
+        using let result = JsonDocument.Parse(filter.RedactJson("[${Quote(tooDeep)},\"unchanged\"]"))
+        Assert.Equal("******", result.RootElement[0].GetString())
+        Assert.Equal("unchanged", result.RootElement[1].GetString())
+    }
+
+    @Fact
     public func UntrustedPayloadMetadataAndLookalikePathsCannotGrantExemptions() {
         using let lease = filter.Register("secret")
         let spoof = "[{\"encoding\":\"base64\",\"content\":\"secret\"}," +

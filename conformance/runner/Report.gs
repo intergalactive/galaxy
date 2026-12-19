@@ -6,6 +6,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.Text
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import System.Xml
@@ -56,6 +57,9 @@ public shared class JUnit {
             } else if result.Skip != nil {
                 skipped++
             }
+        }
+        if let parent = Path.GetDirectoryName(Path.GetFullPath(file)) {
+            let _ = Directory.CreateDirectory(parent)
         }
         using let xml = XmlWriter.Create(file, XmlWriterSettings{Indent: true, Encoding: UTF8Encoding(false)})
         for element in []string{"testsuites", "testsuite"} {
@@ -123,12 +127,36 @@ public shared class JUnit {
 }
 
 async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
-                    sdk string, report string, token CancellationToken) Task[int32] {
+                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken) Task[int32] {
+    let skips = suite.Skips[sdk]
+    let selected = List[KeyValuePair[string, JsonElement]]()
+    for id, scenario in suite.Scenarios {
+        if tier != nil && SuiteJson.Text(scenario, "tier") != tier {
+            continue
+        }
+        if peer == nil && !skips.ContainsKey(id) && PeerRunSession.ScenarioRequiresPeer(scenario) {
+            throw InvalidOperationException("--peer <path> is required to run wire-tier scenario '$id' with a peer script")
+        }
+        selected.Add(KeyValuePair[string, JsonElement](id, scenario))
+    }
+    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token)
+}
+
+async func RunSelfTest(scenarioPath string, root string, driver string, supervisor ContainmentLaunch, report string,
+                       peer PeerLaunchOptions, token CancellationToken) Task[int32] {
+    let scenarios = List[KeyValuePair[string, JsonElement]](ConformanceSuite.LoadStandaloneScenarios(root, scenarioPath))
+    return await RunSelectedAsync(scenarios, Dictionary[string, string](StringComparer.Ordinal),
+        driver, supervisor, "selftest", report, peer, token)
+}
+
+async func RunSelectedAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
+                            driver string, supervisor ContainmentLaunch, sdk string, report string,
+                            peer PeerLaunchOptions?, token CancellationToken) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
-    let runner = ScenarioRunner(sdk, clock)
+    let runner = ScenarioRunner(sdk, clock, peer)
     let retained = RetainedDrivers()
-    await RunCasesAsync(CollectCasesAsync(suite, runner, driver, supervisor, sdk, cases, retained, token), retained)
+    await RunCasesAsync(CollectCasesAsync(scenarios, skips, runner, driver, supervisor, cases, retained, token), retained)
     let unsuccessful = JUnit.Write(report, sdk, cases)
     Console.WriteLine("$sdk: ${cases.Count} scenario(s), $unsuccessful unsuccessful; $report")
     return if unsuccessful == 0 && !token.IsCancellationRequested { 0 } else { 1 }
@@ -142,9 +170,9 @@ async func RunCasesAsync(run Task, retained RetainedDrivers) Task {
     }
 }
 
-async func CollectCasesAsync(suite ConformanceSuite, runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
-                             sdk string, cases List[ScenarioResult], retained RetainedDrivers, token CancellationToken) Task {
-    let scenarios = List[KeyValuePair[string, System.Text.Json.JsonElement]](suite.Scenarios)
+async func CollectCasesAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
+                             runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
+                             cases List[ScenarioResult], retained RetainedDrivers, token CancellationToken) Task {
     for i in 0 ... scenarios.Count {
         let id = scenarios[i].Key
         let scenario = scenarios[i].Value
@@ -152,7 +180,7 @@ async func CollectCasesAsync(suite ConformanceSuite, runner ScenarioRunner, driv
             break
         }
         let title = SuiteJson.Text(scenario, "title")
-        if suite.Skips[sdk].TryGetValue(id, out let reason) {
+        if skips.TryGetValue(id, out let reason) {
             cases.Add(ScenarioResult(id, title, TimeSpan.Zero, nil, reason))
             continue
         }

@@ -30,14 +30,15 @@ method names in the schema.
   `x-stability` or `x-feature` annotation, including opaque branches and
   annotations inherited through `$ref`, `allOf`, or nested unions. The type
   can appear on the arm or its direct `#/$defs/…` target. References within
-  union branches must be local JSON Pointers (`#/…`), not resource `$id`
-  references. The union branch walk also rejects `$recursiveRef`,
+  parameter admission paths and union branches must be local JSON Pointers
+  (`#/…`), not resource `$id` references. The union branch walk also rejects `$recursiveRef`,
   `$dynamicRef`, `$recursiveAnchor`, and `$dynamicAnchor`. Other assertions
   do not satisfy the type rule. Annotate the property instead if any
   enclosing arm lacks a non-null type. Admission skips these branches on `null`.
   When multiple non-null arms need discrimination, generation requires
-  distinct string literals on the same required property (or distinct scalar
-  string literals); a shared constant is not a discriminator. Lint rejects
+  distinct string literals on the same required property with a nonempty
+  name (or distinct scalar string literals); a shared constant is not a
+  discriminator. Lint rejects
   parameter annotations reachable through recursive edges or below
   `additionalProperties` value schemas because the finite rules do not walk
   those paths. Nested fields use dotted names. The direct in-process door does

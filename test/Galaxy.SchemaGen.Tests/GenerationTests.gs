@@ -57,6 +57,21 @@ public class GenerationTests {
     }
 
     @Fact
+    public func NativeAdmissionSkipsAnEmptyObjectDiscriminator() {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"x-raw-json\":true,\"anyOf\":[" +
+            "{\"type\":\"object\",\"required\":[\"\",\"mode\"],\"properties\":{\"\":{\"const\":\"normal\"},\"mode\":{\"const\":\"normal\"}}}," +
+            "{\"type\":\"object\",\"required\":[\"\",\"mode\"],\"x-stability\":\"experimental\"," +
+            "\"properties\":{\"\":{\"const\":\"preview\"},\"mode\":{\"const\":\"preview\"}}}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(nil, false, \"mode\", \"preview\", true", router, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +

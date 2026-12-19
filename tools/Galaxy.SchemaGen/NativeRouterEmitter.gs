@@ -115,6 +115,7 @@ internal class NativeRouterEmitter {
             let common = ObjectShape(references, schema, unconditionalOnly: true, protocolAssertions: true)
             let shapes = arms.Select(arm -> ObjectShape(references, arm, unconditionalOnly: true, protocolAssertions: true)).ToArray()
             for name in common.Required.Concat(shapes[0].Required).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal) {
+                if name.Length == 0 { continue }
                 if !common.Required.Contains(name) && !shapes.All(shape -> shape.Required.Contains(name)) { continue }
                 let values = shapes.Select(shape -> ResolveDiscriminator(references, common, shape, name).Value).ToArray()
                 if AddDistinctTags(arms, values, name, tags) { return tags }

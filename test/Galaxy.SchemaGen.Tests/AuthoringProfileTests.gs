@@ -117,6 +117,21 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    public func ParameterDictionaryValuesCannotReferenceInBundleResourceIds() {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Preview\":{\"$$id\":\"https://example.test/preview.json\",\"x-raw-json\":true,\"type\":\"string\",\"x-stability\":\"experimental\"}," +
+            "\"Entries\":{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"additionalProperties\":{\"$$ref\":\"https://example.test/preview.json\"}}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"entries\":{\"$$ref\":\"#/$$defs/Entries\"}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Entries/additionalProperties/$$ref: " +
+            "use a local fragment reference in parameter admission", Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
     public func AdditionalPropertyValuesCannotHideReferencedAdmissionAnnotations() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["PreviewValue"] = JsonNode.Parse("{\"type\":\"string\",\"x-feature\":\"sessions\"}")

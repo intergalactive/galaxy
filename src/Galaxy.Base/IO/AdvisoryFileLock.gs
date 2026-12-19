@@ -64,7 +64,6 @@ public shared class AdvisoryFileLock {
         let target = ResolveForAcquisition(path, crossProcess)
         let entry = Retain(target)
         var entered = false
-        var transferred = false
         var handle SafeFileHandle? = nil
         try {
             await EnterAsync(target, entry, clock, cancellationToken).ConfigureAwait(false)
@@ -75,14 +74,15 @@ public shared class AdvisoryFileLock {
             }
             cancellationToken.ThrowIfCancellationRequested()
             if !PathComparer.Equals(target, Resolve(path)) { throw AtomicFileWriter.DestinationChanged(path) }
-            let owned = handle
-            let lease = AdvisoryFileLease(target, () -> Release(target, entry, true, owned))
-            transferred = true
-            return lease
-        } finally {
-            if !transferred { Release(target, entry, entered, handle) }
+            return OwnLease(target, entry, handle)
+        } catch (Exception) {
+            Release(target, entry, entered, handle)
+            rethrow
         }
     }
+
+    private func OwnLease(target string, entry Entry, handle SafeFileHandle?) AdvisoryFileLease ->
+        AdvisoryFileLease(target, () -> Release(target, entry, true, handle))
 
     private func ResolveForAcquisition(path string, crossProcess bool) string {
         try {
@@ -99,20 +99,20 @@ public shared class AdvisoryFileLock {
             cancellationToken.ThrowIfCancellationRequested()
             let released = TryEnter(entry)
             if released == nil { return }
-            await released.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false)
+            await released.Task.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false)
             remaining = timeout - clock.GetElapsedTime(start)
         }
         throw TimeoutException("Timed out waiting for the in-process file lock for '$target'.")
     }
 
-    private func TryEnter(entry Entry) Task? {
+    private func TryEnter(entry Entry) TaskCompletionSource? {
         lock gate {
             if !entry.Held {
                 entry.Held = true
                 return nil
             }
             entry.Released ??= TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            return entry.Released!!.Task
+            return entry.Released
         }
     }
 

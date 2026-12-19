@@ -5,6 +5,8 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal shared class AdmissionBranch {
+    private let DynamicKeywords []string = []string{"$$recursiveRef", "$$dynamicRef", "$$recursiveAnchor", "$$dynamicAnchor"}
+
     internal func Check(references ApiReferences, errors List[string]) {
         let checkedReferences = HashSet[JsonElement]()
         for schema in references.SchemaSites() {
@@ -24,6 +26,11 @@ internal shared class AdmissionBranch {
 
     private func CheckReferences(schema JsonElement, references ApiReferences, seen HashSet[JsonElement], errors List[string]) {
         if schema.ValueKind != JsonValueKind.Object || !seen.Add(schema) { return }
+        for keyword in DynamicKeywords {
+            if Field(schema, keyword).ValueKind != JsonValueKind.Undefined {
+                errors.Add("SG028 ${references.PathOf(schema)}/$keyword: recursive and dynamic references and anchors are not allowed in union arms")
+            }
+        }
         let reference = Field(schema, "$$ref")
         if reference.ValueKind == JsonValueKind.String {
             if !reference.GetString()!!.StartsWith("#/", StringComparison.Ordinal) {

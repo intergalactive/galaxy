@@ -84,6 +84,25 @@ public class AuthoringProfileTests {
             Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
+    @Theory
+    @InlineData("$$recursiveRef", "\"#/$$defs/Preview\"")
+    @InlineData("$$dynamicRef", "\"#/$$defs/Preview\"")
+    @InlineData("$$recursiveAnchor", "true")
+    @InlineData("$$dynamicAnchor", "\"preview\"")
+    public func UnionArmsRejectRecursiveAndDynamicKeywordsBehindLocalReferences(keyword string, value string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":$value}]}," +
+            "\"Preview\":{\"type\":\"object\",\"x-stability\":\"experimental\"}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
+            "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Wrapper/allOf/0/$keyword: " +
+            "recursive and dynamic references and anchors are not allowed in union arms",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!.AsObject()

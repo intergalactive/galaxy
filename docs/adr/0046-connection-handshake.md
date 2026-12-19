@@ -31,9 +31,10 @@ method names in the schema.
   annotations inherited through `$ref`, `allOf`, or nested unions. The type
   can appear on the arm or its direct `#/$defs/…` target. References within
   union branches must be local JSON Pointers (`#/…`), not resource `$id`
-  references. Other assertions do not satisfy the type rule. Annotate the
-  property instead if any enclosing arm lacks a non-null type. Admission
-  skips these branches on `null`.
+  references. The union branch walk also rejects `$recursiveRef`,
+  `$dynamicRef`, `$recursiveAnchor`, and `$dynamicAnchor`. Other assertions
+  do not satisfy the type rule. Annotate the property instead if any
+  enclosing arm lacks a non-null type. Admission skips these branches on `null`.
   Nested fields use dotted names. The direct in-process door does not require
   the opt-in.
 - The engine computes complete and stable feature lists at registration.

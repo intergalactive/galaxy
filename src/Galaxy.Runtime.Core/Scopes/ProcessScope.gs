@@ -50,7 +50,9 @@ public class ProcessScope {
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
-                             requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false) EngineScope {
+                             requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
+                             environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
+                             stopLogging Func[Task]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         let registry = NativeHandlerRegistry()
@@ -70,7 +72,7 @@ public class ProcessScope {
         let router = NativeRouter(routes, registry)
         lock gate {
             return EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
-                captureHostLogs, requestHooks, queries)
+                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), stopLogging)
         }
     }
 

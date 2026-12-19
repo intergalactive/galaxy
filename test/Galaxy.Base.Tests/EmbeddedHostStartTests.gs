@@ -1,0 +1,344 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
+import Galaxy.Base.Strings
+import Galaxy.Base.Tests.Protocol
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Security.Cryptography
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class EmbeddedHostStartTests {
+    private let limit TimeSpan = TimeSpan.FromSeconds(5)
+
+    @Fact
+    public async func ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite() Task {
+        using let temp = TestTempDirectory("embedded-validation")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        File.WriteAllText(Path.Combine(data, "seed"), "unchanged")
+        let missing = temp.ChildPath("missing")
+        let escaped = missing.Replace("\\", "\\\\")
+        let dataArg = "--data-dir=$data"
+        let prefix = InterfaceStrings.Format("S01-026", []StringSlot{StringSlot("error", "")})
+        Assert.Equal("Failed to configure standalone runtime: ", prefix)
+        let rows = [](string, []string, string){
+            ("S01-003", []string{"--config-source", "--log-level=loud"}, "missing value for --config-source"),
+            ("S01-003", []string{dataArg, "--offline", "--offline-allow-host="}, "missing value for --offline-allow-host"),
+            ("S01-034", []string{"--secret-store=loud", "--log-level=loud"}, "--data-dir is required"),
+            ("S01-035", []string{"--data-dir=relative", "--config-source=relative"}, "--data-dir requires an absolute path"),
+            ("S01-036", []string{"--data-dir=$missing", "--config-source=relative"}, "data directory '$escaped' does not exist or is not a directory"),
+            ("S01-038", []string{dataArg, "--config-source=relative", "--secret-store=loud"}, "--config-source requires an absolute path"),
+            ("S01-039", []string{dataArg, "--config-source=$missing", "--secret-store=loud"}, "config source '$escaped' does not exist or is not a directory"),
+            ("S01-040", []string{dataArg, "--secret-store=loud", "--proxy-mode=loud"}, "invalid --secret-store 'loud'; expected memory, file, encrypted-file or os-keychain"),
+            ("S01-040", []string{dataArg, "--secret-store=file"}, "invalid --secret-store 'file'; expected memory, file, encrypted-file or os-keychain"),
+            ("S01-047", []string{dataArg, "--proxy-mode=loud", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'loud'; expected environment or ambient"),
+            ("S01-062", []string{dataArg, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-074", []string{dataArg, "--log-level=loud"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace")
+        }
+        let before = TreeDigest(data)
+        let process = NewProcess()
+        for (id, args, expected) in rows {
+            using let errors = StringWriter()
+            let server = await Start(process, args, errors, options: EmbeddedHostStart.FileLoggingOption)
+            Assert.Equal(0U, server)
+            Assert.True(errors.ToString() == prefix + expected + Environment.NewLine, "Unexpected $id: $errors")
+            Assert.Equal(before, TreeDigest(data))
+            Assert.False(Directory.Exists(missing))
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Uses Unix data-directory permission bits.")
+    public async func UnixMode0755FailsBeforeLaterValidationAndDoesNotWrite() Task {
+        using let temp = TestTempDirectory("embedded-permissions")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        if !OperatingSystem.IsWindows() { File.SetUnixFileMode(data, UnixFileMode(0x1ED)) }
+        let before = TreeDigest(data)
+        using let errors = StringWriter()
+        Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data", "--log-level=loud"}, errors,
+            options: EmbeddedHostStart.FileLoggingOption))
+        let reason = InterfaceStrings.Format("S01-037", []StringSlot{StringSlot("dir", data)})
+        Assert.Equal("unsafe data directory '$data': it must be owned by the current user and not accessible to group or others", reason)
+        Assert.Equal("Failed to configure standalone runtime: $reason" + Environment.NewLine, errors.ToString())
+        Assert.Equal(before, TreeDigest(data))
+    }
+
+    @Fact
+    public async func BadJsonAndUnknownOptionBitsReturnZeroWithoutStarting() Task {
+        using let temp = TestTempDirectory("embedded-decode")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let valid = Encode([]string{"--data-dir=$data"})
+        let invalid = ReadOnlyMemory[uint8]([]uint8{34, 255, 34})
+        let invalidString = ReadOnlyMemory[uint8]([]uint8{91, 34, 255, 34, 93})
+        let rows = [](ReadOnlyMemory[uint8]?, ReadOnlyMemory[uint8]?, uint32){
+            (Utf8("["), nil, 0U), (Utf8("{}"), nil, 0U), (Utf8("[null]"), nil, 0U),
+            (Utf8("[\"\\ud800\"]"), nil, 0U), (invalidString, nil, 0U),
+            (valid, Utf8("[]"), 0U), (valid, Utf8("{\"A\":null}"), 0U),
+            (valid, Utf8("{\"\\ud800\":\"x\"}"), 0U), (valid, invalid, 0U),
+            (valid, nil, 16U)
+        }
+        let process = NewProcess()
+        for (argv, env, options) in rows {
+            using let errors = StringWriter()
+            Assert.Equal(0U, await StartBytes(process, argv, env, options, errors))
+            Assert.Equal("", errors.ToString())
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(data))
+    }
+
+    @Fact
+    public async func LoggingFailureIsReportedAndEngineStillPublishesIdsAndPaths() Task {
+        using let temp = TestTempDirectory("embedded-logging-failure")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let away = temp.ChildPath("elsewhere")
+        let variables = Dictionary[string, string]()
+        for name in []string{"GALAXY_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+            "LOCALAPPDATA", "HOME", "USERPROFILE"} { variables.Add(name, away) }
+        let env = Utf8(JsonSerializer.Serialize(variables))
+        let source = FailingLogEnvironment()
+        let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, []string{"executable", "--unknown", "--data-dir=$data"}, errors,
+            env: env, options: EmbeddedHostStart.FileLoggingOption, knobs: knobs)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            let text = InterfaceStrings.Format("S01-027", 2, []StringSlot{StringSlot("error", "injected logging failure")})
+            Assert.Equal("Native runtime process file logging disabled: injected logging failure", text)
+            Assert.Equal(text + Environment.NewLine, errors.ToString())
+            Assert.Equal(DedicatedThreadNames.RuntimeHostStart, source.ThreadName)
+            Assert.NotEqual(0U, engine.HostId)
+            Assert.Same(engine, process.FindHost(engine.HostId))
+            Assert.Equal(4, engine.RuntimeInstanceId.Version)
+            Assert.Contains(engine.RuntimeInstanceId.ToString("D")[19].ToString(), "89ab", StringComparison.Ordinal)
+            Assert.Equal(Path.Combine(data, "session-state"), engine.SessionStateRoot)
+            Assert.Equal(Path.Combine(data, "cache"), engine.CacheDirectory)
+            Assert.True(engine.Environment.Value.TryGet("GALAXY_HOME", out let home))
+            Assert.Equal(away, home)
+            let config = await Connect(process, id)
+            Assert.False(config.GetProperty("logging").GetProperty("fileLogging").GetBoolean())
+            Assert.Empty(Directory.GetFileSystemEntries(data))
+            Assert.False(Directory.Exists(away))
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        Assert.Null(process.FindServer(id))
+        Assert.Null(process.FindHost(engine.HostId))
+    }
+
+    @Fact
+    public async func EngineConstructionFailureReportsItsReasonAndPublishesNoIds() Task {
+        using let temp = TestTempDirectory("embedded-construction-failure")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            FailingRegistrar()))
+        using let errors = StringWriter()
+        Assert.Equal(0U, await Start(process, []string{"--data-dir=$data"}, errors))
+        Assert.Equal("Failed to configure standalone runtime: injected engine failure" + Environment.NewLine, errors.ToString())
+        Assert.Null(process.FindServer(1U))
+        Assert.Null(process.FindHost(1U))
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func ConnectReportsResolvedLoggingDirectoryAndNormalizedOfflineHosts(files bool, explicitDirectory bool) Task {
+        using let temp = TestTempDirectory("embedded-connect")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = if explicitDirectory { temp.ChildPath(Path.Combine("missing-parent", "custom-logs")) } else { Path.Combine(data, "logs") }
+        let args = List[string]{
+            "--data-dir=$data", "--offline", "--offline-allow-host", "GPU.lan:8080",
+            "--offline-allow-host=BÜCHER.example:8081", "--offline-allow-host=[::1]:443", "--log-level=warning",
+            "--proxy-mode=ambient", "--config-source=${temp.Path}", "--config-source=$data"
+        }
+        if explicitDirectory { args.Add("--log-dir=$path") }
+        let options = if files { EmbeddedHostStart.FileLoggingOption } else { 0U }
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, args.ToArray(), errors, options: options)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            Assert.False(Directory.Exists(path))
+            let config = await Connect(process, id)
+            Assert.Equal("ambient", config.GetProperty("proxyMode").GetString())
+            let sources = config.GetProperty("configSources")
+            Assert.Equal(temp.Path, sources[0].GetString())
+            Assert.Equal(data, sources[1].GetString())
+            let offline = config.GetProperty("offline")
+            Assert.True(offline.GetProperty("enabled").GetBoolean())
+            Assert.Equal("[\"gpu.lan:8080\",\"xn--bcher-kva.example:8081\",\"[::1]:443\"]", offline.GetProperty("allowedHosts").GetRawText())
+            let logging = config.GetProperty("logging")
+            Assert.Equal(path, logging.GetProperty("directory").GetString())
+            Assert.Equal("warn", logging.GetProperty("level").GetString())
+            Assert.Equal(files, logging.GetProperty("fileLogging").GetBoolean())
+            Assert.False(Directory.Exists(path))
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        Assert.False(Directory.Exists(path))
+        Assert.Equal("", errors.ToString())
+    }
+
+    @Fact
+    public async func SnapshotDropsInvalidEntriesAndKeepsOverridesWithoutAliasingOtherNames() Task {
+        using let temp = TestTempDirectory("embedded-environment")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let key = "GALAXY_EMBEDDED_TEST_${Guid.NewGuid():N}".ToUpperInvariant()
+        let alias = key + "_ALIAS"
+        let inherited = key + "_INHERITED"
+        let nul = key + "_NUL"
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let overrideJson = Utf8("{\"$key\":\"override\",\"\":\"empty\",\"a=b\":\"equals\"," +
+            "\"a\\u0000b\":\"key nul\",\"$nul\":\"value\\u0000nul\"}")
+        Environment.SetEnvironmentVariable(key, "live")
+        Environment.SetEnvironmentVariable(inherited, "before")
+        Environment.SetEnvironmentVariable(nul, "shadowed")
+        var engine EngineScope? = nil
+        try {
+            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: overrideJson)
+            Assert.NotEqual(0U, id)
+            engine = process.FindServer(id)!!
+            let snapshot = engine.Environment.Value
+            Assert.True(snapshot.TryGet(key, out let value))
+            Assert.Equal("override", value)
+            for name in []string{"", "a=b", "a\0b", nul, alias} { Assert.False(snapshot.TryGet(name, out _)) }
+            Environment.SetEnvironmentVariable(inherited, "after")
+            Assert.True(snapshot.TryGet(inherited, out let capturedInherited))
+            Assert.Equal("before", capturedInherited)
+            Assert.Equal("live", Environment.GetEnvironmentVariable(key))
+            Environment.SetEnvironmentVariable(key, "changed")
+            Assert.True(snapshot.TryGet(key, out let captured))
+            Assert.Equal("override", captured)
+        } finally {
+            Environment.SetEnvironmentVariable(key, nil)
+            Environment.SetEnvironmentVariable(inherited, nil)
+            Environment.SetEnvironmentVariable(nul, nil)
+            if engine != nil { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+        }
+    }
+
+    @Fact
+    public async func FileLoggerUsesDirectoryAfterLauncherCreatesIt() Task {
+        using let temp = TestTempDirectory("embedded-existing-logs")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = Path.Combine(data, "logs")
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data"}, errors, options: EmbeddedHostStart.FileLoggingOption)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            Assert.False(Directory.Exists(path))
+            let _ = Directory.CreateDirectory(path)
+            process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "from embedded host")
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        let log = Assert.Single(Directory.GetFiles(path, "process-*.log"))
+        Assert.Contains("from embedded host", File.ReadAllText(log), StringComparison.Ordinal)
+    }
+
+    @OsFact(TestOs.Windows, "Exercises Windows environment key canonicalization.")
+    public async func WindowsSnapshotRejectsOverrideCollisionsAndKeepsOrdinalFirstProcessSpelling() Task {
+        using let temp = TestTempDirectory("embedded-windows-env")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        using let errors = StringWriter()
+        Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data"}, errors,
+            env: Utf8("{\"PATH\":\"x\",\"Path\":\"y\"}")))
+        Assert.Equal("", errors.ToString())
+        let processValues = []KeyValuePair[string, string]{
+            KeyValuePair[string, string]("Path", "collision-value-mixed"),
+            KeyValuePair[string, string]("path", "collision-value-lower"),
+            KeyValuePair[string, string]("PATH", "collision-value-upper"),
+            KeyValuePair[string, string]("Overridden", "process")
+        }
+        let process = NewProcess()
+        let id = await Start(process, []string{"--data-dir=$data"}, errors, env: Utf8("{\"overridden\":\"override\"}"),
+            processEnvironment: processValues)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            let snapshot = engine.Environment.Value
+            Assert.True(snapshot.TryGet("PATH", out let path))
+            Assert.Equal("collision-value-upper", path)
+            Assert.True(snapshot.TryGet("OVERRIDDEN", out let overridden))
+            Assert.Equal("override", overridden)
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        let warning = Assert.Single(errors.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        Assert.Contains("'PATH'", warning, StringComparison.Ordinal)
+        Assert.DoesNotContain("collision-value-", warning, StringComparison.Ordinal)
+    }
+
+    private async func Connect(process ProcessScope, server uint32) Task[JsonElement] {
+        let received = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = process.ConnectionOpenTracked(server, frame -> { let _ = received.TrySetResult(Encoding.UTF8.GetString(frame.Span)) })
+        Assert.NotEqual(0U, connection)
+        try {
+            let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"
+            let request = Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
+            Assert.True(await process.ConnectionWriteAsync(connection, request).WaitAsync(limit))
+            let reply = await received.Task.WaitAsync(limit)
+            return JsonElement.Parse(reply.Substring(reply.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4))
+                .GetProperty("result").GetProperty("runtimeConfiguration")
+        } finally {
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(limit))
+        }
+    }
+
+    private func Start(process ProcessScope, args []string, errors TextWriter, env ReadOnlyMemory[uint8]? = nil,
+                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil,
+                       processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil) Task[uint32] ->
+        StartBytes(process, Encode(args), env, options, errors, knobs, processEnvironment)
+
+    private func StartBytes(process ProcessScope, argv ReadOnlyMemory[uint8]?, env ReadOnlyMemory[uint8]?, options uint32,
+                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil,
+                            processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil) Task[uint32] {
+        let registry = knobs ?? EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        return TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process, argv, env, options, errors,
+            registry, TimeProvider.System, processEnvironment)).WaitAsync(limit)
+    }
+
+    private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+    private func Encode(args []string) ReadOnlyMemory[uint8] -> Utf8(JsonSerializer.Serialize(args))
+    private func Utf8(value string) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(value))
+
+    private func TreeDigest(root string) string {
+        let entries = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).Select(path -> Path.GetRelativePath(root, path) + ":" +
+                (if Directory.Exists(path) { "dir" } else { Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }))
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", entries))))
+    }
+
+    private class FailingLogEnvironment : IEnvironmentKnobSource {
+        internal var ThreadName string? = nil
+
+        public func Read(name string) string? {
+            ThreadName = Thread.CurrentThread.Name
+            throw IOException("injected logging failure")
+        }
+
+        public func TakeConnectionToken() string? -> nil
+    }
+
+    private class FailingRegistrar : INativeHandlerRegistrar {
+        public prop FeatureId string -> "launch-test"
+        public func RegisterNativeHandlers(registry NativeHandlerRegistry) { throw InvalidOperationException("injected engine failure") }
+    }
+}

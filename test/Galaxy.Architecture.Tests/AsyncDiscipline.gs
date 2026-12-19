@@ -257,7 +257,7 @@ internal class AsyncDiscipline {
             target.DeclaringType == "System.Threading.Tasks.ValueTask`1") {
             return true
         }
-        if target.DeclaringType == "System.Threading.Thread" && target.MethodName == "Sleep" {
+        if target.DeclaringType == "System.Threading.Thread" && target.MethodName is "Sleep" or "Join" {
             return true
         }
         return false

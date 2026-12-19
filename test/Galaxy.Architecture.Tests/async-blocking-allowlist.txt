@@ -1,5 +1,6 @@
-# Explicit bounded one-shot allowlist for synchronous blocking waits and polling loops in product assemblies.
+# Explicit one-shot allowlist for synchronous blocking waits and polling loops in product assemblies.
 # Format: <Assembly>|<TypeName>|<MethodName><Signature>|<TargetType>::<TargetMethod><TargetSignature>|<Rationale>
 # Keep active entries sorted ordinally and LF-terminated. Empty means zero blocking waits or polling loops are permitted.
 Galaxy.Base|Galaxy.Base.IO.AtomicFileWriter|WaitForWindowsRetry(System.TimeSpan):Void|System.Threading.Thread::Sleep(System.TimeSpan):Void|Synchronous Windows rename retry only; at most three delays totaling 300 ms, without a managed lock or task wait (ADR-0032).
 Galaxy.Base|Galaxy.Base.IO.ProcessLogFiles|WaitForDirectoryLock(System.TimeSpan):Void|System.Threading.Thread::Sleep(System.TimeSpan):Void|File sink startup or background append; delays total at most 200 ms before a directory lock is held, off the record producer path (ADR-0049).
+Galaxy.Runtime.Core|Galaxy.Runtime.Core.EmbeddedHostStart|WaitForStart(System.Threading.Thread):Void|System.Threading.Thread::Join():Void|Synchronous embedding contract joins its own startup thread once, without holding locks (ADR-0051).

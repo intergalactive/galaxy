@@ -6,21 +6,11 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
-
-internal class EnvironmentSnapshot {
-    private let entries Dictionary[string, string]
-
-    internal init(values IReadOnlyDictionary[string, string]) {
-        let comparer = if OperatingSystem.IsWindows() { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal }
-        entries = Dictionary[string, string](values, comparer)
-    }
-
-    internal func TryGet(name string, out value string) bool -> entries.TryGetValue(name, out value)
-}
 
 internal enum RequestShutdownPhase { Running, Preparing, Finalizing }
 
@@ -28,6 +18,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
     internal let ServerId uint32
     internal let HostId uint32
+    internal let RuntimeInstanceId Guid
+    internal let SessionStateRoot string?
+    internal let CacheDirectory string?
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
@@ -40,6 +33,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
+    private let stopLogging Func[Task]?
+    private var loggingClose Task = Task.CompletedTask
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
@@ -60,9 +55,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     // Called under the process gate; neither id is observable until both are ready.
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
-                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?) {
+                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
+                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, stopLogging Func[Task]?) {
         Process = process
         SetLaunchConfiguration(launch)
+        RuntimeInstanceId = runtimeInstanceId
+        if let data = launch.DataDirectory {
+            SessionStateRoot = Path.Combine(data, "session-state")
+            CacheDirectory = Path.Combine(data, "cache")
+        } else {
+            SessionStateRoot = nil
+            CacheDirectory = nil
+        }
+        if environment != nil { Environment.SetOrThrow(environment) }
+        this.stopLogging = stopLogging
         ProviderGates = providerGates
         Clock = clock
         Router = router
@@ -260,6 +266,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 rejectionClose.SetResult(Requests.Stop())
                 directConnection?.Dispose()
                 Process.CloseEngine(this, connections!!)
+                BeginLoggingClose()
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {
                 connectionClose.SetException(ex)
@@ -268,6 +275,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
         }
         return closing
+    }
+
+    private func BeginLoggingClose() {
+        if let stop = stopLogging { loggingClose = stop() }
     }
 
     public func Dispose() {
@@ -287,6 +298,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
+            loggingClose,
             rejectionClose.Task.Unwrap(),
             Task.WhenAll(connections),
             Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask())),

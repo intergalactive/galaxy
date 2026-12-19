@@ -38,6 +38,7 @@ public shared class InterfaceStrings {
         StringEntry("S01-003", "missing value for <flag>", "", []SlotBinding{SlotBinding("flag", "flag")}),
         StringEntry("S01-005", "--stdio cannot be combined with --port"),
         StringEntry("S01-006", "--host requires --port or --ws-port"),
+        StringEntry("S01-026", "Failed to configure standalone runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry("S01-027", []string{
             "Native runtime process file logging disabled: redaction failed: <error>",
             "Native runtime file logging is unavailable in this build",

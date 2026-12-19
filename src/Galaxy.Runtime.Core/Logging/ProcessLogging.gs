@@ -39,15 +39,17 @@ internal class ProcessLogging {
         }
     }
 
-    internal func TryConfigureFile(dataDirectory string, logDirectory string?, daemon bool,
+    internal func TryConfigureFile(dataDirectory string, logDirectory string?, requested bool,
                                   knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                  out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil) bool {
+                                  out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil,
+                                  createDirectory bool = true) bool {
         sink = nil
-        if Volatile.Read(in ceiling) == 0 || (!knobs.ReadRuntimeProcessFileLogging() && !daemon) { return false }
+        if Volatile.Read(in ceiling) == 0 || (!requested && !knobs.ReadRuntimeProcessFileLogging()) { return false }
         lock gate {
             if file != nil { return false }
             fileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
-            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock)
+            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock,
+                createDirectory: createDirectory)
             let created = ProcessFileLogSink(files, clock, Drop, pidAlive ?? (pid -> ProcessLogFiles.IsProcessAlive(pid)))
             Volatile.Write(ref file, created)
             sink = created
@@ -58,6 +60,23 @@ internal class ProcessLogging {
     internal func StopStderrAsync() Task {
         if let sink = Volatile.Read(in stderr) { return sink.StopAsync() }
         return Task.CompletedTask
+    }
+
+    internal func StopHostLoggingAsync(ownsStderr bool, ownedFile ProcessFileLogSink?) Task {
+        let stderrCompletion = if ownsStderr { StopStderrAsync() } else { Task.CompletedTask }
+        let completion = if ownedFile != nil { Task.WhenAll(stderrCompletion, ownedFile.StopAsync()) } else { stderrCompletion }
+        return ReleaseHostSinksAsync(completion, ownsStderr, ownedFile)
+    }
+
+    private async func ReleaseHostSinksAsync(completion Task, ownsStderr bool, ownedFile ProcessFileLogSink?) Task {
+        try {
+            await completion.ConfigureAwait(false)
+        } finally {
+            lock gate {
+                if ownsStderr { Volatile.Write(ref stderr, nil) }
+                if ownedFile != nil && Object.ReferenceEquals(ownedFile, file) { Volatile.Write(ref file, nil) }
+            }
+        }
     }
 
     internal func ReportDeliveryError(target string, error Exception, clock TimeProvider) {

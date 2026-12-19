@@ -80,11 +80,15 @@ IDs or mint new ones, and stamp UTC milliseconds. Only public durable events
 advance the parent. An admitted bridge event takes its identity, time and
 parent from the receiving log, never the child log.
 
-Pass the original live envelope instances to `PrepareForPersistence` in order. It returns no record
+Pass admitted envelopes or copies that retain their admission identity to
+`PrepareForPersistence` in order. It returns no record
 for ephemeral events or a repeat of the last persisted prompt bytes in the
 same `(agentId, role, name)` slot. If a slot string cannot be decoded, persist
 the original payload without deduplication. A SHA-256 fingerprint avoids retaining
-prompt bodies. Each omission updates the parent link for that emission
+prompt bodies. An occurrence's first preparation fixes its prompt fingerprint
+and slot. An identical retry reuses that decision; changing the prompt bytes
+or slot on retry throws without updating the dedup index. Each omission
+updates the parent link for that emission
 occurrence, not for the UUID. Queued children of the omitted occurrence
 use the resolved durable parent; children of a later occurrence that
 reuses the UUID keep their own parent. Live envelopes are not mutated.

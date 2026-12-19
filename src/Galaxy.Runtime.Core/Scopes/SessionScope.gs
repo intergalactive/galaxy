@@ -9,6 +9,9 @@ import System.Threading.Tasks
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
+    internal let CallerCancellation CancellationToken
+    internal let HostEvents SessionHostEvents
+    internal let Attachments WeakConnectionIndex = WeakConnectionIndex()
     internal let FeatureFlags SessionFeatureFlags
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
@@ -25,6 +28,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string) {
+        ValidatePublicId(publicId)
         Engine = engine
         FeatureFlags = featureFlags
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
@@ -33,9 +37,34 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         NativeId = nativeId
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
+        CallerCancellation = caller
+        HostEvents = engine.HostEvents.CreateSessionQueue(this)
         // A linked CTS can wait for a running parent callback during disposal.
         // RequestShutdown dispatches callbacks asynchronously on our own source.
+        let _ = Tasks.Token.Register(HostEvents.Dispose)
         registration = caller.Register(() -> Tasks.RequestShutdown())
+    }
+
+    private func ValidatePublicId(publicId string) {
+        ArgumentException.ThrowIfNullOrEmpty(publicId)
+        var index = 0
+        while index < publicId.Length {
+            if Char.IsSurrogate(publicId[index]) {
+                if !Char.IsSurrogatePair(publicId, index) {
+                    throw ArgumentException("Session IDs must contain well-formed UTF-16.", "publicId")
+                }
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+    }
+
+    internal func TryPublishHostEvent(kind string, payload JsonElement) bool {
+        return !CallerCancellation.IsCancellationRequested && !Tasks.IsShuttingDown &&
+            Engine.HostEvents.CanPublishKind(kind) &&
+            Engine.HostEvents.IsAddressed &&
+            HostEvents.TryEnqueue(HostEvent(kind, payload, this))
     }
 
     internal func TouchActivityLocked() {
@@ -74,7 +103,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
-        Engine.Process.DetachSession(this)
+        HostEvents.Dispose()
+        lock Engine.SessionGate {
+            for connection in Attachments.Snapshot() { connection.DetachSession(this) }
+        }
         if completion.IsCompleted {
             FinishClose()
         } else {

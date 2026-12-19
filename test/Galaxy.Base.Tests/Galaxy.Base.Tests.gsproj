@@ -1,10 +1,11 @@
-<Project Sdk="Gsharp.NET.Sdk">
+<Project Sdk="Gsharp.NET.Sdk" TreatAsLocalProperty="DefineConstants">
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <AssemblyName>Galaxy.Base.Tests</AssemblyName>
     <RootNamespace>Galaxy.Base.Tests</RootNamespace>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);TRACE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

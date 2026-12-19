@@ -2,6 +2,7 @@ package Galaxy.Base.Protocol
 
 import System
 import System.Buffers
+import System.IO
 import System.IO.Pipelines
 import System.Text
 import System.Threading
@@ -11,6 +12,7 @@ public class NdjsonCodec : IFrameCodec {
     private let reader PipeFrameReader
     private let line FrameBuffer = FrameBuffer()
     private let maxLineBytes int32
+    private let maxEncodedLineBytes int32
     private let admission IFrameScanAdmission?
     private var lineLength int64
     private var lastCr bool
@@ -29,11 +31,16 @@ public class NdjsonCodec : IFrameCodec {
         init(input, nil, maxLineBytes)
     }
 
-    internal init(input PipeReader, admission IFrameScanAdmission?, maxLineBytes int32) {
+    internal init(input PipeReader, admission IFrameScanAdmission?, maxLineBytes int32,
+                  maxEncodedLineBytes int32 = Limits.MaxNdjsonLineBytes) {
         if maxLineBytes < 0 || maxLineBytes == int32.MaxValue {
             throw ArgumentOutOfRangeException(nameof(maxLineBytes))
         }
+        if maxEncodedLineBytes < 0 || maxEncodedLineBytes == int32.MaxValue {
+            throw ArgumentOutOfRangeException(nameof(maxEncodedLineBytes))
+        }
         this.maxLineBytes = maxLineBytes
+        this.maxEncodedLineBytes = maxEncodedLineBytes
         this.admission = admission
         reader = PipeFrameReader(input, Read)
     }
@@ -73,16 +80,23 @@ public class NdjsonCodec : IFrameCodec {
                 insideString = !insideString
             }
             if let bytes = replacement {
-                output.AppendSpan(json.Slice(run, i - run))
-                output.AppendSpan(bytes.Span)
+                AppendEncoded(output, json.Slice(run, i - run))
+                AppendEncoded(output, bytes.Span)
                 run = i + length
             }
             escaped = insideString && !escaped && value == 92
             i += length
         }
-        output.AppendSpan(json.Slice(run))
-        output.AppendByte(10, int32.MaxValue)
+        AppendEncoded(output, json.Slice(run))
+        output.AppendByte(10, maxEncodedLineBytes + 1)
         return output.Take(output.Length)
+    }
+
+    private func AppendEncoded(output FrameBuffer, bytes ReadOnlySpan[uint8]) {
+        if bytes.Length > maxEncodedLineBytes - output.Length {
+            throw InvalidDataException("NDJSON line exceeds the encoder's byte limit.")
+        }
+        output.AppendSpan(bytes, maxEncodedLineBytes + 1)
     }
 
     private func Read(buffer ReadOnlySequence[uint8], completed bool) FrameProbe {

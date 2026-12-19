@@ -5,12 +5,14 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 import System.Text.Json.Serialization.Metadata
 import System.Text.RegularExpressions
+import System.Text.Unicode
 import System.Threading
 import System.Threading.Tasks
 
@@ -20,6 +22,11 @@ public interface IContractRpcTransport {
     func RequestAsync(id string, method string, parameters JsonElement) Task[JsonElement];
     func Notify(method string, parameters JsonElement);
     func Register(method string, sessionId string?, callback Func[JsonElement, CancellationToken, Task[JsonElement]]);
+}
+
+public interface IRawContractRpcTransport : IContractRpcTransport {
+    // Supply the repaired parameters and the original, unmodified params token.
+    func RegisterRaw(method string, sessionId string?, callback Func[JsonElement, ReadOnlyMemory[uint8], CancellationToken, Task[JsonElement]]);
 }
 
 public data class ContractAccess(LocalAuthority bool, NoExtension bool, OwnerOnly bool)
@@ -274,7 +281,21 @@ public class ContractRawJsonConverter : JsonConverter[JsonElement] {
     }
 
     public override func Write(writer Utf8JsonWriter, value JsonElement, options JsonSerializerOptions) {
-        writer.WriteRawValue(value.GetRawText())
+        let utf8 = JsonMarshal.GetRawUtf8Value(value)
+        if !Utf8.IsValid(utf8) { throw JsonException() }
+        // WriteRawValue validates at a fixed depth of 64. Validate at the
+        // remaining depth instead, preserving the original token spelling.
+        let serializerDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth
+        let writerDepth = writer.Options.MaxDepth == 0 ? 1000 : writer.Options.MaxDepth
+        let maxDepth = Math.Min(writerDepth, serializerDepth)
+        let remaining = maxDepth - writer.CurrentDepth
+        if remaining <= 0 && value.ValueKind is JsonValueKind.Array or JsonValueKind.Object {
+            throw JsonException()
+        }
+        var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: Math.Max(1, remaining)})
+        let _ = reader.Read()
+        reader.Skip()
+        writer.WriteRawValue(utf8, true)
     }
 }
 
@@ -394,6 +415,28 @@ internal shared class EventDataTransform {
 }
 
 internal shared class ContractWire {
+    internal func ReadRawMember(raw ReadOnlyMemory[uint8], member string, maxDepth int32) JsonElement {
+        var reader = Utf8JsonReader(raw.Span, JsonReaderOptions{MaxDepth: maxDepth})
+        if !reader.Read() || reader.TokenType != JsonTokenType.StartObject {
+            throw JsonException("Expected object contract parameters.")
+        }
+        var result = default(JsonElement)
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            var matches = false
+            try {
+                matches = reader.ValueTextEquals(member)
+            } catch (InvalidOperationException) {
+                // A lone surrogate in a name cannot match the typed member.
+            }
+            if matches {
+                result = JsonElement.ParseValue(ref reader)
+            } else {
+                reader.Skip()
+            }
+        }
+        return result
+    }
+
     internal func Info[T](options JsonSerializerOptions) JsonTypeInfo[T] {
         return cast[JsonTypeInfo[T]](options.GetTypeInfo(typeof(T)))
     }

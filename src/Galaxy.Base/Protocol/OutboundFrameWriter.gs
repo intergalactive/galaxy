@@ -3,6 +3,7 @@ package Galaxy.Base.Protocol
 import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
+import System.IO
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -30,8 +31,10 @@ public class InProcessFrameSink : IOutboundFrameSink {
     public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
 }
 
+public enum OutboundEnqueueResult { Queued, Closed, Expired, Cancelled }
+
 public class OutboundFrameWriter {
-    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool)
+    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, BestEffort bool)
 
     private let sendGate object = Object()
     private let queue Channel[QueuedFrame] =
@@ -41,14 +44,20 @@ public class OutboundFrameWriter {
     private let encoder IFrameEncoder
     private let sink IOutboundFrameSink
     private let onFatal Action[Exception]
+    private let enterContext Func[IDisposable]?
+    private let ownerToken CancellationToken
+    private let connectionCancellation CancellationToken
     private let writer OwnedTaskHandle
+    private var admissionSealed bool = false
+    private var reliableEncodeFailed bool = false
 
     public init(
         tasks OwnedTaskScope,
         encoder IFrameEncoder,
         sink IOutboundFrameSink,
         onFatal Action[Exception],
-        connectionCancellation CancellationToken = default(CancellationToken)
+        connectionCancellation CancellationToken = default(CancellationToken),
+        enterContext Func[IDisposable]? = nil
     ) {
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(encoder)
@@ -57,17 +66,59 @@ public class OutboundFrameWriter {
         this.encoder = encoder
         this.sink = sink
         this.onFatal = onFatal
-        writer = tasks.Spawn(RunAsync, connectionCancellation)
+        this.enterContext = enterContext
+        ownerToken = tasks.Token
+        this.connectionCancellation = connectionCancellation
+        writer = if enterContext == nil { tasks.Spawn(RunAsync, connectionCancellation) } else {
+            StartWithoutInheritedContext(() -> tasks.Spawn(RunAsync, connectionCancellation))
+        }
+    }
+
+    private func StartWithoutInheritedContext[T](start Func[T]) T {
+        if ExecutionContext.IsFlowSuppressed() { return start() }
+        using let _ = ExecutionContext.SuppressFlow()
+        return start()
     }
 
     public prop Completion Task -> writer.Completion
+    public prop IsAccepting bool ->
+        !Volatile.Read(in admissionSealed) && !connectionCancellation.IsCancellationRequested && !ownerToken.IsCancellationRequested
+    internal prop HasReliableEncodeFailure bool -> Volatile.Read(in reliableEncodeFailed)
+
+    // Lifecycle callbacks must not throw and may run inline if the writer has already completed.
+    public func OnCompleted(callback Action) {
+        ArgumentNullException.ThrowIfNull(callback)
+        if writer.IsCompleted {
+            callback()
+        } else {
+            writer.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(callback)
+        }
+    }
+
     internal func WaitForCompletionAsync(cancellationToken CancellationToken) Task ->
         writer.Completion.WaitAsync(cancellationToken)
 
     // The caller transfers an immutable body. Only the writer encodes or calls the sink.
-    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool {
+    public func TryEnqueue(body ReadOnlyMemory[uint8]) bool -> TryEnqueueCore(body, false)
+
+    public func TryEnqueueBestEffort(body ReadOnlyMemory[uint8]) bool -> TryEnqueueCore(body, true)
+
+    private func TryEnqueueCore(body ReadOnlyMemory[uint8], bestEffort bool) bool {
         lock sendGate {
-            return queue.Writer.TryWrite(QueuedFrame(body, false))
+            return IsAccepting && queue.Writer.TryWrite(QueuedFrame(body, false, bestEffort))
+        }
+    }
+
+    public func TryEnqueueForDelivery(body ReadOnlyMemory[uint8], clock TimeProvider?, start int64, budget TimeSpan,
+                                      caller CancellationToken, lifetime CancellationToken, bestEffort bool = false) OutboundEnqueueResult {
+        lock sendGate {
+            if caller.IsCancellationRequested || lifetime.IsCancellationRequested { return OutboundEnqueueResult.Cancelled }
+            if !IsAccepting { return OutboundEnqueueResult.Closed }
+            let expired = clock != nil && clock.GetElapsedTime(start) >= budget
+            if caller.IsCancellationRequested || lifetime.IsCancellationRequested { return OutboundEnqueueResult.Cancelled }
+            if !IsAccepting { return OutboundEnqueueResult.Closed }
+            if expired { return OutboundEnqueueResult.Expired }
+            return if queue.Writer.TryWrite(QueuedFrame(body, false, bestEffort)) { OutboundEnqueueResult.Queued } else { OutboundEnqueueResult.Closed }
         }
     }
 
@@ -75,10 +126,10 @@ public class OutboundFrameWriter {
     internal func TryEnqueueReply(body ReadOnlyMemory[uint8], request InboundJsonRpcMessage?,
         notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
         lock sendGate {
-            if request != nil && !request.HasPendingReply { return false }
-            if !queue.Writer.TryWrite(QueuedFrame(body, false)) { return false }
+            if !IsAccepting || (request != nil && !request.HasPendingReply) { return false }
+            if !queue.Writer.TryWrite(QueuedFrame(body, false, false)) { return false }
             if notifications != nil {
-                for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false)) }
+                for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false, false)) }
             }
             request?.SettleReply()
             return true
@@ -90,53 +141,108 @@ public class OutboundFrameWriter {
 
     public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool {
         lock sendGate {
-            let accepted = queue.Writer.TryWrite(QueuedFrame(body, true))
-            let _ = queue.Writer.TryComplete()
+            let accepted = IsAccepting && queue.Writer.TryWrite(QueuedFrame(body, true, false))
+            let _ = CompleteQueueLocked(nil)
             return accepted
         }
     }
 
     private func CompleteQueue(error Exception?) bool {
         lock sendGate {
-            return queue.Writer.TryComplete(error)
+            return CompleteQueueLocked(error)
+        }
+    }
+
+    private func CompleteQueueLocked(error Exception?) bool {
+        Volatile.Write(ref admissionSealed, true)
+        return queue.Writer.TryComplete(error)
+    }
+
+    private func SealForReliableEncodeFailure(error Exception) {
+        lock sendGate {
+            Volatile.Write(ref reliableEncodeFailed, true)
+            let _ = CompleteQueueLocked(error)
         }
     }
 
     private func RunAsync(cancellationToken CancellationToken) Task {
-        return FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken)
+        var context IDisposable?
+        try {
+            context = enterContext?.Invoke()
+        } catch (error Exception) {
+            HandleFailure(error, cancellationToken)
+            rethrow
+        }
+        return FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken, context)
     }
 
-    private async func FinishDrainAsync(drain Task, cancellationToken CancellationToken) Task {
+    private async func FinishDrainAsync(drain Task, cancellationToken CancellationToken, context IDisposable?) Task {
+        using let _ = context
         try {
             await drain.ConfigureAwait(false)
         } catch (ex Exception) {
-            let cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
-            StopAndDiscard(cancelled ? nil : ex)
-            if cancelled { rethrow }
-            try {
-                onFatal(ex)
-            } catch (callbackFault Exception) {
-                throw AggregateException(ex, callbackFault)
-            }
+            HandleFailure(ex, cancellationToken)
             rethrow
         }
         StopAndDiscard(nil)
     }
 
+    private func HandleFailure(error Exception, cancellationToken CancellationToken) {
+        if error is OperationCanceledException && cancellationToken.IsCancellationRequested {
+            StopAndDiscard(nil)
+            return
+        }
+        StopAndDiscard(error)
+        try {
+            onFatal(error)
+        } catch (callbackFault Exception) {
+            throw AggregateException(error, callbackFault)
+        }
+    }
+
     private async func DrainAsync(cancellationToken CancellationToken) Task {
         while await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false) {
+            var wrote = false
             var finalFrame = false
+            var fatalEncodeFailure IOException? = nil
             for i in 0 ... Limits.MaxFramesPerWriteWake {
                 if !queue.Reader.TryRead(out let frame) { break }
                 cancellationToken.ThrowIfCancellationRequested()
-                await sink.WriteFrameAsync(encoder.Encode(frame.Body), cancellationToken).ConfigureAwait(false)
+                let (encoded, encodeFailure) = TryEncode(frame.Body, cancellationToken)
+                cancellationToken.ThrowIfCancellationRequested()
+                if let bytes = encoded {
+                    await sink.WriteFrameAsync(bytes, cancellationToken).ConfigureAwait(false)
+                    wrote = true
+                }
+                if let failure = encodeFailure {
+                    if !frame.BestEffort {
+                        let message = frame.IsFinal ? "The final frame could not be encoded." : "An outbound frame could not be encoded."
+                        fatalEncodeFailure = IOException(message, failure)
+                        SealForReliableEncodeFailure(fatalEncodeFailure)
+                        break
+                    }
+                    DeliveryDiagnostics.Report("Galaxy.Base.Protocol.OutboundFrameWriter", failure)
+                }
                 if frame.IsFinal {
                     finalFrame = true
                     break
                 }
             }
-            await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
+            if wrote {
+                await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
+            }
+            if let failure = fatalEncodeFailure { throw failure }
             if finalFrame { return }
+        }
+    }
+
+    private func TryEncode(body ReadOnlyMemory[uint8], cancellationToken CancellationToken)
+                          (ReadOnlyMemory[uint8]?, Exception?) {
+        try {
+            return (encoder.Encode(body), nil)
+        } catch (error Exception) {
+            if error is OperationCanceledException && cancellationToken.IsCancellationRequested { rethrow }
+            return (nil, error)
         }
     }
 

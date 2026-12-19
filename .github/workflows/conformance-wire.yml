@@ -40,9 +40,8 @@ jobs:
       - name: Build and verify the wire tier
         shell: bash
         run: |
-          dotnet build conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release
-          dotnet build conformance/peer/Galaxy.Conformance.Peer.gsproj -c Release
-          dotnet build conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj -c Release
+          dotnet test test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj -c Release \
+            --filter 'FullyQualifiedName~DotnetDriverTests|FullyQualifiedName~CallbackBehaviorTests'
           dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \
             validate --root conformance
           dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -c Release --no-build -- \

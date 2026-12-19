@@ -51,34 +51,44 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
-    public func QuotedRelativePathsNormalizeAsWholeTokensWithoutRewritingProse() {
-        let windows = "Open \"My Dir\\src\\App.gs\", '..\\My Dir\\Lib.gs', or `src\\Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
-        let unix = "Open \"My Dir/src/App.gs\", '../My Dir/Lib.gs', or `src/Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
-        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(windows))
-        Assert.Equal(unix, normalized.Messages[0]!!["content"]!!.GetValue[string]())
-        Assert.True(ReplayRequestComparer.CompareRaw(UserTextFixture(windows), UserTextFixture(unix)).IsEqual)
-    }
-
-    @Fact
-    public func QuotedProseDoesNotSupplyAComponentForAnAbsolutePath() {
-        let absolute = "\"say /mnt/data\\literal.txt\"; 'say C:\\mnt\\literal.txt'; `say \\\\host\\share\\literal.txt`; \"say \\mnt\\data\\literal.txt\""
-        let windows = "$absolute; open \"My Dir\\src\\App.gs\""
-        let expected = "$absolute; open \"My Dir/src/App.gs\""
-        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(windows))
-        Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
-    }
-
-    @Fact
-    public func NestedToolJsonPreservesEscapesAndNormalizesOnlyDecodedPaths() {
+    public func QuotedPathGrammarPreservesRootsAndNestedJsonEscapes() {
         let nested = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\"\", \"work\":\"/checkout/app.gs\"}"
-        let expected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir/src/App.gs\\\"\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
-        let outer = "{\"nested\":" + JsonValue.Create(nested).ToJsonString() + "}"
-        for content in []string{outer, JsonValue.Create(outer).ToJsonString()} {
-            let json = "{\"messages\":[{\"role\":\"tool\",\"content\":$content}]}"
-            let normalized = ReplayRequestNormalizer.NormalizeJson(json, ReplayNormalizationOptions(workingDirectory: "/checkout"))
-            let body = normalized.Messages[0]!!["content"]!!
-            let obj = if body is JsonObject { body } else { JsonNode.Parse(body.GetValue[string]())!! }
-            Assert.Equal(expected, obj["nested"]!!.GetValue[string]())
+        let nestedExpected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir/src/App.gs\\\"\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
+        for (label, text, expected, isNestedJson) in [](string, string, string, bool){
+            ("first-component spaces", "Open \"My Dir\\src\\App.gs\"", "Open \"My Dir/src/App.gs\"", false),
+            ("dot-relative and single quotes", "'..\\My Dir\\Lib.gs'", "'../My Dir/Lib.gs'", false),
+            ("mixed separators and backticks", "`src\\Other Dir/Lib.gs`", "`src/Other Dir/Lib.gs`", false),
+            ("parentheses and mixed separators", "\"src (old)/lib\\App.gs\"", "\"src (old)/lib/App.gs\"", false),
+            ("parentheses and backslashes", "\"src (old)\\lib\\App.gs\"", "\"src (old)/lib/App.gs\"", false),
+            ("parentheses and forward slashes", "\"src (old)/lib/App.gs\"", "\"src (old)/lib/App.gs\"", false),
+            ("brackets and mixed separators", "\"src [old]/lib\\App.gs\"", "\"src [old]/lib/App.gs\"", false),
+            ("tilde inside a component", "\"src~old/lib\\App.gs\"", "\"src~old/lib/App.gs\"", false),
+            ("absolute slash at token start", "\"/mnt/data\\literal.txt\"", "\"/mnt/data\\literal.txt\"", false),
+            ("absolute slash after prose", "\"say /mnt/data\\literal.txt\"", "\"say /mnt/data\\literal.txt\"", false),
+            ("absolute slash after punctuation", "\"say:/mnt/data\\literal.txt\"", "\"say:/mnt/data\\literal.txt\"", false),
+            ("home root at token start", "\"~\\data\\literal.txt\"", "\"~\\data\\literal.txt\"", false),
+            ("home root after prose", "\"say ~/data\\literal.txt\"", "\"say ~/data\\literal.txt\"", false),
+            ("drive root after prose", "'say C:\\mnt\\literal.txt'", "'say C:\\mnt\\literal.txt'", false),
+            ("UNC root after prose", "`say \\\\host\\share\\literal.txt`", "`say \\\\host\\share\\literal.txt`", false),
+            ("drive-relative root after prose", "\"say \\mnt\\data\\literal.txt\"", "\"say \\mnt\\data\\literal.txt\"", false),
+            ("quoted prose rather than a path", "\"say src\\keep.txt verbatim\"", "\"say src\\keep.txt verbatim\"", false),
+            ("escaped nested tool JSON", nested, nestedExpected, true)
+        } {
+            if !isNestedJson {
+                let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+                let actual = normalized.Messages[0]!!["content"]!!.GetValue[string]()
+                Assert.True(expected == actual, "[$label] Expected: $expected\nActual: $actual")
+            } else {
+                let outer = "{\"nested\":" + JsonValue.Create(text).ToJsonString() + "}"
+                for content in []string{outer, JsonValue.Create(outer).ToJsonString()} {
+                    let json = "{\"messages\":[{\"role\":\"tool\",\"content\":$content}]}"
+                    let normalized = ReplayRequestNormalizer.NormalizeJson(json, ReplayNormalizationOptions(workingDirectory: "/checkout"))
+                    let body = normalized.Messages[0]!!["content"]!!
+                    let obj = if body is JsonObject { body } else { JsonNode.Parse(body.GetValue[string]())!! }
+                    let actual = obj["nested"]!!.GetValue[string]()
+                    Assert.True(expected == actual, "[$label] Expected: $expected\nActual: $actual")
+                }
+            }
         }
     }
 

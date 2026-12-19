@@ -84,8 +84,23 @@ reflection.
      already aliased. For catalog-shaped spill notices, use the complete
      `Saved to:` path slot, including spaces. Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
-     Quoted relative-path matching requires a whole token and leaves quoted
-     text containing an absolute path to the absolute-path rules.
+     For S3.02, a quoted token is the complete, single-line contents of
+     matching double quotes, single quotes, or backticks. A name character
+     (a Unicode letter, number, combining mark, UTF-16 surrogate code unit,
+     or `_`) cannot precede the opening quote. Each relative component uses
+     name characters plus `. ( ) @ ~ + [ ] -`; ASCII spaces are allowed
+     internally but not at either edge. A single `/` or `\` separates
+     components, and a token may mix separators. Accept `.` or `..` followed
+     by one or more components, at least three components, or at least two
+     components where the last has a nonempty base and a final extension of
+     name characters.
+     Do not rewrite any quoted token containing a root marker: `/`, `~`,
+     an ASCII drive letter followed by `:` and a separator, UNC `\\`, or
+     `${workdir}/`. Recognize a root only at the start of the token or after
+     whitespace or prose punctuation (quotes, backticks, `= : , ; ! ? < > | { }`).
+     In particular, `/` immediately after `)` or `]` is a component separator,
+     not an absolute root. Rewrite backslashes only after the entire token
+     qualifies as a relative path.
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Path rewrites also decode nested
      JSON containers inside those values, preserving untouched tokens.

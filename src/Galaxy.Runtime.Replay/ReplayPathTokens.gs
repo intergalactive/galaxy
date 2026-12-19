@@ -9,6 +9,11 @@ internal shared class ReplayPathTokens {
     internal const componentStart string = "[" + nameCharacters + ".~@(\\[]"
     internal const leftBoundary string = "(?<![" + nameCharacters + "./\\\\:<-])"
 
+    private const quotedComponentChars string = nameCharacters + ".()@~+\\[\\]\\-"
+    private const quotedComponentChar string = "[" + quotedComponentChars + "]"
+    private const quotedComponent string = quotedComponentChar + "(?:[" + quotedComponentChars + " ]*" + quotedComponentChar + ")?"
+    private const quotedSeparator string = "[\\\\/]"
+
     private let absoluteStart Regex = Regex(
         leftBoundary + "(?:" + Regex.Escape(ReplayPlaceholders.Workdir) +
         "/|[A-Za-z]:[\\\\/]|\\\\\\\\(?=" + componentStart + ")|//?(?=" + componentStart + "))",
@@ -18,13 +23,26 @@ internal shared class ReplayPathTokens {
         "(?<![" + nameCharacters + "])(?<quote>[\"'`])(?<content>(?:(?!\\k<quote>)[^\\r\\n])*)\\k<quote>",
         RegexOptions.CultureInvariant
     )
+    private let quotedPathRoot Regex = Regex(
+        "(?:\\A|(?<=[\\s\"'`=:,;!?<>|{}]))(?:[/~]|[A-Za-z]:[\\\\/]|\\\\\\\\|" +
+        Regex.Escape(ReplayPlaceholders.Workdir) + "/)",
+        RegexOptions.CultureInvariant
+    )
+    private let quotedRelativePath Regex = Regex(
+        "\\A(?:\\.{1,2}(?:" + quotedSeparator + quotedComponent + ")+|" +
+        quotedComponent + "(?:" + quotedSeparator + quotedComponent + "){2,}|" +
+        quotedComponent + "(?:" + quotedSeparator + quotedComponent + ")*" + quotedSeparator +
+        quotedComponent + "\\.[" + nameCharacters + "]+)\\z",
+        RegexOptions.CultureInvariant
+    )
 
     internal func IsSeparator(c char, windows bool) bool -> c == '/' || (windows && c == '\\')
 
     internal func QuoteBefore(text string, index int32) char ->
         if index > 0 && IsQuote(text[index - 1]) { text[index - 1] } else { '\0' }
 
-    internal func ContainsAbsolutePath(text string) bool -> absoluteStart.IsMatch(text)
+    internal func NormalizeQuotedRelativePath(text string) string ->
+        if !quotedPathRoot.IsMatch(text) && quotedRelativePath.IsMatch(text) { text.Replace('\\', '/') } else { text }
 
     internal func TransformQuotedTokens(text string, quoted Func[string, string], unquoted Func[string, string]) string {
         let output = StringBuilder(text.Length)

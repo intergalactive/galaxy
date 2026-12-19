@@ -110,10 +110,6 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Section ReplayRuleSection -> ReplayRuleSection.EnvironmentValues
     public prop Name string -> "relative-windows-paths"
     public prop Order int32 -> 32
-    private const quotedComponentChars string = ReplayPathTokens.nameCharacters + ".()@~+\\[\\]\\-"
-    private const quotedComponentChar string = "[" + quotedComponentChars + "]"
-    private const quotedComponent string = quotedComponentChar + "(?:[" + quotedComponentChars + " ]*" + quotedComponentChar + ")?"
-    private const quotedSeparator string = "[\\\\/]"
 
     private let multiSegmentPath Regex = Regex(
         ReplayPathTokens.leftBoundary + "(?:\\.{1,2}|[" +
@@ -130,14 +126,6 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         ".-]+\\\\[" + ReplayPathTokens.nameCharacters + "-]+\\.[" + ReplayPathTokens.nameCharacters + "]+",
         RegexOptions.CultureInvariant
     )
-    private let quotedRelativePath Regex = Regex(
-        "\\A(?:\\.{1,2}(?:" + quotedSeparator + quotedComponent + ")+|" +
-        quotedComponent + "(?:" + quotedSeparator + quotedComponent + "){2,}|" +
-        quotedComponent + "(?:" + quotedSeparator + quotedComponent + ")*" + quotedSeparator +
-        quotedComponent + "\\.[" + ReplayPathTokens.nameCharacters + "]+)\\z",
-        RegexOptions.CultureInvariant
-    )
-
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
             if item is JsonObject msg {
@@ -154,10 +142,7 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         if !text.Contains('\\') {
             return text
         }
-        return ReplayPathTokens.TransformQuotedTokens(text,
-            path -> if !ReplayPathTokens.ContainsAbsolutePath(path) && quotedRelativePath.IsMatch(path) {
-                path.Replace('\\', '/')
-            } else { path },
+        return ReplayPathTokens.TransformQuotedTokens(text, path -> ReplayPathTokens.NormalizeQuotedRelativePath(path),
             unquoted -> ReplayPathTokens.OutsideAbsolutePaths(unquoted, relative -> {
                 var result = multiSegmentPath.Replace(relative, m -> m.Value.Replace('\\', '/'))
                 result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))

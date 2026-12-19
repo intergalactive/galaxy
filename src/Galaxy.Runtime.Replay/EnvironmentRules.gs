@@ -124,6 +124,15 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         ".-]+\\\\[" + ReplayPathTokens.nameCharacters + "-]+\\.[" + ReplayPathTokens.nameCharacters + "]+",
         RegexOptions.CultureInvariant
     )
+    private let quotedRelativePath Regex = Regex(
+        "\\A(?:\\.{1,2}(?:[\\\\/][" + ReplayPathTokens.nameCharacters + ".()@~+ \\[\\]-]+)+|" +
+        "[" + ReplayPathTokens.nameCharacters + ".-]+(?:[\\\\/][" + ReplayPathTokens.nameCharacters +
+        ".()@~+ \\[\\]-]+)+[\\\\/][" + ReplayPathTokens.nameCharacters + ".()-]+|" +
+        "[" + ReplayPathTokens.nameCharacters + ".-]+(?:[\\\\/][" + ReplayPathTokens.nameCharacters +
+        ".()@~+ \\[\\]-]+)*[\\\\/][" + ReplayPathTokens.nameCharacters + ".()@~+ \\[\\]-]+\\.[" +
+        ReplayPathTokens.nameCharacters + "]+)\\z",
+        RegexOptions.CultureInvariant
+    )
 
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
@@ -141,11 +150,13 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         if !text.Contains('\\') {
             return text
         }
-        return ReplayPathTokens.OutsideAbsolutePaths(text, relative -> {
-            var result = multiSegmentPath.Replace(relative, m -> m.Value.Replace('\\', '/'))
-            result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
-            return singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
-        })
+        return ReplayPathTokens.TransformQuotedTokens(text,
+            path -> if quotedRelativePath.IsMatch(path) { path.Replace('\\', '/') } else { path },
+            unquoted -> ReplayPathTokens.OutsideAbsolutePaths(unquoted, relative -> {
+                var result = multiSegmentPath.Replace(relative, m -> m.Value.Replace('\\', '/'))
+                result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))
+                return singleSlashWithExtension.Replace(result, m -> m.Value.Replace('\\', '/'))
+            }))
     }
 }
 

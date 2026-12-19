@@ -73,6 +73,9 @@ public shared class ReplayRequestNormalizer {
         let effective = options ?? ReplayNormalizationOptions.Default
         let state = ReplayNormalizationState(input, effective)
         for rule in rules {
+            if rule is PerTestExtraNormalizersRule {
+                state.CompleteMcpSkillAliases?.Invoke()
+            }
             rule.Apply(state)
         }
         return state.BuildNormalizedRequest()

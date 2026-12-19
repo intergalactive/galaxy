@@ -50,6 +50,15 @@ public class ReplayNormalizationBehaviorTests {
         }
     }
 
+    @Fact
+    public func QuotedRelativePathsNormalizeAsWholeTokensWithoutRewritingProse() {
+        let windows = "Open \"src\\My Dir\\App.gs\", '..\\My Dir\\Lib.gs', or `src\\Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
+        let unix = "Open \"src/My Dir/App.gs\", '../My Dir/Lib.gs', or `src/Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(windows))
+        Assert.Equal(unix, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.True(ReplayRequestComparer.CompareRaw(UserTextFixture(windows), UserTextFixture(unix)).IsEqual)
+    }
+
     private func TypedPathFixture(tool string, path string) string {
         let args = JsonObject()
         if tool == "apply_patch" {
@@ -89,6 +98,19 @@ public class ReplayNormalizationBehaviorTests {
         let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"view\",\"content\":"
         let genuine = input + JsonValue.Create(canonical).ToJsonString() + "}]}"
         Assert.False(ReplayRequestComparer.CompareRaw(input + "\"ordinary\"}]}", genuine, options).IsEqual)
+    }
+
+    @Fact
+    public func RawComparisonPreflightDoesNotCallStatefulNormalizers() {
+        var invocations = 0
+        let callback = ReplayToolResultNormalizer.ForAllTools("stateful", _ -> {
+            invocations += 1
+            return if invocations <= 2 { "same" } else { "extra invocation $invocations" }
+        })
+        let options = ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{callback})
+        let json = "{\"messages\":[{\"role\":\"tool\",\"content\":\"original\"}]}"
+        Assert.True(ReplayRequestComparer.CompareRaw(json, json, options).IsEqual)
+        Assert.Equal(2, invocations)
     }
 
     @Fact
@@ -1136,6 +1158,27 @@ public class ReplayNormalizationBehaviorTests {
             Assert.True(diff.IsEqual, diff.FormatReport())
             Assert.Contains("server-id=\"mcp-server-0\"", nReversed.Messages[1]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
             Assert.Contains("server-id=\"mcp-server-1\"", nReversed.Messages[2]!!["content"]!!.GetValue[string](), StringComparison.Ordinal)
+        }
+    }
+
+    @Fact
+    public func DiscardedSpillPreviewsNeverAllocateMcpAliases() {
+        let retained = JsonValue.Create(HashlessMcpBlock("retained")).ToJsonString()
+        let prefix = "Output too large to read at once (1 MB). Saved to: /work/session-state/temp/123-galaxy-tool-output-deadbeef.txt\n"
+        let withPreview = JsonValue.Create(prefix + HashlessMcpBlock("discarded")).ToJsonString()
+        let withoutPreview = JsonValue.Create(prefix + "plain preview").ToJsonString()
+        for tool in []string{"bash", "read_powershell", "large_output"} {
+            let start = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":["
+                + "{\"id\":\"spill\",\"type\":\"function\",\"function\":{\"name\":\"$tool\",\"arguments\":\"{}\"}},"
+                + "{\"id\":\"skill\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{}\"}}]},"
+                + "{\"role\":\"tool\",\"tool_call_id\":\"skill\",\"content\":$retained},"
+                + "{\"role\":\"tool\",\"tool_call_id\":\"spill\",\"content\":[{\"type\":\"text\",\"text\":"
+            let end = "}]}]}"
+            let first = ReplayRequestNormalizer.NormalizeJson(start + withPreview + end)
+            let second = ReplayRequestNormalizer.NormalizeJson(start + withoutPreview + end)
+            Assert.True(ReplayRequestComparer.Compare(first, second).IsEqual)
+            Assert.Equal("mcp-server-0", first.Mappings.McpServerIds["retained"])
+            Assert.False(first.Mappings.McpServerIds.ContainsKey("discarded"))
         }
     }
 

@@ -37,7 +37,8 @@ reflection.
    (§3), and tool-result (§4) row as a dedicated `IReplayNormalizationRule`
    implementation with a stable rule ID (`S1.01`–`S4.13`), section, name, and
    ordinal position (1–49). `ReplayRequestNormalizer` executes these rules in
-   their exact table order. Per-test extra tool-result normalizers
+   their exact table order. S2.16 schedules MCP alias allocation for the
+   retained messages after the built-in rewrites. Per-test extra tool-result normalizers
    (`ReplayToolResultNormalizer`, scoped to one tool name or all tools) execute
    in rule `S4.13`, strictly after all built-in normalizers.
 3. **Catalog-backed recognizers and promoted tier-2 IDs.** Promote `S05-001`,
@@ -118,8 +119,9 @@ reflection.
      skip image, file, and tool-reference objects and visit only the `text`
      field in text parts. Where S2.18 unwraps a success envelope, only its
      payload allocates aliases; retained envelopes keep their other fields
-     eligible. Notice-only messages that will be
-     dropped do not split parallel tool runs for alias allocation.
+     eligible. Discarded spill previews and other replaced result text do
+     not allocate aliases. Parallel results allocate aliases in assistant
+     tool-call order after notice-only messages have been dropped.
      Scan skill blocks across adjacent user text parts without crossing
      memory, image, or structured JSON boundaries. Remove frontmatter only
      beneath the base-directory header at the start of the skill body.

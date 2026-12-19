@@ -504,13 +504,6 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
     }
 }
 
-internal enum McpToolResultPosition {
-    Content,
-    Part,
-    EnvelopeCandidate,
-    Retained
-}
-
 internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     public prop Id string -> "S2.16"
     public prop Section ReplayRuleSection -> ReplayRuleSection.MessageLevel
@@ -533,68 +526,21 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     )
 
     public func Apply(state ReplayNormalizationState) {
-        var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
-        var i = 0
-        while i < state.Messages.Count {
-            if state.Messages[i] is JsonObject msg {
-                let role = ReplayJson.GetStringOrEmpty(msg, "role")
-                if role == "assistant" {
-                    lastCallOrder = ReadCallOrder(msg)
-                    i += 1
-                    continue
-                }
-                if role == "user" {
-                    if !state.WillDropEmptyUserMessage(msg) {
-                        NormalizeUserMessage(state, msg)
-                    }
-                    i += 1
-                    continue
-                }
-                if role == "tool" {
-                    let run = List[(int32, int32, JsonObject)]()
-                    var offset = 0
-                    while i < state.Messages.Count && state.Messages[i] is JsonObject toolMsg {
-                        if state.WillDropEmptyUserMessage(toolMsg) {
-                            i += 1
-                            continue
-                        }
-                        if ReplayJson.GetStringOrEmpty(toolMsg, "role") != "tool" {
-                            break
-                        }
-                        let id = ReplayJson.GetStringOrEmpty(toolMsg, "tool_call_id")
-                        let rank = if lastCallOrder.TryGetValue(id, out let r) { r } else { int32.MaxValue }
-                        run.Add((rank, offset, toolMsg))
-                        offset += 1
-                        i += 1
-                    }
-                    // Visit parallel tool results in assistant tool_calls order so aliases are arrival-order independent.
-                    run.Sort((a, b) -> {
-                        let byRank = a.Item1.CompareTo(b.Item1)
-                        return if byRank != 0 { byRank } else { a.Item2.CompareTo(b.Item2) }
-                    })
-                    for entry in run {
-                        NormalizeToolMessage(state, entry.Item3)
-                    }
-                    continue
-                }
-            }
-            i += 1
-        }
+        state.CompleteMcpSkillAliases = () -> NormalizeRetainedContent(state)
     }
 
-    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, int32] {
-        let order = Dictionary[string, int32](StringComparer.Ordinal)
-        if assistantMsg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
-            for idx in 0 ... calls.Count {
-                if calls[idx] is JsonObject callObj {
-                    let id = ReplayJson.GetStringOrEmpty(callObj, "id")
-                    if id.Length > 0 && !order.ContainsKey(id) {
-                        order[id] = idx
-                    }
+    private func NormalizeRetainedContent(state ReplayNormalizationState) {
+        // The built-ins have discarded previews and envelope metadata and put parallel results in call order.
+        for item in state.Messages {
+            if item is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "user" {
+                    NormalizeUserMessage(state, msg)
+                } else if role == "tool" {
+                    NormalizeToolMessage(state, msg)
                 }
             }
         }
-        return order
     }
 
     private func NormalizeUserMessage(state ReplayNormalizationState, msg JsonObject) {
@@ -604,23 +550,18 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
 
     private func NormalizeToolMessage(state ReplayNormalizationState, msg JsonObject) {
         let content = msg["content"]
-        let (updated, _) = NormalizeMcpResult(state, content, McpToolResultPosition.Content)
+        let (updated, _) = NormalizeMcpResult(state, content)
         if !object.ReferenceEquals(content, updated) {
             msg["content"] = updated
         }
     }
 
-    private func NormalizeMcpResult(state ReplayNormalizationState, node JsonNode?,
-                                    position McpToolResultPosition) (JsonNode?, bool) {
+    private func NormalizeMcpResult(state ReplayNormalizationState, node JsonNode?) (JsonNode?, bool) {
         var changed = false
-        let canUnwrap = position == McpToolResultPosition.Content || position == McpToolResultPosition.EnvelopeCandidate
         if node is JsonArray arr {
-            let itemPosition = if position == McpToolResultPosition.Content {
-                McpToolResultPosition.Part
-            } else { McpToolResultPosition.Retained }
             for idx in 0 ... arr.Count {
                 let prior = arr[idx]
-                let (updated, itemChanged) = NormalizeMcpResult(state, prior, itemPosition)
+                let (updated, itemChanged) = NormalizeMcpResult(state, prior)
                 if !object.ReferenceEquals(prior, updated) {
                     arr[idx] = updated
                 }
@@ -631,18 +572,12 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
                 return (node, false)
             }
-            let envelope = canUnwrap && ToolJsonEnvelope.TryGetPayload(obj, out _)
-            let keys = if envelope { []string{"textResultForLlm"} } else if kind == "text" { []string{"text"} } else {
+            let keys = if kind == "text" { []string{"text"} } else {
                 obj.Select(pair -> pair.Key).OrderBy(key -> key, StringComparer.Ordinal).ToArray()
             }
             for key in keys {
                 let prior = obj[key]
-                // S2.18 parses envelope strings only at the root and in native top-level text parts.
-                let fieldPosition = if position == McpToolResultPosition.Part && kind == "text" &&
-                    ReplayJson.TryGetString(prior, out _) {
-                    McpToolResultPosition.EnvelopeCandidate
-                } else { McpToolResultPosition.Retained }
-                let (updated, fieldChanged) = NormalizeMcpResult(state, prior, fieldPosition)
+                let (updated, fieldChanged) = NormalizeMcpResult(state, prior)
                 if !object.ReferenceEquals(prior, updated) {
                     obj[key] = updated
                 }
@@ -650,10 +585,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             }
         } else if ReplayJson.TryGetString(node, out let text) {
             if ReplayJson.TryParseJsonContainer(text, out let parsed) {
-                let parsedPosition = if canUnwrap {
-                    McpToolResultPosition.EnvelopeCandidate
-                } else { McpToolResultPosition.Retained }
-                let (_, payloadChanged) = NormalizeMcpResult(state, parsed, parsedPosition)
+                let (_, payloadChanged) = NormalizeMcpResult(state, parsed)
                 return if payloadChanged {
                     (JsonValue.Create(ReplayJson.WriteCompact(parsed)), true)
                 } else { (node, false) }

@@ -23,6 +23,7 @@ public class ReplayNormalizationState {
     internal let IsNormalizedReplay bool
     internal let ReplayToolInterruptions IReadOnlySet[int32]?
     internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
+    internal var CompleteMcpSkillAliases Action? = nil
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
     internal var ResponseFormat JsonNode? = nil
@@ -35,7 +36,9 @@ public class ReplayNormalizationState {
     internal let RawToolNameByMessage Dictionary[JsonObject, string] = Dictionary[JsonObject, string]()
     internal let TaskConfiguredNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let ToolCallIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
-    internal let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    private let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    private var agentIdMatcher Regex? = nil
+    private var agentIdMatcherDirty bool = false
     private let allocatedAgentNames HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let McpServerIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let McpSkillHashMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -377,7 +380,7 @@ public class ReplayNormalizationState {
                 }
             }
         }
-        AgentIdMap[rawId] = stable
+        AddAgentIdMapping(rawId, stable)
         return stable
     }
 
@@ -394,21 +397,32 @@ public class ReplayNormalizationState {
                 break
             }
         }
-        AgentIdMap[rawId] = stable
+        AddAgentIdMapping(rawId, stable)
         return stable
     }
 
-    internal func ApplyAgentIdReplacements(text string) string {
-        if AgentIdMap.Count == 0 || string.IsNullOrEmpty(text) {
-            return text
-        }
+    private func AddAgentIdMapping(rawId string, stable string) {
+        AgentIdMap[rawId] = stable
+        agentIdMatcherDirty = true
+    }
+
+    private func CompileAgentIdMatcher() Regex? {
         let aliases = AgentIdMap.Where(p -> p.Key.Length > 0 && p.Key != p.Value)
             .OrderByDescending(p -> p.Key.Length).Select(p -> Regex.Escape(p.Key)).ToArray()
-        if aliases.Length == 0 {
+        return if aliases.Length == 0 { nil } else {
+            Regex("(?<![\\w-])(?:" + string.Join("|", aliases) + ")(?![\\w-])", RegexOptions.CultureInvariant)
+        }
+    }
+
+    internal func ApplyAgentIdReplacements(text string) string {
+        if string.IsNullOrEmpty(text) {
             return text
         }
-        let tokens = Regex("(?<![\\w-])(?:" + string.Join("|", aliases) + ")(?![\\w-])", RegexOptions.CultureInvariant)
-        return tokens.Replace(text, match -> AgentIdMap[match.Value])
+        if agentIdMatcherDirty {
+            agentIdMatcher = CompileAgentIdMatcher()
+            agentIdMatcherDirty = false
+        }
+        return agentIdMatcher?.Replace(text, match -> AgentIdMap[match.Value]) ?? text
     }
 
     internal func MapMcpServerId(rawId string) string {

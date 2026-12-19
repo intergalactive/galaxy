@@ -16,6 +16,11 @@ internal shared class ReplayRequestNormalizer {
     ) NormalizedReplayRequest -> Normalize(ReplayRequestInput.Parse(requestJson, headers, endpoint), options)
 
     internal func Normalize(input ReplayRequestInput, options ReplayNormalizationOptions? = nil) NormalizedReplayRequest {
+        AssertBuiltInFixedPoints(input, options)
+        return Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, options)
+    }
+
+    internal func AssertBuiltInFixedPoints(input ReplayRequestInput, options ReplayNormalizationOptions?) {
         let basis = options ?? ReplayNormalizationOptions.Default
         for root in []string{"/", "/repo"} {
             // Arbitrary caller callbacks need not be idempotent and can have observable side effects.
@@ -24,7 +29,6 @@ internal shared class ReplayRequestNormalizer {
             let normalized = Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, builtIns)
             AssertFixedPoint(normalized, builtIns, "Working directory: $root")
         }
-        return Galaxy.Runtime.Replay.ReplayRequestNormalizer.Normalize(input, options)
     }
 
     internal func AssertFixedPoint(normalized NormalizedReplayRequest, options ReplayNormalizationOptions, label string) {
@@ -42,8 +46,8 @@ internal shared class ReplayRequestComparer {
         Galaxy.Runtime.Replay.ReplayRequestComparer.Compare(expected, actual)
 
     internal func CompareRaw(expectedJson string, actualJson string, options ReplayNormalizationOptions? = nil) ReplayComparisonResult {
-        let _ = ReplayRequestNormalizer.NormalizeJson(expectedJson, options)
-        let _ = ReplayRequestNormalizer.NormalizeJson(actualJson, options)
+        ReplayRequestNormalizer.AssertBuiltInFixedPoints(ReplayRequestInput.Parse(expectedJson), options)
+        ReplayRequestNormalizer.AssertBuiltInFixedPoints(ReplayRequestInput.Parse(actualJson), options)
         return Galaxy.Runtime.Replay.ReplayRequestComparer.CompareRaw(expectedJson, actualJson, options)
     }
 }

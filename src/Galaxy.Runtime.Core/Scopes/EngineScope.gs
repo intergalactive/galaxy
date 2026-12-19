@@ -56,6 +56,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let hostClose TaskCompletionSource[Task[List[SessionScope]]] =
         TaskCompletionSource[Task[List[SessionScope]]](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let finalizerContext AsyncLocal[bool] = AsyncLocal[bool]()
     private var closed bool = false
     internal prop IsClosingLocked bool -> closed
     internal prop IsFinalizationClaimedLocked bool { get; private set; }
@@ -272,6 +273,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public func Dispose() {
+        if finalizerContext.Value { return }
         let _ = TryStartClose(flushHostEvents: false)
     }
 
@@ -319,6 +321,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private async func FinalizeHostAsync(closing List[SessionScope]) Task {
         for session in closing { session.Dispose() }
+        // The async method isolates this marker from independent callers.
+        finalizerContext.Value = true
         await Process.SessionHost.FinalizeServerShutdownAsync(this).ConfigureAwait(false)
     }
 
@@ -339,6 +343,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal async func DisposeAsync(clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
+        if finalizerContext.Value { return }
         RequireExternalShutdownCaller()
         let _ = TryStartClose(flushHostEvents: false)
         let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)

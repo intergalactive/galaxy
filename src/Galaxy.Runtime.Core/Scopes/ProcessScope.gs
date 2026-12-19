@@ -121,8 +121,7 @@ public class ProcessScope {
         if await attempt.CompletesBeforeTimeoutAsync(clock, start).ConfigureAwait(false) {
             return completion.IsCompletedSuccessfully
         }
-        let budget = Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout
-        await attempt.CancelAndDrainAsync(clock, start, budget).ConfigureAwait(false)
+        await attempt.WaitForDrainAsync().ConfigureAwait(false)
         return false
     }
 

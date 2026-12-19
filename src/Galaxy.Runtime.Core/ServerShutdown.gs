@@ -17,15 +17,6 @@ internal sealed class ServerShutdown {
             registry.RegisterServerWithConnection(Method, InvokeAsync)
         }
 
-        internal func CompletesWithinAsync(work Task, clock TimeProvider, start int64, budget TimeSpan,
-                                           sharedExpiry TaskCompletionSource? = nil) Task[bool] {
-            if work.IsCompleted { return Task.FromResult(true) }
-            let expired = sharedExpiry ?? TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            let deadline = BudgetDeadline(clock, start, budget, () -> { let _ = expired.TrySetResult() })
-            ArmDeadline(deadline)
-            return ReleaseDeadlineOnCompletion(WorkWonAsync(work, expired.Task), deadline)
-        }
-
         private func ArmDeadline(deadline BudgetDeadline) {
             try {
                 deadline.Arm()
@@ -62,7 +53,12 @@ internal sealed class ServerShutdown {
     internal sealed class Attempt {
         private let owner OwnedTaskScope
         private let handle OwnedTaskHandle
+        private let drainGate object = Object()
         private let drainExpired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private var drainCompletion Task?
+        private var drainDeadline BudgetDeadline?
+        private var drainStart int64
+        private var drainBudget TimeSpan
         internal let Completion Task
 
         internal init(owner OwnedTaskScope, run Func[CancellationToken, Task], caller CancellationToken) {
@@ -72,31 +68,81 @@ internal sealed class ServerShutdown {
             Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(owner.Dispose)
         }
 
-        internal async func CancelAndDrainAsync(clock TimeProvider, start int64, budget TimeSpan) Task {
-            // Both the embedding timeout and final host teardown respect the earliest drain deadline.
-            let _ = await CompletesWithinAsync(owner.RequestDisposal(), clock, start, budget, drainExpired).ConfigureAwait(false)
+        internal func CancelAndDrainAsync(clock TimeProvider, start int64, budget TimeSpan) Task {
+            lock drainGate { StartDrainLocked(clock, start, budget) }
+            return WaitForDrainAsync()
+        }
+
+        internal func WaitForDrainAsync() Task {
+            var completion Task
+            lock drainGate { completion = drainCompletion!! }
+            return Task.WhenAny(completion, drainExpired.Task)
+        }
+
+        internal func ClaimTimeout(clock TimeProvider, start int64, ref claimed int32) bool? {
+            lock drainGate {
+                if Interlocked.Exchange(ref claimed, 1) != 0 { return nil }
+                let completed = Completion.IsCompleted
+                if !completed {
+                    StartDrainLocked(clock, start, Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout)
+                }
+                return completed
+            }
+        }
+
+        private func StartDrainLocked(clock TimeProvider, start int64, budget TimeSpan) {
+            if drainCompletion?.IsCompleted == true { return }
+            ArmDrainCutoffLocked(clock, start, budget)
+            if drainCompletion == nil {
+                let completion = owner.RequestDisposal()
+                drainCompletion = completion
+                completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(ReleaseDrainDeadline)
+            }
+        }
+
+        private func ArmDrainCutoffLocked(clock TimeProvider, start int64, budget TimeSpan) {
+            if drainExpired.Task.IsCompleted { return }
+            let now = clock.GetTimestamp()
+            if drainDeadline != nil &&
+               drainBudget - clock.GetElapsedTime(drainStart, now) <= budget - clock.GetElapsedTime(start, now) { return }
+
+            let deadline = BudgetDeadline(clock, start, budget, () -> { let _ = drainExpired.TrySetResult() })
+            ArmDeadline(deadline)
+            drainDeadline?.Dispose()
+            drainDeadline = deadline
+            drainStart = start
+            drainBudget = budget
+        }
+
+        private func ReleaseDrainDeadline() {
+            lock drainGate {
+                drainDeadline?.Dispose()
+                drainDeadline = nil
+            }
         }
 
         internal func CompletesBeforeTimeoutAsync(clock TimeProvider, start int64) Task[bool] {
-            let cutoff = ShutdownCutoff(this)
+            let cutoff = ShutdownCutoff(this, clock, start)
             let deadline = BudgetDeadline(clock, start, Limits.ServerShutdownTimeout, cutoff.OnDeadline)
             ArmDeadline(deadline)
             return ReleaseDeadlineOnCompletion(cutoff.WaitAsync(), deadline)
         }
 
-        internal func Cancel() -> owner.Dispose()
     }
 
-    private sealed class ShutdownCutoff(attempt Attempt) {
+    private sealed class ShutdownCutoff(attempt Attempt, clock TimeProvider, start int64) {
         private let deadlineDecision TaskCompletionSource[bool] =
             TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         private var claimed int32
 
         internal func OnDeadline() {
-            if Interlocked.Exchange(ref claimed, 1) != 0 { return }
-            let completed = attempt.Completion.IsCompleted
-            if !completed { attempt.Cancel() }
-            deadlineDecision.SetResult(completed)
+            try {
+                if let completed = attempt.ClaimTimeout(clock, start, ref claimed) {
+                    deadlineDecision.SetResult(completed)
+                }
+            } catch (error Exception) {
+                deadlineDecision.SetException(error)
+            }
         }
 
         internal async func WaitAsync() Task[bool] {

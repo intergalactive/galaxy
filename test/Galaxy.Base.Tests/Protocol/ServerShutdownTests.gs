@@ -175,11 +175,7 @@ public class ServerShutdownTests {
         let disposeSettled = Signal()
         let registrar = DrainFixture(entered, settled, release, disposeSettled)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
-        using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{
-            NativeContractRoute("fixture.work", "session", "fixture.work", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
-            NativeContractRoute("fixture.settle", "session", "fixture.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
-            NativeContractRoute("fixture.dispose.settle", "session", "fixture.dispose.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false)
-        })
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
         using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, token) -> {
             disposing.SetResult()
             return disposeSettled.Task.WaitAsync(watchdog, token)
@@ -216,6 +212,69 @@ public class ServerShutdownTests {
         } finally {
             let _ = release.TrySetResult()
             let _ = disposeSettled.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func SessionShutdownWaitsForSettlementAfterDisposerReturns() Task {
+        let disposing = Signal()
+        let settled = Signal()
+        let release = Signal()
+        let registrar = DrainFixture(Signal(), Signal(), Signal(), settled, release)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
+            disposing.SetResult()
+            settled.Task.WaitAsync(watchdog).GetAwaiter().GetResult()
+            return Task.CompletedTask
+        })
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, engine, replies.Writer)
+        Assert.NotEqual(0U, connection)
+        using let settlement = process.FindConnection(connection)!!.RegisterSettlement("fixture.dispose.settle", session.PublicId, JsonElement.Parse("1"))
+        engine.FinishShutdownPreparation()
+        let started = TestLiveness.RunDedicated[Task](() -> session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None))
+        try {
+            await disposing.Task.WaitAsync(watchdog)
+            await SendTrackedAsync(process, connection, RequestBody(1, "fixture.dispose.settle", "{\"sessionId\":\"leased\"}"))
+            let shutdown = await started.WaitAsync(watchdog)
+            Assert.False(session.IsClosing)
+            Assert.False(shutdown.IsCompleted)
+            release.SetResult()
+            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await shutdown.WaitAsync(watchdog)
+            Assert.True(session.IsClosing)
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func FinalizerCanDisposeItsEngineWithoutUnblockingIndependentDisposal() Task {
+        let reentered = Signal()
+        let release = Signal()
+        let host = RecordingHost(finish: async (engine EngineScope) -> {
+            await Task.Yield()
+            engine.Dispose()
+            await engine.DisposeAsync().AsTask().WaitAsync(watchdog)
+            reentered.SetResult()
+            await release.Task.WaitAsync(watchdog)
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        let finalizing = process.HostShutdownAsync(engine.ServerId)
+        try {
+            await reentered.Task.WaitAsync(watchdog)
+            let joined = engine.DisposeAsync().AsTask()
+            Assert.False(joined.IsCompleted)
+            Assert.False(finalizing.IsCompleted)
+            release.SetResult()
+            Assert.True(await finalizing.WaitAsync(watchdog))
+            await joined.WaitAsync(watchdog)
+            Assert.Equal([]string{"finalize"}, host.Calls.ToArray())
+        } finally {
+            let _ = release.TrySetResult()
         }
     }
 
@@ -365,8 +424,14 @@ public class ServerShutdownTests {
         Assert.True(await process.ConnectionWriteAsync(connection, bytes).WaitAsync(watchdog))
     }
 
+    private func SettlementRoutes() []NativeContractRoute -> []NativeContractRoute{
+        NativeContractRoute("fixture.work", "session", "fixture.work", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+        NativeContractRoute("fixture.settle", "session", "fixture.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+        NativeContractRoute("fixture.dispose.settle", "session", "fixture.dispose.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false)
+    }
+
     private class DrainFixture(entered TaskCompletionSource, settled TaskCompletionSource, release TaskCompletionSource,
-                               disposeSettled TaskCompletionSource)
+                               disposeSettled TaskCompletionSource, releaseDisposerSettlement TaskCompletionSource? = nil)
             : INativeHandlerRegistrar {
         public prop FeatureId string -> "fixture"
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) {
@@ -380,14 +445,16 @@ public class ServerShutdownTests {
                 settled.SetResult()
                 return Task.FromResult(JsonElement.Parse("true"))
             })
-            registry.RegisterSession("fixture.dispose.settle", (_, _, _) -> {
+            registry.RegisterSession("fixture.dispose.settle", async (_, _, token) -> {
                 disposeSettled.SetResult()
-                return Task.FromResult(JsonElement.Parse("true"))
+                if let releaseSettlement = releaseDisposerSettlement { await releaseSettlement.Task.WaitAsync(token) }
+                return JsonElement.Parse("true")
             })
         }
     }
 
-    private class RecordingHost(stop Func[CancellationToken, Task]? = nil) : SessionHost, IHostProtocolEngine {
+    private class RecordingHost(stop Func[CancellationToken, Task]? = nil, finish Func[EngineScope, Task]? = nil)
+            : SessionHost, IHostProtocolEngine {
         internal let Calls ConcurrentQueue[string] = ConcurrentQueue[string]()
         internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let ReleasePreparation TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -417,7 +484,7 @@ public class ServerShutdownTests {
 
         internal override func FinalizeServerShutdownAsync(engine EngineScope) Task {
             Calls.Enqueue("finalize")
-            return Task.CompletedTask
+            return finish?.Invoke(engine) ?? Task.CompletedTask
         }
 
         internal override func ConnectionClosed(connection ConnectionScope) {

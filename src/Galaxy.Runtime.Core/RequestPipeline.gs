@@ -408,11 +408,8 @@ internal class RequestPipeline {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
             session.TouchActivityLocked()
-            let admitted = session.TryLeaseRequest()
-            // A disposer can have outstanding settlements even after ordinary handlers drain.
-            if admitted == nil && !connection.MatchesSettlement(request) {
+            let admitted = session.TryLeaseRequest(connection.MatchesSettlement(request)) ??
                 throw RequestRejectedException(RequestStage.Shutdown, RequestAdmission.ShuttingDown())
-            }
             return (bound, admitted)
         }
     }

@@ -21,9 +21,10 @@ remain alive and retain control over final host release.
   during server shutdown still reports orphaning but does not reap sessions
   out of order.
 - After preparation, walk a snapshot ordered by ordinal public session ID.
-  Wait for each session's admitted handlers before releasing resources.
-  Matching settlements remain routable until their work is unregistered or
-  the session closes, even after handler leases retire. Close with
+  Wait for each session's admitted ordinary handlers before disposal.
+  Matching settlements use a separate lease gate that stays open during
+  disposal. When the disposer exits, seal that gate and drain its handlers
+  before closing the session or releasing host resources. Close with
   `ServerShutdown`, continue past individual failures, and report the first.
   Completed sessions are gone; unfinished sessions can be retried. After the
   host's shutdown stage, use a queue barrier
@@ -37,14 +38,16 @@ remain alive and retain control over final host release.
   claim under the session gate. The claim prevents retries and gives the current
   attempt's owned scope, including cancellation callbacks, up to five seconds
   to drain before removing the host. Async disposal joins the claim outside
-  the gate. Calls that wait for teardown must run outside engine-owned work.
+  the gate. Calls from inside the finalizer do not join their own teardown.
+  Other calls that wait for teardown must run outside engine-owned work.
   An explicit host shutdown seals the pump and flushes accepted logs. Plain
   disposal still cancels the pump. There is no separate process-log sink or
   telemetry owner to flush yet.
 - `ServerShutdownAsync` shares the operation and anchors its 30-second
   deadline and 35-second drain cutoff to one monotonic start. The deadline
-  callback races completion and requests nonblocking cancellation if it wins.
-  Concurrent final teardown shares the earliest cancellation drain cutoff.
+  callback races completion. If it wins, it arms the original 35-second cutoff
+  before requesting nonblocking cancellation. Concurrent final teardown can
+  shorten but cannot extend the shared cutoff.
   `ServerBeginShutdown` can latch admission without starting a worker.
   Connection closure and last-owner loss are lifecycle notifications, not
   host effects.

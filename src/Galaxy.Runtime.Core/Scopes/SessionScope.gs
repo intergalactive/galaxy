@@ -26,6 +26,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let registration CancellationTokenRegistration
     private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
     private let requests AdmissionGate = AdmissionGate()
+    private var settlements AdmissionGate = AdmissionGate()
+    private var settlementsSealed bool
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
@@ -83,7 +85,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
     }
 
-    internal func TryLeaseRequest() AdmissionLease? -> requests.TryAdmit()
+    internal func TryLeaseRequest(settlement bool) AdmissionLease? ->
+        if settlement { settlements.TryAdmit() } else { requests.TryAdmit() }
 
     public func Dispose() {
         BeginClose()
@@ -94,15 +97,38 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
-        // Retire ordinary handler leases; matching settlements remain routable during disposal.
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
-        if !IsClosing && disposeResource != nil {
-            await disposeResource.Invoke(kind, token).ConfigureAwait(false)
+        if settlementsSealed {
+            // An unfinished session can receive settlements again on retry.
+            lock Engine.SessionGate { settlements = AdmissionGate() }
         }
+        let failure = await CaptureDisposalFailureAsync(StartResourceDisposal(kind, token)).ConfigureAwait(false)
+        settlementsSealed = true
+        // The outer shutdown drain cutoff bounds this wait, not the initial cancellation.
+        await settlements.RetireAsync(CancellationToken.None).ConfigureAwait(false)
+        failure?.Throw()
         token.ThrowIfCancellationRequested()
         BeginClose()
         await drained.Task.WaitAsync(token).ConfigureAwait(false)
+    }
+
+    private func StartResourceDisposal(kind SessionShutdownKind, token CancellationToken) Task {
+        if IsClosing || disposeResource == nil { return Task.CompletedTask }
+        try {
+            return disposeResource.Invoke(kind, token)
+        } catch (error Exception) {
+            return Task.FromException(error)
+        }
+    }
+
+    private async func CaptureDisposalFailureAsync(disposal Task) Task[ExceptionDispatchInfo?] {
+        try {
+            await disposal.ConfigureAwait(false)
+            return nil
+        } catch (error Exception) {
+            return ExceptionDispatchInfo.Capture(error)
+        }
     }
 
     internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {

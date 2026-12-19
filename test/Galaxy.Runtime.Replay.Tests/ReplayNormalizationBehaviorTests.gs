@@ -889,6 +889,16 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func LiteralTagsInNoticeCommentsAndCdataDoNotConsumeLaterProse() {
+        let prose = "Keep the user's sentence and this literal </reminder>."
+        for literal in []string{"<!-- literal <reminder> -->", "<![CDATA[literal <reminder>]]>"} {
+            let text = "<reminder>$literal</reminder>\n$prose"
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+            Assert.Equal(prose, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
     public func TruncatedSkillContextsKeepFrontmatterAndUnsortedFiles() {
         let openings = string.Concat(System.Linq.Enumerable.Repeat("<skill-context>", 16384))
         let text = openings + "\nBase directory for this skill: /guide\n---\nkeep: true\n---\nAdditional skill files:\n- z\n- a"

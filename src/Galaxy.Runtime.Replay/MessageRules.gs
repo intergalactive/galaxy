@@ -104,6 +104,8 @@ internal shared class MessageBlockHelper {
         let matched = List[(int32, int32)]()
         var search = 0
         scannedPositions = 0
+        var noMoreCommentEnds = false
+        var noMoreCdataEnds = false
         while search < text.Length {
             let start = text.IndexOf('<', search)
             if start < 0 {
@@ -112,6 +114,23 @@ internal shared class MessageBlockHelper {
             }
             scannedPositions += start + 1 - search
             search = start + 1
+            // Look for each missing terminator at most once.
+            var literalEnd = -1
+            if !noMoreCommentEnds && text.Length - start >= 4 &&
+               string.CompareOrdinal(text, start, "<!--", 0, 4) == 0 {
+                literalEnd = text.IndexOf("-->", start + 4, StringComparison.Ordinal)
+                noMoreCommentEnds = literalEnd < 0
+            } else if !noMoreCdataEnds && text.Length - start >= 9 &&
+                      string.CompareOrdinal(text, start, "<![CDATA[", 0, 9) == 0 {
+                literalEnd = text.IndexOf("]]>", start + 9, StringComparison.Ordinal)
+                noMoreCdataEnds = literalEnd < 0
+            }
+            if literalEnd >= 0 {
+                let end = literalEnd + 3
+                scannedPositions += end - search
+                search = end
+                continue
+            }
             if pending.Count > 0 && text.Length - start >= closing.Length &&
                string.CompareOrdinal(text, start, closing, 0, closing.Length) == 0 {
                 let openStart = pending.Pop()

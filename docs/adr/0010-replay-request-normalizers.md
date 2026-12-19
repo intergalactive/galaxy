@@ -117,7 +117,8 @@ reflection.
      Preserve unrelated message metadata and already-empty metadata objects.
      Drop a metadata object only when removing memory IDs makes it empty.
      Notice stripping treats LF and CRLF as complete line breaks and removes
-     only matched spans, leaving incomplete openings and surrounding text intact. Whole
+     only matched spans, ignoring tag-like text inside complete XML comments
+     and CDATA sections and leaving incomplete openings and surrounding text intact. Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.

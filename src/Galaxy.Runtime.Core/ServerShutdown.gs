@@ -17,6 +17,32 @@ internal sealed class ServerShutdown {
             registry.RegisterServerWithConnection(Method, InvokeAsync)
         }
 
+        internal func CompletesWithinAsync(work Task, clock TimeProvider, start int64, budget TimeSpan,
+                                           sharedExpiry TaskCompletionSource? = nil) Task[bool] {
+            if work.IsCompleted { return Task.FromResult(true) }
+            let expired = sharedExpiry ?? TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let deadline = BudgetDeadline(clock, start, budget, () -> { let _ = expired.TrySetResult() })
+            ArmDeadline(deadline)
+            return ReleaseDeadlineOnCompletion(WorkWonAsync(work, expired.Task), deadline)
+        }
+
+        private func ArmDeadline(deadline BudgetDeadline) {
+            try {
+                deadline.Arm()
+            } catch (Exception) {
+                deadline.Dispose()
+                rethrow
+            }
+        }
+
+        private func ReleaseDeadlineOnCompletion(result Task[bool], deadline BudgetDeadline) Task[bool] {
+            result.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(deadline.Dispose)
+            return result
+        }
+
+        private async func WorkWonAsync(work Task, expiry Task) Task[bool] ->
+            Object.ReferenceEquals(await Task.WhenAny(work, expiry).ConfigureAwait(false), work)
+
         private async func InvokeAsync(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
             token.ThrowIfCancellationRequested()
             if args.ValueKind != JsonValueKind.Undefined &&
@@ -36,6 +62,7 @@ internal sealed class ServerShutdown {
     internal sealed class Attempt {
         private let owner OwnedTaskScope
         private let handle OwnedTaskHandle
+        private let drainExpired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let Completion Task
 
         internal init(owner OwnedTaskScope, run Func[CancellationToken, Task], caller CancellationToken) {
@@ -45,8 +72,11 @@ internal sealed class ServerShutdown {
             Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(owner.Dispose)
         }
 
-        internal func CancelAndDrain(clock TimeProvider) Task ->
-            owner.ShutdownAsync(Limits.AbortedShutdownDrainTimeout, clock)
+        internal async func CancelAndDrainAsync(clock TimeProvider, start int64, budget TimeSpan) Task {
+            // Both the embedding timeout and final host teardown respect the earliest drain deadline.
+            let _ = await CompletesWithinAsync(owner.RequestDisposal(), clock, start, budget, drainExpired).ConfigureAwait(false)
+        }
+
         internal func Cancel() -> owner.Dispose()
     }
 
@@ -61,7 +91,7 @@ internal sealed class ServerShutdown {
     internal func Start(caller CancellationToken) Attempt {
         caller.ThrowIfCancellationRequested()
         lock engine.SessionGate {
-            if engine.IsClosingLocked { throw ObjectDisposedException("EngineScope") }
+            if engine.IsClosingLocked || engine.IsFinalizationClaimedLocked { throw ObjectDisposedException("EngineScope") }
             if let prior = current {
                 if !prior.Completion.IsCompleted || prior.Completion.IsCompletedSuccessfully { return prior }
             }
@@ -81,6 +111,8 @@ internal sealed class ServerShutdown {
             }
         }
     }
+
+    internal prop CurrentAttemptLocked Attempt? -> current
 
     internal func Stop() {
         var pending Attempt?
@@ -104,7 +136,7 @@ internal sealed class ServerShutdown {
         let hostFailure = await CaptureFailureAsync(InvokeStage(() -> host.ShutdownServerAsync(engine, token), token)).ConfigureAwait(false)
         first ??= hostFailure
         token.ThrowIfCancellationRequested()
-        let flushFailure = await CaptureFailureAsync(engine.HostEvents.FlushAsync(token)).ConfigureAwait(false)
+        let flushFailure = await CaptureFailureAsync(engine.HostEvents.DrainPendingAsync(token)).ConfigureAwait(false)
         first ??= flushFailure
         token.ThrowIfCancellationRequested()
         first?.Throw()

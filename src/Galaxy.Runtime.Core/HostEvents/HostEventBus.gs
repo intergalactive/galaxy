@@ -218,8 +218,9 @@ internal class EngineHostEvents : IDisposable {
         let _ = queue.Writer.TryComplete()
     }
 
-    internal func FlushAsync(token CancellationToken) Task {
-        SealForFlush()
+    internal func DrainPendingAsync(token CancellationToken) Task {
+        let barrier = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        if Schedule(() -> barrier.SetResult()) { return barrier.Task.WaitAsync(token) }
         return pump.Completion.WaitAsync(token)
     }
 

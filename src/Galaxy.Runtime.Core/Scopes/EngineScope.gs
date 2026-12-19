@@ -56,6 +56,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
     internal prop IsClosingLocked bool -> closed
+    internal prop IsFinalizationClaimedLocked bool { get; private set; }
     private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
@@ -287,10 +288,26 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal async func CloseHostAsync() Task[bool] {
+        RequireExternalShutdownCaller()
+        if !TryClaimHostFinalization(out let attempt) { return false }
+        if attempt != nil && !attempt.Completion.IsCompleted {
+            await attempt.CancelAndDrainAsync(Clock, Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
+        }
         let closing = BeginClose(out let first, drainHostEvents: true)
         if !first { return false }
         await FinishHostCloseAsync(FinalizeHostAsync(closing)).ConfigureAwait(false)
         return true
+    }
+
+    private func TryClaimHostFinalization(out attempt ServerShutdown.Attempt?) bool {
+        lock SessionGate {
+            attempt = nil
+            if closed || IsFinalizationClaimedLocked { return false }
+            IsFinalizationClaimedLocked = true
+            FinishShutdownPreparation()
+            attempt = Shutdown.CurrentAttemptLocked
+            return true
+        }
     }
 
     private async func FinalizeHostAsync(closing List[SessionScope]) Task {

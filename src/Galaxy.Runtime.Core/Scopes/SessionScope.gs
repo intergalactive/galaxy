@@ -25,6 +25,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var lastActivity int64
     private let registration CancellationTokenRegistration
     private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
+    private let requests AdmissionGate = AdmissionGate()
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
@@ -82,6 +83,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
     }
 
+    internal func TryLeaseRequest() AdmissionLease? -> requests.TryAdmit()
+
     public func Dispose() {
         BeginClose()
     }
@@ -91,6 +94,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
+        // Keep settlement requests routable until the last admitted handler releases its lease.
+        await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
         if !IsClosing && disposeResource != nil {
             await disposeResource.Invoke(kind, token).ConfigureAwait(false)
         }

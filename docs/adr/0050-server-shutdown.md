@@ -21,19 +21,26 @@ remain alive and retain control over final host release.
   during server shutdown still reports orphaning but does not reap sessions
   out of order.
 - After preparation, walk a snapshot ordered by ordinal public session ID.
-  Close with `ServerShutdown`, continue past individual failures, and report
-  the first. Completed sessions are gone; unfinished sessions can be retried.
-  Call the host's shutdown stage and drain the existing host-event pump even
-  after a session failure. Cache only a successful result.
+  Wait for each session's admitted handlers before releasing resources.
+  Outstanding settlement requests can still acquire leases until the session
+  first becomes idle. Close with `ServerShutdown`, continue past individual
+  failures, and report the first. Completed sessions are gone; unfinished
+  sessions can be retried. After the host's shutdown stage, use a queue barrier
+  to drain pending host events and logs without stopping the pump. Cache only
+  a successful result.
 - The ordered writer signals `ServerShutdown.ReplyFlushed` only after a
   successful shutdown response reaches the sink and its flush completes. A
   failed write does not signal it. No listener or process-exit policy lives in
   the engine. The embedder closes its connections and explicitly calls
-  `HostShutdownAsync`. That call claims teardown once, removes the host,
-  invokes finalization, and drains accepted host log records. There is no
-  separate process-log sink or telemetry owner to flush yet.
-- `ServerShutdownAsync` shares the operation and uses the engine clock for its
-  30-second deadline and five-second cancellation drain. `ServerBeginShutdown`
+  `HostShutdownAsync`. That call claims teardown under the session gate,
+  prevents retries, and gives any current attempt up to five seconds to drain
+  after cancellation before removing the host. It must run outside engine-owned
+  work to avoid waiting on itself.
+  Final teardown seals the pump and flushes accepted logs. There is no separate
+  process-log sink or telemetry owner to flush yet.
+- `ServerShutdownAsync` shares the operation and anchors its 30-second
+  deadline and 35-second drain cutoff to one monotonic start. Concurrent final
+  teardown shares the earliest cancellation drain cutoff. `ServerBeginShutdown`
   can latch admission without starting a worker. Connection closure and
   last-owner loss are lifecycle notifications, not host effects.
 

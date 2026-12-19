@@ -105,6 +105,7 @@ public class ProcessScope {
     internal func ServerShutdownAsync(serverId uint32) Task[bool] {
         if ManagedConnection.InCallback { return Task.FromResult(false) }
         guard let engine = FindServer(serverId) else { return Task.FromResult(false) }
+        let start = engine.Clock.GetTimestamp()
         var attempt ServerShutdown.Attempt
         try {
             engine.RequireExternalShutdownCaller()
@@ -112,17 +113,17 @@ public class ProcessScope {
         } catch (Exception) {
             return Task.FromResult(false)
         }
-        return ReportShutdownAsync(AwaitServerShutdownAsync(attempt, engine.Clock))
+        return ReportShutdownAsync(AwaitServerShutdownAsync(attempt, engine.Clock, start))
     }
 
-    private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider) Task[bool] {
+    private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider, start int64) Task[bool] {
         let completion = attempt.Completion
-        let waiting = completion.WaitAsync(Limits.ServerShutdownTimeout, clock)
-        await waiting.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
-        if waiting.IsCompletedSuccessfully { return true }
+        if await ServerShutdown.CompletesWithinAsync(completion, clock, start, Limits.ServerShutdownTimeout).ConfigureAwait(false) {
+            return completion.IsCompletedSuccessfully
+        }
         if !completion.IsCompleted {
-            let draining = attempt.CancelAndDrain(clock)
-            await draining.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
+            let budget = Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout
+            await attempt.CancelAndDrainAsync(clock, start, budget).ConfigureAwait(false)
         }
         return false
     }

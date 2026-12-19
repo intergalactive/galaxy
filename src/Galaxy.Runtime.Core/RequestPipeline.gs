@@ -369,15 +369,26 @@ internal class RequestPipeline {
         if let enter = SessionGuard(method, session.Parameters) {
             lease = await enter.Invoke(session.Scope, admission).ConfigureAwait(false)
         }
+        let (bound, admitted) = ResolveGuardedSession(connection, request, metadata, session.Scope, admission, lease)
+        using let active = admitted
         using let held = lease
-        let bound = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
         lifetime.EnterHandler(token)
         let result = await InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
     }
 
+    private func ResolveGuardedSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
+                                      session SessionScope, token CancellationToken, guardLease IDisposable?) (BoundRoute, AdmissionLease) {
+        try {
+            return ResolveActiveSession(connection, request, metadata, session, token)
+        } catch (Exception) {
+            guardLease?.Dispose()
+            rethrow
+        }
+    }
+
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken) BoundRoute {
+                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease) {
         let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()
@@ -397,7 +408,9 @@ internal class RequestPipeline {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
             session.TouchActivityLocked()
-            return bound
+            let admitted = session.TryLeaseRequest() ??
+                throw RequestRejectedException(RequestStage.Shutdown, RequestAdmission.ShuttingDown())
+            return (bound, admitted)
         }
     }
 

@@ -152,6 +152,24 @@ public class LintTests {
     }
 
     @Theory
+    @InlineData("handleHumanAskUser")
+    @InlineData("handleHumanUserInput")
+    @InlineData("handleHumanExitPlanMode")
+    public func HumanUiMethodsRequireOwnerOnly(name string) {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("session", "ui.$name", "session.ui.$name", "experimental", "session.ui")
+        for access in []string{"", "{}", "{\"ownerOnly\":false}"} {
+            if access != "" {
+                leaf["access"] = JsonNode.Parse(access)
+            }
+            fixture.Reject("SG018", "session/ui.$name/access/ownerOnly")
+        }
+        leaf["access"] = JsonNode.Parse("{\"ownerOnly\":true}")
+        fixture.Save()
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
+    @Theory
     @InlineData("session", "send", "session.send", "core")
     @InlineData("clientSession", "userInput.request", "userInput.request", "prompts")
     public func SessionScopedParametersRequireSessionId(group string, name string, method string, feature string) {

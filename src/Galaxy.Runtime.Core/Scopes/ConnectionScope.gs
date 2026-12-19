@@ -10,10 +10,12 @@ import System.Threading.Tasks
 internal class SessionAttachment : IDisposable {
     private let connection ConnectionScope
     internal let Session SessionScope
+    internal let Borrowed bool
 
-    internal init(connection ConnectionScope, session SessionScope) {
+    internal init(connection ConnectionScope, session SessionScope, borrowed bool) {
         this.connection = connection
         Session = session
+        Borrowed = borrowed
     }
 
     internal prop IsAttached bool -> connection.IsAttached(this)
@@ -53,21 +55,36 @@ internal class ConnectionScope : IDisposable {
         return NativeUnknown(-32601)
     }
 
-    internal func AttachSession(session SessionScope) SessionAttachment {
+    internal func AttachSession(session SessionScope, borrowed bool = false) SessionAttachment {
         ArgumentNullException.ThrowIfNull(session)
+        lock Engine.SessionGate {
+            RequireCanAttachLocked()
+            Engine.RequireSessionLocked(session)
+            return AddAttachmentLocked(session, borrowed)
+        }
+    }
+
+    internal func RequireCanAttachLocked() {
         if IsDirect {
             throw InvalidOperationException("The direct connection does not attach to sessions.")
         }
+        if closed {
+            throw ObjectDisposedException("ConnectionScope")
+        }
+    }
+
+    internal func AddAttachmentLocked(session SessionScope, borrowed bool) SessionAttachment {
+        let handle = SessionAttachment(this, session, borrowed)
+        if !attachments.TryAdd(session, handle) {
+            throw InvalidOperationException("Session is already attached.")
+        }
+        return handle
+    }
+
+    internal func HasOwningAttachment(session SessionScope) bool {
         lock Engine.SessionGate {
-            if closed {
-                throw ObjectDisposedException("ConnectionScope")
-            }
-            Engine.RequireSessionLocked(session)
-            let handle = SessionAttachment(this, session)
-            if !attachments.TryAdd(session, handle) {
-                throw InvalidOperationException("Session is already attached.")
-            }
-            return handle
+            return Authenticated && !IsExtension && !IsDirect && !session.IsClosing &&
+                attachments.TryGetValue(session, out let current) && !current.Borrowed
         }
     }
 

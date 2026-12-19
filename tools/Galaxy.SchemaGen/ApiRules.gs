@@ -94,7 +94,7 @@ internal class ApiRules {
     }
 
     private func CheckLeaf(leaf JsonElement, path string, group string, dotted string, key (RpcDirection, string)) {
-        let (_, method) = key
+        let (direction, method) = key
         if ProtocolV1.InProcessOnly.Contains(method, StringComparer.Ordinal) {
             errors.Add("SG005 $path: in-process-only method '$method' cannot be a wire leaf.")
         }
@@ -177,6 +177,13 @@ internal class ApiRules {
         }
         if leaf.TryGetProperty("access", out let access) {
             CheckAccess(access, "$path/access")
+        }
+        if direction == RpcDirection.Incoming &&
+           (method is "session.ui.handleHumanAskUser" or "session.ui.handleHumanUserInput" or "session.ui.handleHumanExitPlanMode") &&
+           (access.ValueKind == JsonValueKind.Undefined ||
+            (access.ValueKind == JsonValueKind.Object && (!access.TryGetProperty("ownerOnly", out let ownerOnly) ||
+             ownerOnly.ValueKind == JsonValueKind.False))) {
+            errors.Add("SG018 $path/access/ownerOnly: '$method' requires ownerOnly: true.")
         }
         schemas.CheckAnnotations(leaf, path, experimental)
     }

@@ -19,7 +19,9 @@ build without reflection or dynamic dispatch by implementation name.
   names or SDK calls. The router specification asks for an override but does
   not name a schema field for it; `implName` is optional, non-empty text
   and changing it is wire-compatible. The generator rejects wire declarations
-  for the catalog's explicitly in-process-only MCP methods.
+  for the catalog's explicitly in-process-only MCP methods. Lint requires
+  `access.ownerOnly: true` for `session.ui.handleHumanAskUser`,
+  `session.ui.handleHumanUserInput`, and `session.ui.handleHumanExitPlanMode`.
 - Each engine invokes the existing native-handler registrar seam
   ([ADR-0005](0005-layering-exposure-and-seam-registry.md)), validates the
   registry against the table, and snapshots the bindings. The three body
@@ -32,17 +34,21 @@ build without reflection or dynamic dispatch by implementation name.
 - Separate metadata lookup, route resolution, and invocation let the request
   pipeline run admission before invoking application code. Only server and
   session routes are callable inbound. Internal visibility does not restrict
-  routing. Owner-only routes require the authenticated owning connection,
-  not an attachment, extension, claimed caller identity, or local authority.
-  Other connections see `-32601`. The in-process-only catalog is bound only
-  on the direct connection, which uses reserved ID zero and is never added
-  to the process connection index.
+  routing. Owner-only routes check for a current owning attachment under
+  the session gate. Detach or connection close removes that authority;
+  borrowed attachments, unauthenticated callers, extensions, and the direct
+  connection cannot use these routes and see `-32601`. This check does not
+  replace per-request callback ownership checks. The in-process-only catalog
+  is bound only on the direct connection, which uses reserved ID zero and
+  is never added to the process connection index.
 - Each connection owns an initially empty registry for external tools,
   commands, workflows, providers, callback flags and pending callback
   ownership. An engine's feature list is computed once, in ordinal order.
   Unbound declarations do not count as implementations. The canonical
   `core` list comes from the protocol-v1 schema rules, so a partially authored
-  schema cannot advertise `core`; engine notifications must be linked too.
+  schema cannot advertise `core`. `session.event`, `session.lifecycle`, and
+  `session.resyncRequired` require engine registrations; outbound
+  `$/cancelRequest` can also be implemented by an ordinary outbound registration.
 
 ## Alternatives Considered
 
@@ -56,6 +62,7 @@ The production schema has no RPC leaves at this baseline. This slice does not
 author method contracts or advertise placeholder features. As method owners
 add leaves, the router consumes them without a visibility filter; `secrets`
 appears once its experimental leaves are linked. The focused JIT/NativeAOT
-probes exercise internal routing, callback direction, owner checks, and shared
-bodies using small contracts. Admission, token handling, session lookup,
-request ownership and wire error mapping remain outside the router.
+probes validate production registration against the generated table and use
+small test contracts to exercise internal routing, callback direction, owner
+checks, core discovery, and shared bodies. Admission, token handling, session
+lookup, request ownership and wire error mapping remain outside the router.

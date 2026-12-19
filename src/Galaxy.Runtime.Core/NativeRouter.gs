@@ -109,7 +109,8 @@ internal sealed class NativeRouter {
                 if !route.IsInbound {
                     outbound.Add(route.WireName, route)
                 }
-                if route.Feature == "core" && (route.IsInbound || route.EngineHandled) {
+                if route.Feature == "core" &&
+                   (route.IsInbound || route.EngineHandled || !RequiresEngineNotification(route.WireName)) {
                     let _ = core.Add((route.IsInbound, route.WireName))
                 }
             } else {
@@ -140,7 +141,7 @@ internal sealed class NativeRouter {
                 return nil
             }
         }
-        if route.Metadata?.Access.OwnerOnly == true && (session == nil || !session.IsOwnedBy(connection)) {
+        if route.Metadata?.Access.OwnerOnly == true && (session == nil || !connection.HasOwningAttachment(session)) {
             return nil
         }
         if let handler = route.Handler {
@@ -153,6 +154,9 @@ internal sealed class NativeRouter {
     }
 
     private func IsOutboundScope(methodScope string) bool -> methodScope == "clientSession" || methodScope == "clientGlobal"
+
+    private func RequiresEngineNotification(method string) bool ->
+        method is "session.event" or "session.lifecycle" or "session.resyncRequired"
 
     private func IsInProcessOnly(method string) bool -> NativeRouterTable.InProcessOnly.Contains(method, StringComparer.Ordinal)
 }

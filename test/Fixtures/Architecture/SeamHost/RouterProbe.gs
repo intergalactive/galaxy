@@ -2,8 +2,10 @@ package SeamHost
 
 import Galaxy.Base.Protocol
 import Galaxy.Contracts
+import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Generic
 import System.Linq
 import System.Text
 import System.Text.Json
@@ -16,12 +18,19 @@ internal shared class RouterProbe {
     private const DirectMethod string = "session.mcp.getAgentTools"
 
     internal async func RunAsync() Task {
+        let productionProcess = RuntimeHost.Process
+        using let production = productionProcess.OpenEngine(Launch())
+        Check(object.ReferenceEquals(productionProcess.FindServer(production.ServerId), production),
+            "production registrations validate against the generated router table")
+        CheckCanonicalCore()
+
         let empty = []NativeContractRoute{}
         let server = []NativeContractRoute{Route("secrets.get", "server", "secrets")}
         Reject(empty, registry -> registry.RegisterServer("typo", NoParams), "Unknown native handler 'typo'")
         Reject(server, _ -> {}, "Missing required method 'secrets.get'")
         Reject(server, registry -> registry.RegisterSession("secrets.get", Echo), "scope mismatch")
         Reject(empty, registry -> registry.RegisterServer(DirectMethod, NoParams), "scope mismatch")
+        Reject([]NativeContractRoute{Route(DirectMethod, "session", "session.mcp")}, _ -> {}, "cannot appear in the wire contract")
 
         let contract = []NativeContractRoute{
             Route(InternalMethod, "session", "session.mcp", visibility: "internal"),
@@ -32,17 +41,23 @@ internal shared class RouterProbe {
             Route("secrets.get", "server", "secrets", hasParams: false),
             Route("secrets.set", "server", "secrets"),
             Route("ping", "server", "core", hasParams: false),
+            Route("status.get", "server", "core", engineHandled: true),
             Route("$/cancelRequest", "server", "core", engineHandled: true)
         }
         let calls = Counter()
-        using let engine = Process(registry -> {
+        let process = Process(registry -> {
             Register(registry, calls)
             registry.DeclareLeafProvided("server", "secrets.set")
-        }).OpenEngine(Launch(), contract)
-        using let complete = Process(registry -> {
+        })
+        using let engine = process.OpenEngine(Launch(), contract)
+        var registrations NativeHandlerRegistry? = nil
+        let completeProcess = Process(registry -> {
             Register(registry, Counter())
             registry.RegisterServer("secrets.set", (_, _) -> Task.FromResult(JsonElement.Parse("null")))
-        }).OpenEngine(Launch(), contract)
+            registrations = registry
+        })
+        using let complete = completeProcess.OpenEngine(Launch(), contract)
+        registrations!!.RegisterEngineHandled("server", "status.get")
         Check(!engine.Features.Contains("secrets") && complete.Features.Contains("secrets") &&
             !complete.Features.Contains("core"), "feature discovery must require all leaves and canonical core")
 
@@ -58,8 +73,9 @@ internal shared class RouterProbe {
         using let session = engine.OpenSession(CancellationToken.None, owner, JsonElement.Parse("41"))
         using let anonymousSession = engine.OpenSession(CancellationToken.None, anonymous)
         using let extensionSession = engine.OpenSession(CancellationToken.None, extension)
+        using let directSession = engine.OpenSession(CancellationToken.None, direct)
         using let local = engine.OpenSession(CancellationToken.None, owner, JsonElement.Parse("41"), LocalSessionContext("/state", SessionPathStyle.Posix))
-        using let attached = other.AttachSession(session)
+        using let attached = other.AttachSession(session, borrowed: true)
         let args = JsonElement.Parse("7")
         let duplex = DuplexProbe(owner)
         let transport = await duplex.SendRequestAsync(InternalMethod, session, JsonElement.Parse("{\"sessionId\":\"probe\"}")).ConfigureAwait(false)
@@ -73,8 +89,20 @@ internal shared class RouterProbe {
         Missing(anonymous, OwnerMethod, anonymousSession)
         Missing(extension, OwnerMethod, extensionSession)
         Missing(direct, OwnerMethod, session)
+        Missing(direct, OwnerMethod, directSession)
         let ownerReply = await Reply(owner.Dispatch(OwnerMethod, args, session, CancellationToken.None)).ConfigureAwait(false)
         Check(ownerReply.GetInt32() == 7, "the authenticated owner reaches the internal owner-only handler")
+        owner.DetachSession(session)
+        Missing(owner, OwnerMethod, session)
+        using let borrowed = owner.AttachSession(session, borrowed: true)
+        Missing(owner, OwnerMethod, session)
+        attached.Dispose()
+        using let resumed = other.AttachSession(session)
+        let resumedReply = await Reply(other.Dispatch(OwnerMethod, args, session, CancellationToken.None)).ConfigureAwait(false)
+        Check(resumedReply.GetInt32() == 7, "an authenticated owning attachment can route after resume")
+        using let completeConnection = complete.OpenConnection(authenticated: true)
+        using let completeSession = complete.OpenSession(CancellationToken.None)
+        Missing(completeConnection, "status.get", completeSession)
         Missing(owner, "session.local", session)
         let localReply = await Reply(owner.Dispatch("session.local", args, local, CancellationToken.None)).ConfigureAwait(false)
         Check(localReply.GetInt32() == 7, "context handler receives the local path and mirrored state")
@@ -88,6 +116,45 @@ internal shared class RouterProbe {
         Check(cancel is NativeEngine engineCall && engineCall.Route.WireName == "$/cancelRequest",
             "engine handling is distinct from native invocation")
         Console.WriteLine("native router passed")
+    }
+
+    private func CheckCanonicalCore() {
+        Check(CoreFeatures().SequenceEqual([]string{"core"}), "complete canonical core with outbound cancellation")
+        Check(CoreFeatures(omitOutboundCancel: true).Count == 0, "core requires cancellation in both directions")
+        for method in []string{"session.event", "session.lifecycle", "session.resyncRequired"} {
+            Check(CoreFeatures(ordinaryNotification: method).Count == 0, "core requires engine notification: $method")
+        }
+        Check(CoreFeatures(unlinkedNotification: "session.event").Count == 0,
+            "an engine declaration without a registration does not complete core")
+    }
+
+    private func CoreFeatures(omitOutboundCancel bool = false, ordinaryNotification string? = nil,
+                              unlinkedNotification string? = nil) IReadOnlyList[string] {
+        let rows = List[NativeContractRoute]()
+        let process = Process(registry -> {
+            for (inbound, method) in NativeRouterTable.RequiredCore {
+                if inbound {
+                    if method == "$/cancelRequest" {
+                        rows.Add(Route(method, "server", "core", engineHandled: true))
+                        registry.RegisterEngineHandled("server", method)
+                    } else {
+                        rows.Add(Route(method, "server", "core", hasParams: false))
+                        registry.RegisterServer(method, NoParams)
+                    }
+                } else if method != "$/cancelRequest" || !omitOutboundCancel {
+                    let methodScope = if method is "session.event" or "session.resyncRequired" { "clientSession" } else { "clientGlobal" }
+                    let engineHandled = method != "$/cancelRequest" && method != ordinaryNotification
+                    rows.Add(Route(method, methodScope, "core", engineHandled: engineHandled))
+                    if !engineHandled {
+                        registry.RegisterOutbound(methodScope, method)
+                    } else if method != unlinkedNotification {
+                        registry.RegisterEngineHandled(methodScope, method)
+                    }
+                }
+            }
+        })
+        using let engine = process.OpenEngine(Launch(), rows)
+        return engine.Features
     }
 
     private func Register(registry NativeHandlerRegistry, calls Counter) {

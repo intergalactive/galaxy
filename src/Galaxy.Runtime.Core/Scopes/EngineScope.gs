@@ -91,8 +91,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
                 throw ArgumentException("Connection belongs to another engine.", "owner")
             }
-            let session = SessionScope(this, caller, owner, mirroredState, localContext)
+            let connection = if owner?.IsDirect == true { nil } else { owner }
+            connection?.RequireCanAttachLocked()
+            let session = SessionScope(this, caller, mirroredState, localContext)
             let _ = sessions.Add(session)
+            let _ = connection?.AddAttachmentLocked(session, false)
             return session
         }
     }

@@ -5,11 +5,137 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "ReadinessAliasesShareResource"
   },
+  "S01-002": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ExecutableEscapesWholeUnknownTokenAndEmitsOnlyOneLine"
+  },
+  "S01-003": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ArgumentFailuresUseExactCatalogText"
+  },
+  "S01-005": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-006": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
   "S01-027": {
     "sliceId": "P02.14",
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "VariantSlotsAreIndependent"
+  },
+  "S01-033": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-034": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-035": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-036": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-037": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "UnixLaunchValidationRejectsNonPrivateDataDirectory"
+  },
+  "S01-038": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-039": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-040": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-047": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-048": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-050": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-056": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ArgumentFailuresUseExactCatalogText"
+  },
+  "S01-057": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-058": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
+  },
+  "S01-061": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ArgumentFailuresUseExactCatalogText"
+  },
+  "S01-062": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-074": {
+    "sliceId": "P02.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
   "S02-007": {
     "sliceId": "P02.27",

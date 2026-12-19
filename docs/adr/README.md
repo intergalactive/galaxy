@@ -39,6 +39,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
 | [0023](0023-dotnet-sdk-options-validation-and-errors.md) | .NET SDK Package, Options Validation, and Errors | Accepted | 2026-12-18 |
+| [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |
 | [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |

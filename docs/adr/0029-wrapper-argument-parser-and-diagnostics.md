@@ -31,7 +31,10 @@ before publishing output, changing the current directory, or starting a host.
   report S01-040 until those stores ship. Other supported options retain their
   documented values, including both proxy modes; their effects belong to launch.
   A data directory must already exist and belong to the current user; on Unix
-  its group and other permission bits must be clear. Path preflight does not
+  its group and other permission bits must be clear. On Windows, the wrapper
+  rejects a missing DACL or an access grant to any principal other than the
+  owner, Local System or built-in Administrators, including inherited ACEs.
+  Windows uses the same S01-037 diagnostic. Path preflight does not
   open or pin the directory for subsequent startup. It does not probe the OS
   keychain or open a secret store.
 - Use ordinal flag and value spellings. Where the contract is silent about

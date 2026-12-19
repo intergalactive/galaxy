@@ -3,6 +3,7 @@ package Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import System
 import System.IO
+import System.Runtime.Versioning
 import System.Security.AccessControl
 import System.Security.Principal
 
@@ -13,10 +14,7 @@ public shared class LaunchDirectory {
         if !Directory.Exists(path) { return LaunchDirectoryStatus.Missing }
         try {
             let ownedAndPrivate = if OperatingSystem.IsWindows() {
-                using let identity = WindowsIdentity.GetCurrent()
-                let owner = FileSystemAclExtensions.GetAccessControl(DirectoryInfo(path), AccessControlSections.Owner)
-                    .GetOwner(typeof(SecurityIdentifier))
-                owner != nil && owner.Equals(identity.User)
+                WindowsOwnedAndPrivate(path)
             } else {
                 let status = UnixFilePermissions.Read(path)
                 if (status.Mode & 0xF000) != 0x4000 { return LaunchDirectoryStatus.Missing }
@@ -28,5 +26,31 @@ public shared class LaunchDirectory {
         } catch (UnauthorizedAccessException) {
             return LaunchDirectoryStatus.Unsafe
         }
+    }
+
+    @SupportedOSPlatform("windows")
+    private func WindowsOwnedAndPrivate(path string) bool {
+        using let identity = WindowsIdentity.GetCurrent()
+        let security = FileSystemAclExtensions.GetAccessControl(DirectoryInfo(path),
+            AccessControlSections.Owner | AccessControlSections.Access)
+        let descriptor = RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0)
+        let owner = descriptor.Owner
+        let dacl = descriptor.DiscretionaryAcl
+        if owner == nil || !owner.Equals(identity.User) || dacl == nil { return false }
+
+        for i in 0 ... dacl.Count {
+            // Inherited and inherit-only grants can expose the directory or the state written beneath it.
+            if let ace = dacl[i] as QualifiedAce {
+                if ace.AceQualifier != AceQualifier.AccessAllowed || ace.AccessMask == 0 { continue }
+                let principal = ace.SecurityIdentifier
+                if !principal.Equals(owner) && !principal.IsWellKnown(WellKnownSidType.LocalSystemSid) &&
+                    !principal.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) {
+                    return false
+                }
+            } else {
+                return false
+            }
+        }
+        return true
     }
 }

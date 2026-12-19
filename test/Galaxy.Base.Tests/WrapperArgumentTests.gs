@@ -125,6 +125,36 @@ public class WrapperArgumentTests {
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
     }
 
+    @OsTheory(TestOs.Windows, "Needs Windows discretionary ACLs.")
+    @InlineData(false)
+    @InlineData(true)
+    public func WindowsLaunchValidationRejectsAccessGrantedToOtherUsers(inherit bool) {
+        if !OperatingSystem.IsWindows() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        using let user = WindowsIdentity.GetCurrent()
+        let parent = DirectoryInfo(PrivateDataDirectory(temp))
+        let (_, privateError) = WrapperArguments.Parse([]string{"--data-dir", parent.FullName})
+        Assert.Null(privateError)
+
+        let access = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
+        let users = SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, nil)
+        let inheritance = if inherit { InheritanceFlags.ContainerInherit } else { InheritanceFlags.None }
+        access.AddAccessRule(FileSystemAccessRule(users, FileSystemRights.Read | FileSystemRights.Write,
+            inheritance, PropagationFlags.None, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(parent, access)
+
+        let data = if inherit {
+            let child = parent.CreateSubdirectory("inherited")
+            let security = FileSystemAclExtensions.GetAccessControl(child, AccessControlSections.Owner)
+            security.SetOwner(user.User!!)
+            FileSystemAclExtensions.SetAccessControl(child, security)
+            child.FullName
+        } else { parent.FullName }
+        let escaped = data.Replace("\\", "\\\\")
+        AssertError("S01-037", []string{"--data-dir", data},
+            "unsafe data directory '$escaped': it must be owned by the current user and not accessible to group or others")
+    }
+
     @Fact
     public func TransportConflictOrderIsIndependentOfScanOrder() {
         let stdio = WrapperTransport.Stdio
@@ -247,8 +277,14 @@ public class WrapperArgumentTests {
         let dir = Directory.CreateDirectory(temp.ChildPath("data"))
         if OperatingSystem.IsWindows() {
             using let user = WindowsIdentity.GetCurrent()
-            let security = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Owner)
+            let security = DirectorySecurity()
             security.SetOwner(user.User!!)
+            security.SetAccessRuleProtection(true, false)
+            for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+                SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+                security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+            }
             FileSystemAclExtensions.SetAccessControl(dir, security)
         } else {
             File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)

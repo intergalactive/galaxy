@@ -30,6 +30,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
 | [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
+| [0010](0010-replay-request-normalizers.md) | Replay Request Normalizers | Accepted | 2026-12-17 |
 | [0011](0011-schema-compat-and-golden-gates.md) | Schema Compatibility and Generated-Code Golden Gates | Accepted | 2026-12-17 |
 | [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0013](0013-conformance-scenario-format-and-runner.md) | Conformance Scenario Format and Runner | Accepted | 2026-12-17 |
@@ -48,6 +49,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0028](0028-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-18 |
 | [0029](0029-wrapper-argument-parser-and-diagnostics.md) | Wrapper argument parser and diagnostics | Accepted | 2026-12-18 |
 | [0030](0030-request-pipeline-admission-and-errors.md) | Request Pipeline, Admission, and Error Mapping | Accepted | 2026-12-18 |
+| [0031](0031-sdk-json-rpc-engine.md) | .NET SDK JSON-RPC engine | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0034](0034-wire-request-cancellation-and-callbacks.md) | Wire request cancellation and callbacks | Accepted | 2026-12-19 |
@@ -60,6 +62,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0041](0041-contract-schema-authoring-profile.md) | Contract Schema Authoring Profile | Accepted | 2026-12-18 |
 | [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
 | [0043](0043-connection-teardown-and-quiescence.md) | Connection teardown and callback quiescence | Accepted | 2026-12-19 |
+| [0044](0044-core-server-queries.md) | Core server queries | Accepted | 2026-12-19 |
 
 ## Template
 

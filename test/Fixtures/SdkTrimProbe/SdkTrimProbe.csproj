@@ -9,6 +9,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TrimMode>full</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
   <ItemGroup>

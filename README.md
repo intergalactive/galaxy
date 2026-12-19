@@ -8,6 +8,7 @@ Galaxy Agent Runtime.
 - `src/Galaxy.Base.Strings/` — Tier 1 interface string catalog and typed formatter shared by the SDK and catalog tooling.
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, and typed seam registry (references `Galaxy.Base` and `Galaxy.Contracts`).
+- `src/Galaxy.Runtime.Replay/` — Replay request normalization and exact comparison of canonical requests ([ADR-0010](docs/adr/0010-replay-request-normalizers.md)).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
@@ -42,6 +43,9 @@ For the layer rules, Core API review process, and registration contract, see
 [ADR-0005](docs/adr/0005-layering-exposure-and-seam-registry.md).
 
 ## Contract schemas
+
+See [server queries](docs/protocol/server-queries.md) for liveness, version
+reporting, and retrieving the embedded contract over JSON-RPC.
 
 Edit the documents in `schema/`, not the generated resources. Validate them or
 inspect a standalone bundle from the repository root:

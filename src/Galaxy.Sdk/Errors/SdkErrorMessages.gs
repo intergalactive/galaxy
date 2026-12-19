@@ -5,6 +5,8 @@ import System.Collections.Generic
 import System.Globalization
 
 internal shared class SdkErrorMessages {
+    internal func RequestCancelled() string -> InterfaceStrings.Format("SX-004", 2)
+
     internal func S16012(milliseconds int32) string ->
         InterfaceStrings.Format(StringKeys.S16_012, []StringSlot{StringSlot("n", milliseconds.ToString(CultureInfo.InvariantCulture))})
 

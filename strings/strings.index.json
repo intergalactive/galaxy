@@ -1810,6 +1810,15 @@
       ]
     },
     {
+      "id": "S05-033",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Session aborted"
+        }
+      ]
+    },
+    {
       "id": "S06-001",
       "slots": {},
       "parts": [
@@ -5438,6 +5447,27 @@
         {
           "separator": "⏎",
           "text": "invalid environment variable name"
+        }
+      ]
+    },
+    {
+      "id": "S08-163",
+      "slots": {},
+      "parts": [
+        {
+          "text": "SQL execution stopped at the 60-second limit. The running statement and any open transaction were rolled back; statements committed earlier stay applied."
+        }
+      ]
+    },
+    {
+      "id": "S08-164",
+      "slots": {},
+      "literals": [
+        "shell context is being reconfigured; retry the command"
+      ],
+      "parts": [
+        {
+          "text": "<shell context is being reconfigured; retry the command>"
         }
       ]
     },

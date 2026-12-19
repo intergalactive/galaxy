@@ -2,6 +2,25 @@ package Galaxy.Tools.SchemaGen
 
 import System
 import System.Collections.Generic
+import System.IO
+import System.Text.Json
+
+public shared class EventDiagnosticCatalog {
+    public let ErrorTypes []string = LoadValues("errorType")
+    public let WarningTypes []string = LoadValues("warningType")
+    public let InfoTypes []string = LoadValues("infoType")
+    public let Remediations []string = LoadValues("remediation")
+
+    private func LoadValues(key string) []string {
+        using let stream = typeof(EventDiagnosticCatalog).Assembly.GetManifestResourceStream("Data/diagnostic-event-enums.json")!!
+        using let doc = JsonDocument.Parse(stream)
+        let list = List[string]()
+        for item in doc.RootElement.GetProperty(key).EnumerateArray() {
+            list.Add(item.GetString()!!)
+        }
+        return list.ToArray()
+    }
+}
 
 // Protocol v1 names are independent of the order in which payloads are authored.
 internal shared class EventProtocolV1 {

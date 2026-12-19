@@ -766,13 +766,13 @@ public class RequestPipelineTests {
         let ownerLocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var disposal Task
         lock engine.SessionGate {
-            disposal = Task.Run(() -> {
+            disposal = Task.Factory.StartNew(() -> {
                 lock ownerGate {
                     ownerLocked.SetResult()
                     registration.Dispose()
                 }
-            })
-            ownerLocked.Task.GetAwaiter().GetResult()
+            }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
+            ownerLocked.Task.WaitAsync(HangLimit).GetAwaiter().GetResult()
             // The owner cannot finish disposal until admission releases SessionGate.
             Assert.Null(RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
             Assert.False(disposal.IsCompleted)
@@ -1605,11 +1605,15 @@ public class RequestPipelineTests {
             let shutdown = engine.DisposeAsync(clock).AsTask()
             await callbackEntered.Task.WaitAsync(HangLimit)
             Assert.False(shutdown.IsCompleted)
-            advance = Task.Run(() -> clock.Advance(Limits.ConnectionCloseCleanupTimeout))
+            advance = Task.Factory.StartNew(() -> {
+                clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+                // The blocked reporter must not take the last worker along with the lifetime callback.
+                let _ = releaseCallback.TrySetResult()
+            }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default)
             await warningEntered.Task.WaitAsync(HangLimit)
             await shutdown.WaitAsync(HangLimit)
         } finally {
-            releaseCallback.SetResult()
+            let _ = releaseCallback.TrySetResult()
             releaseWarning.SetResult()
             await advance.WaitAsync(HangLimit)
         }

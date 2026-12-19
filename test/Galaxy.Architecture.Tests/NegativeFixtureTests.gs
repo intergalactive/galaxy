@@ -40,6 +40,28 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         this.graph = graph
     }
 
+    @Fact
+    public func ExplicitConfigurationRejectsAmbientReadsAndDelegateLoads() {
+        using let assembly = graph.Open("Galaxy.Runtime")
+        let violations = ExplicitConfigurationGuard.Check(assembly)
+        let report = string.Join("\n", violations)
+        Assert.Equal(5, violations.Length)
+        Assert.Contains("::Read accesses System.Environment::GetEnvironmentVariable", report, StringComparison.Ordinal)
+        Assert.Contains("::Capture accesses System.Environment::GetEnvironmentVariable", report, StringComparison.Ordinal)
+        Assert.Contains("::Profile accesses System.Environment::GetFolderPath", report, StringComparison.Ordinal)
+        Assert.Contains("::Flag accesses System.Diagnostics.ProcessStartInfo::get_Environment", report, StringComparison.Ordinal)
+        Assert.Contains("::LegacyFlag accesses System.Diagnostics.ProcessStartInfo::get_EnvironmentVariables", report, StringComparison.Ordinal)
+
+        using let foundation = graph.Open("Galaxy.Base")
+        let foundationViolations = ExplicitConfigurationGuard.Check(foundation)
+        let foundationReport = string.Join("\n", foundationViolations)
+        Assert.Equal(2, foundationViolations.Length)
+        Assert.Contains("::ReadAmbientFlag accesses Galaxy.Base.Processes.ContainmentLaunch::EnvironmentForSpawn",
+                        foundationReport, StringComparison.Ordinal)
+        Assert.Contains("::Install accesses Galaxy.Base.Configuration.OperationalKnobEnvironment::TryRegisterRedactionSink",
+                        foundationReport, StringComparison.Ordinal)
+    }
+
     private func CatalogLint() LiteralLint {
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "strings")
         let index = CatalogIndex.Read(File.ReadAllText(Path.Combine(path, "strings.index.json")))

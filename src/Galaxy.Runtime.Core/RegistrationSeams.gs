@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 
 public class MissingRequiredSeamException : InvalidOperationException {
     internal init(missing List[string]) : base("Missing required seams: ${string.Join(", ", missing)}") { }
@@ -10,6 +11,8 @@ public class MissingRequiredSeamException : InvalidOperationException {
 internal class RegistrationState {
     internal let Missing List[string] = List[string]()
     internal let Registrations List[string] = List[string]()
+    private let consumed HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    internal prop MarkedFlags ImmutableArray[FeatureFlagDefinition] { get; private set; }
     private var built bool = false
 
     internal func Record(name string, provider IFeatureHook) {
@@ -18,6 +21,15 @@ internal class RegistrationState {
         }
         ArgumentNullException.ThrowIfNull(provider)
         ArgumentException.ThrowIfNullOrWhiteSpace(provider.FeatureId)
+        if provider is IFeatureFlagConsumer consumer {
+            let marks = List[string]()
+            for name in consumer.ConsumedFlags {
+                let flag = FeatureFlagCatalog.Find(name)
+                    ?? throw ArgumentException("Feature '${provider.FeatureId}' marked unknown flag '$name'.")
+                marks.Add(flag.Name)
+            }
+            consumed.UnionWith(marks)
+        }
         Registrations.Add("$name:${provider.FeatureId}")
         let _ = Missing.Remove(name)
     }
@@ -26,6 +38,13 @@ internal class RegistrationState {
         if Missing.Count != 0 {
             throw MissingRequiredSeamException(Missing)
         }
+        let marks = ImmutableArray.CreateBuilder[FeatureFlagDefinition]()
+        for flag in FeatureFlagCatalog.Entries {
+            if consumed.Contains(flag.Name) {
+                marks.Add(flag)
+            }
+        }
+        MarkedFlags = marks.ToImmutable()
         built = true
     }
 

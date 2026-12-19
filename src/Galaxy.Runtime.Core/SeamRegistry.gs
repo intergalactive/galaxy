@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import System.Collections.Generic
+import System.Collections.Immutable
 
 public class SeamRegistry {
     private let state RegistrationState = RegistrationState()
@@ -70,6 +71,11 @@ public class SeamRegistry {
     }
 
     public func Build() -> state.Build()
+
+    public func MarkedFlags() ImmutableArray[FeatureFlagDefinition] {
+        state.RequireBuilt()
+        return state.MarkedFlags
+    }
 
     public func Registrations() IReadOnlyList[string] {
         state.RequireBuilt()

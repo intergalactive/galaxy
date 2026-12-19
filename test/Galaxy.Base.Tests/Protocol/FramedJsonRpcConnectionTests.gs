@@ -342,6 +342,42 @@ public class FramedJsonRpcConnectionTests {
     }
 
     @Fact
+    public async func FatalFaultFlushesAfterPublicReplyWithoutWaitingForHandler() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let replied = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseHandler = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let start = clock.GetTimestamp()
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {})
+        let running = connection.RunAsync(async (message, _) -> {
+            Assert.IsType[Request](message.Classification)
+            Assert.True(connection.TrySend(Bytes("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"result\":true}")))
+            replied.SetResult()
+            await releaseHandler.Task
+        }, CancellationToken.None)
+
+        try {
+            await WriteText(pipe, Request(FramingKind.ContentLength, 1))
+            await replied.Task.WaitAsync(hangLimit)
+            await WriteText(pipe, "Content-Length: -1\r\n\r\n")
+            await running.WaitAsync(hangLimit)
+            using let reply = await ReadReply(sink, FramingKind.ContentLength).WaitAsync(hangLimit)
+            Assert.Equal(1.0, reply.RootElement.GetProperty("id").GetDouble())
+            Assert.True(reply.RootElement.GetProperty("result").GetBoolean())
+            using let fatal = await ReadReply(sink, FramingKind.ContentLength).WaitAsync(hangLimit)
+            AssertError(fatal, -32700)
+            Assert.False(sink.Frames.Reader.TryRead(out _))
+            Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(start))
+        } finally {
+            releaseHandler.SetResult()
+            pipe.Writer.Complete()
+        }
+    }
+
+    @Fact
     public async func EarlierFramesAreAnsweredBeforeTheExactContentTypeError() Task {
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)

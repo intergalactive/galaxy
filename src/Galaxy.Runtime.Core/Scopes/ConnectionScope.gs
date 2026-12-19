@@ -236,11 +236,12 @@ internal class ConnectionScope : IDisposable {
         FindInbound(JsonElement.Parse(JsonSurrogateRepair.Repair(id.RawUtf8).Span)) != nil
 
     internal func FinishInbound(id (JsonValueKind, string), request InboundRequestLifetime,
-        output OutboundFrameWriter, body ReadOnlyMemory[uint8]) bool {
+        output OutboundFrameWriter, body ReadOnlyMemory[uint8], retained InboundJsonRpcMessage?,
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
         request.Settle()
         lock Engine.SessionGate {
             RemoveInboundLocked(id, request)
-            return output.TryEnqueue(body)
+            return output.TryEnqueueReply(body, retained, notifications)
         }
     }
 

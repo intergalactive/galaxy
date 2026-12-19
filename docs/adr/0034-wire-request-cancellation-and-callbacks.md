@@ -42,9 +42,11 @@ arrive as soon as the writer hands off a frame.
   without retrying. A fatal drain stops decoding and settles callbacks
   immediately. Previously decoded requests still use the normal writer.
   One five-second deadline covers their reply enqueue and the final error
-  frame's flush. The writer seals with that error after the replies, without
-  waiting for post-response work. If the reply drain uses the whole budget,
-  close and cancel remaining requests without starting a flush. Clean EOF
+  frame's flush. Successful response enqueue settles the request's reply
+  slot for both runtime dispatch and public transport handlers. The writer
+  seals with the final error without waiting for post-response work. If the
+  reply drain uses the whole budget, close and cancel remaining requests
+  without starting a flush. Clean EOF
   settles callbacks before draining inbound requests because no callback
   reply can arrive after EOF.
 - Outbound registration comes from the generated router. Session calls

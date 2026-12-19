@@ -35,6 +35,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal let Requests RequestPipeline
+    internal let Queries ServerQueries?
     private var requestShutdown int32 = 0
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
@@ -59,12 +60,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     // Called under the process gate; neither id is observable until both are ready.
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
-                  captureHostLogs bool, requestHooks RequestPipelineHooks?) {
+                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?) {
         Process = process
         SetLaunchConfiguration(launch)
         ProviderGates = providerGates
         Clock = clock
         Router = router
+        Queries = queries
         Requests = RequestPipeline(this, requestHooks ?? RequestPipelineHooks())
         HostId = hosts.Allocate(this)
         try {

@@ -211,6 +211,110 @@ public partial class HostEventParams {
     }
 }
 
+public partial class PingParams {
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Message string?
+
+    public init() {
+        Message = nil
+    }
+}
+
+public partial class PingResult {
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(0)
+    public prop Message string
+
+    @JsonPropertyName("timestamp")
+    @JsonPropertyOrder(1)
+    public prop Timestamp string
+
+    @JsonPropertyName("protocolVersion")
+    @JsonPropertyOrder(2)
+    public prop ProtocolVersion int64
+
+    public init() {
+        Message = ""
+        Timestamp = ""
+        ProtocolVersion = default(int64)
+    }
+}
+
+@JsonConverter(typeof(RuntimeGetSchemaParamsNameConverter))
+public partial class RuntimeGetSchemaParamsName {
+    public const Api string = "api"
+    public const SessionEvents string = "session-events"
+    public const LifecycleDiagnostics string = "lifecycle-diagnostics"
+    public const Bundle string = "bundle"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class RuntimeGetSchemaParamsNameConverter : JsonConverter[RuntimeGetSchemaParamsName] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) RuntimeGetSchemaParamsName {
+        return RuntimeGetSchemaParamsName(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value RuntimeGetSchemaParamsName, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class RuntimeGetSchemaParams {
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(0)
+    public prop Name RuntimeGetSchemaParamsName?
+
+    public init() {
+        Name = nil
+    }
+}
+
+public partial class RuntimeGetSchemaResult {
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(0)
+    public prop Name string
+
+    @JsonPropertyName("digest")
+    @JsonPropertyOrder(1)
+    public prop Digest string
+
+    @JsonPropertyName("schema")
+    @JsonPropertyOrder(2)
+    public prop Schema JsonElement
+
+    public init() {
+        Name = ""
+        Digest = ""
+        Schema = default(JsonElement)
+    }
+}
+
+public partial class StatusGetParams {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class StatusGetResult {
+    @JsonPropertyName("version")
+    @JsonPropertyOrder(0)
+    public prop Version string
+
+    @JsonPropertyName("protocolVersion")
+    @JsonPropertyOrder(1)
+    public prop ProtocolVersion int64
+
+    public init() {
+        Version = ""
+        ProtocolVersion = default(int64)
+    }
+}
+
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
     MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter)})
@@ -223,7 +327,14 @@ public partial class HostEventParams {
 @JsonSerializable(typeof(HostEventSessionScope))
 @JsonSerializable(typeof(JsonRpcError))
 @JsonSerializable(typeof(LifecycleDiagnostic))
+@JsonSerializable(typeof(PingParams))
+@JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(RequestId))
+@JsonSerializable(typeof(RuntimeGetSchemaParams))
+@JsonSerializable(typeof(RuntimeGetSchemaParamsName))
+@JsonSerializable(typeof(RuntimeGetSchemaResult))
 @JsonSerializable(typeof(SessionId))
+@JsonSerializable(typeof(StatusGetParams))
+@JsonSerializable(typeof(StatusGetResult))
 @JsonSerializable(typeof(Uuid))
 public partial class RpcJsonContext : JsonSerializerContext { }

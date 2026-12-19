@@ -48,16 +48,19 @@ public class ProcessScope {
         for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
             registrar.RegisterNativeHandlers(registry)
         }
-        let effectiveContract = contract ?? NativeRouterTable.All
-        for route in effectiveContract {
+        let routes = contract ?? NativeRouterTable.All
+        let engineClock = clock ?? TimeProvider.System
+        let queries = if Object.ReferenceEquals(routes, NativeRouterTable.All) { ServerQueries(engineClock) } else { nil }
+        queries?.Register(registry)
+        for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)
             }
         }
-        let router = NativeRouter(effectiveContract, registry)
+        let router = NativeRouter(routes, registry)
         lock gate {
-            return EngineScope(this, launch, providerGates, router, servers, hosts, clock ?? TimeProvider.System,
-                captureHostLogs, requestHooks)
+            return EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
+                captureHostLogs, requestHooks, queries)
         }
     }
 

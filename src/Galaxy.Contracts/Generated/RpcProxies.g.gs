@@ -12,6 +12,21 @@ public class ServerRpcProxy {
     public init(transport IContractRpcTransport) {
         this.transport = transport
     }
+
+    public func PingAsync(parameters PingParams, token CancellationToken) Task[PingResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.PingParams)
+        return ContractWire.RequestAsync(transport, "ping", payload, RpcJsonContext.Default.PingResult, token)
+    }
+
+    public func RuntimeGetSchemaAsync(parameters RuntimeGetSchemaParams, token CancellationToken) Task[RuntimeGetSchemaResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.RuntimeGetSchemaParams)
+        return ContractWire.RequestAsync(transport, "runtime.getSchema", payload, RpcJsonContext.Default.RuntimeGetSchemaResult, token)
+    }
+
+    public func StatusGetAsync(parameters StatusGetParams, token CancellationToken) Task[StatusGetResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.StatusGetParams)
+        return ContractWire.RequestAsync(transport, "status.get", payload, RpcJsonContext.Default.StatusGetResult, token)
+    }
 }
 
 internal class InternalServerRpcProxy {

@@ -358,9 +358,8 @@ public class LintTests {
     @Fact
     public func EngineHandlesStatusButNotSessionsOpen() {
         using let fixture = SchemaFixture()
-        let status = fixture.Leaf("server", "status.get", "status.get", "stable", "core")
-        status["handling"] = JsonNode.Parse("\"engine\"")
-        fixture.Save()
+        let status = fixture.Api["server"]!!["status"]!!["get"]!!
+        Assert.Equal("engine", status["handling"]!!.GetValue[string]())
         Assert.Empty(fixture.ProtocolErrors())
         let openSessions = fixture.Leaf("server", "sessions.open", "sessions.open", "stable", "core")
         openSessions["handling"] = JsonNode.Parse("\"engine\"")

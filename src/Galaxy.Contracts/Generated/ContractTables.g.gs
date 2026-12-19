@@ -15,6 +15,8 @@ public shared class ContractRouterTable {
     public func LookupOutgoing(method string) ContractRoute? -> entries.GetValueOrDefault((method, false))
     private func Create() Dictionary[(string, bool), ContractRoute] {
         let result = Dictionary[(string, bool), ContractRoute]()
+        result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("runtime.getSchema", true), ContractRoute("server", "runtime.getSchema", 1, "public", ContractAccess(false, false, false)))
         return result
     }
 }
@@ -31,6 +33,9 @@ public shared class ContractMetadataTable {
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
         result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result
     }
 }

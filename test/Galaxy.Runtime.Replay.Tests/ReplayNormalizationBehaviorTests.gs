@@ -1695,6 +1695,22 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func SpillLikeShellOutputKeepsDifferencesWhenTheBasenameIsNotCanonical() {
+        let canonical = ReplayPlaceholders.SpillFileName
+        for path in []string{"/work/report.txt", "/work/$canonical.txt", "/work/report-$canonical", "/work/$canonical/report.txt"} {
+            let header = "Output too large to read at once (1 MB). Saved to: $path\n"
+            let first = header + "First preview"
+            let second = header + "Different preview"
+            let template = "{\"messages\":[{\"role\":\"tool\",\"name\":\"bash\",\"content\":CONTENT}]}"
+            let expected = ReplayRequestNormalizer.NormalizeJson(template.Replace("CONTENT", JsonValue.Create(first).ToJsonString()))
+            let actual = ReplayRequestNormalizer.NormalizeJson(template.Replace("CONTENT", JsonValue.Create(second).ToJsonString()))
+            Assert.Equal(first, expected.Messages[0]!!["content"]!!.GetValue[string]())
+            Assert.Equal(second, actual.Messages[0]!!["content"]!!.GetValue[string]())
+            Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+        }
+    }
+
+    @Fact
     public func ExactJsonNumericComparisonDistinguishesExtremeAndHighPrecisionValues() {
         let oneInt = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1}}")
         let oneFloat = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"response_format\":{\"v\":1.0}}")

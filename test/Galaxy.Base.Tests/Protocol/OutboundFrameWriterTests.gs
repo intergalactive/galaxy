@@ -72,7 +72,7 @@ public class OutboundFrameWriterTests {
     @InlineData(false)
     @InlineData(true)
     public async func AWriteOrFlushThatIgnoresCancellationFaultsOnlyItsConnectionAtExpiry(stallDuringFlush bool) Task {
-        let clock = ManualTimeProvider()
+        let clock = RetryClock(false)
         let start = clock.GetTimestamp()
         using let tasks = OwnedTaskScope(clock)
         let stalled = StalledSink(stallDuringFlush)
@@ -87,6 +87,7 @@ public class OutboundFrameWriterTests {
 
         Assert.True(connectionA.TryEnqueue(Bytes([]uint8{1})))
         await stalled.Started.Task
+        await clock.StallArmed.Task
         clock.Advance(TimeSpan.FromMilliseconds(14_999))
         Assert.False(fatal.Task.IsCompleted)
         Assert.False(connectionA.Completion.IsCompleted)
@@ -355,6 +356,8 @@ public class OutboundFrameWriterTests {
                 let changed = timer.Change(actual, period)
                 if changed && retry {
                     let _ = clock.RetryScheduled.Writer.TryWrite(dueTime)
+                } else if changed && dueTime == Limits.StreamWriteStallDeadline + TimeSpan.FromTicks(1) {
+                    let _ = clock.StallArmed.TrySetResult()
                 }
                 return changed
             }
@@ -369,6 +372,7 @@ public class OutboundFrameWriterTests {
             earlyDelivery = deliverEarly ? 1 : 0
         }
         internal let RetryScheduled Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+        internal let StallArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
         public override func GetTimestamp() int64 -> inner.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }

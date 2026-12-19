@@ -46,6 +46,7 @@
     <Project Path="test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Framing.Compatibility.Tests/Galaxy.Framing.Compatibility.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Sdk.Tests/Galaxy.Sdk.Tests.gsproj" Type="C#" />

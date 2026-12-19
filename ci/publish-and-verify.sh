@@ -90,6 +90,23 @@ if [ "${RUN_PUBLISH:-true}" = "false" ]; then
   exit 0
 fi
 
+case "$TARGET_RID" in
+  linux-x64|linux-musl-x64|osx-arm64)
+    probe_root="$PWD/out/connection-token-probe-${TARGET_RID}"
+    echo "==> Publishing full-trim NativeAOT connection token probe (${TARGET_RID})"
+    dotnet publish test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj \
+      -c Release -r "$TARGET_RID" -nr:false --nologo \
+      -p:PublishAot=true -p:TrimMode=full -p:UseArtifactsOutput=true \
+      -p:ArtifactsPath="$probe_root" -o "$probe_root/bin-probe"
+    for mode in cold warm warm-managed-only; do
+      echo "==> Verifying connection token probe (${TARGET_RID}, ${mode})"
+      env -i GALAXY_CONNECTION_TOKEN=synthetic-connection-token ANTHROPIC_API_KEY=synthetic-inherited-marker \
+        "$probe_root/bin-probe/ConnectionTokenProbe" "$mode"
+    done
+    rm -rf "$probe_root"
+    ;;
+esac
+
 mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
 
 publish_one() {

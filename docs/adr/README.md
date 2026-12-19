@@ -43,6 +43,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0023](0023-dotnet-sdk-options-validation-and-errors.md) | .NET SDK Package, Options Validation, and Errors | Accepted | 2026-12-18 |
 | [0024](0024-content-length-and-ndjson-framing.md) | Content-Length and NDJSON framing | Accepted | 2026-12-18 |
 | [0027](0027-generated-router-and-native-handler-registry.md) | Generated Router and Native Handler Registry | Accepted | 2026-12-18 |
+| [0028](0028-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |

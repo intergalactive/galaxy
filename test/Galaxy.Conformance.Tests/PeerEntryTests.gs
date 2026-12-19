@@ -75,10 +75,12 @@ internal class ManualStepWaiter : IStepWaiter {
     private let tcs TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var RequestedStep string? = nil
+    internal var RequestedToken CancellationToken
     internal prop Requested Task -> entered.Task
 
     public func WaitForStepAsync(step string, token CancellationToken) Task {
         RequestedStep = step
+        RequestedToken = token
         let _ = entered.TrySetResult()
         return tcs.Task.WaitAsync(token)
     }
@@ -608,26 +610,45 @@ public class PeerEntryTests {
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run2)
     }
 
+    private class TimerObservingClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let Armed TaskCompletionSource[TimeSpan] =
+            TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            let _ = Armed.TrySetResult(dueTime)
+            return timer
+        }
+    }
+
     @Fact
     public async func WaitStep_TailsStateFileAndReleasesOnlyAfterTargetRecorded() Task {
         using let dir = TestTempDirectory("peer-wait-step")
         let stateFile = dir.ChildPath("state.ndjson")
         File.WriteAllText(stateFile, "{\"step\":\"other\",\"outcome\":{\"kind\":\"result\",\"step\":\"other\",\"value\":1}}\n")
 
-        let tailer = StepStateTailer(stateFile, TimeProvider.System, TimeSpan.FromMilliseconds(50))
+        let clock = TimerObservingClock()
+        let pollInterval = TimeSpan.FromMilliseconds(50)
+        let tailer = StepStateTailer(stateFile, clock, pollInterval)
         using let harness = InMemoryPeerHarness()
-        let engine = PeerEngine(FixtureValidator(), harness.Transport, tailer, TimeProvider.System, false)
-        let run = engine.RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"target\"}}]"), CancellationToken.None)
-
-        // Write a partial line without newline first — must NOT release yet.
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, tailer, clock, false)
         File.AppendAllText(stateFile, "{\"step\":\"target\",\"outcome\":{\"kind\":\"result\"")
-        await Task.Delay(120)
-        Assert.False(run.IsCompleted)
-
-        // Finish the line with newline — must release cleanly.
-        File.AppendAllText(stateFile, ",\"step\":\"target\",\"value\":2}}\n")
-        let outcome = await run.WaitAsync(TimeSpan.FromSeconds(5))
-        Assert.Equal(0, outcome.ExitCode)
+        using let caller = CancellationTokenSource()
+        let run = engine.RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"target\"}}]"), caller.Token)
+        try {
+            let _ = await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(30))
+            Assert.False(run.IsCompleted)
+            File.AppendAllText(stateFile, ",\"step\":\"target\",\"value\":2}}\n")
+            clock.Inner.Advance(pollInterval)
+            let outcome = await run.WaitAsync(TimeSpan.FromSeconds(30))
+            Assert.Equal(0, outcome.ExitCode)
+        } finally {
+            caller.Cancel()
+        }
 
         // Negative: EOF sentinel before step recorded fails cleanly.
         let eofFile = dir.ChildPath("eof.ndjson")
@@ -706,15 +727,18 @@ public class PeerEntryTests {
         let engine = PeerEngine(FixtureValidator(), harness.Transport, waiter, clock, false)
         let run = engine.RunAsync(script, CancellationToken.None)
 
-        // Client observes EOF on stdout BEFORE the peer finishes its wait/exit!
-        let eof = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(3))
-        Assert.Equal(JsonValueKind.Undefined, eof.ValueKind)
-        await waiter.Requested.WaitAsync(TimeSpan.FromSeconds(3))
-        Assert.False(run.IsCompleted)
-        Assert.Contains("still-alive", harness.StderrText, StringComparison.Ordinal)
-
-        waiter.Release()
-        let outcome = await run.WaitAsync(TimeSpan.FromSeconds(3))
+        let hangGuard = TimeSpan.FromSeconds(30)
+        try {
+            // Client observes EOF on stdout before the peer finishes its wait/exit.
+            let eof = await harness.ReadPeerFrameAsync().WaitAsync(hangGuard)
+            Assert.Equal(JsonValueKind.Undefined, eof.ValueKind)
+            await waiter.Requested.WaitAsync(hangGuard)
+            Assert.False(run.IsCompleted)
+            Assert.Contains("still-alive", harness.StderrText, StringComparison.Ordinal)
+        } finally {
+            waiter.Release()
+        }
+        let outcome = await run.WaitAsync(hangGuard)
         Assert.Equal(0, outcome.ExitCode)
         Assert.True(outcome.ExplicitExit)
 
@@ -1039,74 +1063,71 @@ public class PeerEntryTests {
         let waiter = ManualStepWaiter()
         let run = PeerEngine(FixtureValidator(), harness.Transport, waiter, ManualTimeProvider(), false)
             .RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"unreachable\"}}]"), CancellationToken.None)
-        await waiter.Requested.WaitAsync(TimeSpan.FromSeconds(5))
-        await harness.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: 20\r\n\r\n{"))
-        harness.CloseClientInput()
-        let ex = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
-        Assert.Contains("framing error: unexpected EOF", ex.Message, StringComparison.Ordinal)
+        let hangGuard = TimeSpan.FromSeconds(30)
+        try {
+            await waiter.Requested.WaitAsync(hangGuard)
+            await harness.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: 20\r\n\r\n{")).WaitAsync(hangGuard)
+            harness.CloseClientInput()
+            let ex = await Assert.ThrowsAsync[InvalidDataException](() -> run).WaitAsync(hangGuard)
+            Assert.Contains("framing error: unexpected EOF", ex.Message, StringComparison.Ordinal)
+        } finally {
+            waiter.Release()
+        }
     }
 
     @Fact
-    public async func WaitStep_AbortsCleanlyWhenPeerInputDisconnectsOrTimeoutExpires() Task {
+    public async func WaitStep_AbortsCleanlyWhenPeerInputDisconnects() Task {
         using let dir = TestTempDirectory("peer-wait-orphan")
-        let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
-        let peerExe = Path.Combine(AppContext.BaseDirectory, if OperatingSystem.IsWindows() { "galaxy-conformance-peer.exe" } else { "galaxy-conformance-peer" })
+        let script = dir.ChildPath("disconnect.json")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[{\"wait\":{\"step\":\"never-arrives\"}}]")
+        File.WriteAllText(state, "")
 
-        // 1. Disconnected driver/parent closes stdin without writing eof -> peer aborts wait {step} immediately.
-        let script1 = dir.ChildPath("disconnect.json")
-        let state1 = dir.ChildPath("state1.ndjson")
-        File.WriteAllText(script1, "[{\"wait\":{\"step\":\"never-arrives\"}}]")
-        File.WriteAllText(state1, "")
-
-        let psi1 = ProcessStartInfo{
-            FileName: peerExe, UseShellExecute: false, CreateNoWindow: true,
-            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
-        }
-        psi1.ArgumentList.Add("--script")
-        psi1.ArgumentList.Add(script1)
-        psi1.ArgumentList.Add("--state-file")
-        psi1.ArgumentList.Add(state1)
-        psi1.ArgumentList.Add("--schema-bundle")
-        psi1.ArgumentList.Add(bundle)
-
-        using let p1 = Process.Start(psi1)!!
+        // The driver must time out before the peer deadline can decide the outcome.
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--state-file")
+        start.ArgumentList.Add(state)
+        start.ArgumentList.Add("--timeout-ms")
+        start.ArgumentList.Add("120000")
+        using let proc = Process.Start(start)!!
         try {
-            p1.StandardInput.Close()
-            await p1.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
-            Assert.Equal(1, p1.ExitCode)
-            let err1 = await p1.StandardError.ReadToEndAsync()
-            Assert.Contains("disconnected", err1, StringComparison.Ordinal)
+            proc.StandardInput.Close()
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            Assert.Equal(1, proc.ExitCode)
+            let error = await proc.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            Assert.Contains("disconnected", error, StringComparison.Ordinal)
         } finally {
-            if !p1.HasExited { p1.Kill(true) }
+            if !proc.HasExited { proc.Kill(true) }
         }
+    }
 
-        // 2. Bounded timeout terminates orphaned wait {step} even after closeTransport.
-        let script2 = dir.ChildPath("timeout.json")
-        let state2 = dir.ChildPath("state2.ndjson")
-        File.WriteAllText(script2, "[{\"closeTransport\":{}},{\"wait\":{\"step\":\"stalled\"}}]")
-        File.WriteAllText(state2, "")
-
-        let psi2 = ProcessStartInfo{
-            FileName: peerExe, UseShellExecute: false, CreateNoWindow: true,
-            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
-        }
-        psi2.ArgumentList.Add("--script")
-        psi2.ArgumentList.Add(script2)
-        psi2.ArgumentList.Add("--state-file")
-        psi2.ArgumentList.Add(state2)
-        psi2.ArgumentList.Add("--schema-bundle")
-        psi2.ArgumentList.Add(bundle)
-        psi2.ArgumentList.Add("--timeout-ms")
-        psi2.ArgumentList.Add("200")
-
-        using let p2 = Process.Start(psi2)!!
+    @Fact
+    public async func WaitStep_ExpiresAtThePeerDeadlineAfterClosingTransport() Task {
+        using let harness = InMemoryPeerHarness()
+        let waiter = ManualStepWaiter()
+        let clock = TimerObservingClock()
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, waiter, clock, true)
+        let script = PeerJson.Parse("[{\"closeTransport\":{}},{\"wait\":{\"step\":\"stalled\"}}]")
+        var watchdogFired = false
+        using let watchdog = clock.Inner.CreateTimer(_ -> { watchdogFired = true }, nil,
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
+        let hangGuard = TimeSpan.FromSeconds(30)
+        let run = PeerLifetime.RunAsync(engine, script, 200, watchdog, clock)
         try {
-            await p2.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
-            Assert.Equal(1, p2.ExitCode)
-            let err2 = await p2.StandardError.ReadToEndAsync()
-            Assert.Contains("timed out", err2, StringComparison.Ordinal)
+            await waiter.Requested.WaitAsync(hangGuard)
+            Assert.Equal("stalled", waiter.RequestedStep)
+            Assert.Equal(TimeSpan.FromMilliseconds(200), await clock.Armed.Task.WaitAsync(hangGuard))
+            Assert.True(waiter.RequestedToken.CanBeCanceled)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(199))
+            Assert.False(waiter.RequestedToken.IsCancellationRequested)
+            Assert.False(run.IsCompleted)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.True(waiter.RequestedToken.IsCancellationRequested)
+            let error = await Assert.ThrowsAsync[TimeoutException](() -> run).WaitAsync(hangGuard)
+            Assert.Contains("peer timed out after 200 ms", error.Message, StringComparison.Ordinal)
+            Assert.False(watchdogFired)
         } finally {
-            if !p2.HasExited { p2.Kill(true) }
+            waiter.Release()
         }
     }
 }

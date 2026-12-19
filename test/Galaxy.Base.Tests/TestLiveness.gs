@@ -5,6 +5,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class TestLiveness {
+    // Bounds the test driver's wait, not the lifetime of a gated worker or a product deadline.
     internal let Watchdog TimeSpan = TimeSpan.FromSeconds(30)
 
     internal func RunDedicated(action Action) Task {

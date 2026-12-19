@@ -35,7 +35,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         BeginClose()
     }
 
-    public func DisposeAsync() ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), TimeProvider.System)
+    public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
+
+    internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)

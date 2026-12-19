@@ -13,28 +13,34 @@ public class CommitGateTests {
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var finished = false
         let inFlight = gate.TryCommitAsync(async (ct) -> {
-            await finish.Task.WaitAsync(ct)
+            await finish.Task
             finished = true
         }, CancellationToken.None)
         let forbidden Func[CancellationToken, Task] = (_) -> {
             Assert.Fail("A closed gate ran a new side effect.")
             return Task.CompletedTask
         }
-        let queued = gate.TryCommitAsync(forbidden, CancellationToken.None)
-        Assert.False(queued.IsCompleted)
-        gate.Close()
-        gate.Close()
-        let wait = gate.WaitForCommitsAsync(CancellationToken.None)
-        Assert.False(wait.IsCompleted)
-        let late = gate.TryCommitAsync(forbidden, CancellationToken.None)
-        Assert.True(late.IsCompleted)
-        Assert.False(await late)
-        finish.SetResult()
-        await wait
+        var queued Task[bool]
+        var wait Task
+        try {
+            queued = await TestLiveness.RunDedicated[Task[bool]](
+                () -> gate.TryCommitAsync(forbidden, CancellationToken.None)).WaitAsync(TestLiveness.Watchdog)
+            Assert.False(queued.IsCompleted)
+            gate.Close()
+            gate.Close()
+            wait = gate.WaitForCommitsAsync(CancellationToken.None)
+            Assert.False(wait.IsCompleted)
+            let late = gate.TryCommitAsync(forbidden, CancellationToken.None)
+            Assert.True(late.IsCompleted)
+            Assert.False(await late)
+        } finally {
+            finish.SetResult()
+        }
+        await wait.WaitAsync(TestLiveness.Watchdog)
         Assert.True(finished)
-        Assert.True(await inFlight)
-        Assert.False(await queued)
-        await gate.WaitForCommitsAsync(CancellationToken.None)
+        Assert.True(await inFlight.WaitAsync(TestLiveness.Watchdog))
+        Assert.False(await queued.WaitAsync(TestLiveness.Watchdog))
+        await gate.WaitForCommitsAsync(CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -49,15 +55,19 @@ public class CommitGateTests {
         let inFlight = gate.TryCommitAsync((_) -> finish.Task, CancellationToken.None)
         let queued = gate.TryCommitAsync((_) -> Task.CompletedTask, caller.Token)
         let abandoned = gate.WaitForCommitsAsync(caller.Token)
-        caller.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> queued)
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> abandoned)
-        let remaining = gate.WaitForCommitsAsync(CancellationToken.None)
-        Assert.False(remaining.IsCompleted)
-        finish.SetResult()
-        Assert.True(await inFlight)
-        await remaining
-        Assert.True(await gate.TryCommitAsync((_) -> Task.CompletedTask, CancellationToken.None))
+        var remaining Task
+        try {
+            await TestLiveness.RunDedicated(() -> caller.Cancel()).WaitAsync(TestLiveness.Watchdog)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> queued).WaitAsync(TestLiveness.Watchdog)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> abandoned).WaitAsync(TestLiveness.Watchdog)
+            remaining = gate.WaitForCommitsAsync(CancellationToken.None)
+            Assert.False(remaining.IsCompleted)
+        } finally {
+            finish.SetResult()
+        }
+        Assert.True(await inFlight.WaitAsync(TestLiveness.Watchdog))
+        await remaining.WaitAsync(TestLiveness.Watchdog)
+        Assert.True(await gate.TryCommitAsync((_) -> Task.CompletedTask, CancellationToken.None).WaitAsync(TestLiveness.Watchdog))
     }
 
     @Fact
@@ -65,18 +75,23 @@ public class CommitGateTests {
         let gate = RegistrationGate()
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let pending = RegisterAsync(gate, finish.Task)
-        let second = gate.TryBeginRegistration()!!
-        gate.Close()
-        let wait = gate.WaitForRegistrationsAsync(CancellationToken.None)
-        let repeated = gate.CloseAndWaitAsync(CancellationToken.None)
-        Assert.Null(gate.TryBeginRegistration())
-        Assert.False(wait.IsCompleted)
-        await second.DisposeAsync()
-        second.Dispose()
-        Assert.False(wait.IsCompleted)
-        Assert.False(repeated.IsCompleted)
-        finish.SetResult()
-        await Task.WhenAll(pending, wait, repeated)
+        var wait Task
+        var repeated Task
+        try {
+            using let second = gate.TryBeginRegistration()!!
+            gate.Close()
+            wait = gate.WaitForRegistrationsAsync(CancellationToken.None)
+            repeated = gate.CloseAndWaitAsync(CancellationToken.None)
+            Assert.Null(gate.TryBeginRegistration())
+            Assert.False(wait.IsCompleted)
+            await second.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+            second.Dispose()
+            Assert.False(wait.IsCompleted)
+            Assert.False(repeated.IsCompleted)
+        } finally {
+            finish.SetResult()
+        }
+        await Task.WhenAll(pending, wait, repeated).WaitAsync(TestLiveness.Watchdog)
         Assert.Null(gate.TryBeginRegistration())
     }
 

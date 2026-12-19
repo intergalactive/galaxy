@@ -219,6 +219,13 @@ public class WireTierIntegrationTests {
         Assert.Equal("0", doc.DocumentElement!!.GetAttribute("skipped"))
         Assert.Equal(2, doc.SelectNodes("//testcase")!!.Count)
         Assert.Equal(0, doc.SelectNodes("//testcase/failure")!!.Count)
+
+        let destination = Environment.GetEnvironmentVariable("GALAXY_P01_JUNIT_PATH")
+        if destination != nil && destination.Length > 0 {
+            let fullPath = Path.GetFullPath(destination, root)
+            let _ = Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!!)
+            File.Copy(report, fullPath, true)
+        }
     }
 
     @Fact

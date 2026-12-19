@@ -49,6 +49,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0028](0028-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-18 |
 | [0029](0029-wrapper-argument-parser-and-diagnostics.md) | Wrapper argument parser and diagnostics | Accepted | 2026-12-18 |
 | [0030](0030-request-pipeline-admission-and-errors.md) | Request Pipeline, Admission, and Error Mapping | Accepted | 2026-12-18 |
+| [0031](0031-sdk-json-rpc-engine.md) | .NET SDK JSON-RPC engine | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0034](0034-wire-request-cancellation-and-callbacks.md) | Wire request cancellation and callbacks | Accepted | 2026-12-19 |

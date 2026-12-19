@@ -45,12 +45,14 @@ is readable, or that a listener is reachable.
 The package builds with .NET SDK 11 and targets .NET 8, .NET 10, .NET 11,
 and .NET Standard 2.0. The three .NET target assets support trimming and
 NativeAOT. The .NET 8 asset provides compatibility for existing consumers;
-it does not extend .NET 8 runtime support. This package foundation does not
-yet expose runtime start or RPC methods.
+it does not extend .NET 8 runtime support. The internal RPC engine supports
+JSON over Content-Length and NDJSON and does not log request or response
+payloads. The SDK does not yet expose runtime start or RPC methods.
 
 ## Wire handshake
 
-On a framed runtime connection, send `connect` first. The reply reports
+When speaking the wire protocol on a framed runtime connection, send
+`connect` first. The reply reports
 protocol version, runtime version, task kinds, JSON encoding, live framing,
 available features, contract digest, and the launcher’s effective runtime
 configuration. The live framing can differ from the launch framing.

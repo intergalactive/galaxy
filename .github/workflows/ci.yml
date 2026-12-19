@@ -59,6 +59,7 @@ jobs:
     timeout-minutes: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
     env:
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
+      GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,6 +192,29 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
+
+      - name: Record P01 wire self-test and verify committed coverage
+        if: ${{ env.GALAXY_CONCURRENCY_STRESS == '1' }}
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then suffix=".exe"; fi
+          runner=conformance/runner/bin/Release/net11.0/Galaxy.Conformance.Runner.dll
+          dotnet "$runner" validate --root conformance
+          dotnet "$runner" selftest --root conformance \
+            --driver "conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver$suffix" \
+            --peer "conformance/peer/bin/Release/net11.0/galaxy-conformance-peer$suffix" \
+            --junit artifacts/checkpoint-p01/selftest.xml
+
+      - name: Upload P01 JUnit report
+        if: ${{ !cancelled() && env.GALAXY_CONCURRENCY_STRESS == '1' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-p01-${{ matrix.rid }}
+          path: artifacts/checkpoint-p01/selftest.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
       - name: Compile spike projects (compile only)
         if: ${{ matrix.rid == 'linux-x64' }}
@@ -386,3 +410,49 @@ jobs:
         run: |
           dotnet run --project tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --no-build -- \
             golden --check --schema-dir schema --golden-dir src/Galaxy.Contracts/Generated
+
+  checkpoint-p01:
+    name: checkpoint-p01
+    needs: [changes, build-and-test, schema-gates]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require CI results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+          SCHEMA_RESULT: ${{ needs.schema-gates.result }}
+          RUN_PRODUCT_MATRIX: ${{ needs.changes.outputs.run_product_matrix }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          test "$SCHEMA_RESULT" = success
+          if [ "$RUN_PRODUCT_MATRIX" = false ]; then
+            test "$BUILD_RESULT" = skipped
+            echo "Product checks not applicable to this lightweight PR."
+          else
+            test "$BUILD_RESULT" = success
+          fi
+
+      - name: Download the three OS reports
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: checkpoint-p01-*
+          path: checkpoint-reports
+
+      - name: Require Linux, macOS, and Windows JUnit evidence
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+
+          for rid in ("linux-x64", "osx-arm64", "win-x64"):
+              report = ElementTree.parse(f"checkpoint-reports/checkpoint-p01-{rid}/selftest.xml").getroot()
+              tests = len(report.findall(".//testcase"))
+              if (report.get("name") != "conformance.selftest" or tests == 0
+                  or report.get("tests") != str(tests)
+                  or any(report.get(key) != "0" for key in ("failures", "errors", "skipped"))):
+                  raise SystemExit(f"{rid}: expected a passing, non-empty wire self-test report")
+              print(f"{rid}: {tests} wire self-tests passed")
+          PY

@@ -8,33 +8,38 @@ import System.Collections.Generic
 import System.Threading
 import Xunit
 
+@CollectionDefinition("Process environment", DisableParallelization: true)
+public class ProcessEnvironmentCollection {}
+
+@Collection("Process environment")
 public class LaunchAndFeatureFlagTests {
     @Fact
     public func ConfigurationAndFlagsDoNotComeFromTheEnvironment() {
-        let names = []string{"GALAXY_HOME", "GALAXY_ENABLED_FEATURE_FLAGS", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
+        let names = []string{"GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_ENABLED_FEATURE_FLAGS",
+                             "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
+        let values = []string{"ignored-home", "ignored-runtime", "MCP_SKILLS", "1", "synthetic-key", "MCP_APPS", "true"}
         let saved = List[string?]()
         for name in names {
             saved.Add(Environment.GetEnvironmentVariable(name))
         }
         try {
-            Environment.SetEnvironmentVariable(names[0], "ignored-home")
-            Environment.SetEnvironmentVariable(names[1], "MCP_SKILLS")
-            Environment.SetEnvironmentVariable(names[2], "MCP_APPS")
-            Environment.SetEnvironmentVariable(names[3], "true")
-            let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-            using let engine = process.OpenEngine(LaunchConfiguration())
-            using let session = engine.OpenSession(CancellationToken.None)
-            Assert.Null(engine.LaunchConfiguration.DataDirectory)
-            Assert.Empty(engine.LaunchConfiguration.ConfigSources)
-            Assert.Equal(SecretStoreKind.Memory, engine.LaunchConfiguration.SecretStore)
-            Assert.False(engine.LaunchConfiguration.Offline)
-            Assert.Null(engine.LaunchConfiguration.LogDirectory)
-            let flags = session.FeatureFlags.Snapshot()
-            for name in []string{"MCP_SKILLS", "MCP_APPS", "TOOL_SEARCH"} {
-                Assert.False(flags.IsEnabled(name))
+            for var i = 0; i < names.Length; i++ {
+                Environment.SetEnvironmentVariable(names[i], nil)
             }
-            for name in names {
-                let _ = Assert.Throws[ArgumentException](() -> { let _ = OperationalKnobEnvironment.Read(name) })
+            let before = EnvironmentKnobRegistry.Process.SnapshotReads()
+            let (defaultLaunch, defaultFlags) = BuildExplicitLaunch()
+            for var i = 0; i < names.Length; i++ {
+                Environment.SetEnvironmentVariable(names[i], values[i])
+            }
+            let (ambientLaunch, ambientFlags) = BuildExplicitLaunch()
+            let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
+            Assert.Equal(before.Reads.Length, audit.Reads.Length)
+            Assert.Equal(before.DroppedCount, audit.DroppedCount)
+            Assert.NotSame(defaultLaunch, ambientLaunch)
+            Assert.Equivalent(defaultLaunch, ambientLaunch, true)
+            Assert.Equal("explicit-data", ambientLaunch.DataDirectory)
+            for entry in FeatureFlagCatalog.Entries {
+                Assert.Equal(defaultFlags.IsEnabled(entry.Name), ambientFlags.IsEnabled(entry.Name))
             }
         } finally {
             for var i = 0; i < names.Length; i++ {
@@ -43,23 +48,12 @@ public class LaunchAndFeatureFlagTests {
         }
     }
 
-    @Fact
-    public func OnlyRuntimeOwnedOperationalKnobsCanBeRead() {
-        for name in []string{
-            "GALAXY_CONNECTION_TOKEN", "GALAXY_RUNTIME_PROCESS_FILE_LOGGING",
-            "GALAXY_ASKPASS_ENDPOINT", "GALAXY_MCP_BRIDGE_ENDPOINT", "GALAXY_PROCESS_LOG_FILE",
-            "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "TMPDIR", "USE_TGREP_MANAGED",
-            "USE_BUILTIN_RIPGREP", "GALAXY_RUN_PROGRAM_MAX_SOURCE_BYTES", "GALAXY_RUN_PROGRAM_MAX_HEAP_BYTES",
-            "GALAXY_RUN_PROGRAM_MAX_EXECUTION_SECONDS", "GALAXY_RUN_PROGRAM_MAX_CALLS",
-            "GALAXY_RUN_PROGRAM_MAX_IN_FLIGHT", "GALAXY_BASH_PATH", "GALAXY_DISABLE_LOGIN_SHELL_ENV",
-            "GALAXY_LOGIN_SHELL_ENV_TIMEOUT_MS", "GALAXY_DETACHED_KEEP_ORPHANS", "GALAXY_INDEX_HELPER_PATH"
-        } {
-            let _ = OperationalKnobEnvironment.Read(name)
-        }
-        for name in []string{"DOTNET_GCHeapHardLimit", "GALAXY_TEST_CLOCK", "GALAXY_RUNTIME_PATH",
-                             "OPENAI_API_KEY", "GITHUB_TOKEN", "PATH"} {
-            let _ = Assert.Throws[ArgumentException](() -> { let _ = OperationalKnobEnvironment.Read(name) })
-        }
+    private func BuildExplicitLaunch() (LaunchConfiguration, FeatureFlagSnapshot) {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let launch = LaunchConfiguration(dataDirectory: "explicit-data")
+        using let engine = process.OpenEngine(launch)
+        using let session = engine.OpenSession(CancellationToken.None)
+        return (engine.LaunchConfiguration, session.FeatureFlags.Snapshot())
     }
 
     @Fact

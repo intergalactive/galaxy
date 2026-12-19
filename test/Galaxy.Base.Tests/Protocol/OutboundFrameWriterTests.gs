@@ -6,6 +6,8 @@ import Galaxy.Base.Time
 import System
 import System.Collections.Generic
 import System.IO
+import System.IO.Pipelines
+import System.Text
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -26,6 +28,32 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.Complete())
         await writer.Completion.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.Equal([]uint8{2}, received.ToArray())
+    }
+
+    @Fact
+    public async func OversizedNdjsonEventIsSkippedAndAnExactLimitLineStillReachesTheSink() Task {
+        await using let tasks = OwnedTaskScope()
+        let pipe = Pipe()
+        let received = List[string]()
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"host.event\",\"params\":{\"payload\":\""
+        let suffix = "\"}}"
+        let expected = prefix + "12345" + suffix + "\n"
+        let codec = NdjsonCodec(pipe.Reader, nil, Limits.MaxNdjsonLineBytes,
+            maxEncodedLineBytes: Encoding.UTF8.GetByteCount(expected) - 1)
+        try {
+            let writer = OutboundFrameWriter(tasks, codec, InProcessFrameSink(frame -> {
+                received.Add(Encoding.UTF8.GetString(frame.Span))
+            }), UnexpectedFatal)
+            // Three input bytes expand to six on the wire, exceeding the limit by one byte.
+            Assert.True(writer.TryEnqueueBestEffort(Bytes(Encoding.UTF8.GetBytes(prefix + char(0x2028).ToString() + suffix))))
+            Assert.True(writer.TryEnqueueBestEffort(Bytes(Encoding.UTF8.GetBytes(" " + prefix + "12345" + suffix))))
+            Assert.True(writer.Complete())
+            await writer.Completion.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal([]string{expected}, received.ToArray())
+        } finally {
+            pipe.Reader.Complete()
+            pipe.Writer.Complete()
+        }
     }
 
     @Theory

@@ -59,7 +59,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   classifier's original params token and use the repaired view for typed
   fields. Raw payload validation counts the containers already open in the
   writer. Unexpected encoding or delivery exceptions fail only the affected
-  host event. Failure to encode a reliable RPC frame or the final frame
+  host event, including an NDJSON line whose encoded bytes before the newline
+  exceed the framing limit. Failure to encode a reliable RPC frame or the final frame
   seals writer admission immediately and faults completion after flushing
   earlier writes. A callback refused during that flush is settled without
   canceling the writer; the writer fault ends the framed transport. Sink write

@@ -348,17 +348,27 @@ public class DotnetDriverTests {
         Assert.Equal("bad option", replacement.Problems!![0])
     }
 
-    private async func RunWireAsync(steps string, peer string) Task {
+    private async func RunWireAsync(steps string, peer string, stop bool = true) Task {
         using let directory = TestTempDirectory("dotnet-driver-race")
+        let stopStep = if stop { ",{\"op\":\"client.stop\",\"expect\":{\"result\":[]}}" } else { "" }
         let scenario = SuiteJson.Parse("{\"id\":\"selftest-303\",\"title\":\"fixture interleaving\",\"tier\":\"wire\"," +
-            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," + steps +
-            ",{\"op\":\"client.stop\",\"expect\":{\"result\":[]}}],\"peer\":" + peer + "}")
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}," + steps + stopStep + "],\"peer\":" + peer + "}")
         let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
         let options = PeerLaunchOptions(Exe("galaxy-conformance-peer"), bundle)
         let result = await RunScenarioAsync(ScenarioRunner("dotnet", TimeProvider.System, options),
                                            "galaxy-conformance-dotnet-fixture", scenario, directory.ChildPath("data"))
         Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Fact
+    public async func NormalEofLetsPeerFinishItsScriptWithoutClientStop() Task {
+        await RunWireAsync(
+            "{\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}},\"expect\":{\"result\":{\"message\":\"done\"}}}",
+            "[{\"expect\":{\"method\":\"ping\",\"as\":\"ping\"}}," +
+            "{\"reply\":{\"to\":\"ping\",\"result\":{\"ok\":true,\"message\":\"done\"}}}," +
+            "{\"wait\":{\"ms\":1000}}]",
+            stop: false)
     }
 
     @Theory

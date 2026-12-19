@@ -85,8 +85,10 @@ same shell entry point with test registrations. Its client uses
 `WireConnection` to pass `connection.path` and each argument unchanged to
 `ProcessStartInfo`, reuses the peer's Content-Length codec, and owns all three
 redirected streams. An explicit stop closes stdin and waits for clean process
-exit and both read pumps within the runner's step deadline. Cancellation forces
-cleanup and never returns a successful stop outcome. Each process owns its
+exit and both read pumps within the runner's step deadline. Normal driver EOF
+also closes peer stdin and waits for script completion under the runner's
+containment deadline. Cancellation or driver failure forces cleanup and never
+returns a successful stop outcome. Each process owns its
 stderr drain, reply pump and request IDs. Cancellation queues
 `$/cancelRequest` without interrupting a frame; the pump discards a late
 reply only for a cancelled ID. Stop detaches the old instance before waiting,

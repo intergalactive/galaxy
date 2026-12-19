@@ -14,8 +14,8 @@ import System.Threading.Tasks
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Conformance.Tests")
 
 async func Main(args []string) Task[int32] {
-    await using let client = FixtureClient()
-    return await DriverShell.RunEntryAsync(args, driver -> {
+    let client = FixtureClient()
+    let code = await DriverShell.RunEntryAsync(args, driver -> {
         driver.Ops.Register("fixture.echo", (value, token) -> Task.FromResult(value))
         driver.Ops.Register("client.ping", (args, token) -> InvokeHandlerAsync(driver, args, token))
         driver.Ops.Register("client.new", (options, token) -> client.Configure(options))
@@ -23,6 +23,13 @@ async func Main(args []string) Task[int32] {
         driver.Ops.Register("rpc", (request, token) -> client.CallAsync(request, token))
         driver.Ops.Register("client.stop", (options, token) -> client.StopAsync(token))
     })
+    try {
+        await client.ShutdownAsync(graceful: code == 0)
+    } catch (e Exception) {
+        Console.Error.WriteLine("driver: ${e.Message}")
+        return 1
+    }
+    return code
 }
 
 async func InvokeHandlerAsync(driver DriverShell, args JsonElement, token CancellationToken) Task[JsonElement] {
@@ -33,7 +40,7 @@ async func InvokeHandlerAsync(driver DriverShell, args JsonElement, token Cancel
 
 // Only the fixture host links this raw client. A stop owns the instance it
 // detaches, even when the next start runs before that instance has exited.
-internal class FixtureClient : IAsyncDisposable {
+internal class FixtureClient {
     private let gate Object = Object()
     private var connection WireConnection? = nil
     private var current PeerInstance? = nil
@@ -74,14 +81,13 @@ internal class FixtureClient : IAsyncDisposable {
         return SuiteJson.Parse("[]")
     }
 
-    public async func DisposeAsync() ValueTask {
+    internal async func ShutdownAsync(graceful bool) Task {
         lock gate { disposed = true }
-        using let shutdown = CancellationTokenSource()
-        shutdown.Cancel()
+        // On normal EOF, the runner's containment deadline owns the grace period.
         try {
-            let _ = await StopAsync(shutdown.Token)
+            let _ = await StopAsync(CancellationToken(!graceful))
         } catch (OperationCanceledException) {
-            // EOF cancels any instance that was not stopped by a command.
+            if graceful { rethrow }
         }
     }
 }
@@ -224,8 +230,7 @@ internal class PeerInstance {
         let pumps = Task.WhenAll(drain, pump)
         try {
             stdin.Dispose()
-            // The runner enforces its step deadline and closes driver stdin on
-            // timeout, cancelling this command. Do not impose a shorter grace.
+            // The runner owns both the explicit stop deadline and EOF grace.
             await process.WaitForExitAsync(token)
             await pumps.WaitAsync(token)
             if process.ExitCode != 0 {

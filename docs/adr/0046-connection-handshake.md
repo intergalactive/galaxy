@@ -38,11 +38,12 @@ method names in the schema.
   When multiple non-null arms need discrimination, generation requires
   distinct string literals on the same required property with a nonempty
   name (or distinct scalar string literals); a shared constant is not a
-  discriminator. Lint rejects
-  parameter annotations reachable through recursive edges or below
-  `additionalProperties` value schemas because the finite rules do not walk
-  those paths. Nested fields use dotted names. The direct in-process door does
-  not require the opt-in.
+  discriminator. Lint checks all applicable parameter subschemas and rejects
+  annotations on any path the finite admission rules do not walk, such as a
+  recursive edge, map value, tuple item, or conditional branch. An annotation
+  reached through another, supported path does not make the unsupported use
+  safe. Nested fields use dotted names. The direct in-process door does not
+  require the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `host` and `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

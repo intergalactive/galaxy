@@ -52,36 +52,19 @@ internal class NativeRouterEmitter {
         if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) { return nil }
         try {
             let children = List[string]()
-            let fields = Field(schema, "properties")
-            if fields.ValueKind == JsonValueKind.Object {
-                for field in fields.EnumerateObject() {
-                    if let child = Rule(field.Value, active, member: field.Name) { children.Add(child) }
-                }
-            }
-            if let items = Rule(Field(schema, "items"), active, each: true) { children.Add(items) }
-            let target = references.Resolve(schema, Field(schema, "$$ref"))
-            if target != nil {
-                if let child = Rule(target.Value, active) { children.Add(child) }
-            }
-            let bases = Field(schema, "allOf")
-            if bases.ValueKind == JsonValueKind.Array {
-                for part in bases.EnumerateArray() {
-                    if let child = Rule(part, active) { children.Add(child) }
-                }
-            }
-            for keyword in []string{"oneOf", "anyOf"} {
-                let choices = Field(schema, keyword)
-                if choices.ValueKind == JsonValueKind.Array {
-                    var tags Dictionary[JsonElement, (string?, string?)]? = nil
-                    for part in choices.EnumerateArray() {
-                        if let child = Rule(part, active, selectTag: () -> {
-                            tags ??= UnionTags(schema, keyword, choices)
-                            return tags.GetValueOrDefault(part)
-                        }) {
-                            children.Add(child)
+            let unions = Dictionary[string, Dictionary[JsonElement, (string?, string?)]](StringComparer.Ordinal)
+            for edge in AdmissionEdges(schema, references) {
+                let selectorFactory Func[(string?, string?)]? = if let keyword = edge.UnionKeyword {
+                    () -> {
+                        if unions.TryGetValue(keyword, out let cached) {
+                            return cached.GetValueOrDefault(edge.Target)
                         }
+                        let tags = UnionTags(schema, keyword, Field(schema, keyword))
+                        unions.Add(keyword, tags)
+                        return tags.GetValueOrDefault(edge.Target)
                     }
-                }
+                } else { nil }
+                if let child = Rule(edge.Target, active, edge.Member, edge.Each, selectorFactory) { children.Add(child) }
             }
             let experimental = Text(schema, "x-stability") == "experimental"
             let feature = Text(schema, "x-feature")
@@ -146,4 +129,34 @@ internal class NativeRouterEmitter {
     private func Flag(schema JsonElement, name string) string -> Bool(Field(schema, name).ValueKind == JsonValueKind.True)
 
     private func Bool(value bool) string -> if value { "true" } else { "false" }
+}
+
+internal data class AdmissionEdge(Path string, Target JsonElement, Member string?, Each bool, UnionKeyword string?)
+
+func AdmissionEdges(schema JsonElement, references ApiReferences) List[AdmissionEdge] {
+    let edges = List[AdmissionEdge]()
+    let fields = Field(schema, "properties")
+    if fields.ValueKind == JsonValueKind.Object {
+        for field in fields.EnumerateObject() {
+            edges.Add(AdmissionEdge("/properties/${SchemaRules.Escape(field.Name)}", field.Value, field.Name, false, nil))
+        }
+    }
+    let items = Field(schema, "items")
+    if items.ValueKind == JsonValueKind.Object {
+        edges.Add(AdmissionEdge("/items", items, nil, true, nil))
+    }
+    if let target = references.Resolve(schema, Field(schema, "$$ref")) {
+        edges.Add(AdmissionEdge("/$$ref", target, nil, false, nil))
+    }
+    for keyword in []string{"allOf", "oneOf", "anyOf"} {
+        let branches = Field(schema, keyword)
+        if branches.ValueKind != JsonValueKind.Array { continue }
+        let choiceKeyword string? = if keyword != "allOf" { keyword } else { nil }
+        var index = 0
+        for branch in branches.EnumerateArray() {
+            edges.Add(AdmissionEdge("/$keyword/$index", branch, nil, false, choiceKeyword))
+            index++
+        }
+    }
+    return edges
 }

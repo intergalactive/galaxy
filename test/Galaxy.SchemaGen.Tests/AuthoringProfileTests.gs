@@ -10,6 +10,7 @@ import Xunit
 public class AuthoringProfileTests {
     private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
     private const AdmissionBranchDiagnostic string = "annotate the property, or give each enclosing union branch a non-null type"
+    private const UnenforcedAdmissionDiagnostic string = "parameter admission does not enforce this annotation on every reachable path"
 
     @Theory
     @InlineData("\"description\":\"Untyped\"")
@@ -93,7 +94,7 @@ public class AuthoringProfileTests {
         using let fixture = SchemaFixture()
         fixture.Api["$$defs"] = JsonNode.Parse(
             "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":$value}]}," +
-            "\"Preview\":{\"type\":\"object\",\"x-stability\":\"experimental\"}}")
+            "\"Preview\":{\"type\":\"object\"}}")
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
             "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
@@ -112,7 +113,7 @@ public class AuthoringProfileTests {
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/PreviewNode\"}")
         fixture.Save()
-        Assert.Equal("SG028 api.schema.json#/definitions/PreviewNode: admission annotations cannot be reached through a recursive parameter edge",
+        Assert.Equal("SG028 api.schema.json#/definitions/PreviewNode/properties/preview/x-stability: $UnenforcedAdmissionDiagnostic",
             Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
@@ -139,8 +140,33 @@ public class AuthoringProfileTests {
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"object\"," +
             "\"additionalProperties\":{\"$$ref\":\"#/definitions/PreviewValue\"}}}}")
         fixture.Save()
-        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/entries/additionalProperties: " +
-            "admission annotations are not supported under additionalProperties", Assert.Single(SchemaLint.Check(fixture.Dir)))
+        Assert.Equal("SG028 api.schema.json#/definitions/PreviewValue/x-feature: $UnenforcedAdmissionDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func PatternPropertiesCannotReuseAnAnnotationEmittedOnAnotherPath() {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"Preview\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"properties\":{\"preview\":{\"$$ref\":\"#/$$defs/Preview\"}}," +
+            "\"patternProperties\":{\"^preview-\":{\"$$ref\":\"#/$$defs/Preview\"}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/$$defs/Preview/x-stability: $UnenforcedAdmissionDiagnostic",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func ConditionalParamsCannotHideAdmissionAnnotations() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"x-raw-json\":true," +
+            "\"if\":{\"required\":[\"mode\"]},\"then\":{\"properties\":{\"preview\":{\"x-feature\":\"sessions\"}}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/then/properties/preview/x-feature: " +
+            UnenforcedAdmissionDiagnostic, Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
     private func EnvelopeFixture(path string) JsonNode {

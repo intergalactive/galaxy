@@ -34,8 +34,9 @@ before publishing output, changing the current directory, or starting a host.
   its group and other permission bits must be clear. On macOS, those bits do
   not capture extended ACLs: the wrapper also rejects allow or inheritable
   entries with S01-037, but permits non-inheritable deny entries. macOS
-  checks owner, mode and ACL on the same open directory descriptor without
-  following a final symlink. An unset ACL is accepted. On Windows,
+  checks owner, mode and ACL on the same search-only descriptor without
+  following a final symlink or requiring permission to list the directory.
+  An unset ACL is accepted. On Windows,
   the wrapper rejects a missing DACL or an allow ACE that grants any right on the
   directory to a principal other than the owner, Local System or built-in
   Administrators. This includes inherited ACEs that apply to the directory

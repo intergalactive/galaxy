@@ -11,10 +11,23 @@ internal shared class UnixFilePermissions {
     internal const OpenNoFollow int32 = 0x200
     private const OpenDirectoryOnly int32 = 0x1000
 
-    internal func OpenDirectory(path string) SafeFileHandle {
+    // Darwin fcntl.h flags: System.Native does not expose O_SEARCH (O_EXEC | O_DIRECTORY).
+    private const DarwinOpenSearch int32 = 0x40100000
+    private const DarwinOpenNoFollow int32 = 0x00000100
+    private const DarwinOpenCloseOnExec int32 = 0x01000000
+
+    internal func OpenDirectory(path string) SafeFileHandle -> OpenDirectory(path, false)
+
+    internal func OpenDarwinSearchDirectory(path string) SafeFileHandle -> OpenDirectory(path, true)
+
+    private func OpenDirectory(path string, searchOnly bool) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {
-            let fd = Open(input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
+            let fd = if searchOnly {
+                IntPtr(DarwinOpen(input, DarwinOpenSearch | DarwinOpenNoFollow | DarwinOpenCloseOnExec))
+            } else {
+                Open(input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
+            }
             if fd == IntPtr(-1) {
                 throw IOException("Cannot pin the destination directory '$path' (errno ${Marshal.GetLastPInvokeError()}).")
             }
@@ -227,6 +240,9 @@ internal shared class UnixFilePermissions {
 
     @DllImport("System.Native", EntryPoint: "SystemNative_Open", SetLastError: true)
     private func Open(path nint, flags int32, mode int32) nint;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpen(path nint, flags int32) int32;
 
     @DllImport("System.Native", EntryPoint: "SystemNative_FStat", SetLastError: true)
     private func FStat(fd SafeFileHandle, out status UnixFileStatus) int32;

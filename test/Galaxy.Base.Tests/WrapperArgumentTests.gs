@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.IO
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime.Host
@@ -146,6 +147,23 @@ public class WrapperArgumentTests {
             let (plan, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data})
             Assert.Null(diagnostic)
             Assert.NotNull(plan)
+        }
+    }
+
+    @SkippableFact
+    public func DarwinLaunchValidationAcceptsDirectoryThatDeniesListing() {
+        Skip.IfNot(OperatingSystem.IsMacOS(), "Needs a Darwin directory ACL.")
+        Skip.If(UnixFilePermissions.EffectiveUser() == 0, "Root can bypass the deny-list ACL.")
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        DarwinChmod("+a", data, "everyone deny list")
+        try {
+            Assert.Throws[UnauthorizedAccessException](() -> { let _ = Directory.GetFileSystemEntries(data) })
+            let (plan, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data})
+            Assert.Null(diagnostic)
+            Assert.NotNull(plan)
+        } finally {
+            DarwinChmod("-N", data)
         }
     }
 

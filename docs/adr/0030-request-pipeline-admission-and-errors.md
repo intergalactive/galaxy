@@ -55,8 +55,12 @@ owns the rejection task. The dispatcher performs these steps:
    session scope, dropping stale entries, then take the relevant lifecycle or
    shared dispatch barrier hook. Recheck liveness and routing under the session
    gate, and count the accepted request as activity using the engine clock
-   before invoking its body. Owner-only routes still hide unavailable and
-   non-owning sessions behind `-32601`.
+   before invoking its body. Owner-only routes appear unhandled (`-32601`)
+   unless the caller is the live session's authenticated owning connection
+   (protocol §6.2 routing rule and §6.3 caller classes). On a preparation
+   failure, look up the supplied session ID only to establish ownership:
+   a proven owner receives the original preparation error; missing or
+   unresolvable IDs and non-owning attachments still receive `-32601`.
 9. Finalize errors and enqueue a response echoing the original ID. On success
    enqueue only this dispatch token's notifications on the same writer, then
    run its post-response work. On failure discard staged notifications and

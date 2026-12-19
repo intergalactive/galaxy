@@ -14,8 +14,8 @@ internal shared class SessionPreparation {
     // The caller supplies an already-routed session request and an inert public-to-native lookup.
     internal func Prepare(request Request, resolveSession Func[string, SessionScope?]) SessionPreparationResult {
         let parameters = request.Message.Parameters ?? default(JsonElement)
-        if parameters.ValueKind != JsonValueKind.Object ||
-           !parameters.TryGetProperty("sessionId", out let binding) || binding.ValueKind != JsonValueKind.String {
+        let publicId = ReadPublicId(parameters)
+        if publicId == nil {
             let detail = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", request.Method)})
             return SessionPreparationResult(nil, RequestErrorFinalization.FromPlain(request.Method, detail).Error)
         }
@@ -26,12 +26,19 @@ internal shared class SessionPreparation {
             }
         }
 
-        let publicId = binding.GetString()!!
         let session = resolveSession(publicId)
         if session == nil {
             return SessionPreparationResult(nil, UnknownSession(request.Method, publicId))
         }
         return SessionPreparationResult(PreparedSession(session, WithoutMember(parameters, "sessionId")), nil)
+    }
+
+    internal func ReadPublicId(parameters JsonElement) string? {
+        if parameters.ValueKind == JsonValueKind.Object &&
+           parameters.TryGetProperty("sessionId", out let binding) && binding.ValueKind == JsonValueKind.String {
+            return binding.GetString()
+        }
+        return nil
     }
 
     internal func WithoutMember(parameters JsonElement, member string) JsonElement {

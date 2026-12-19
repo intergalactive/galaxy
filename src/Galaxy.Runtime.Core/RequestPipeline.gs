@@ -204,7 +204,7 @@ internal class RequestPipeline {
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
         let preparation = SessionPreparation.Prepare(request, engine.FindSession)
         if let error = preparation.Error {
-            if metadata.Access.OwnerOnly {
+            if metadata.Access.OwnerOnly && !OwnsRequestedSession(connection, request) {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
             throw RequestRejectedException(RequestStage.Session, error)
@@ -221,6 +221,13 @@ internal class RequestPipeline {
         let bound = ResolveActiveSession(connection, request, metadata, session.Scope, token)
         let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
+    }
+
+    private func OwnsRequestedSession(connection ConnectionScope, request Request) bool {
+        let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
+        if publicId == nil { return false }
+        let session = engine.FindSession(publicId)
+        return session != nil && connection.HasOwningAttachment(session)
     }
 
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,

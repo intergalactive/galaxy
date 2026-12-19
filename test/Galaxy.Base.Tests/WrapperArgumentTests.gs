@@ -1,0 +1,221 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Protocol
+import Galaxy.Base.Time
+import Galaxy.Runtime.Host
+import Galaxy.Testing.Common
+import System
+import System.IO
+import System.Linq
+import System.Security.AccessControl
+import System.Security.Principal
+import System.Text.Json
+import System.Threading.Tasks
+import Xunit
+
+public class WrapperArgumentTests {
+    @Fact
+    public func ArgumentFailuresUseExactCatalogText() {
+        let schema = "--print-schema takes one of api, session-events, lifecycle-diagnostics or bundle, and no other argument"
+        let rows = [](string, []string, string){
+            ("S01-002", []string{"--yolo"}, "unsupported argument '--yolo'"),
+            ("S01-002", []string{"--config-dir", "x"}, "unsupported argument '--config-dir'"),
+            ("S01-002", []string{"--port=90", "--stdio"}, "unsupported argument '--port=90'"),
+            ("S01-002", []string{"--stdio=true"}, "unsupported argument '--stdio=true'"),
+            ("S01-002", []string{"--no-color", "--yolo"}, "unsupported argument '--no-color'"),
+            ("S01-002", []string{"--framing=xml", "--yolo"}, "unsupported argument '--yolo'"),
+            ("S01-003", []string{"--data-dir"}, "missing value for --data-dir"),
+            ("S01-003", []string{"--log-level", "--yolo"}, "missing value for --log-level"),
+            ("S01-003", []string{"--config-source="}, "missing value for --config-source"),
+            ("S01-061", []string{"--print-schema", "api", "--stdio"}, schema),
+            ("S01-061", []string{"--print-schema", "remote"}, schema),
+            ("S01-061", []string{"--print-schema=api", "--print-schema=bundle"}, schema),
+            ("S01-056", []string{"--framing", "xml"}, "invalid --framing 'xml'; expected content-length or ndjson")
+        }
+        for (id, args, expected) in rows { AssertError(id, args, expected) }
+    }
+
+    @Fact
+    public async func ExecutableEscapesWholeUnknownTokenAndEmitsOnlyOneLine() Task {
+        let token = "--unknown=line\nbreak\r\t\\\"\u0001\u007F\u0085\u2028\u2029é"
+        let encoded = "--unknown=line\\nbreak\\r\\t\\\\\\\"\\u0001\\u007F\\u0085\\u2028\\u2029é"
+        let (_, diagnostic) = WrapperArguments.Parse([]string{token, "--log-level=loud"})
+        Assert.Equal("S01-002", diagnostic!!.Id)
+        // NUL and other code points that a launcher may reject are covered in-process.
+        AssertError("S01-002", []string{token, "--log-level=loud"}, "unsupported argument '$encoded'")
+        let processToken = token.Replace("\u0001", "")
+        let expected = encoded.Replace("\\u0001", "")
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.Arguments.Add(WrapperDll())
+        options.Arguments.Add(processToken)
+        options.Arguments.Add("--log-level=loud")
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.Equal(1, result.ExitCode)
+        Assert.Empty(result.StdoutUtf8)
+        Assert.Equal("galaxy-runtime: unsupported argument '$expected'" + Environment.NewLine, result.StderrUtf8)
+        using let recovered = JsonDocument.Parse("\"" + expected + "\"")
+        Assert.Equal(processToken, recovered.RootElement.GetString())
+        AssertError("S01-002", []string{"--unknown=\0"}, "unsupported argument '--unknown=\\u0000'")
+    }
+
+    @Fact
+    public func LaunchValidationReportsFirstFailureInContractOrder() {
+        using let temp = TestTempDirectory("wrapper-options")
+        let data = PrivateDataDirectory(temp)
+        let missing = temp.ChildPath("missing")
+        let escapedMissing = missing.Replace("\\", "\\\\")
+        let rows = [](string, []string, string){
+            ("S01-034", []string{"--log-level=loud"}, "--data-dir is required"),
+            ("S01-035", []string{"--data-dir=relative", "--config-source=relative"}, "--data-dir requires an absolute path"),
+            ("S01-036", []string{"--data-dir", missing, "--config-source=relative"}, "data directory '$escapedMissing' does not exist or is not a directory"),
+            ("S01-038", []string{"--data-dir", data, "--config-source=relative", "--secret-store=loud"}, "--config-source requires an absolute path"),
+            ("S01-039", []string{"--data-dir", data, "--config-source", missing, "--secret-store=loud"}, "config source '$escapedMissing' does not exist or is not a directory"),
+            ("S01-040", []string{"--data-dir", data, "--secret-store=loud", "--proxy-mode=loud"}, "invalid --secret-store 'loud'; expected memory, file, encrypted-file or os-keychain"),
+            ("S01-047", []string{"--data-dir", data, "--proxy-mode=x\n", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'x\\n'; expected environment or ambient"),
+            ("S01-062", []string{"--data-dir", data, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=[::1]:65536"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad\u2028host"}, "invalid --offline-allow-host 'bad\\u2028host'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad_host"}, "invalid --offline-allow-host 'bad_host'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-074", []string{"--data-dir", data, "--log-level", "loud"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace")
+        }
+        for (id, args, expected) in rows { AssertError(id, args, expected) }
+        Assert.False(Directory.Exists(missing))
+    }
+
+    @OsFact(TestOs.Unix, "Uses Unix data-directory permission bits.")
+    public func UnixLaunchValidationRejectsNonPrivateDataDirectory() {
+        if OperatingSystem.IsWindows() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        File.SetUnixFileMode(data, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead)
+        AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
+    }
+
+    @Fact
+    public func TransportConflictOrderIsIndependentOfScanOrder() {
+        let stdio = WrapperTransport.Stdio
+        let port = WrapperTransport.Port
+        let host = WrapperTransport.Host
+        let socket = WrapperTransport.Socket
+        let ws = WrapperTransport.WebSocket
+        let acp = WrapperTransport.Acp
+        let framing = WrapperTransport.Framing
+        let daemon = WrapperTransport.Daemon
+        let rows = [](WrapperTransport, string, string){
+            (stdio | port | socket, "S01-005", "--stdio cannot be combined with --port"),
+            (socket | stdio | host | daemon, "S01-033", "--socket cannot be combined with --stdio or --port"),
+            (host | acp | framing, "S01-006", "--host requires --port or --ws-port"),
+            (host | ws | acp | framing, "S01-048", "--acp cannot be combined with --port or --host"),
+            (ws | acp | framing | daemon, "S01-050", "--ws-port cannot be combined with --stdio, --port, --socket, --acp, --daemon or --framing"),
+            (acp | framing | daemon, "S01-057", "--framing cannot be combined with --acp or --ws-port"),
+            (daemon | stdio, "S01-058", "--daemon cannot be combined with --stdio, --port, --ws-port or --acp")
+        }
+        for (flags, id, text) in rows {
+            let actual = WrapperArguments.FindTransportConflict(flags)
+            Assert.Equal(id, actual)
+            using let stderr = StringWriter()
+            Assert.Equal(1, WrapperDiagnostic(actual!!).Report(stderr))
+            Assert.Equal("galaxy-runtime: $text" + Environment.NewLine, stderr.ToString())
+        }
+        Assert.Null(WrapperArguments.FindTransportConflict(stdio | framing))
+    }
+
+    @Fact
+    public func ValueSpellingsPreserveOnlyOrderedLaunchTokens() {
+        using let temp = TestTempDirectory("wrapper-argv")
+        let data = PrivateDataDirectory(temp)
+        let other = Directory.CreateDirectory(temp.ChildPath("config")).FullName
+        let (first, failed) = WrapperArguments.Parse([]string{"--stdio", "--framing", "ndjson", "-C", ".", "--data-dir", data,
+            "--config-source", other, "--log-level=debug", "--config-source=" + data, "--log-dir=", "--offline",
+            "--offline-allow-host", "[::1]:443", "--offline-allow-host", "::1", "--offline-allow-host", "münich.example:443",
+            "--session-idle-timeout=garbage"})
+        Assert.Null(failed)
+        let plan = first!!
+        Assert.Equal(FramingKind.Ndjson, plan.Framing)
+        Assert.Equal(".", plan.WorkingDirectory)
+        Assert.Null(plan.Schema)
+        using let doc = JsonDocument.Parse(plan.ArgvJson)
+        Assert.Equal([]string{"--data-dir=" + data, "--config-source=" + other, "--log-level=debug", "--config-source=" + data,
+            "--log-dir=", "--offline", "--offline-allow-host=[::1]:443", "--offline-allow-host=::1", "--offline-allow-host=münich.example:443",
+            "--session-idle-timeout=garbage"}, doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
+
+        for level in []string{"none", "error", "warn", "info", "debug", "trace", "off", "silent", "warning", "verbose", "all"} {
+            let (split, splitError) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-level", level})
+            let (joined, joinedError) = WrapperArguments.Parse([]string{"--data-dir=" + data, "--log-level=" + level})
+            Assert.Null(splitError)
+            Assert.Null(joinedError)
+            Assert.Equal(joined, split)
+        }
+        for schema in []string{"api", "session-events", "lifecycle-diagnostics", "bundle"} {
+            let (schemaPlan, schemaError) = WrapperArguments.Parse([]string{"--print-schema=" + schema})
+            Assert.Null(schemaError)
+            Assert.Equal(schema, schemaPlan!!.Schema)
+        }
+    }
+
+    @Fact
+    public async func TestBuildAdvancesClockAndFiresNamedFaultWhileNormalBuildOmitsHooks() Task {
+        Assert.Null(typeof(WrapperCommand).Assembly.GetType("Galaxy.Runtime.Host.WrapperTestHooks"))
+        Assert.Null(typeof(RuntimeClock).Assembly.GetType("Galaxy.Base.Time.TestClockHookClient"))
+        Assert.False(RuntimeClock.IsTestHookCompiledIn)
+        let flag = "--test-wrapper-fault=log-level"
+        AssertError("S01-002", []string{flag}, "unsupported argument '$flag'")
+
+        let root = RepoPaths.FindRepoRoot()
+        using let temp = TestTempDirectory("wrapper-hooks")
+        let artifacts = temp.ChildPath("artifacts")
+        let build = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        build.WorkingDirectory = root
+        for arg in []string{"build", Path.Combine(root, "src", "galaxy-runtime", "galaxy-runtime.gsproj"), "-c", "Debug",
+            "-nr:false", "--nologo", "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=" + artifacts, "-p:GalaxyTestHooks=true"} {
+            build.Arguments.Add(arg)
+        }
+        let built = await ChildProcessRunner.RunAsync(build)
+        Assert.True(built.ExitCode == 0, built.StdoutUtf8 + built.StderrUtf8)
+        let program = Directory.GetFiles(Path.Combine(artifacts, "bin", "galaxy-runtime"), "galaxy-runtime.dll", SearchOption.AllDirectories).Single()
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch)
+        let run = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        run.Arguments.Add(program)
+        run.Arguments.Add(flag)
+        run.EnableClockHook = true
+        run.TimeProvider = clock
+        run.Timeout = TestLiveness.Watchdog
+        await using let child = ChildProcessRunner.Start(run)
+        let server = child.ClockServer!!
+        Assert.True(await TestLiveness.RunDedicated[bool](() -> server.WaitForClientConnected(TestLiveness.Watchdog)))
+        let exited = child.WaitForExitAsync()
+        Assert.False(exited.IsCompleted)
+        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(1)))
+        let result = await exited.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(1, result.ExitCode)
+        Assert.Empty(result.StdoutUtf8)
+        Assert.Equal("galaxy-runtime: invalid --log-level 'injected\\nlog-level at virtual second 1'; expected none, error, warn, info, debug or trace" +
+            Environment.NewLine, result.StderrUtf8)
+    }
+
+    private func AssertError(id string, args []string, expected string) {
+        let (parsed, diagnostic) = WrapperArguments.Parse(args)
+        Assert.Null(parsed)
+        Assert.Equal(id, diagnostic!!.Id)
+        using let stdout = StringWriter()
+        using let stderr = StringWriter()
+        Assert.Equal(1, WrapperCommand.Run(args, stdout, stderr))
+        Assert.Empty(stdout.ToString())
+        Assert.Equal("galaxy-runtime: $expected" + Environment.NewLine, stderr.ToString())
+    }
+
+    private func WrapperDll() string -> typeof(WrapperCommand).Assembly.Location
+
+    private func PrivateDataDirectory(temp TestTempDirectory) string {
+        let dir = Directory.CreateDirectory(temp.ChildPath("data"))
+        if OperatingSystem.IsWindows() {
+            using let user = WindowsIdentity.GetCurrent()
+            let security = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Owner)
+            security.SetOwner(user.User!!)
+            FileSystemAclExtensions.SetAccessControl(dir, security)
+        } else {
+            File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        }
+        return dir.FullName
+    }
+}

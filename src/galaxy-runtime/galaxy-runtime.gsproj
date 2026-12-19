@@ -11,4 +11,11 @@
     <ProjectReference Include="..\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
+    <Compile Remove="Program.gs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
+    <Compile Remove="Program.TestHooks.gs" />
+  </ItemGroup>
+
 </Project>

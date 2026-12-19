@@ -107,13 +107,15 @@ public class ProcessLoggingTests {
 
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, captureHostLogs: sink == "host")
         using let session = engine.OpenSession(CancellationToken.None)
+        using let overlap = process.Redaction.Register("overlap-pass@overlap-host")
         RedactionCanary.AssertSink(process.Redaction, secret -> {
             let value = JsonEncodedText.Encode(secret).ToString()
             let id = JsonEncodedText.Encode(session.PublicId).ToString()
             let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
                 "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"," +
                 "\"proxyUrl\":\"known-canary@known.example\",\"ALL_PROXY\":\"all-field-canary@all.example\"," +
-                "\"FTP_PROXY\":\"ftp-field-canary@ftp.example\"}")
+                "\"FTP_PROXY\":\"ftp-field-canary@ftp.example\",\"HTTPS_PROXY\":\"//u:scheme-relative-canary@relative.example\"," +
+                "\"https://u:overlap-pass@overlap-host.field\":\"overlap key\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
                 " bare user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123" +
@@ -123,7 +125,8 @@ public class ProcessLoggingTests {
                 " HTTPS_PROXY=http://u:semicolon;canary@semicolon.example" +
                 " FTP_PROXY='http://u:quoted&canary@quoted.example'" +
                 " ALL_PROXY='http://u'&fallback-canary@fallback.example" +
-                " FTP_PROXY=http://u:amp&comma,canary@punctuation.example", fields, engine)
+                " FTP_PROXY=http://u:amp&comma,canary@punctuation.example" +
+                " overlap https://u:overlap-pass@overlap-host.message", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -166,6 +169,10 @@ public class ProcessLoggingTests {
             Assert.Contains("FTP_PROXY=http://******@punctuation.example", output)
             Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
             Assert.Contains("\"FTP_PROXY\":\"http://******@ftp.example\"", output)
+            Assert.Contains("\"HTTPS_PROXY\":\"http://******@relative.example\"", output)
+            Assert.Contains("overlap https://******.message", output)
+            Assert.Contains("\"https://******.field\":\"overlap key\"", output)
+            Assert.DoesNotContain("overlap-host", output)
             Assert.DoesNotContain("bare-canary", output)
             Assert.DoesNotContain("quote-canary", output)
             Assert.DoesNotContain("user-canary", output)
@@ -220,6 +227,26 @@ public class ProcessLoggingTests {
                 Environment.NewLine, text)
             return text
         })
+    }
+
+    @Fact
+    public func ProcessLogRedactsSecretsFormedByLineEscaping() {
+        let process = NewProcess()
+        using let lease = process.Redaction.Register("escaped-log\\nsecret")
+        using let stderr = StringWriter()
+        Assert.True(process.Logging.TryRegisterStderr(stderr))
+        process.Logging.Write(RuntimeLogLevel.Info, "test", "before escaped-log\nsecret after")
+        Finish(process.Logging.StopStderrAsync())
+        Assert.EndsWith("[INFO] before ****** after\n", stderr.ToString())
+    }
+
+    @Fact
+    public func WrapperDiagnosticsRedactSecretsFormedBySlotEscaping() {
+        using let lease = RuntimeHost.Process.Redaction.Register("escaped-wrapper\\nsecret")
+        using let stderr = StringWriter()
+        let _ = WrapperDiagnostic("S01-027", "error", "before escaped-wrapper\nsecret after", 2).Report(stderr)
+        Assert.Equal("galaxy-runtime: Native runtime process file logging disabled: before ****** after" +
+            Environment.NewLine, stderr.ToString())
     }
 
     @Fact

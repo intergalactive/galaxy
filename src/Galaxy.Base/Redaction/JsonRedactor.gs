@@ -136,7 +136,7 @@ internal class JsonRedactor {
 
     private func SafeName(name string, budget MatchBudget) string {
         try {
-            let safe = index.Redact(ProxyLogRedaction.Mask(name, budget), budget)
+            let safe = LogValue(name, budget, false)
             if HasMatch(JsonEncodedText.Encode(safe).ToString()) {
                 budget.Count()
                 return RedactionFilter.Marker
@@ -199,8 +199,23 @@ internal class JsonRedactor {
                 }
             }
         }
-        let value = if proxyValue && !string.IsNullOrWhiteSpace(text) { EnvironmentKnobRegistry.NormalizeProxyUrl(text) } else { text }
-        return index.Redact(if logFields { ProxyLogRedaction.Mask(value, budget) } else { value }, budget)
+        return if logFields { LogValue(text, budget, proxyValue) } else { index.Redact(text, budget) }
+    }
+
+    private func LogValue(text string, budget MatchBudget, proxyValue bool) string {
+        let pass = RedactionPass()
+        if !proxyValue || string.IsNullOrWhiteSpace(text) {
+            return pass.Run(index, text, text.Length, budget, proxyText: text)
+        }
+        let leading = text.Length - text.TrimStart().Length
+        let trimmed = text.Trim()
+        let normalized = EnvironmentKnobRegistry.NormalizeProxyUrl(trimmed)
+        let schemeLength = normalized.Length - trimmed.Length
+        // Map proxy matches past the synthetic scheme so the union is
+        // rendered against the original text.
+        let masked = pass.Run(index, text, text.Length, budget, proxyText: normalized, proxyOffset: leading - schemeLength)
+        let result = normalized.Substring(0, schemeLength) + masked.Trim()
+        return if result == masked { result } else { index.Redact(result, budget) }
     }
 
     private func HasMatch(text string) bool {

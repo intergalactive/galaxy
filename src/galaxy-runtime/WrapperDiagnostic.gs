@@ -27,7 +27,9 @@ internal class WrapperDiagnostic {
     internal func Report(stderr TextWriter) int32 {
         let text = if let name = slotName {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, slotValue)
-            InterfaceStrings.Format(Id, variant, []StringSlot{StringSlot(name, Escape(value))})
+            let escaped = Escape(value)
+            let safe = if escaped == value { escaped } else { RuntimeCore.RedactDiagnostic(RuntimeHost.Process, escaped) }
+            InterfaceStrings.Format(Id, variant, []StringSlot{StringSlot(name, safe)})
         } else {
             InterfaceStrings.Format(Id, variant)
         }

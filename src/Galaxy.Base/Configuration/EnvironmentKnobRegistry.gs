@@ -78,6 +78,7 @@ public class EnvironmentKnobRegistry {
     shared {
         internal func NormalizeProxyUrl(value string) string {
             let proxy = value.Trim()
+            if proxy.StartsWith("//", StringComparison.Ordinal) { return "http:$proxy" }
             // A host:port is not a scheme, even if Uri parses its host as one.
             let separator = proxy.IndexOf("://", StringComparison.Ordinal)
             if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {

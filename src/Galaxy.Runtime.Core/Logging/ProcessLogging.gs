@@ -97,7 +97,8 @@ internal class ProcessLogging {
             let safeMessage = redaction.RedactLogText(message)
             let safeFields = if eventFields.GetPropertyCount() == 0 { emptyFields } else { redaction.RedactLogFields(eventFields) }
             if processSink != nil || fileEnabled {
-                let text = OneLine(safeMessage)
+                let escaped = OneLine(safeMessage)
+                let text = if escaped == safeMessage { escaped } else { redaction.Redact(escaped) }
                 let suffix = if safeFields.GetPropertyCount() == 0 { "" } else { " " + safeFields.GetRawText() }
                 let line = "${time.ToString("O", CultureInfo.InvariantCulture)} [${categories[rank]}] $text$suffix\n"
                 if processSink != nil && !processSink.TryOffer(line) { Drop() }

@@ -3,7 +3,6 @@ package Galaxy.Base.Redaction
 import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
-import System.Text
 import System.Text.RegularExpressions
 
 internal shared class ProxyLogRedaction {
@@ -22,10 +21,11 @@ internal shared class ProxyLogRedaction {
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let port Regex = Regex(":[0-9]+[),;.!'\\]}]*\\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
 
-    internal func Mask(text string, budget MatchBudget? = nil) string {
-        if !text.Contains('@') { return text }
+    internal func Scan(text string, pass RedactionPass, offset int32) {
+        if !text.Contains('@') { return }
         let handled = HashSet[int32]()
-        return MaskAuthorities(MaskAssignments(text, budget, handled), budget, handled)
+        ScanAssignments(text, pass, offset, handled)
+        ScanAuthorities(text, pass, offset, handled)
     }
 
     internal func IsProxyField(name string) bool ->
@@ -52,29 +52,20 @@ internal shared class ProxyLogRedaction {
             "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"]*))"
     }
 
-    private func MaskAssignments(text string, budget MatchBudget?, handled HashSet[int32]) string {
-        var shift = 0
-        return assignments.Replace(text, match -> {
+    private func ScanAssignments(text string, pass RedactionPass, offset int32, handled HashSet[int32]) {
+        for match in assignments.Matches(text) {
             let value = match.Groups["value"]
             let lastAt = value.Value.LastIndexOf('@')
-            if lastAt < 0 { return match.Value }
+            if lastAt < 0 { continue }
             let separator = value.Value.IndexOf("://", StringComparison.Ordinal)
             let schemeLength = if separator > 0 && separator < lastAt &&
                 Uri.CheckSchemeName(value.Value.Substring(0, separator)) { separator + 3 } else { 0 }
-            budget?.Count()
-            let valueStart = value.Index - match.Index
-            let replacement = match.Value.Substring(0, valueStart + schemeLength) +
-                RedactionFilter.Marker + value.Value.Substring(lastAt) +
-                match.Value.Substring(valueStart + value.Length)
-            // The authority pass sees offsets in the rewritten text.
-            let _ = handled.Add(match.Index + shift)
-            shift += replacement.Length - match.Length
-            return replacement
-        })
+            pass.Mask(offset + value.Index + schemeLength, offset + value.Index + lastAt)
+            let _ = handled.Add(match.Index)
+        }
     }
 
-    private func MaskAuthorities(text string, budget MatchBudget?, handled HashSet[int32]) string {
-        let output = StringBuilder(text.Length)
+    private func ScanAuthorities(text string, pass RedactionPass, offset int32, handled HashSet[int32]) {
         var start = 0
         var search = 0
         var followsAuthority = false
@@ -86,41 +77,33 @@ internal shared class ProxyLogRedaction {
                 search = value.Index
                 continue
             }
-            let _ = output.Append(MaskGap(text.Substring(start, match.Index - start), budget, followsAuthority))
+            ScanGap(text.Substring(start, match.Index - start), pass, offset + start, followsAuthority)
             followsAuthority = match.Groups["scheme"].Success
-            let authority = match.Groups["authority"].Value
-            let at = authority.LastIndexOf('@')
-            if at < 0 {
-                let _ = output.Append(match.Value)
-            } else {
-                budget?.Count()
-                let _ = output.Append(match.Groups["scheme"].Value).Append(RedactionFilter.Marker)
-                    .Append(authority.Substring(at))
+            let authority = match.Groups["authority"]
+            let at = authority.Value.LastIndexOf('@')
+            if at >= 0 {
+                pass.Mask(offset + authority.Index, offset + authority.Index + at)
             }
             start = match.Index + match.Length
             search = start
         }
-        let _ = output.Append(MaskGap(text.Substring(start), budget, followsAuthority))
-        return output.ToString()
+        ScanGap(text.Substring(start), pass, offset + start, followsAuthority)
     }
 
-    private func MaskGap(text string, budget MatchBudget?, followsAuthority bool) string {
-        if !followsAuthority { return MaskBare(text, budget) }
-        let tail = urlTail.Match(text)
-        if !tail.Success { return MaskBare(text, budget) }
-        return tail.Value + MaskBare(text.Substring(tail.Length), budget)
+    private func ScanGap(text string, pass RedactionPass, offset int32, followsAuthority bool) {
+        let skip = if followsAuthority { urlTail.Match(text).Length } else { 0 }
+        ScanBare(text.Substring(skip), pass, offset + skip)
     }
 
-    private func MaskBare(text string, budget MatchBudget?) string {
-        return bare.Replace(text, match -> {
+    private func ScanBare(text string, pass RedactionPass, offset int32) {
+        for match in bare.Matches(text) {
             let authority = match.Value
             let at = authority.LastIndexOf('@')
             let host = authority.Substring(at)
             // In prose, an unqualified user@host can be an email address.
             let colon = authority.IndexOf(':')
-            if (colon < 0 || colon >= at) && !port.IsMatch(host) { return authority }
-            budget?.Count()
-            return "http://" + RedactionFilter.Marker + host
-        })
+            if (colon < 0 || colon >= at) && !port.IsMatch(host) { continue }
+            pass.Mask(offset + match.Index, offset + match.Index + at, addProxyScheme: true)
+        }
     }
 }

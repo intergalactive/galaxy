@@ -29,8 +29,9 @@
   Honor matching quotes. Otherwise scan the whole token up to whitespace or
   a double quote, including apostrophes, semicolons, ampersands and commas.
   Assignments without user info still go through URL scanning.
-  Bootstrap diagnostics redact caller text before applying the wrapper's
-  escaping rules. The redactor's existing boundary-aligned escape behavior
+  Union registered-secret and proxy spans before rewriting the text. Recheck
+  escaped process lines and diagnostic slots before writing them. The
+  redactor's existing boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
   is unchanged.
 - Runtime framing and host-event delivery failures are process log records.

@@ -66,24 +66,30 @@ public class RequestPipelineTests {
     @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602, "Invalid params")
     @InlineData(false, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32601, "Unhandled method session.send")
     @InlineData(true, "{\"mode\":\"x\"}", -32601, "Unhandled method session.send")
+    @InlineData(false, "{\"sessionId\":\"public\"}", -32601, "Unhandled method session.send")
+    @InlineData(false, "{\"sessionId\":\"absent\"}", -32601, "Unhandled method session.send")
     public async func OwnerOnlyPreparationErrorsAreVisibleOnlyToTheSessionOwner(isOwner bool, args string, code int32, message string) Task {
         var calls = 0
+        var preparations = 0
+        let hooks = RequestPipelineHooks{OnSessionPreparation: () -> { preparations++ }}
         let clock = ManualTimeProvider()
         await using let engine = Open([]NativeContractRoute{Route("session.send", "session", ownerOnly: true)}, registry -> {
             registry.RegisterSession("session.send", (_, _, _) -> {
                 calls++
                 return Task.FromResult(JsonElement.Parse("true"))
             })
-        }, clock: clock)
+        }, clock: clock, hooks: hooks)
         using let owner = engine.OpenConnection(authenticated: true)
         using let other = engine.OpenConnection(authenticated: true)
         using let session = engine.OpenSession(CancellationToken.None, owner: owner, publicId: "public")
+        using let borrowed = other.AttachSession(session, borrowed: true)
         let initialActivity = session.LastActivity
         clock.Advance(TimeSpan.FromSeconds(1))
 
         let caller = if isOwner { owner } else { other }
         let replies = await PlayAsync(caller, []string{RequestBody("1", "session.send", args)})
         Error(Assert.Single[JsonElement](replies), "1", code, message)
+        Assert.Equal(if code == -32602 { 1 } else { 0 }, preparations)
         Assert.Equal(0, calls)
         Assert.Equal(initialActivity, session.LastActivity)
     }

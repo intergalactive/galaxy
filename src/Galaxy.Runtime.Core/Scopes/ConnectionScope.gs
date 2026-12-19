@@ -164,10 +164,25 @@ internal class ConnectionScope : IDisposable {
 
     internal func HasOwningAttachment(session SessionScope) bool {
         lock Engine.SessionGate {
-            return Authenticated && !IsExtension && !IsDirect &&
+            return CanOwnSessionLocked() &&
                 attachments.TryGetValue(session, out let current) && !current.Borrowed && Engine.IsSessionLiveLocked(session)
         }
     }
+
+    internal func FindOwningSession(publicId string) SessionScope? {
+        lock Engine.SessionGate {
+            if !CanOwnSessionLocked() { return nil }
+            // A miss must not depend on whether another connection has this session.
+            for entry in attachments {
+                if !entry.Value.Borrowed && entry.Key.PublicId == publicId && Engine.IsSessionLiveLocked(entry.Key) {
+                    return entry.Key
+                }
+            }
+            return nil
+        }
+    }
+
+    private func CanOwnSessionLocked() bool -> !closed && Authenticated && !IsExtension && !IsDirect
 
     internal func IsAttached(handle SessionAttachment) bool {
         lock Engine.SessionGate {

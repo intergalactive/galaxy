@@ -11,8 +11,10 @@ internal data class PreparedSession(Scope SessionScope, Parameters JsonElement)
 internal data class SessionPreparationResult(Session PreparedSession?, Error RequestErrorEnvelope?)
 
 internal shared class SessionPreparation {
-    // The caller supplies an already-routed session request and an inert public-to-native lookup.
-    internal func Prepare(request Request, resolveSession Func[string, SessionScope?]) SessionPreparationResult {
+    // Owner-only requests carry the exact session that passed the ownership gate.
+    internal func Prepare(request Request, resolveSession Func[string, SessionScope?],
+                          ownedSession SessionScope?, onPrepare Action?) SessionPreparationResult {
+        onPrepare?.Invoke()
         let parameters = request.Message.Parameters ?? default(JsonElement)
         let publicId = ReadPublicId(parameters)
         if publicId == nil {
@@ -26,7 +28,7 @@ internal shared class SessionPreparation {
             }
         }
 
-        let session = resolveSession(publicId)
+        let session = ownedSession ?? resolveSession(publicId)
         if session == nil {
             return SessionPreparationResult(nil, UnknownSession(request.Method, publicId))
         }

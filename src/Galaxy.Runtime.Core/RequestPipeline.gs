@@ -19,6 +19,7 @@ internal class RequestPipelineHooks {
     // Lifecycle-owned leases span the native invocation; the transport still owns the request task.
     internal prop EnterLifecycleLock Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
     internal prop EnterSessionBarrier Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
+    internal prop OnSessionPreparation Action? { get; init; }
     internal prop OnRejected Action[RequestRejection]? { get; init; }
 }
 
@@ -202,17 +203,19 @@ internal class RequestPipeline {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
-        let preparation = SessionPreparation.Prepare(request, engine.FindSession)
-        if let error = preparation.Error {
-            if metadata.Access.OwnerOnly && !OwnsRequestedSession(connection, request) {
+        var ownedSession SessionScope? = nil
+        if metadata.Access.OwnerOnly {
+            let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
+            if publicId != nil { ownedSession = connection.FindOwningSession(publicId) }
+            if ownedSession == nil {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
+        }
+        let preparation = SessionPreparation.Prepare(request, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
+        if let error = preparation.Error {
             throw RequestRejectedException(RequestStage.Session, error)
         }
         let session = preparation.Session!!
-        if metadata.Access.OwnerOnly && !connection.HasOwningAttachment(session.Scope) {
-            throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
-        }
         var lease IDisposable? = nil
         if let enter = SessionGuard(method, session.Parameters) {
             lease = await enter.Invoke(session.Scope, token).ConfigureAwait(false)
@@ -221,13 +224,6 @@ internal class RequestPipeline {
         let bound = ResolveActiveSession(connection, request, metadata, session.Scope, token)
         let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
-    }
-
-    private func OwnsRequestedSession(connection ConnectionScope, request Request) bool {
-        let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
-        if publicId == nil { return false }
-        let session = engine.FindSession(publicId)
-        return session != nil && connection.HasOwningAttachment(session)
     }
 
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,

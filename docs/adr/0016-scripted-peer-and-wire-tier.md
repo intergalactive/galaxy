@@ -48,9 +48,13 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   payloads literally while preserving lossless numbers and key order, and
   rejecting unbound references or non-concrete pattern tokens (`$any`,
   `$capture:*`).
-- Use a single inbound frame reader feeding a channel so `quiet { ms }` checks
-  for early frames on an injected `TimeProvider` without dropping or splitting
-  bytes before subsequent `expect` entries.
+- At a `quiet { ms }` deadline, the native reader drains a snapshot of readable
+  stdin before reporting success. It retains partial frames for subsequent
+  `expect` entries without sealing stdin. Terminal framing errors wake step
+  waits and report the original diagnostic.
+- Resolve method payload schemas by JSON Pointer against the complete API
+  schema. Normalize exact integer spellings only in schema-evaluation copies,
+  retaining the original tokens for forwarding and replies.
 - Close both native pipe endpoints and any duplicate descriptors on
   `closeTransport`, so clients see EOF on reads and a broken pipe on writes
   while the peer remains alive for subsequent `stderr`, `wait`, or `exit`.

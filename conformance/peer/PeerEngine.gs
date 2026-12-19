@@ -506,9 +506,17 @@ public class PeerEngine {
             await waiter.WaitForStepAsync(step, linked.Token)
         } catch (OperationCanceledException) {
             if disconnectToken.IsCancellationRequested && !token.IsCancellationRequested {
+                if let stream = transport as StreamPeerTransport {
+                    stream.ThrowIfInputFailed()
+                }
                 throw InvalidDataException("peer input disconnected while waiting for step '$step'")
             }
             rethrow
+        }
+        if disconnectToken.IsCancellationRequested {
+            if let stream = transport as StreamPeerTransport {
+                stream.ThrowIfInputFailed()
+            }
         }
     }
 

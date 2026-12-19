@@ -390,13 +390,13 @@ public class PeerEntryTests {
         using let harness = InMemoryPeerHarness()
         let script = PeerJson.Parse(
             "[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}}," +
-            "{\"reply\":{\"to\":\"p\",\"error\":{\"code\":-32601,\"message\":\"Unhandled method ping\"}}}]"
+            "{\"reply\":{\"to\":\"p\",\"error\":{\"code\":0e-1000,\"message\":\"Unhandled method ping\"}}}]"
         )
         let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, true)
         let run = engine.RunAsync(script, CancellationToken.None)
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"params\":{}}")
         let reply = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
-        Assert.Equal(-32601, reply.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal("0e-1000", reply.GetProperty("error").GetProperty("code").GetRawText())
         harness.CloseClientInput()
         let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
 
@@ -417,6 +417,25 @@ public class PeerEntryTests {
             PeerEngine(FixtureValidator(), badDup.Transport, nil, TimeProvider.System, false)
                 .RunAsync(dupScript, CancellationToken.None))
         Assert.Contains("already answered", ex2.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func SchemaReferencesResolveAgainstTheWholeApi() {
+        let validator = ApiSchemaValidator(PeerJson.Parse(
+            "{\"server\":{\"alpha\":{\"rpcMethod\":\"alpha\",\"params\":{\"$$ref\":\"#/server/late~1beta/params\"}," +
+            "\"result\":{\"$$ref\":\"#/server/late~1beta/result\"}},\"late/beta\":{\"rpcMethod\":\"beta\"," +
+            "\"params\":{\"type\":\"object\",\"required\":[\"count\"],\"properties\":{\"count\":{\"type\":\"integer\"}}}," +
+            "\"result\":{\"type\":\"string\"}}}}"))
+        let request = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"method\":\"alpha\",\"id\":1,\"params\":{\"count\":0e-1000}}")
+        Assert.Equal(FrameKind.Request, validator.ValidateClientToPeer(request, Dictionary[string, string]()))
+        let reply = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"ok\"}")
+        Assert.Equal(FrameKind.Response, validator.ValidatePeerToClient(reply, "alpha"))
+        let invalid = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":false}")
+        let ex = Assert.Throws[InvalidDataException](() -> validator.ValidatePeerToClient(invalid, "alpha"))
+        Assert.Contains("result failed schema validation", ex.Message, StringComparison.Ordinal)
+        let fractionalCode = PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1e-1000,\"message\":\"bad\"}}")
+        let error = Assert.Throws[InvalidDataException](() -> validator.ValidatePeerToClient(fractionalCode, "alpha"))
+        Assert.Contains("error code must be an integer", error.Message, StringComparison.Ordinal)
     }
 
     @Fact
@@ -792,6 +811,44 @@ public class PeerEntryTests {
         Assert.Contains("quiet window", ex.Message, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func Quiet_ChecksReadableBytesAtTheDeadlineWithoutDiscardingPartialFrames(partial bool) Task {
+        let clock = ManualTimeProvider()
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
+        let frame = Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
+        using let stdin = MemoryStream(frame)
+        using let output = MemoryStream()
+        using let stderr = StringWriter()
+        let probed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var readable = 0
+        let transport = StreamPeerTransport(stdin, output, stderr, nil, () -> {
+            let ready = Volatile.Read(in readable) - int32(stdin.Position)
+            let _ = probed.TrySetResult()
+            return ready
+        }, clock)
+        try {
+            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let quiet = transport.CheckQuietAsync(TimeSpan.FromMilliseconds(1), clock, CancellationToken.None)
+            clock.Advance(TimeSpan.FromTicks(3000))
+            Volatile.Write(ref readable, if partial { frame.Length - 1 } else { frame.Length })
+            clock.Advance(TimeSpan.FromTicks(7000))
+            if !partial {
+                let failure = await Assert.ThrowsAsync[InvalidDataException](() -> quiet.WaitAsync(TimeSpan.FromSeconds(5)))
+                Assert.Contains("unexpected frame", failure.Message, StringComparison.Ordinal)
+            } else {
+                await quiet.WaitAsync(TimeSpan.FromSeconds(5))
+                Volatile.Write(ref readable, frame.Length)
+                await transport.SealInboundAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+                Assert.True(transport.TryReadQueuedFrame(out let decoded))
+                Assert.Equal("ping", decoded.GetProperty("method").GetString())
+            }
+        } finally {
+            await transport.DisposeAsync()
+        }
+    }
+
     @Fact
     public async func Wait_AcceptsAnIntegralDecimalDuration() Task {
         let clock = ManualTimeProvider()
@@ -974,6 +1031,19 @@ public class PeerEntryTests {
         Assert.Equal("second", r2.GetProperty("result").GetProperty("message").GetString())
         reuse.CloseClientInput()
         let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func WaitStep_PropagatesTruncatedInputWithoutWaitingForTheDeadline() Task {
+        using let harness = InMemoryPeerHarness()
+        let waiter = ManualStepWaiter()
+        let run = PeerEngine(FixtureValidator(), harness.Transport, waiter, ManualTimeProvider(), false)
+            .RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"unreachable\"}}]"), CancellationToken.None)
+        await waiter.Requested.WaitAsync(TimeSpan.FromSeconds(5))
+        await harness.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: 20\r\n\r\n{"))
+        harness.CloseClientInput()
+        let ex = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Contains("framing error: unexpected EOF", ex.Message, StringComparison.Ordinal)
     }
 
     @Fact

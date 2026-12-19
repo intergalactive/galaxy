@@ -36,10 +36,17 @@ public class StreamPeerTransport : IPeerTransport {
     private let requests RequestLedger = RequestLedger()
     private let pump Task
     private var closed bool = false
+    private var inputFailure Exception? = nil
 
     public func IsClosed() bool -> closed
 
     public func GetDisconnectToken() CancellationToken -> disconnectCts.Token
+
+    internal func ThrowIfInputFailed() {
+        if let failure = inputFailure {
+            throw InvalidDataException("framing error: ${failure.Message}", failure)
+        }
+    }
 
     public convenience init(input Stream, output Stream, stderr TextWriter, onClose Action?) {
         init(input, output, stderr, onClose, nil, TimeProvider.System)
@@ -69,10 +76,12 @@ public class StreamPeerTransport : IPeerTransport {
             }
         } catch (OperationCanceledException) {
         } catch (e Exception) {
+            inputFailure = e
             let _ = channel.Writer.TryWrite(InboundItem(JsonElement(), nil, e))
         } finally {
             let _ = channel.Writer.TryComplete()
-            if naturalEof && !closed && !inputCutoff.IsSealed() {
+            inputCutoff.Complete()
+            if (naturalEof || inputFailure != nil) && !closed && !inputCutoff.IsSealed() {
                 try {
                     disconnectCts.Cancel()
                 } catch (ObjectDisposedException) {
@@ -121,31 +130,40 @@ public class StreamPeerTransport : IPeerTransport {
         if closed {
             throw InvalidOperationException("transport is closed")
         }
-        if channel.Reader.TryPeek(out let existing) {
-            if let err = existing.Error {
+        RejectQuietFrame(duration)
+        let checkpoint = inputCutoff.CreateCheckpoint()
+        try {
+            if duration > TimeSpan.Zero {
+                using let timer = CancellationTokenSource(duration, clock)
+                using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token)
+                using let registration = timer.Token.Register(() -> inputCutoff.StartCheckpoint(checkpoint))
+                try {
+                    if !await channel.Reader.WaitToReadAsync(linked.Token) {
+                        return
+                    }
+                    RejectQuietFrame(duration)
+                } catch (OperationCanceledException) {
+                    token.ThrowIfCancellationRequested()
+                }
+                // Disposing the registration joins the deadline callback before we wait for its checkpoint.
+            } else {
+                inputCutoff.StartCheckpoint(checkpoint)
+            }
+            if let boundary = checkpoint {
+                await boundary.Reached.Task.WaitAsync(token)
+                RejectQuietFrame(duration)
+            }
+        } finally {
+            inputCutoff.ReleaseCheckpoint(checkpoint)
+        }
+    }
+
+    private func RejectQuietFrame(duration TimeSpan) {
+        if channel.Reader.TryPeek(out let arrived) {
+            if let err = arrived.Error {
                 throw InvalidDataException("framing error during quiet window: ${err.Message}", err)
             }
             throw InvalidDataException("unexpected frame arrived during quiet window (${duration.TotalMilliseconds} ms)")
-        }
-        if duration <= TimeSpan.Zero {
-            return
-        }
-        using let timer = CancellationTokenSource(duration, clock)
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token)
-        try {
-            let hasItem = await channel.Reader.WaitToReadAsync(linked.Token)
-            if hasItem {
-                if channel.Reader.TryPeek(out let arrived) {
-                    if let err = arrived.Error {
-                        throw InvalidDataException("framing error during quiet window: ${err.Message}", err)
-                    }
-                }
-                throw InvalidDataException("unexpected frame arrived during quiet window (${duration.TotalMilliseconds} ms)")
-            }
-        } catch (OperationCanceledException) {
-            if token.IsCancellationRequested {
-                rethrow
-            }
         }
     }
 
@@ -261,6 +279,11 @@ public class StreamPeerTransport : IPeerTransport {
 // The codec is the only reader. A cutoff takes a byte snapshot under the same gate
 // as physical reads, so buffered bytes and exactly those bytes already in the pipe
 // remain visible to the pump. The synthetic EOF also diagnoses a truncated frame.
+internal class InputCheckpoint {
+    internal let Reached TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    internal var Remaining int32 = 0
+}
+
 internal class InboundCutoff : IDisposable {
     private let input Stream
     private let available Func[int32]?
@@ -269,6 +292,9 @@ internal class InboundCutoff : IDisposable {
     private let sealedInput CancellationTokenSource = CancellationTokenSource()
     private var remaining int32 = 0
     private var isSealed bool = false
+    private var completed bool = false
+    private var checkpoint InputCheckpoint? = nil
+    private var changed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     internal init(input Stream, available Func[int32]?, clock TimeProvider) {
         this.input = input
@@ -291,8 +317,52 @@ internal class InboundCutoff : IDisposable {
                 remaining = Math.Max(0, probe())
             }
             isSealed = true
+            WakeReader()
         }
         sealedInput.Cancel()
+    }
+
+    internal func CreateCheckpoint() InputCheckpoint? -> if available != nil { InputCheckpoint() } else { nil }
+
+    internal func StartCheckpoint(boundary InputCheckpoint?) {
+        if let b = boundary {
+            lock gate {
+                if completed || isSealed {
+                    let _ = b.Reached.TrySetResult()
+                } else if let probe = available {
+                    try {
+                        b.Remaining = probe()
+                        checkpoint = b
+                        WakeReader()
+                    } catch (e Exception) {
+                        let _ = b.Reached.TrySetException(e)
+                    }
+                }
+            }
+        }
+    }
+
+    internal func ReleaseCheckpoint(boundary InputCheckpoint?) {
+        lock gate {
+            if boundary != nil && checkpoint == boundary {
+                checkpoint = nil
+                WakeReader()
+            }
+        }
+    }
+
+    internal func Complete() {
+        lock gate {
+            completed = true
+            if let b = checkpoint {
+                let _ = b.Reached.TrySetResult()
+            }
+        }
+    }
+
+    private func WakeReader() {
+        let _ = changed.TrySetResult()
+        changed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     }
 
     internal func ReadAsync(bytes []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
@@ -302,37 +372,33 @@ internal class InboundCutoff : IDisposable {
         return ReadManagedAsync(bytes, offset, count, token)
     }
 
-    private func TryRead(bytes []uint8, offset int32, count int32, probe Func[int32]) int32 {
-        lock gate {
-            let ready = if isSealed { remaining } else { probe() }
-            if ready <= 0 {
-                return if isSealed || ready < 0 { 0 } else { -1 }
-            }
-            let read = input.Read(bytes, offset, Math.Min(count, ready))
-            if isSealed {
-                remaining -= read
-            }
-            return read
-        }
-    }
-
     private async func ReadProbedAsync(bytes []uint8, offset int32, count int32, token CancellationToken, probe Func[int32]) Task[int32] {
-        using let wake = CancellationTokenSource.CreateLinkedTokenSource(token, sealedInput.Token)
         while true {
             token.ThrowIfCancellationRequested()
-            let result = TryRead(bytes, offset, count, probe)
-            if result >= 0 {
-                return result
+            var wake Task
+            lock gate {
+                let boundary = checkpoint
+                let ready = if isSealed { remaining } else if let b = boundary { b.Remaining } else { probe() }
+                if ready > 0 {
+                    let read = input.Read(bytes, offset, Math.Min(count, ready))
+                    if isSealed {
+                        remaining -= read
+                    } else if let b = boundary {
+                        b.Remaining -= read
+                    }
+                    return read
+                }
+                if isSealed || ready < 0 {
+                    return 0
+                }
+                if let b = boundary {
+                    // The decoder has published every complete frame before requesting more bytes.
+                    // Keep the current read alive so a partial frame can resume after the check.
+                    let _ = b.Reached.TrySetResult()
+                }
+                wake = changed.Task
             }
-            await WaitForInputAsync(wake.Token).ConfigureAwait(false)
-        }
-    }
-
-    private async func WaitForInputAsync(token CancellationToken) Task {
-        try {
-            await Task.Delay(TimeSpan.FromMilliseconds(5), clock, token).ConfigureAwait(false)
-        } catch (OperationCanceledException) {
-            // The read loop distinguishes a cutoff from cancellation and consumes its byte snapshot.
+            let _ = await Task.WhenAny(wake, Task.Delay(TimeSpan.FromMilliseconds(5), clock, token)).ConfigureAwait(false)
         }
     }
 

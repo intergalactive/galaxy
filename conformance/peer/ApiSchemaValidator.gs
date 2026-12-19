@@ -6,7 +6,6 @@ import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
-import System.Text
 import System.Text.Json
 
 public enum FrameKind {
@@ -48,19 +47,32 @@ public class ApiSchemaValidator {
     private let peerToClient Dictionary[string, MethodContract] = Dictionary[string, MethodContract](StringComparer.Ordinal)
     private let errorSchema JsonSchema
     private let requestIdSchema JsonSchema
+    private let buildOptions BuildOptions = BuildOptions{SchemaRegistry: SchemaRegistry(), Dialect: Dialect.Draft201909}
+    private let schemaRoot JsonSchema
     private let emptyObject JsonElement = PeerJson.Parse("{}")
 
     public init(apiSchema JsonElement) {
-        let definitions = ExtractObjectField(apiSchema, "definitions")
-        let defs = ExtractObjectField(apiSchema, "$$defs")
+        schemaRoot = JsonSchema.Build(apiSchema, buildOptions)
+        let definitions = if apiSchema.TryGetProperty("definitions", out let d) && d.ValueKind == JsonValueKind.Object {
+            d
+        } else { JsonElement() }
 
-        errorSchema = BuildErrorSchema(definitions, defs)
-        requestIdSchema = BuildRequestIdSchema(definitions, defs)
+        errorSchema = if definitions.ValueKind == JsonValueKind.Object && definitions.TryGetProperty("JsonRpcError", out _) {
+            SelectSchema("/definitions/JsonRpcError")
+        } else {
+            JsonSchema.FromText("{\"type\":\"object\",\"required\":[\"code\",\"message\"],\"additionalProperties\":false," +
+                "\"properties\":{\"code\":{\"type\":\"integer\"},\"message\":{\"type\":\"string\"},\"data\":{}}}", buildOptions)
+        }
+        requestIdSchema = if definitions.ValueKind == JsonValueKind.Object && definitions.TryGetProperty("RequestId", out _) {
+            SelectSchema("/definitions/RequestId")
+        } else {
+            JsonSchema.FromText("{\"type\":[\"string\",\"integer\"]}", buildOptions)
+        }
 
-        LoadGroup(apiSchema, "server", clientToPeer, definitions, defs)
-        LoadGroup(apiSchema, "session", clientToPeer, definitions, defs)
-        LoadGroup(apiSchema, "clientSession", peerToClient, definitions, defs)
-        LoadGroup(apiSchema, "clientGlobal", peerToClient, definitions, defs)
+        LoadGroup(apiSchema, "server", clientToPeer)
+        LoadGroup(apiSchema, "session", clientToPeer)
+        LoadGroup(apiSchema, "clientSession", peerToClient)
+        LoadGroup(apiSchema, "clientGlobal", peerToClient)
     }
 
     shared {
@@ -263,12 +275,9 @@ public class ApiSchemaValidator {
 
     private func ValidateRequestId(id JsonElement, label string) {
         if id.ValueKind == JsonValueKind.Number {
-            if !ExactJsonNumber.TryGetIntegerKey(id, out let integer) {
+            if !ExactJsonNumber.IsInteger(id) {
                 throw InvalidDataException("$label: numeric id must be an integer, got '${id.GetRawText()}'")
             }
-            // Some schema engines classify exponent spellings of zero as non-integers.
-            Evaluate(requestIdSchema, PeerJson.Parse(integer), label)
-            return
         } else if id.ValueKind != JsonValueKind.String {
             throw InvalidDataException("$label: id must be a string or integer, got ${id.ValueKind}")
         }
@@ -324,6 +333,9 @@ public class ApiSchemaValidator {
                     throw InvalidDataException("$direction: response error has unknown property '${prop.Name}'")
                 }
             }
+            if errorEl.TryGetProperty("code", out let code) && !ExactJsonNumber.IsInteger(code) {
+                throw InvalidDataException("$direction: response error failed schema validation: error code must be an integer")
+            }
             Evaluate(errorSchema, errorEl, "$direction: response error")
             return
         }
@@ -341,7 +353,8 @@ public class ApiSchemaValidator {
     }
 
     private func Evaluate(schema JsonSchema, instance JsonElement, label string) {
-        let result = schema.Evaluate(instance, EvaluationOptions{OutputFormat: OutputFormat.List})
+        let input = ConformanceJson.WithCanonicalIntegers(instance, PeerJson.MaxJsonDepth)
+        let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
         if !result.IsValid {
             let messages = List[string]()
             for finding in result.Details ?? List[EvaluationResults]() {
@@ -359,23 +372,20 @@ public class ApiSchemaValidator {
     private func LoadGroup(
         apiSchema JsonElement,
         group string,
-        target Dictionary[string, MethodContract],
-        definitions JsonElement?,
-        defs JsonElement?
+        target Dictionary[string, MethodContract]
     ) {
         if !apiSchema.TryGetProperty(group, out let node) || node.ValueKind != JsonValueKind.Object {
             return
         }
-        WalkGroup(node, group, "", target, definitions, defs)
+        WalkGroup(node, group, "", "/$group", target)
     }
 
     private func WalkGroup(
         node JsonElement,
         group string,
         prefix string,
-        target Dictionary[string, MethodContract],
-        definitions JsonElement?,
-        defs JsonElement?
+        pointer string,
+        target Dictionary[string, MethodContract]
     ) {
         for entry in node.EnumerateObject() {
             let child = entry.Value
@@ -383,8 +393,9 @@ public class ApiSchemaValidator {
                 continue
             }
             let dotted = prefix + entry.Name
+            let entryPointer = pointer + "/" + Uri.EscapeDataString(entry.Name.Replace("~", "~0").Replace("/", "~1"))
             if !IsLeaf(child) {
-                WalkGroup(child, group, "$dotted.", target, definitions, defs)
+                WalkGroup(child, group, "$dotted.", entryPointer, target)
                 continue
             }
             let method = if child.TryGetProperty("rpcMethod", out let rpcEl) && rpcEl.ValueKind == JsonValueKind.String {
@@ -395,10 +406,10 @@ public class ApiSchemaValidator {
                 dotted
             }
             let isNotification = child.TryGetProperty("notification", out let notifEl) && notifEl.ValueKind == JsonValueKind.True
-            let hasParams = child.TryGetProperty("params", out let paramsEl)
-            let paramsSchema JsonSchema? = if hasParams { BuildSubSchema(paramsEl, definitions, defs) } else { nil }
+            let hasParams = child.TryGetProperty("params", out _)
+            let paramsSchema JsonSchema? = if hasParams { SelectSchema("$entryPointer/params") } else { nil }
             let hasResult = child.TryGetProperty("result", out let resultEl)
-            let resultSchema JsonSchema? = if hasResult { BuildSubSchema(resultEl, definitions, defs) } else { nil }
+            let resultSchema JsonSchema? = if hasResult { SelectSchema("$entryPointer/result") } else { nil }
             let resultRequiresObject = hasResult && IsImplicitObjectSchema(resultEl)
             target[method] = MethodContract(method, group, isNotification, hasParams, paramsSchema, resultSchema, resultRequiresObject)
         }
@@ -434,55 +445,8 @@ public class ApiSchemaValidator {
                schema.TryGetProperty("additionalProperties", out _)
     }
 
-    private func BuildSubSchema(subschema JsonElement, definitions JsonElement?, defs JsonElement?) JsonSchema {
-        using let stream = MemoryStream()
-        using let writer = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: PeerJson.MaxJsonDepth})
-        writer.WriteStartObject()
-        writer.WriteString("$$schema", "https://json-schema.org/draft/2019-09/schema")
-        if let d = definitions {
-            writer.WritePropertyName("definitions")
-            d.WriteTo(writer)
-        }
-        if let ds = defs {
-            writer.WritePropertyName("$$defs")
-            ds.WriteTo(writer)
-        }
-        writer.WriteStartArray("allOf")
-        subschema.WriteTo(writer)
-        writer.WriteEndArray()
-        writer.WriteEndObject()
-        writer.Flush()
-        return JsonSchema.Build(PeerJson.ParseBytes(stream.ToArray()))
-    }
-
-    private func BuildErrorSchema(definitions JsonElement?, defs JsonElement?) JsonSchema {
-        if let d = definitions {
-            if d.TryGetProperty("JsonRpcError", out let errDef) {
-                return BuildSubSchema(errDef, definitions, defs)
-            }
-        }
-        let fallback = PeerJson.Parse(
-            "{\"type\":\"object\",\"required\":[\"code\",\"message\"],\"additionalProperties\":false," +
-            "\"properties\":{\"code\":{\"type\":\"integer\"},\"message\":{\"type\":\"string\"},\"data\":{}}}"
-        )
-        return BuildSubSchema(fallback, definitions, defs)
-    }
-
-    private func BuildRequestIdSchema(definitions JsonElement?, defs JsonElement?) JsonSchema {
-        if let d = definitions {
-            if d.TryGetProperty("RequestId", out let idDef) {
-                return BuildSubSchema(idDef, definitions, defs)
-            }
-        }
-        let fallback = PeerJson.Parse("{\"type\":[\"string\",\"integer\"]}")
-        return BuildSubSchema(fallback, definitions, defs)
-    }
-
-    private func ExtractObjectField(root JsonElement, name string) JsonElement? {
-        if root.TryGetProperty(name, out let value) && value.ValueKind == JsonValueKind.Object {
-            return value
-        }
-        return nil
+    private func SelectSchema(pointer string) JsonSchema {
+        return JsonSchemaBuilder().Ref(Uri(schemaRoot.BaseUri, "#$pointer")).Build(buildOptions)
     }
 
 }

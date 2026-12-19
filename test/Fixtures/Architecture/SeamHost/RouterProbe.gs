@@ -176,7 +176,7 @@ internal shared class RouterProbe {
 
     private func Route(name string, methodScope string, feature string, visibility string = "public",
                        ownerOnly bool = false, hasParams bool = true, engineHandled bool = false) NativeContractRoute ->
-        NativeContractRoute(name, methodScope, hasParams, nil, ContractAccess(false, false, ownerOnly),
+        NativeContractRoute(name, methodScope, name, hasParams, nil, ContractAccess(false, false, ownerOnly),
             if feature == "core" { "stable" } else { "experimental" }, feature, visibility, engineHandled)
 
     private func Process(register Action[NativeHandlerRegistry]) ProcessScope {

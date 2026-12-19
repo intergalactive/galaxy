@@ -15,8 +15,10 @@ build without reflection or dynamic dispatch by implementation name.
 - SchemaGen emits `NativeRouter.g.gs` in the existing contract output and
   golden gate. It keeps both wire directions, scope, implementation path,
   parameter presence, optional `implName`, access flags, stability, feature,
-  visibility, and engine handling. Implementation names do not change wire
-  names or SDK calls. The router specification asks for an override but does
+  visibility, and engine handling. The implementation path comes from the
+  same schema projection as the SDK: only inbound session scope drops
+  `session.`. Implementation names do not change wire names or SDK calls.
+  The router specification asks for an override but does
   not name a schema field for it; `implName` is optional, non-empty text
   and changing it is wire-compatible. The generator rejects wire declarations
   for the catalog's explicitly in-process-only MCP methods. Lint requires

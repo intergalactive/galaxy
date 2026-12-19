@@ -103,6 +103,9 @@ func CheckNativeRouterTable() {
     let cancel = rows.Where(route -> route.WireName == "$/cancelRequest").ToArray()
     Check(cancel.Length == 2 && cancel[0].Scope == "server" && cancel[1].Scope == "clientGlobal" &&
         cancel.All(route -> route.EngineHandled), "native route table lost direction-specific cancellation metadata")
+    for route in rows {
+        Console.WriteLine("native route ${route.Scope} ${route.WireName} ${string.Join("|", route.ImplementationPath)}")
+    }
 }
 
 func CheckExperimentalMethod(method MethodInfo) {

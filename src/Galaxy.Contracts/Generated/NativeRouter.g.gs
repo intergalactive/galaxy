@@ -17,12 +17,11 @@ public sealed class NativeContractRoute {
     public let EngineHandled bool
     public prop IsInbound bool -> Scope == "server" || Scope == "session"
 
-    public init(wireName string, methodScope string, declaresParams bool, implementationNameOverride string?,
+    public init(wireName string, methodScope string, implementationPath string, declaresParams bool, implementationNameOverride string?,
                 access ContractAccess, stability string, feature string, visibility string, engineHandled bool) {
         WireName = wireName
         Scope = methodScope
-        let path = if wireName.StartsWith("session.", StringComparison.Ordinal) { wireName.Substring("session.".Length) } else { wireName }
-        ImplementationPath = Array.AsReadOnly(path.Split('.'))
+        ImplementationPath = Array.AsReadOnly(implementationPath.Split('.'))
         DeclaresParams = declaresParams
         ImplementationNameOverride = implementationNameOverride
         Access = access

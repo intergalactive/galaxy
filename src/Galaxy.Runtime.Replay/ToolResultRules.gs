@@ -237,27 +237,54 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             Regex(ReplayPathTokens.leftBoundary + Regex.Escape(ReplayPlaceholders.Workdir) +
                 (if state.WindowsSessionDirectory { "(?i:$tail)" } else { tail }), RegexOptions.CultureInvariant)
         }
+        let normalizeFreeText Func[string, string] = text -> {
+            let withSession = ReplayJson.ReplaceDirectoryInText(text, sessionPattern, canonicalSession, "/session-state",
+                state.WindowsSessionDirectory)
+            let withAlias = ReplayJson.ReplaceDirectoryInText(withSession, aliasedPattern, aliasedSession, "/session-state", false)
+            return NormalizeClearedPathsLinear(withAlias)
+        }
         state.TransformToolTexts(nil, text -> {
             if !text.Contains("<cleared_tool_result", StringComparison.Ordinal) {
                 return text
             }
             return clearedBlock.Replace(text, block -> {
-                var inner = block.Value
-                if sessionPattern != nil {
-                    inner = ReplayJson.ReplaceDirectoryInText(inner, sessionPattern, canonicalSession, "/session-state", state.WindowsSessionDirectory)
-                }
-                if aliasedPattern != nil {
-                    inner = ReplayJson.ReplaceDirectoryInText(inner, aliasedPattern, aliasedSession, "/session-state", false)
-                }
+                let inner = block.Value
                 let path = CatalogRecognizers.MatchClearedOutputPath(inner)
                 if !path.Success {
-                    return NormalizeClearedPathsLinear(inner)
+                    return normalizeFreeText(inner)
                 }
-                return NormalizeClearedPathsLinear(inner.Substring(0, path.Index)) +
-                    NormalizeClearedPathsLinear(path.Value, knownPath: true) +
-                    NormalizeClearedPathsLinear(inner.Substring(path.Index + path.Length))
+                var normalizedPath = NormalizeClearedPathsLinear(path.Value, knownPath: true)
+                if normalizedPath == path.Value {
+                    normalizedPath = ReplaceSessionInPath(path.Value, sessionPattern, state.WindowsSessionDirectory)
+                    if normalizedPath == path.Value {
+                        normalizedPath = ReplaceSessionInPath(path.Value, aliasedPattern, state.WindowsSessionDirectory)
+                    }
+                }
+                return normalizeFreeText(inner.Substring(0, path.Index)) + normalizedPath +
+                    normalizeFreeText(inner.Substring(path.Index + path.Length))
             })
         }, decodeNestedJson: true)
+    }
+
+    private func ReplaceSessionInPath(path string, pattern Regex?, windows bool) string {
+        if pattern == nil {
+            return path
+        }
+        let quote = ReplayPathTokens.QuoteBefore(path, 1)
+        let quoted = quote != '\0' && path.EndsWith(quote)
+        let start = if quoted { 1 } else { 0 }
+        let end = if quoted { path.Length - 1 } else { path.Length }
+        let match = pattern.Match(path, start)
+        let tailStart = match.Index + match.Length
+        if !match.Success || match.Index != start || tailStart > end ||
+           (tailStart < end && !ReplayPathTokens.IsSeparator(path[tailStart], windows) &&
+            !ReplayPathTokens.IsSeparator(path[tailStart - 1], windows)) {
+            return path
+        }
+        let tail = path.Substring(tailStart, end - tailStart)
+        let normalizedTail = if windows { tail.Replace('\\', '/') } else { tail }
+        let separator = if normalizedTail.Length > 0 && !normalizedTail.StartsWith('/') { "/" } else { "" }
+        return path.Substring(0, start) + "/session-state" + separator + normalizedTail + path.Substring(end)
     }
 
     private func NormalizeClearedPathsLinear(text string, knownPath bool = false) string {

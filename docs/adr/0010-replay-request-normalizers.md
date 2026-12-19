@@ -83,7 +83,8 @@ reflection.
      not treated as absolute input paths. Cleared-result notices recognize a
      configured session directory whether or not its workdir prefix is
      already aliased. For catalog-shaped spill and cleared-result notices,
-     use the complete path slot, including spaces, before token scanning.
+     use the complete path slot, including spaces, before token scanning
+     or substituting configured session directories in free text.
      Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
      S3.02 rewrites backslashes only in a whole, unquoted relative token

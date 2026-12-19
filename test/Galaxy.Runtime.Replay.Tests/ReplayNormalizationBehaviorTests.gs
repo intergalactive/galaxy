@@ -322,6 +322,25 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func ConfiguredSessionDoesNotTruncateTheClearedOutputPathSlot() {
+        let canonical = ReplayPlaceholders.ClearedResultsPath + "My Dir (old)/file.txt"
+        for session in []string{"C:\\checkout\\session-state\\s1", "C:\\checkout\\custom-runs\\s1"} {
+            for workdir in []string{"", "C:\\checkout"} {
+                let options = ReplayNormalizationOptions(workingDirectory: workdir, sessionDirectory: session)
+                let windowsPath = session + "\\cleared-results\\My Dir (old)\\file.txt"
+                for path in []string{windowsPath, windowsPath.Replace('\\', '/')} {
+                    let raw = InterfaceStrings.Format(StringKeys.S18_061,
+                        []StringSlot{StringSlot("path", path)})
+                    let input = "<cleared_tool_result>\n" + raw + "\n</cleared_tool_result>"
+                    let json = "{\"messages\":[{\"role\":\"tool\",\"content\":" + JsonValue.Create(input).ToJsonString() + "}]}"
+                    Assert.Equal(input.Replace(path, canonical),
+                        ReplayRequestNormalizer.NormalizeJson(json, options).Messages[0]!!["content"]!!.GetValue[string]())
+                }
+            }
+        }
+    }
+
+    @Fact
     public func RunningReadAgentSentencePreservesItsPeriodAfterRemovingADottedModel() {
         let fields = "agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
         let bare = InterfaceStrings.Format(StringKeys.SX_045, 2, []StringSlot{StringSlot("status_text", fields)})

@@ -11,9 +11,10 @@ public enum LaunchDirectoryStatus { Valid, Missing, Unsafe }
 
 public shared class LaunchDirectory {
     public func Check(path string) LaunchDirectoryStatus {
+        // Native path APIs would interpret U+0000 as the end of the path.
+        if string.IsNullOrEmpty(path) || path.IndexOf('\0') >= 0 { return LaunchDirectoryStatus.Missing }
         try {
             if OperatingSystem.IsMacOS() {
-                if path.Length == 0 { return LaunchDirectoryStatus.Missing }
                 // A trailing slash can otherwise force resolution of the final symlink.
                 let trimmed = path.TrimEnd('/')
                 using let directory = UnixFilePermissions.OpenDarwinSearchDirectory(if trimmed.Length == 0 { "/" } else { trimmed })

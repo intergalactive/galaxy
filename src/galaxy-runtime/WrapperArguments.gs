@@ -28,6 +28,7 @@ internal shared class WrapperArguments {
         var schema string? = nil
         var workingDirectory string? = nil
         var dataDir string? = nil
+        var malformedDataDir string? = nil
         var secretStore string? = nil
         var proxyMode string? = nil
         var logLevel string? = nil
@@ -82,7 +83,10 @@ internal shared class WrapperArguments {
                     workingDirectory = value
                     continue
                 }
-                case "--data-dir": dataDir = value
+                case "--data-dir": {
+                    dataDir = value
+                    if malformedDataDir == nil && value.IndexOf('\0') >= 0 { malformedDataDir = value }
+                }
                 case "--config-source": configs.Add(value)
                 case "--secret-store": secretStore = value
                 case "--proxy-mode": proxyMode = value
@@ -107,12 +111,17 @@ internal shared class WrapperArguments {
 
         if dataDir == nil { return (nil, WrapperDiagnostic("S01-034")) }
         if !Path.IsPathFullyQualified(dataDir) { return (nil, WrapperDiagnostic("S01-035")) }
+        if let malformed = malformedDataDir {
+            return (nil, WrapperDiagnostic("S01-036", "dir", malformed))
+        }
         let directory = LaunchDirectory.Check(dataDir)
         if directory == LaunchDirectoryStatus.Missing { return (nil, WrapperDiagnostic("S01-036", "dir", dataDir)) }
         if directory == LaunchDirectoryStatus.Unsafe { return (nil, WrapperDiagnostic("S01-037", "dir", dataDir)) }
         for source in configs {
             if !Path.IsPathFullyQualified(source) { return (nil, WrapperDiagnostic("S01-038")) }
-            if !Directory.Exists(source) { return (nil, WrapperDiagnostic("S01-039", "dir", source)) }
+            if source.IndexOf('\0') >= 0 || !Directory.Exists(source) {
+                return (nil, WrapperDiagnostic("S01-039", "dir", source))
+            }
         }
         if secretStore != nil && secretStore != "memory" {
             return (nil, WrapperDiagnostic("S01-040", "value", secretStore))

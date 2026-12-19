@@ -118,6 +118,21 @@ public class WrapperArgumentTests {
         Assert.False(Directory.Exists(missing))
     }
 
+    @Fact
+    public func LaunchValidationRejectsNulBeforeLookingUpDirectoryPaths() {
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        // A launcher cannot pass NUL, but an in-process caller can.
+        let invalid = data + "\0missing"
+        let escaped = data.Replace("\\", "\\\\") + "\\u0000missing"
+        AssertError("S01-036", []string{"--data-dir", invalid},
+            "data directory '$escaped' does not exist or is not a directory")
+        AssertError("S01-036", []string{"--data-dir", invalid, "--data-dir", data},
+            "data directory '$escaped' does not exist or is not a directory")
+        AssertError("S01-039", []string{"--data-dir", data, "--config-source", invalid},
+            "config source '$escaped' does not exist or is not a directory")
+    }
+
     @OsFact(TestOs.Unix, "Uses Unix data-directory permission bits.")
     public func UnixLaunchValidationRejectsNonPrivateDataDirectory() {
         if OperatingSystem.IsWindows() { return }

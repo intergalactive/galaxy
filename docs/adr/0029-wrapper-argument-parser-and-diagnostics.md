@@ -30,6 +30,10 @@ before publishing output, changing the current directory, or starting a host.
   Only `memory` is available. `file`, `encrypted-file`, and `os-keychain`
   report S01-040 until those stores ship. Other supported options retain their
   documented values, including both proxy modes; their effects belong to launch.
+  An absolute `--data-dir` or `--config-source` containing U+0000 is rejected
+  before directory lookup with S01-036 or S01-039, respectively, even when
+  the prefix names an existing directory. A later `--data-dir` does not
+  mask a NUL in an earlier occurrence.
   A data directory must already exist and belong to the current user; on Unix
   its group and other permission bits must be clear. On macOS, those bits do
   not capture extended ACLs: the wrapper also rejects allow or inheritable

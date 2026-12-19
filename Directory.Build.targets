@@ -1,5 +1,15 @@
 <Project>
 
+  <!-- NuGet records RIDs per project, not per framework. Scope the RID restore
+       graph to the entry point's framework without changing build references. -->
+  <Target Name="_GalaxyScopeNativeEntryPointRidRestore"
+          BeforeTargets="_GetAllRestoreProjectPathItems"
+          Condition="'$(GalaxyNativeEntryPoint)' == 'true' and ('$(RuntimeIdentifier)' != '' or '$(RuntimeIdentifiers)' != '')">
+    <PropertyGroup>
+      <_GenerateRestoreGraphProjectEntryInputProperties>$(_GenerateRestoreGraphProjectEntryInputProperties);TargetFramework=$(TargetFramework)</_GenerateRestoreGraphProjectEntryInputProperties>
+    </PropertyGroup>
+  </Target>
+
   <!-- Resolve effective target RID, build form, and CI run ID after project files
        and publish profiles have been evaluated. -->
   <PropertyGroup>

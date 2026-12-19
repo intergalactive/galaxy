@@ -20,13 +20,16 @@ public class NativeCatalogTests {
     }
 
     @Theory
-    @InlineData("RuntimeIdentifiers")
-    @InlineData("RuntimeIdentifier")
-    public async func RuntimeRidRestoreOnlyIncludesNet11BaseAssets(ridProperty string) Task {
-        using let directory = TestTempDirectory("runtime-restore-graph")
-        let projectFile = Path.Combine(RepoPaths.FindRepoRoot(), "src", "galaxy-runtime", "galaxy-runtime.gsproj")
+    @InlineData("src", "galaxy-runtime", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("src", "galaxy-runtime", "win-arm64", "RuntimeIdentifier")
+    @InlineData("src", "Galaxy.Cli", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("src", "Galaxy.Cli", "win-arm64", "RuntimeIdentifier")
+    @InlineData("tools", "IdentityProbe", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("tools", "IdentityProbe", "win-arm64", "RuntimeIdentifier")
+    public async func NativeEntryPointRidRestoreOnlyIncludesNet11BaseAssets(group string, name string, rid string, ridProperty string) Task {
+        using let directory = TestTempDirectory("native-restore-graph")
+        let projectFile = Path.Combine(RepoPaths.FindRepoRoot(), group, name, "$name.gsproj")
         let graphPath = directory.ChildPath("restore.json")
-        let rid = RepoPaths.GetCurrentPortableRid()
         let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
             "msbuild", projectFile, "-t:GenerateRestoreGraphFile", "-nr:false",
             "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=${directory.Path}",
@@ -34,8 +37,8 @@ public class NativeCatalogTests {
         })
         using let graph = JsonDocument.Parse(File.ReadAllText(graphPath))
         let projects = graph.RootElement.GetProperty("projects")
-        for name in []string{"Galaxy.Base", "Galaxy.Base.Strings"} {
-            let project = projects.EnumerateObject().Single(entry -> Path.GetFileNameWithoutExtension(entry.Name) == name).Value
+        for library in []string{"Galaxy.Base", "Galaxy.Base.Strings"} {
+            let project = projects.EnumerateObject().Single(entry -> Path.GetFileNameWithoutExtension(entry.Name) == library).Value
             Assert.Equal("net11.0", project.GetProperty("frameworks").EnumerateObject().Single().Name)
             Assert.True(project.GetProperty("runtimes").TryGetProperty(rid, out _))
         }

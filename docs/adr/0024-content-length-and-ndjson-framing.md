@@ -92,12 +92,12 @@ dependency. Both framings use the envelope rules, writer and limits from
   keeps zero references, and ADR-0001's tier rule is amended accordingly. The
   JSON-RPC 2.0 standard `-32700` text `Parse error` is allowlisted for
   `Galaxy.Base` because it overlaps an ACP catalog label.
-- A RID-specific restore rooted at `galaxy-runtime` selects the executable's
-  `net11.0` framework throughout the restore graph. NuGet records RIDs at
-  project scope, so leaving the portable frameworks in this graph requests
-  their runtime packs too. Ordinary library and SDK restores still target all
-  their declared frameworks; build-time references and identity propagation
-  are unchanged.
+- The native publish entry points (`galaxy-runtime`, `Galaxy.Cli`, and
+  `IdentityProbe`) opt in to selecting `net11.0` throughout their RID-specific
+  restore graphs. NuGet records RIDs at project scope, so leaving the portable
+  frameworks in these graphs requests their runtime packs too. RID-less restores
+  and ordinary library and SDK restores still target all declared frameworks;
+  build-time references and identity propagation are unchanged.
 
 The [language-neutral framing vectors](../../conformance/vectors/framing/README.md)
 can also be run by SDK suites. Launch and dynamically added listeners can

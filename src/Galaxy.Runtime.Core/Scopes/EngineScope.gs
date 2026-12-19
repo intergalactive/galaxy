@@ -273,6 +273,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             directConnection = direct
             direct = nil
             closing = List[SessionScope](sessions)
+            if flushHostEvents {
+                for session in closing { session.HostEvents.ClosePreservingLogs() }
+            }
             connections = Connections.Snapshot()
         }
         rejectionClose.SetResult(Requests.Stop())

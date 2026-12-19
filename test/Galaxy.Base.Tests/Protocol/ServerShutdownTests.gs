@@ -121,6 +121,21 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public async func DirectServerDispatchChecksShutdownAdmission() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let direct = engine.OpenDirectConnection()
+        let ping Func[NativeDispatch] = () -> direct.Dispatch("ping", default(JsonElement), nil, CancellationToken.None)
+        let response = await Assert.IsType[NativeResult](ping()).Response.WaitAsync(watchdog)
+        Assert.Equal("pong", response.GetProperty("message").GetString())
+
+        engine.BeginShutdownPreparation()
+        let denied = Assert.Throws[StructuredRequestException](() -> { let _ = ping() })
+        Assert.Equal(-32000, denied.Error.Code)
+        let _ = Assert.IsType[NativeEngine](direct.Dispatch("status.get", default(JsonElement), nil, CancellationToken.None))
+    }
+
+    @Fact
     public async func AsyncDisposalJoinsSessionWorkAfterFinalizationFails() Task {
         let failure = InvalidOperationException("finalizer failed")
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RecordingHost(finish: (_ EngineScope) -> Task.FromException(failure))))
@@ -328,7 +343,8 @@ public class ServerShutdownTests {
         }
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
         Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
-        Assert.Equal(2, Volatile.Read(in disposals))
+        Assert.True(session.IsClosing)
+        Assert.Equal(1, Volatile.Read(in disposals))
     }
 
     @Fact
@@ -380,16 +396,21 @@ public class ServerShutdownTests {
         }
     }
 
-    @Fact
-    public async func SessionShutdownWaitsForSettlementAfterDisposerReturns() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SessionShutdownWaitsForSettlementAndDoesNotReleaseResourceTwice(retry bool) Task {
         let disposing = Signal()
         let settled = Signal()
         let release = Signal()
         let registrar = DrainFixture(Signal(), Signal(), Signal(), settled, release)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
         using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
+        using let cancel = CancellationTokenSource()
+        var disposals int32 = 0
         using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
-            disposing.SetResult()
+            disposals += 1
+            let _ = disposing.TrySetResult()
             settled.Task.WaitAsync(watchdog).GetAwaiter().GetResult()
             return Task.CompletedTask
         })
@@ -398,16 +419,24 @@ public class ServerShutdownTests {
         Assert.NotEqual(0U, connection)
         using let settlement = process.FindConnection(connection)!!.RegisterSettlement("fixture.dispose.settle", session.PublicId, JsonElement.Parse("1"))
         engine.FinishShutdownPreparation()
-        let started = TestLiveness.RunDedicated[Task](() -> session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None))
+        let started = TestLiveness.RunDedicated[Task](() -> session.ShutdownAsync(SessionShutdownKind.ServerShutdown, cancel.Token))
         try {
             await disposing.Task.WaitAsync(watchdog)
             await SendTrackedAsync(process, connection, RequestBody(1, "fixture.dispose.settle", "{\"sessionId\":\"leased\"}"))
             let shutdown = await started.WaitAsync(watchdog)
             Assert.False(session.IsClosing)
             Assert.False(shutdown.IsCompleted)
+            if retry { cancel.Cancel() }
             release.SetResult()
             Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
-            await shutdown.WaitAsync(watchdog)
+            if retry {
+                let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> shutdown.WaitAsync(watchdog))
+                Assert.False(session.IsClosing)
+                await session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None).WaitAsync(watchdog)
+            } else {
+                await shutdown.WaitAsync(watchdog)
+            }
+            Assert.Equal(1, disposals)
             Assert.True(session.IsClosing)
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
         } finally {
@@ -536,10 +565,29 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public func AuthenticatedAttachmentStartsANewOwnershipPeriod() {
+        let host = RecordingHost()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)))
+        using let first = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: first)
+        first.Dispose()
+        Assert.Equal([]string{"orphaned", "closed"}, host.Calls.ToArray())
+
+        using let replacement = engine.OpenConnection(tokenRequired: true)
+        let _ = replacement.AttachSession(session)
+        Assert.False(replacement.HasOwningAttachment(session))
+        replacement.MarkAuthenticated()
+        Assert.True(replacement.HasOwningAttachment(session))
+        replacement.Dispose()
+        Assert.Equal([]string{"orphaned", "closed", "orphaned", "closed"}, host.Calls.ToArray())
+    }
+
+    @Fact
     public async func HostFinalizationNotifiesOnlyTheLastOwnerAndFlushesAcceptedLogs() Task {
         let host = RecordingHost()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)), captureHostLogs: true)
         using let first = engine.OpenConnection(authenticated: true)
         using let second = engine.OpenConnection(authenticated: true)
         using let session = engine.OpenSession(CancellationToken.None, owner: first)
@@ -549,6 +597,7 @@ public class ServerShutdownTests {
         second.Dispose()
         Assert.Equal([]string{"closed", "orphaned", "closed"}, host.Calls.ToArray())
 
+        using let registration = session.HostEvents.Register(boundDelivery: false)
         using let origin = engine.HostEvents.EnterOrigin()
         using let releasePump = ManualResetEventSlim()
         let pumpBlocked = Signal()
@@ -560,6 +609,7 @@ public class ServerShutdownTests {
         try {
             await pumpBlocked.Task.WaitAsync(watchdog)
             Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("1"))))
+            Assert.True(session.TryPublishHostEvent("log", JsonElement.Parse("2")))
             shutdown = process.HostShutdownAsync(engine.ServerId)
             Assert.Null(process.FindServer(engine.ServerId))
             Assert.False(shutdown.IsCompleted)
@@ -570,6 +620,8 @@ public class ServerShutdownTests {
         let logs = engine.HostEvents.LogRecords!!
         Assert.True(logs.TryRead(out let record))
         Assert.Equal(1, record.Payload.GetInt32())
+        Assert.True(logs.TryRead(out let sessionRecord))
+        Assert.Equal(2, sessionRecord.Payload.GetInt32())
         Assert.False(await logs.WaitToReadAsync().AsTask().WaitAsync(watchdog))
     }
 

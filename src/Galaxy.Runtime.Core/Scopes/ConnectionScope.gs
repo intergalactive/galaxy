@@ -144,9 +144,14 @@ internal class ConnectionScope : IDisposable {
 
     internal func MarkAuthenticated() {
         lock Engine.SessionGate {
-            if phase == ConnectionPhase.Unauthenticated {
+            if phase == ConnectionPhase.Unauthenticated && closeReason == nil {
                 Volatile.Write(ref authenticated, true)
                 MoveTo(ConnectionPhase.Active)
+                if CanOwnForCleanupLocked() {
+                    for entry in attachments {
+                        if !entry.Value.Borrowed { entry.Key.OrphanNotifiedLocked = false }
+                    }
+                }
             }
         }
     }
@@ -446,6 +451,11 @@ internal class ConnectionScope : IDisposable {
     internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken) NativeDispatch {
         if session != nil && Engine.Router.FindInbound(method)?.Scope != "server" {
             return DispatchResolvedSession(method, args, session, token)
+        }
+        if IsDirect {
+            if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
+                throw StructuredRequestException(error)
+            }
         }
         if let route = Engine.Router.Resolve(this, method, session) {
             return route.Invoke(this, session, args, token)

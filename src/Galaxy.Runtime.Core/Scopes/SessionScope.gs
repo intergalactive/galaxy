@@ -28,6 +28,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var settlementsSealed bool
+    private var resourceReleased bool
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
@@ -99,11 +100,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
-        if settlementsSealed {
+        if settlementsSealed && !resourceReleased {
             // An unfinished session can receive settlements again on retry.
             lock Engine.SessionGate { settlements = AdmissionGate() }
         }
-        let failure = await CaptureDisposalFailureAsync(StartResourceDisposal(kind, token)).ConfigureAwait(false)
+        var failure ExceptionDispatchInfo? = nil
+        if !resourceReleased {
+            failure = await CaptureDisposalFailureAsync(StartResourceDisposal(kind, token)).ConfigureAwait(false)
+            resourceReleased = failure == nil
+        }
         settlementsSealed = true
         // The outer shutdown drain cutoff bounds this wait, not the initial cancellation.
         await settlements.RetireAsync(CancellationToken.None).ConfigureAwait(false)

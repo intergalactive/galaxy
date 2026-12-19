@@ -28,10 +28,11 @@ remain alive and retain control over final host release.
   disposal. When the disposer exits, seal that gate and drain its handlers
   before closing the session or releasing host resources. Close with
   `ServerShutdown`, continue past individual failures, and report the first.
-  Completed sessions are gone; unfinished sessions can be retried. When
-  closing a session, transfer its pending logs to the host pump. After the
-  host's shutdown stage, use a queue barrier to drain pending events and logs
-  without stopping the pump. Cache only a successful result.
+  Completed sessions are gone; unfinished sessions can be retried. Once a
+  resource is released successfully, retries skip its disposer. When closing
+  a session, transfer its pending logs to the host pump. After the host's
+  shutdown stage, use a queue barrier to drain pending events and logs without
+  stopping the pump. Cache only a successful result.
 - The ordered writer signals `ServerShutdown.ReplyFlushed` only after a
   successful shutdown response reaches the sink and its flush completes. A
   failed write does not signal it. No listener or process-exit policy lives in
@@ -44,9 +45,10 @@ remain alive and retain control over final host release.
   Other calls that wait for teardown must run outside engine-owned work.
   Async disposal waits for finalization before starting drain waits and reports
   a finalizer failure only after joining the drains.
-  An explicit host shutdown seals the pump and flushes accepted logs. Plain
-  disposal still cancels the pump. There is no separate process-log sink or
-  telemetry owner to flush yet.
+  An explicit host shutdown transfers pending logs from remaining sessions
+  before sealing the pump and flushing accepted logs. Plain disposal still
+  cancels the pump. There is no separate process-log sink or telemetry owner
+  to flush yet.
 - `ServerShutdownAsync` shares the operation and anchors its 30-second
   deadline and 35-second drain cutoff to one monotonic start. The deadline
   callback races completion. If it wins, it arms the original 35-second cutoff

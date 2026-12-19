@@ -3,12 +3,16 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Galaxy.Base.Protocol;
 using Galaxy.Sdk;
+
+if (args is ["--linux-spawn-with-lowered-nofile"] && OperatingSystem.IsLinux())
+    return await ProbeSpawnWithLoweredLimitAsync();
 
 var options = new GalaxyClientOptions
 {
@@ -99,6 +103,7 @@ static async Task ProbeEngineAsync()
         if (!(await call.WaitAsync(deadline.Token)).GetBoolean())
             throw new InvalidOperationException("Unexpected outbound call result.");
     }
+
     finally
     {
         toSdk.Writer.Complete();
@@ -110,4 +115,45 @@ static async Task ProbeEngineAsync()
             fromSdk.Reader.Complete();
         }
     }
+}
+
+static async Task<int> ProbeSpawnWithLoweredLimitAsync()
+{
+    const int openFileLimit = 7;
+    if (LinuxProbe.GetLimit(openFileLimit, out var limits) != 0 || limits.Current <= 64)
+        throw new InvalidOperationException("The Linux spawn probe needs a soft descriptor limit above 64.");
+    limits.Current = (nuint)Math.Min(1024UL, (ulong)limits.Current - 1);
+    if (LinuxProbe.SetLimit(openFileLimit, ref limits) != 0)
+        throw new InvalidOperationException("Could not lower the probe's soft descriptor limit.");
+
+    using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In, HandleInheritability.None);
+    var output = pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    var launch = new SdkProcessLaunch("/bin/echo", ["spawned"], false);
+    var pid = launch.SpawnUnix(output, output, -1, false);
+    pipe.DisposeLocalCopyOfClientHandle();
+    using var reader = new StreamReader(pipe);
+    var text = await reader.ReadToEndAsync();
+    int result, status;
+    do { result = LinuxProbe.Wait(pid, out status, 0); }
+    while (result == -1 && Marshal.GetLastPInvokeError() == 4);
+    return result == pid && status == 0 && text == "spawned\n" ? 0 : 1;
+}
+
+file static class LinuxProbe
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FileLimit
+    {
+        internal nuint Current;
+        internal nuint Maximum;
+    }
+
+    [DllImport("libc", EntryPoint = "getrlimit", SetLastError = true)]
+    internal static extern int GetLimit(int resource, out FileLimit limit);
+
+    [DllImport("libc", EntryPoint = "setrlimit", SetLastError = true)]
+    internal static extern int SetLimit(int resource, ref FileLimit limit);
+
+    [DllImport("libc", EntryPoint = "waitpid", SetLastError = true)]
+    internal static extern int Wait(int pid, out int status, int flags);
 }

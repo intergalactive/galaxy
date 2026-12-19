@@ -42,7 +42,7 @@ internal class SdkProcessLaunch {
     }
 
     // The launcher supplies live, close-on-exec child pipe ends above fd 2 and owns reaping.
-    internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1) int32 {
+    internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true) int32 {
         let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
         if !mac && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
             throw PlatformNotSupportedException()
@@ -67,13 +67,14 @@ internal class SdkProcessLaunch {
             try {
                 Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
                 Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
-                return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, stdinFd)
+                return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
             } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
         } finally { Marshal.FreeHGlobal(attributes) }
     }
 
     private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
-                                  environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32) int32 {
+                                  environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32,
+                                  useLinuxCloseFrom bool) int32 {
         let actions = Marshal.AllocHGlobal(512)
         try {
             Check(SdkUnixSpawn.ActionsInit(actions), "posix_spawn_file_actions_init")
@@ -87,7 +88,7 @@ internal class SdkProcessLaunch {
                 Check(SdkUnixSpawn.Dup(actions, stdoutFd, 1), "posix_spawn_file_actions_adddup2")
                 Check(SdkUnixSpawn.Dup(actions, stderrFd, 2), "posix_spawn_file_actions_adddup2")
                 if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
-                    SdkUnixSpawn.CloseLinuxDescriptors(actions)
+                    SdkUnixSpawn.CloseLinuxDescriptors(actions, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
                 }
                 if StartInfo.WorkingDirectory.Length != 0 {
                     using let directory = SdkNativeStringVector([]string{StartInfo.WorkingDirectory})
@@ -139,6 +140,9 @@ internal class SdkNativeStringVector : IDisposable {
 internal shared class SdkUnixSpawn {
     private let mac bool = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
     private const OpenFileLimit int32 = 7 // Linux RLIMIT_NOFILE
+    private const GetDescriptorFlags int32 = 1 // Linux F_GETFD
+    private const CloseOnExec int32 = 1 // Linux FD_CLOEXEC
+    private const BadDescriptor int32 = 9 // Linux EBADF
 
     internal func AttrInit(attrs nint) int32 -> mac ? MacAttrInit(attrs) : LinuxAttrInit(attrs)
     internal func AttrDestroy(attrs nint) int32 -> mac ? MacAttrDestroy(attrs) : LinuxAttrDestroy(attrs)
@@ -155,31 +159,62 @@ internal shared class SdkUnixSpawn {
     internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32 ->
         mac ? MacSpawn(out pid, file, actions, attrs, argv, envp) : LinuxSpawn(out pid, file, actions, attrs, argv, envp)
 
-    internal func CloseLinuxDescriptors(actions nint) {
-        try {
-            CheckCloseAction(LinuxCloseFrom(actions, 3))
-            return
-        } catch (EntryPointNotFoundException) {
-            // musl 1.2.5 has addclose but not addclosefrom.
+    internal func CloseLinuxDescriptors(actions nint, stdoutFd int32, stderrFd int32, stdinFd int32, useCloseFrom bool) {
+        if useCloseFrom {
+            try {
+                CheckCloseAction(LinuxCloseFrom(actions, 3))
+                return
+            } catch (EntryPointNotFoundException) {
+                // Older glibc and musl have addclose but not addclosefrom.
+            }
         }
         if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
             throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
         }
-        // Cover all slots up to the hard limit, including descriptors another thread
-        // opens between preparation and spawn. A lowered limit can leave higher FDs open.
-        let upper = int32(Math.Min(uint64(limits.Maximum), uint64(int32.MaxValue)))
-        let above = List[int32]()
-        for path in Directory.EnumerateFileSystemEntries("/proc/self/fd") {
-            if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) &&
-                fd >= 3 && fd >= upper {
-                above.Add(fd)
+        // glibc rejects addclose at or above the current (soft) limit, even for an open fd.
+        let upper = int32(Math.Min(uint64(limits.Current), uint64(int32.MaxValue)))
+        let descriptors = SnapshotLinuxDescriptors(upper)
+        if descriptors == nil {
+            for var fd = upper - 1; fd >= 3; fd-- {
+                AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd)
             }
+            return
         }
-        above.Sort()
-        for var index = above.Count - 1; index >= 0; index-- { CheckCloseAction(LinuxClose(actions, above[index])) }
-        // Descending order lets musl relocate its private spawn error pipe to a
-        // slot already visited, rather than repeatedly moving it up to the limit.
-        for var fd = upper - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
+        descriptors.Sort()
+        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
+        for var index = descriptors.Count - 1; index >= 0; index-- {
+            AddLinuxCloseIfInherited(actions, descriptors[index], stdoutFd, stderrFd, stdinFd)
+        }
+    }
+
+    private func SnapshotLinuxDescriptors(upper int32) List[int32]? {
+        try {
+            let descriptors = List[int32]()
+            for path in Directory.GetFileSystemEntries("/proc/self/fd") {
+                if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) &&
+                    fd >= 3 && fd < upper {
+                    descriptors.Add(fd)
+                }
+            }
+            return descriptors
+        }
+        catch (IOException) { return nil }
+        catch (UnauthorizedAccessException) { return nil }
+    }
+
+    private func AddLinuxCloseIfInherited(actions nint, fd int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
+        if fd == stdoutFd || fd == stderrFd || fd == stdinFd || !IsLinuxInheritable(fd) { return }
+        let status = LinuxClose(actions, fd)
+        if status == BadDescriptor && !IsLinuxInheritable(fd) { return }
+        CheckCloseAction(status)
+    }
+
+    private func IsLinuxInheritable(fd int32) bool {
+        let flags = LinuxDescriptorFlags(fd, GetDescriptorFlags)
+        if flags >= 0 { return (flags & CloseOnExec) == 0 }
+        let error = Marshal.GetLastWin32Error()
+        if error == BadDescriptor { return false }
+        throw Win32Exception(error, "Could not inspect a Linux SDK child descriptor.")
     }
 
     private func CheckCloseAction(status int32) {
@@ -208,6 +243,8 @@ internal shared class SdkUnixSpawn {
     private func LinuxClose(actions nint, fd int32) int32;
     @DllImport("libc", EntryPoint: "getrlimit", SetLastError: true)
     private func LinuxGetLimit(resource int32, out limits SdkLinuxFileLimit) int32;
+    @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
+    private func LinuxDescriptorFlags(fd int32, command int32) int32;
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func LinuxChdir(actions nint, directory nint) int32;
     @DllImport("libc", EntryPoint: "posix_spawn")

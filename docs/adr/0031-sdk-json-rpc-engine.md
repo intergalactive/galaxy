@@ -116,13 +116,16 @@ the child pipe ends and owns reaping. The spawn primitive uses
 `POSIX_SPAWN_SETPGROUP` with group zero so the child's PID is its group ID.
 It requires a resolved executable path and does not change the parent's
 working directory. Without a stdin pipe the child reads from `/dev/null`.
-After remapping stdio, macOS uses the spawn
-close-on-exec default and Linux closes every other descriptor in the child.
-Linux uses the libc close-from action when available; the musl fallback
-adds descending close actions for the entire hard-limit range and any
-open descriptors above a lowered limit. Unlike a snapshot of ordinary
-open descriptors, the range also covers concurrent host opens. If the
-isolation actions cannot be installed, launch fails without spawning.
+After remapping stdio, macOS uses the spawn close-on-exec default and
+Linux uses the libc close-from action when available. Older glibc and musl
+instead snapshot `/proc/self/fd`, or scan below the soft `RLIMIT_NOFILE`
+when `/proc` is unavailable. The fallback adds close actions only for
+open, inheritable descriptors below that limit, excluding the stdio
+sources (which are already close-on-exec). glibc rejects actions at or
+above the soft limit. The fallback can inherit descriptors that were
+already above a lowered soft limit, or that another thread opened
+without close-on-exec during launch. Hosts using the fallback should
+open unrelated descriptors with close-on-exec atomically.
 
 The launcher owns the stderr pump and supplies cancellation-aware read and
 echo endpoints. The pump runs during the child's lifetime. Once the launcher

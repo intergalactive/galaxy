@@ -4,6 +4,7 @@ import Galaxy.Sdk
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
@@ -42,6 +43,24 @@ public class SdkProcessLaunchTests {
         let empty = SdkProcessLaunch("galaxy-runtime", Array.Empty[string](), true, Dictionary[string, string]())
         Assert.Empty(empty.StartInfo.Environment)
         Assert.True(empty.StartInfo.RedirectStandardInput)
+    }
+
+    @Fact
+    public async func LinuxLegacySpawnWorksWithASoftLimitBelowTheHardLimit() Task {
+        if !OperatingSystem.IsLinux() { return }
+        let start = ProcessStartInfo{
+            FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            UseShellExecute: false, RedirectStandardError: true
+        }
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"))
+        start.ArgumentList.Add("--linux-spawn-with-lowered-nofile")
+        using let probe = Process.Start(start) ?? throw InvalidOperationException("Could not start the Linux spawn probe.")
+        try {
+            await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(probe.ExitCode == 0, await probe.StandardError.ReadToEndAsync())
+        } finally {
+            if !probe.HasExited { probe.Kill(entireProcessTree: true) }
+        }
     }
 
     @Fact

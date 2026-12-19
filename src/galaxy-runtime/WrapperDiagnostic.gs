@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base
+import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Runtime
@@ -28,7 +29,9 @@ internal class WrapperDiagnostic {
         let text = if let name = slotName {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, slotValue)
             let escaped = Escape(value)
-            let safe = if escaped == value { escaped } else { RuntimeCore.RedactDiagnostic(RuntimeHost.Process, escaped) }
+            let safe = if escaped != value && RuntimeCore.RedactDiagnostic(RuntimeHost.Process, escaped) != escaped {
+                RedactionFilter.Marker
+            } else { escaped }
             InterfaceStrings.Format(Id, variant, []StringSlot{StringSlot(name, safe)})
         } else {
             InterfaceStrings.Format(Id, variant)

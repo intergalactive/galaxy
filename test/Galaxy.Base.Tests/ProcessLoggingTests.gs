@@ -241,12 +241,16 @@ public class ProcessLoggingTests {
     }
 
     @Fact
-    public func WrapperDiagnosticsRedactSecretsFormedBySlotEscaping() {
-        using let lease = RuntimeHost.Process.Redaction.Register("escaped-wrapper\\nsecret")
+    public func WrapperDiagnosticsMaskSlotsWithoutSplittingEscapes() {
+        using let lease = RuntimeHost.Process.Redaction.Register("nwrapper-escape-canary\\nsecond")
         using let stderr = StringWriter()
-        let _ = WrapperDiagnostic("S01-027", "error", "before escaped-wrapper\nsecret after", 2).Report(stderr)
-        Assert.Equal("galaxy-runtime: Native runtime process file logging disabled: before ****** after" +
-            Environment.NewLine, stderr.ToString())
+        let _ = WrapperDiagnostic("S01-027", "error", "before\nwrapper-escape-canary\nsecond after", 2).Report(stderr)
+        let prefix = "galaxy-runtime: Native runtime process file logging disabled: "
+        let line = stderr.ToString()
+        Assert.StartsWith(prefix, line)
+        let slot = line.Substring(prefix.Length, line.Length - prefix.Length - Environment.NewLine.Length)
+        using let decoded = JsonDocument.Parse("\"" + slot + "\"")
+        Assert.Equal("******", decoded.RootElement.GetString())
     }
 
     @Fact

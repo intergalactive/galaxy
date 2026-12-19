@@ -29,10 +29,12 @@ internal class MatchBudget {
 internal class JsonRedactor {
     private const JsonDepthLimit int32 = 64
     private let index MatcherSnapshot
+    private let logFields bool
     private let binaryPaths HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal init(index MatcherSnapshot, paths IEnumerable[string]?) {
+    internal init(index MatcherSnapshot, paths IEnumerable[string]?, logFields bool = false) {
         this.index = index
+        this.logFields = logFields
         if let pointers = paths {
             for path in pointers {
                 if !path.StartsWith("/", StringComparison.Ordinal) {
@@ -45,6 +47,16 @@ internal class JsonRedactor {
 
     internal func Redact(element JsonElement) string {
         return Encode(element, 0, nil)
+    }
+
+    internal func RedactLogText(text string) string {
+        try {
+            return StringValue(text, 0, MatchBudget())
+        } catch (RedactionLimitException) {
+            return RedactionFilter.Marker
+        } catch (InvalidOperationException) {
+            return RedactionFilter.Marker
+        }
     }
 
     private func Encode(element JsonElement, depth int32, budget MatchBudget?) string {
@@ -63,7 +75,12 @@ internal class JsonRedactor {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
-                    writer.WritePropertyName(field.Name)
+                    if logFields {
+                        let name = SafeName(field.Name, budget ?? MatchBudget())
+                        writer.WritePropertyName(name)
+                    } else {
+                        writer.WritePropertyName(field.Name)
+                    }
                     var child string? = nil
                     if let parent = path {
                         child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
@@ -103,7 +120,28 @@ internal class JsonRedactor {
                     }
                 }
             }
+            case JsonValueKind.Number {
+                if logFields && HasMatch(element.GetRawText()) {
+                    writer.WriteStringValue(RedactionFilter.Marker)
+                } else {
+                    element.WriteTo(writer)
+                }
+            }
             default { element.WriteTo(writer) }
+        }
+    }
+
+    private func SafeName(name string, budget MatchBudget) string {
+        try {
+            let safe = index.Redact(ProxyLogRedaction.Mask(name, budget), budget)
+            if HasMatch(JsonEncodedText.Encode(safe).ToString()) {
+                budget.Count()
+                return RedactionFilter.Marker
+            }
+            return safe
+        } catch (RedactionLimitException) {
+            budget.Count()
+            return RedactionFilter.Marker
         }
     }
 
@@ -158,7 +196,7 @@ internal class JsonRedactor {
                 }
             }
         }
-        return index.Redact(text, budget)
+        return index.Redact(if logFields { ProxyLogRedaction.Mask(text, budget) } else { text }, budget)
     }
 
     private func HasMatch(text string) bool {

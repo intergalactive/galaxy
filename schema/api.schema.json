@@ -101,6 +101,10 @@
         },
         "allOf": [
           {
+            "if": { "properties": { "kind": { "const": "log" } } },
+            "then": { "properties": { "payload": { "$ref": "#/definitions/RuntimeLogRecord" } } }
+          },
+          {
             "if": { "properties": { "kind": { "enum": ["remote_pairing_request", "ahp_pairing_request"] } } },
             "then": {
               "properties": {
@@ -144,6 +148,23 @@
     }
   },
   "definitions": {
+    "RuntimeLogRecord": {
+      "type": "object",
+      "required": ["level", "target", "message", "fields", "timestampMs"],
+      "additionalProperties": false,
+      "properties": {
+        "level": { "type": "string", "enum": ["error", "warn", "info", "debug", "trace"] },
+        "target": { "type": "string" },
+        "message": { "type": "string" },
+        "fields": { "type": "object", "x-raw-json": true },
+        "timestampMs": { "type": "integer", "format": "int64" },
+        "sessionId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "sessionEvent": { "type": "boolean" },
+        "sessionMessage": { "type": "string" },
+        "sessionPersist": { "type": "boolean" }
+      }
+    },
     "JsonRpcError": {
       "type": "object",
       "required": ["code", "message"],

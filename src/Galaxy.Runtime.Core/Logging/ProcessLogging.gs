@@ -1,0 +1,190 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.IO
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
+import System
+import System.Globalization
+import System.IO
+import System.Text.Json
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+
+internal class ProcessLogging {
+    private let gate object = Object()
+    private let redaction RedactionFilter
+    private let inSink AsyncLocal[bool] = AsyncLocal[bool]()
+    private var stderr StderrLogSink? = nil
+    private var file ProcessFileLogSink? = nil
+    private var fileDebug bool = false
+    private var captureHost int32 = 0
+    private var ceiling int32 = RuntimeLogLevels.Rank(RuntimeLogLevel.Info)
+    private var dropped int64 = 0
+
+    internal init(redaction RedactionFilter) { this.redaction = redaction }
+
+    internal prop DroppedCount int64 -> Interlocked.Read(in dropped)
+    internal func Drop() { let _ = Interlocked.Increment(ref dropped) }
+    internal func SetCeiling(level RuntimeLogLevel) { Volatile.Write(ref ceiling, RuntimeLogLevels.Rank(level)) }
+    internal func TryRegisterHostSink() bool -> Interlocked.CompareExchange(ref captureHost, 1, 0) == 0
+
+    internal func TryRegisterStderr(writer TextWriter) bool {
+        lock gate {
+            if stderr != nil { return false }
+            Volatile.Write(ref stderr, StderrLogSink(writer, inSink, Drop))
+            return true
+        }
+    }
+
+    internal func TryConfigureFile(dataDirectory string, logDirectory string?, daemon bool,
+                                  knobs EnvironmentKnobRegistry, clock TimeProvider,
+                                  out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil) bool {
+        sink = nil
+        if Volatile.Read(in ceiling) == 0 || (!knobs.ReadRuntimeProcessFileLogging() && !daemon) { return false }
+        lock gate {
+            if file != nil { return false }
+            fileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
+            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock)
+            let created = ProcessFileLogSink(files, clock, Drop, pidAlive ?? (pid -> ProcessLogFiles.IsProcessAlive(pid)))
+            Volatile.Write(ref file, created)
+            sink = created
+            return true
+        }
+    }
+
+    internal func StopStderrAsync() Task {
+        if let sink = Volatile.Read(in stderr) { return sink.StopAsync() }
+        return Task.CompletedTask
+    }
+
+    internal func ReportDeliveryError(target string, error Exception, clock TimeProvider) {
+        try {
+            let kind = JsonEncodedText.Encode(error.GetType().Name).ToString()
+            Write(RuntimeLogLevel.Error, target, "Delivery failed.", JsonElement.Parse("{\"errorType\":\"$kind\"}"), clock: clock)
+        } catch (Exception) {
+            Drop()
+        }
+    }
+
+    internal func Write(level RuntimeLogLevel, target string, message string = "", fields JsonElement = default(JsonElement),
+                        engine EngineScope? = nil, clock TimeProvider? = nil) {
+        try {
+            let rank = RuntimeLogLevels.Rank(level)
+            let global = Volatile.Read(in ceiling)
+            if rank == 0 || global == 0 { return }
+            let fileSink = Volatile.Read(in file)
+            let fileEnabled = fileSink != nil && rank <= (if fileDebug { int32(RuntimeLogLevel.Debug) } else { global })
+            if !fileEnabled && rank > global { return }
+            if inSink.Value {
+                Drop()
+                return
+            }
+
+            let eventFields = if fields.ValueKind == JsonValueKind.Object { fields } else { emptyFields }
+            let sessionId = TextField(eventFields, "session_id")
+            let processSink = if rank <= global { Volatile.Read(in stderr) } else { nil }
+            let host = if rank <= global && sessionId != nil && Volatile.Read(in captureHost) != 0 &&
+                engine != nil && Object.ReferenceEquals(engine.Process.Logging, this) { engine.HostEvents } else { nil }
+            if host == nil && processSink == nil && !fileEnabled {
+                Drop()
+                return
+            }
+            let time = (clock ?? engine?.Clock ?? TimeProvider.System).GetUtcNow()
+            let name = levelNames[rank]
+            let safeMessage = redaction.RedactLogText(message)
+            let safeFields = if eventFields.GetPropertyCount() == 0 { emptyFields } else { redaction.RedactLogFields(eventFields) }
+            if processSink != nil || fileEnabled {
+                let text = OneLine(safeMessage)
+                let suffix = if safeFields.GetPropertyCount() == 0 { "" } else { " " + safeFields.GetRawText() }
+                let line = "${time.ToString("O", CultureInfo.InvariantCulture)} [${categories[rank]}] $text$suffix\n"
+                if processSink != nil && !processSink.TryOffer(line) { Drop() }
+                if fileEnabled && !fileSink!!.TryOffer(line) { Drop() }
+            }
+            if host != nil {
+                let record = RuntimeLogRecord{
+                    Level: RuntimeLogRecordLevel(name), Target: redaction.RedactLogText(target), Message: safeMessage,
+                    Fields: safeFields, TimestampMs: time.ToUnixTimeMilliseconds(), SessionId: SafeText(sessionId),
+                    AgentId: SafeText(TextField(eventFields, "agent_id")),
+                    SessionEvent: BoolField(eventFields, "session_event"),
+                    SessionMessage: SafeText(TextField(eventFields, "session_message")),
+                    SessionPersist: BoolField(eventFields, "session_persist")
+                }
+                let payload = JsonSerializer.SerializeToElement(record, RpcJsonContext.Default.RuntimeLogRecord)
+                if !host.TryPublishRuntimeLog(sessionId!!, record.SessionId!!, payload) { Drop() }
+            }
+        } catch (Exception) {
+            Drop()
+        }
+    }
+
+    private func SafeText(value string?) string? -> if value == nil { nil } else { redaction.RedactLogText(value) }
+
+    shared {
+        private let emptyFields JsonElement = JsonElement.Parse("{}")
+        private let levelNames []string = []string{"none", "error", "warn", "info", "debug", "trace"}
+        private let categories []string = []string{"LOG", "ERROR", "WARNING", "INFO", "DEBUG", "DEBUG"}
+
+        private func TextField(fields JsonElement, name string) string? ->
+            if fields.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
+
+        private func BoolField(fields JsonElement, name string) bool? {
+            if fields.TryGetProperty(name, out let field) {
+                if field.ValueKind == JsonValueKind.True { return true }
+                if field.ValueKind == JsonValueKind.False { return false }
+            }
+            return nil
+        }
+
+        private func OneLine(text string) string -> text.Replace("\r", "\\r").Replace("\n", "\\n")
+            .Replace("\u0085", "\\u0085").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029")
+    }
+}
+
+internal class StderrLogSink {
+    private let queue Channel[string] = Channel.CreateBounded[string](BoundedChannelOptions(64))
+    private let writer TextWriter
+    private let inSink AsyncLocal[bool]
+    private let dropped Action
+    private let worker Task
+    private var queuedChars int64
+
+    internal init(writer TextWriter, inSink AsyncLocal[bool], dropped Action) {
+        this.writer = writer
+        this.inSink = inSink
+        this.dropped = dropped
+        worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
+    }
+
+    internal func TryOffer(line string) bool {
+        let size = int64(line.Length)
+        if Interlocked.Add(ref queuedChars, size) <= 2 * ProcessLogFiles.SegmentBytes && queue.Writer.TryWrite(line) {
+            return true
+        }
+        let _ = Interlocked.Add(ref queuedChars, -size)
+        return false
+    }
+
+    internal func StopAsync() Task {
+        let _ = queue.Writer.TryComplete()
+        return worker
+    }
+
+    private async func DrainAsync() Task {
+        while await queue.Reader.WaitToReadAsync().ConfigureAwait(false) {
+            while queue.Reader.TryRead(out let line) {
+                let _ = Interlocked.Add(ref queuedChars, -int64(line.Length))
+                try {
+                    inSink.Value = true
+                    writer.Write(line)
+                    writer.Flush()
+                } catch (Exception) {
+                    dropped()
+                } finally {
+                    inSink.Value = false
+                }
+            }
+        }
+    }
+}

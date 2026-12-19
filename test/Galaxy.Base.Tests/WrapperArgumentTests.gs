@@ -376,7 +376,7 @@ public class WrapperArgumentTests {
         Assert.Equal(id, diagnostic!!.Id)
         using let stdout = StringWriter()
         using let stderr = StringWriter()
-        Assert.Equal(1, WrapperCommand.Run(args, stdout, stderr))
+        Assert.Equal(1, WrapperCommand.RunAsync(args, stdout, stderr).GetAwaiter().GetResult())
         Assert.Empty(stdout.ToString())
         Assert.Equal("galaxy-runtime: $expected" + Environment.NewLine, stderr.ToString())
     }

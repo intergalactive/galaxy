@@ -7,7 +7,7 @@ import System.Collections.Immutable
 public enum SecretStoreKind { Memory, File, EncryptedFile, OsKeychain }
 public enum SecretStoreKeyKind { Dpapi, FileDescriptor, File }
 public enum ProxyMode { Environment, Ambient }
-public enum RuntimeLogLevel { Info, None, Error, Warn, Debug, Trace }
+public enum RuntimeLogLevel { None, Error, Warn, Info, Debug, Trace }
 public enum ReplayMode { Replay, Record, Rerecord }
 
 public sealed class SecretStoreKeySource {

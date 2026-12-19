@@ -1,0 +1,125 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.IO
+import System
+import System.IO
+import System.Text
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+
+internal class ProcessFileLogSink {
+    shared {
+        private let Idle TimeSpan = TimeSpan.FromMilliseconds(2)
+        private let MaxDelay TimeSpan = TimeSpan.FromMilliseconds(25)
+        private let heartbeatInterval TimeSpan = TimeSpan.FromMinutes(15)
+        private let marker []uint8 = Encoding.UTF8.GetBytes("\n[oversized log batch truncated]\n")
+    }
+    private let files ProcessLogFiles
+    private let clock TimeProvider
+    private let dropped Action
+    private let queue Channel[string] = Channel.CreateBounded[string](BoundedChannelOptions(256))
+    private let worker Task
+    private let prune Task
+    private let heartbeat ITimer
+    private var queuedChars int64
+
+    internal init(files ProcessLogFiles, clock TimeProvider, dropped Action, pidAlive Func[int32, bool]) {
+        this.files = files
+        this.clock = clock
+        this.dropped = dropped
+        heartbeat = clock.CreateTimer((_) -> Touch(), nil, heartbeatInterval, heartbeatInterval)
+        worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
+        prune = HostEventWorkers.Start(() -> Task.Run(() -> files.Prune(pidAlive)))
+    }
+
+    internal prop ActivePath string -> files.ActivePath
+    internal prop RetentionCompletion Task -> prune
+
+    internal func TryOffer(line string) bool {
+        // A longer UTF-16 prefix cannot fit in a segment even as ASCII.
+        let candidate = if line.Length > ProcessLogFiles.SegmentBytes {
+            line.Substring(0, ProcessLogFiles.SegmentBytes + 1)
+        } else { line }
+        let length = int64(candidate.Length)
+        let total = Interlocked.Add(ref queuedChars, length)
+        if total <= 2 * ProcessLogFiles.SegmentBytes && queue.Writer.TryWrite(candidate) { return true }
+        let _ = Interlocked.Add(ref queuedChars, -length)
+        return false
+    }
+
+    internal func StopAsync() Task {
+        let _ = queue.Writer.TryComplete()
+        heartbeat.Dispose()
+        return Task.WhenAll(worker, prune)
+    }
+
+    private func Touch() {
+        try { files.Heartbeat() } catch (Exception) {}
+    }
+
+    private async func DrainAsync() Task {
+        while await queue.Reader.WaitToReadAsync().ConfigureAwait(false) {
+            let start = clock.GetTimestamp()
+            using let batch = MemoryStream()
+            var overflow = false
+            var count = 0
+            while true {
+                if queue.Reader.TryRead(out let line) {
+                    let _ = Interlocked.Add(ref queuedChars, -int64(line.Length))
+                    if !overflow {
+                        overflow = !AddLine(batch, line)
+                        if !overflow { count++ }
+                    }
+                    if overflow { dropped() }
+                    if clock.GetElapsedTime(start) >= MaxDelay { break }
+                    continue
+                }
+                let remaining = MaxDelay - clock.GetElapsedTime(start)
+                if remaining <= TimeSpan.Zero { break }
+                if !await WaitForMoreAsync(if remaining < Idle { remaining } else { Idle }).ConfigureAwait(false) { break }
+            }
+            try {
+                Flush(batch)
+            } catch (Exception) {
+                for var i = 0; i < count; i++ { dropped() }
+            }
+        }
+    }
+
+    private async func WaitForMoreAsync(delay TimeSpan) Task[bool] {
+        using let timeout = CancellationTokenSource(delay, clock)
+        try {
+            return await queue.Reader.WaitToReadAsync(timeout.Token).ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            return false
+        }
+    }
+
+    private func Flush(batch MemoryStream) ->
+        files.Append(batch.GetBuffer().AsSpan(0, int32(batch.Length)))
+
+    private func AddLine(batch MemoryStream, line string) bool {
+        let available = ProcessLogFiles.SegmentBytes - int32(batch.Length)
+        let size = Encoding.UTF8.GetByteCount(line)
+        if size <= available {
+            let bytes = Encoding.UTF8.GetBytes(line)
+            batch.Write(bytes)
+            return true
+        }
+        let prefixLimit = ProcessLogFiles.SegmentBytes - marker.Length
+        if batch.Length > prefixLimit {
+            let buffer = batch.GetBuffer()
+            var end = prefixLimit
+            while (buffer[end] & 0xC0) == 0x80 { end-- }
+            batch.SetLength(end)
+            batch.Position = end
+        } else {
+            let prefix = [prefixLimit - int32(batch.Length)]uint8
+            Encoding.UTF8.GetEncoder().Convert(line.AsSpan(), prefix.AsSpan(), true, out _, out let used, out _)
+            batch.Write(prefix.AsSpan(0, used))
+        }
+        batch.Write(marker)
+        return false
+    }
+}

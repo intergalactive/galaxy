@@ -1,0 +1,301 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.IO
+import Galaxy.Base.Time
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Host
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class ProcessLoggingTests {
+    private let watchdog TimeSpan = TimeSpan.FromSeconds(15)
+
+    @Fact
+    public func ConfigurationResolvesAliasesAndHonorsBothEnablementGates() {
+        let aliases = [](string, RuntimeLogLevel){
+            ("none", RuntimeLogLevel.None), ("off", RuntimeLogLevel.None), ("silent", RuntimeLogLevel.None),
+            ("error", RuntimeLogLevel.Error), ("warn", RuntimeLogLevel.Warn), ("warning", RuntimeLogLevel.Warn),
+            ("info", RuntimeLogLevel.Info), ("default", RuntimeLogLevel.Info),
+            ("debug", RuntimeLogLevel.Debug), ("verbose", RuntimeLogLevel.Debug),
+            ("trace", RuntimeLogLevel.Trace), ("all", RuntimeLogLevel.Trace)
+        }
+        for (alias, level) in aliases { Assert.Equal(level, RuntimeLogLevels.Parse(alias)) }
+        using let dir = TestTempDirectory("logging-options")
+        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", dir.Path, "--log-dir="})
+        Assert.Null(error)
+        Assert.Null(plan!!.LogDirectory)
+        Assert.Equal(RuntimeLogLevel.Info, RuntimeLogLevels.Resolve(plan!!.LogLevel))
+        Assert.Equal(RuntimeLogLevel.Error, RuntimeLogLevels.Resolve(plan!!.LogLevel, "error"))
+        Assert.Equal(RuntimeLogLevel.Warn, RuntimeLogLevels.Resolve(RuntimeLogLevel.Warn, "debug"))
+
+        let clock = ManualTimeProvider()
+        let logger = NewProcess().Logging
+        let env = LogEnv("true")
+        Assert.False(logger.TryConfigureFile(dir.Path, nil, false, env, clock, out _))
+        Assert.False(Directory.Exists(dir.ChildPath("logs")))
+        logger.SetCeiling(RuntimeLogLevel.None)
+        Assert.False(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out _))
+        Assert.False(Directory.Exists(dir.ChildPath("logs")))
+        logger.SetCeiling(RuntimeLogLevel.Info)
+        Assert.True(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out let daemonFile))
+        Assert.False(logger.TryConfigureFile(dir.Path, nil, true, env, clock, out _))
+        Finish(daemonFile.StopAsync())
+    }
+
+    @Fact
+    public async func FileDebugDoesNotRaiseTheProcessCeilingAndSpanSessionIdsDoNotRoute() Task {
+        using let dir = TestTempDirectory("logging-levels")
+        let clock = ManualTimeProvider()
+        let process = NewProcess()
+        let logger = process.Logging
+        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", dir.Path, "--log-level", "warn"})
+        Assert.Null(error)
+        logger.SetCeiling(RuntimeLogLevels.Resolve(plan!!.LogLevel))
+        using let stderr = StringWriter()
+        Assert.True(logger.TryRegisterStderr(stderr))
+        Assert.True(logger.TryConfigureFile(dir.Path, nil, false, LogEnv("1", debug: "1"), clock, out let file))
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let span = Activity("test scope").AddTag("session_id", session.PublicId).Start()
+        logger.Write(RuntimeLogLevel.Debug, "test", "file debug", engine: engine)
+        logger.Write(RuntimeLogLevel.Warn, "test", "scope is process only", engine: engine)
+        Assert.False(engine.HostEvents.LogRecords!!.TryRead(out _))
+        logger.SetCeiling(RuntimeLogLevel.Info)
+        logger.Write(RuntimeLogLevel.Info, "test", "ceiling changed", engine: engine)
+        await file.StopAsync().WaitAsync(watchdog)
+        await logger.StopStderrAsync().WaitAsync(watchdog)
+        Assert.Contains("[DEBUG] file debug", File.ReadAllText(file.ActivePath))
+        Assert.Contains("[WARNING] scope is process only", stderr.ToString())
+        Assert.Contains("[INFO] ceiling changed", stderr.ToString())
+        Assert.DoesNotContain("file debug", stderr.ToString())
+        Assert.False(engine.HostEvents.LogRecords!!.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData("file")
+    @InlineData("stderr")
+    @InlineData("host")
+    public async func EverySinkPassesTheRegisteredSecretAndProxyCanary(sink string) Task {
+        using let dir = TestTempDirectory("logging-canary")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddMilliseconds(10))
+        let process = NewProcess()
+        let logger = process.Logging
+        using let stderr = StringWriter()
+        var file ProcessFileLogSink? = nil
+        if sink == "file" {
+            Assert.True(logger.TryConfigureFile(dir.Path, nil, false, LogEnv("1"), clock, out file))
+        } else if sink == "stderr" {
+            Assert.True(logger.TryRegisterStderr(stderr))
+            Assert.False(logger.TryRegisterStderr(TextWriter.Null))
+        } else {
+            Assert.True(logger.TryRegisterHostSink())
+            Assert.False(logger.TryRegisterHostSink())
+        }
+
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, captureHostLogs: sink == "host")
+        using let session = engine.OpenSession(CancellationToken.None)
+        RedactionCanary.AssertSink(process.Redaction, secret -> {
+            let value = JsonEncodedText.Encode(secret).ToString()
+            let id = JsonEncodedText.Encode(session.PublicId).ToString()
+            let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
+                "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"}")
+            logger.Write(RuntimeLogLevel.Info, "test " + secret,
+                "value " + secret + " proxy https://user:pw-canary@proxy.example:123", fields, engine)
+            var output string
+            if file != nil {
+                Finish(file.StopAsync())
+                output = File.ReadAllText(file.ActivePath)
+                Assert.StartsWith("1970-01-01T00:00:00.0100000+00:00 [INFO]", output)
+            } else if sink == "stderr" {
+                Finish(logger.StopStderrAsync())
+                output = stderr.ToString()
+            } else {
+                Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
+                Assert.Equal("log", record.Kind)
+                Assert.Equal(session.PublicId, record.Scope.SessionId)
+                Assert.Equal("session", record.Scope.Type)
+                let payload = record.Payload
+                Assert.Equal(session.PublicId, payload.GetProperty("sessionId").GetString())
+                Assert.Equal("info", payload.GetProperty("level").GetString())
+                Assert.Equal("test ******", payload.GetProperty("target").GetString())
+                Assert.Equal(10, payload.GetProperty("timestampMs").GetInt64())
+                Assert.Equal("******", payload.GetProperty("agentId").GetString())
+                Assert.Equal("******", payload.GetProperty("sessionMessage").GetString())
+                Assert.False(payload.GetProperty("sessionEvent").GetBoolean())
+                Assert.True(payload.GetProperty("sessionPersist").GetBoolean())
+                Assert.Equal("******", payload.GetProperty("fields").GetProperty("******").GetString())
+                output = payload.GetRawText()
+            }
+            Assert.Contains("value ****** proxy https://******@proxy.example:123", output)
+            Assert.DoesNotContain("pw-canary", output)
+            Assert.Equal(0, logger.DroppedCount)
+            return output
+        })
+    }
+
+    @Fact
+    public async func ABlockedSinkDropsWithoutWaitingOrRetryingAndReentryIsDropped() Task {
+        let logger = NewProcess().Logging
+        using let release = ManualResetEventSlim()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("blocked", StringComparison.Ordinal) {
+                logger.Write(RuntimeLogLevel.Info, "test", "recursive")
+                let _ = entered.TrySetResult()
+                release.Wait()
+            }
+        })
+        Assert.True(logger.TryRegisterStderr(writer))
+        logger.Write(RuntimeLogLevel.Info, "test", "blocked")
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            await Task.Run(() -> {
+                for var i = 0; i < 100; i++ { logger.Write(RuntimeLogLevel.Info, "test", "after") }
+            }).WaitAsync(watchdog)
+            Assert.Equal(37, logger.DroppedCount)
+        } finally {
+            release.Set()
+            await logger.StopStderrAsync().WaitAsync(watchdog)
+        }
+        Assert.Equal(65, writer.Written)
+    }
+
+    @Fact
+    public func WrapperDiagnosticsRedactSlotsBeforeEscaping() {
+        RedactionCanary.AssertSink(RuntimeHost.Process.Redaction, secret -> {
+            using let stderr = StringWriter()
+            let _ = WrapperDiagnostic("S01-027", "error", secret + "\nhttps://user:password@proxy", 2).Report(stderr)
+            let text = stderr.ToString()
+            Assert.Equal("galaxy-runtime: Native runtime process file logging disabled: ******\\nhttps://******@proxy" +
+                Environment.NewLine, text)
+            return text
+        })
+    }
+
+    @Fact
+    public func FileRotatesAtTenMiBAndKeepsFourNewestFirst() {
+        using let dir = TestTempDirectory("logging-rotation")
+        let clock = ManualTimeProvider()
+        let files = ProcessLogFiles(dir.Path, nil, nil, clock)
+        let prefix = files.ActivePath.Substring(0, files.ActivePath.Length - 4)
+        files.Append([6 * 1024 * 1024]uint8)
+        files.Append([5 * 1024 * 1024]uint8)
+        Assert.Equal(5 * 1024 * 1024, FileInfo(files.ActivePath).Length)
+        Assert.Equal(6 * 1024 * 1024, FileInfo(prefix + ".1.log").Length)
+        Assert.False(File.Exists(prefix + ".2.log"))
+        for var i = 0; i < 5; i++ {
+            {
+                using let log = File.OpenWrite(files.ActivePath)
+                log.SetLength(ProcessLogFiles.SegmentBytes)
+                log.WriteByte(uint8(40 + i))
+            }
+            files.Append([]uint8{0})
+        }
+        for var i = 1; i <= 4; i++ {
+            using let archive = File.OpenRead("${prefix}.${i}.log")
+            Assert.Equal(45 - i, archive.ReadByte())
+        }
+        Assert.False(File.Exists(prefix + ".5.log"))
+        Assert.True(File.Exists(dir.ChildPath("logs/.galaxy-log.lock")))
+    }
+
+    @Fact
+    public func HeartbeatAndRetentionUseTheInjectedClockAndOnlyCanonicalPaths() {
+        using let dir = TestTempDirectory("logging-retention")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
+        let logDir = dir.ChildPath("custom")
+        let _ = Directory.CreateDirectory(logDir)
+        let oldDead = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
+        let recentLive = Seed(logDir, "process-1001-1234.log", clock.GetUtcNow().AddMinutes(-30))
+        let protectedSidecar = Seed(logDir, "process-1001-1234-ext-vendor.example.log", clock.GetUtcNow().AddDays(-9))
+        let archive = Seed(logDir, "process-1001-1234.1.log", clock.GetUtcNow().AddMinutes(-31))
+        let untouched = Seed(logDir, "keep-me.log", clock.GetUtcNow().AddDays(-15))
+        for var i = 0; i < 50; i++ {
+            let _ = Seed(logDir, "process-${2000 + i}-4321.log", clock.GetUtcNow().AddMinutes(-20))
+        }
+        let logger = NewProcess().Logging
+        Assert.True(logger.TryConfigureFile(dir.Path, logDir, false, LogEnv("1", inherited: "/etc/passwd"), clock,
+            out let file, (pid int32) -> pid == 1234 || pid == Environment.ProcessId))
+        Assert.Equal(logDir, Path.GetDirectoryName(file.ActivePath))
+        Assert.StartsWith("process-${clock.GetUtcNow().ToUnixTimeMilliseconds()}-", Path.GetFileName(file.ActivePath))
+        Finish(file.RetentionCompletion)
+        Assert.False(File.Exists(oldDead))
+        Assert.False(File.Exists(archive))
+        Assert.True(File.Exists(recentLive))
+        Assert.True(File.Exists(protectedSidecar))
+        Assert.True(File.Exists(untouched))
+        let created = clock.GetUtcNow().UtcDateTime
+        clock.Advance(TimeSpan.FromMinutes(14))
+        Assert.Equal(created, File.GetLastWriteTimeUtc(file.ActivePath))
+        clock.Advance(TimeSpan.FromMinutes(1))
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, File.GetLastWriteTimeUtc(file.ActivePath))
+        Finish(file.StopAsync())
+
+        let inherited = ProcessLogFiles(dir.Path, logDir, recentLive, clock)
+        Assert.Equal(recentLive, inherited.ActivePath)
+        let rotated = ProcessLogFiles(dir.Path, logDir, archive, clock)
+        Assert.NotEqual(archive, rotated.ActivePath)
+    }
+
+    @Fact
+    public func OversizedBatchEndsWithTheMarkerInsideTheSegment() {
+        using let dir = TestTempDirectory("logging-oversize")
+        let clock = ManualTimeProvider()
+        let files = ProcessLogFiles(dir.Path, nil, nil, clock)
+        var discarded = 0
+        let sink = ProcessFileLogSink(files, clock, () -> { discarded++ }, _ -> true)
+        Assert.True(sink.TryOffer(String('x', 11 * 1024 * 1024)))
+        Finish(sink.StopAsync())
+        Assert.Equal(ProcessLogFiles.SegmentBytes, FileInfo(files.ActivePath).Length)
+        using let stream = File.OpenRead(files.ActivePath)
+        let _ = stream.Seek(-64, SeekOrigin.End)
+        using let tail = StreamReader(stream)
+        Assert.EndsWith("\n[oversized log batch truncated]\n", tail.ReadToEnd())
+        Assert.Equal(1, discarded)
+    }
+
+    private func Finish(task Task) { task.WaitAsync(watchdog).GetAwaiter().GetResult() }
+
+    private func Seed(dir string, name string, modified DateTimeOffset) string {
+        let path = Path.Combine(dir, name)
+        File.WriteAllText(path, "old")
+        File.SetLastWriteTimeUtc(path, modified.UtcDateTime)
+        return path
+    }
+
+    private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+
+    private func LogEnv(enabled string, debug string? = nil, inherited string? = nil) EnvironmentKnobRegistry {
+        let values = Dictionary[string, string?]()
+        values.Add("GALAXY_RUNTIME_PROCESS_FILE_LOGGING", enabled)
+        values.Add("GALAXY_PROCESS_LOG_FILE", inherited)
+        values.Add("DEBUG", debug)
+        let env = LogEnvironment(values)
+        return EnvironmentKnobRegistry(env, TimeProvider.System)
+    }
+}
+
+internal class LogEnvironment(entries Dictionary[string, string?]) : IEnvironmentKnobSource {
+    public func Read(name string) string? -> if entries.TryGetValue(name, out let value) { value } else { nil }
+    public func TakeConnectionToken() string? -> nil
+}
+
+internal class ActionWriter(write Action[string]) : TextWriter {
+    internal var Written int32
+    public override prop Encoding Encoding -> Encoding.UTF8
+    public override func Write(line string?) {
+        Written++
+        write(line!!)
+    }
+}

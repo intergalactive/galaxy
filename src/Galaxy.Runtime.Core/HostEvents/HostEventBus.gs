@@ -7,6 +7,8 @@ import System.Collections.Generic
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
+import System.Text.Json
+import Galaxy.Contracts
 
 internal shared class HostEventWorkers {
     internal func Start[T](start Func[T]) T {
@@ -116,7 +118,7 @@ internal class EngineHostEvents : IDisposable {
         let route = engine.Router.FindOutbound(HostEventWire.Method)
         wireEventsEnabled = route?.EngineHandled == true && route?.Scope == "clientGlobal"
         if captureLogs {
-            logs = Channel.CreateUnbounded[HostLogRecord](UnboundedChannelOptions{AllowSynchronousContinuations: false})
+            logs = Channel.CreateBounded[HostLogRecord](BoundedChannelOptions(256))
         }
         tasks = engine.CreateOwnedTaskScope()
         pump = HostEventWorkers.Start(() -> tasks.Spawn(PumpAsync))
@@ -136,7 +138,7 @@ internal class EngineHostEvents : IDisposable {
     // Scheduling already-admitted work must not depend on the timer or host consumer's origin.
     private func Schedule(work Action) bool -> queue.Writer.TryWrite(work)
 
-    internal func CanPublishKind(kind string) bool -> kind == "log" || wireEventsEnabled
+    internal func CanPublishKind(kind string) bool -> kind != "log" && wireEventsEnabled
 
     internal func TryPublish(event HostEvent) bool {
         if event.Session != nil || !CanPublishKind(event.Kind) || !IsAddressed { return false }
@@ -144,26 +146,22 @@ internal class EngineHostEvents : IDisposable {
             if !Object.ReferenceEquals(owner, engine) { return false }
         }
         if let connection = event.Connection {
-            if !connection.IsHostEventAddressLive || (event.Kind != "log" && !connection.CanReceiveHostEvents) { return false }
+            if !connection.IsHostEventAddressLive || !connection.CanReceiveHostEvents { return false }
         }
         return Schedule(() -> Handoff(event, Prepare(event)))
     }
 
-    internal func Prepare(event HostEvent) ReadOnlyMemory[uint8] ->
-        if event.Kind == "log" { ReadOnlyMemory[uint8].Empty } else { HostEventWire.Encode(event) }
+    internal func Prepare(event HostEvent) ReadOnlyMemory[uint8] -> HostEventWire.Encode(event)
 
-    internal func TryHandoffLog(event HostEvent) bool ->
-        logs?.Writer.TryWrite(HostLogRecord(event.Kind, event.Payload, HostEventWire.Address(event))) ?? true
+    internal func TryPublishRuntimeLog(sessionId string, safeId string, payload JsonElement) bool {
+        guard let sink = logs else { return false }
+        if !IsAddressed { return false }
+        let session = engine.FindSession(sessionId)
+        if session == nil || session.IsClosing || session.CallerCancellation.IsCancellationRequested { return false }
+        return sink.Writer.TryWrite(HostLogRecord("log", payload, HostEventScope{Type: "session", SessionId: safeId}))
+    }
 
     private func Handoff(event HostEvent, body ReadOnlyMemory[uint8]) {
-        if event.Kind == "log" {
-            lock engine.SessionGate {
-                if !engine.IsClosingLocked && event.Connection?.IsHostEventAddressLive != false {
-                    let _ = TryHandoffLog(event)
-                }
-            }
-            return
-        }
         if let connection = event.Connection {
             connection.EnqueueHostEvent(body)
         } else {
@@ -202,7 +200,10 @@ internal class EngineHostEvents : IDisposable {
     }
 
     internal func ReportDeliveryFailure(error Exception) ->
-        DeliveryDiagnostics.Report("Galaxy.Runtime.Core.HostEvents", error)
+        engine.Process.Logging.ReportDeliveryError("Galaxy.Runtime.Core.HostEvents", error, engine.Clock)
+
+    internal func ReportOutboundFailure(error Exception) ->
+        engine.Process.Logging.ReportDeliveryError("Galaxy.Base.Protocol.OutboundFrameWriter", error, engine.Clock)
 
     internal func WaitForShutdownAsync(clock TimeProvider) Task ->
         tasks.ShutdownAsync(TimeSpan.FromSeconds(30), clock)

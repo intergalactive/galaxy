@@ -1,0 +1,50 @@
+# ADR-0049: Process logging through redaction
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+
+## Decision
+
+- `ProcessScope` owns the level ceiling, one subscriber, its sink registrations,
+  the drop counter, and the redaction filter. Offer sanitized records once to
+  bounded sinks; never run sink I/O on the producer. Count rejected offers,
+  reentrant writes, and failed deliveries without emitting another log.
+- Use only event fields for attribution. Records with no `session_id` stay in
+  the process log even if the current activity has a session tag. Structured
+  host delivery requires an opted-in in-process engine and a live session in
+  the current host-event isolation scope. It writes to the bounded host log
+  reader, never to the connection's protocol writer or the session event stream.
+  The earlier raw host-event injection path cannot publish kind `log`.
+- Redact messages, identifiers, field names and values before structured log
+  delivery. Replace URL user info as a whole; do not retain the user name.
+  Bootstrap diagnostics redact caller text before applying the wrapper's
+  escaping rules. The redactor's existing boundary-aligned escape behavior
+  ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
+  is unchanged.
+- Runtime framing and host-event delivery failures are process log records.
+  The generic framing library retains its type-only trace diagnostics for
+  callers that do not supply a runtime subscriber. The wrapper uses reviewed
+  Core operations on its explicit process owner; it receives no friend access.
+- File logging owns a background writer, startup retention pass and heartbeat.
+  Use the directory lock for append, rotation, heartbeat and pruning. Inherit
+  only an exact, rooted, canonical active path directly in the chosen directory.
+  Reject link/reparse entries and non-regular files; rotate by renaming, not
+  truncating. The selected log directory is launcher-controlled.
+- Prefer the explicit level over a supplied `logLevel` setting, then `info`.
+  The debug knobs set the file ceiling to `debug` only and never override
+  `none`. The standalone wrapper retains the narrower `--log-level` spellings
+  of 01 §11.2 and S01-074; the shared resolver accepts `default` from 13 §7.1.
+  Allow a daemon launcher to request files through the logging seam; do not
+  accept `--daemon` yet, because this slice does not implement daemon transport.
+
+## Boundary choices
+
+- Resolving the default directory does not create it or the data directory.
+  File-writer setup creates the log directory only when enabled. User-settings
+  loading, embedded startup ownership and the serving wrapper are separate
+  work; the current wrapper configures logging after validation and closes its
+  file worker when it returns. There is no session-event bridge or C ABI sink.
+- Both debug and trace use the `DEBUG` file category; the structured record
+  distinguishes them. A sidecar follows its active owner's protection; an
+  archive is never protected. “Newest” uses mtime, with ordinal path ordering
+  to break ties. Retention and heartbeat are best-effort.

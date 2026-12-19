@@ -16,6 +16,7 @@ import System.Collections.Generic
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
     internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
+    internal let Logging ProcessLogging
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
     private let gate object = Object()
@@ -35,6 +36,7 @@ public class ProcessScope {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        Logging = ProcessLogging(Redaction)
         this.beforeClosingConnections = beforeClosingConnections
     }
 

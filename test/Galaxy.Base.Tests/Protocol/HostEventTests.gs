@@ -54,10 +54,11 @@ public class HostEventTests {
         Assert.False(process.HostEvents.TryPublish(HostEvent("file_watch", payload, nil, connection)))
         Assert.False(session.TryPublishHostEvent("task_transition", payload))
         Assert.False(session.HostEvents.TryEnqueue(HostEvent("task_transition", payload, session)))
-        Assert.True(process.HostEvents.TryPublish(HostEvent("log", payload, nil, connection)))
-        Assert.True(session.TryPublishHostEvent("log", payload))
+        Assert.False(process.HostEvents.TryPublish(HostEvent("log", payload, nil, connection)))
+        Assert.False(session.TryPublishHostEvent("log", payload))
+        Assert.True(process.Logging.TryRegisterHostSink())
+        WriteLog(session)
         let logs = alternate.HostEvents.LogRecords!!
-        Assert.Equal("connection", (await logs.ReadAsync().AsTask().WaitAsync(watchdog)).Scope.Type)
         Assert.Equal("session", (await logs.ReadAsync().AsTask().WaitAsync(watchdog)).Scope.Type)
         await PumpBarrier(alternate)
         Assert.True(writer.Complete())
@@ -202,7 +203,9 @@ public class HostEventTests {
         let bFrames = Capture(b)
         let cFrames = Capture(c)
         Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("42"), nil, a)))
-        Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("\"record\""), nil, c)))
+        using let session = embedder.OpenSession(CancellationToken.None)
+        Assert.True(process.Logging.TryRegisterHostSink())
+        WriteLog(session)
         Assert.True(process.HostEvents.TryPublish(HostEvent("rpc_closed", JsonElement.Parse("null"))))
 
         let targeted = await Next(aFrames)
@@ -218,9 +221,9 @@ public class HostEventTests {
         Assert.Null(standalone.HostEvents.LogRecords)
         let record = await embedder.HostEvents.LogRecords!!.ReadAsync().AsTask().WaitAsync(watchdog)
         Assert.Equal("log", record.Kind)
-        Assert.Equal("record", record.Payload.GetString())
-        Assert.Equal("connection", record.Scope.Type)
-        Assert.Equal(int64(c.ConnectionId), record.Scope.ConnectionId)
+        Assert.Equal("record", record.Payload.GetProperty("message").GetString())
+        Assert.Equal("session", record.Scope.Type)
+        Assert.Equal(session.PublicId, record.Scope.SessionId)
     }
 
     @Fact
@@ -240,14 +243,14 @@ public class HostEventTests {
         let authorizedFrames = Capture(authorized)
         Assert.False(process.HostEvents.TryPublish(event))
         Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("3"))))
-        Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("\"record\""), nil, blocked)))
-        let record = await engine.HostEvents.LogRecords!!.ReadAsync().AsTask().WaitAsync(watchdog)
-        Assert.Equal(int64(blocked.ConnectionId), record.Scope.ConnectionId)
-
         using let session = engine.OpenSession(CancellationToken.None)
         using let deniedAttachment = blocked.AttachSession(session)
         using let tokenlessAttachment = tokenless.AttachSession(session)
         using let authorizedAttachment = authorized.AttachSession(session)
+        Assert.True(process.Logging.TryRegisterHostSink())
+        WriteLog(session)
+        let record = await engine.HostEvents.LogRecords!!.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.Equal(session.PublicId, record.Scope.SessionId)
         using let host = session.HostEvents.Register(false, true)
         Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("4")))
         let offer = await NextOffer(host)
@@ -263,22 +266,25 @@ public class HostEventTests {
     }
 
     @Fact
-    public async func ConnectionLogRequiresALiveAddressButDoesNotRequireAWriter() Task {
+    public async func HostLogRequiresALiveSessionButDoesNotRequireAWriter() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), captureHostLogs: true)
-        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None)
         let logs = engine.HostEvents.LogRecords!!
-        let record = HostEvent("log", JsonElement.Parse("\"record\""), nil, connection)
-        Assert.True(process.HostEvents.TryPublish(record))
-        Assert.Equal(int64(connection.ConnectionId), (await logs.ReadAsync().AsTask().WaitAsync(watchdog)).Scope.ConnectionId)
-
-        lock engine.SessionGate {
-            Assert.True(process.HostEvents.TryPublish(record))
-            connection.Dispose()
-            Assert.False(process.HostEvents.TryPublish(record))
-        }
-        await PumpBarrier(engine)
+        Assert.True(process.Logging.TryRegisterHostSink())
+        WriteLog(session)
+        Assert.Equal(session.PublicId, (await logs.ReadAsync().AsTask().WaitAsync(watchdog)).Scope.SessionId)
+        await session.DisposeAsync()
+        WriteLog(session)
+        Assert.Equal(1, process.Logging.DroppedCount)
         Assert.False(logs.TryRead(out _))
+    }
+
+    private func WriteLog(session SessionScope) {
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        let engine = session.Engine
+        engine.Process.Logging.Write(RuntimeLogLevel.Info, "test", "record",
+            JsonElement.Parse("{\"session_id\":\"$id\"}"), engine)
     }
 
     @Theory
@@ -349,7 +355,7 @@ public class HostEventTests {
     }
 
     @Fact
-    public async func ABlockedDiagnosticListenerCannotDelaySessionDelivery() Task {
+    public async func ABlockedProcessLogCannotDelaySessionDelivery() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch())
         using let connection = engine.OpenConnection()
@@ -357,42 +363,22 @@ public class HostEventTests {
         using let session = engine.OpenSession(CancellationToken.None)
         using let attachment = connection.AttachSession(session)
         using let host = session.HostEvents.Register(false)
-        let listener = BlockingDeliveryListener(watchdog + watchdog)
-        let _ = Trace.Listeners.Add(listener)
-        let oldGlobalLock = Trace.UseGlobalLock
-        Trace.UseGlobalLock = true
-        var ordinaryTrace Task? = nil
+        using let listener = BlockingDeliveryWriter(watchdog + watchdog)
+        Assert.True(process.Logging.TryRegisterStderr(listener))
         try {
             let depth = Limits.MaxJsonNestingDepth
             let oversized = JsonElement.Parse(String('[', depth) + "0" + String(']', depth), JsonDocumentOptions{MaxDepth: depth})
             Assert.True(session.TryPublishHostEvent("task_transition", oversized))
             await listener.Started.Task.WaitAsync(watchdog)
-            let ordinaryStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            ordinaryTrace = Task.Run(() -> {
-                ordinaryStarted.SetResult()
-                Trace.WriteLine("ordinary trace lock probe")
-            })
-            await ordinaryStarted.Task.WaitAsync(watchdog)
             await PumpBarrier(engine)
             Assert.True(session.HostEvents.CanReportIdle)
 
-            let dropped = DeliveryDiagnostics.DroppedCount
-            let error = InvalidOperationException()
-            for i in 0 ... 64 { DeliveryDiagnostics.Report("test", error) }
-            Assert.True(DeliveryDiagnostics.DroppedCount > dropped)
             Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("42")))
             Assert.Equal(42, (await Next(frames)).GetProperty("payload").GetInt32())
-            Assert.False(listener.OrdinaryWrite.Task.IsCompleted)
         } finally {
             listener.Release.SetResult()
-            try {
-                if let write = ordinaryTrace { await write.WaitAsync(watchdog) }
-            } finally {
-                Trace.Listeners.Remove(listener)
-                Trace.UseGlobalLock = oldGlobalLock
-            }
+            await process.Logging.StopStderrAsync().WaitAsync(watchdog)
         }
-        Assert.True(listener.OrdinaryWrite.Task.IsCompletedSuccessfully)
     }
 
     @Fact
@@ -1317,18 +1303,13 @@ public class HostEventTests {
 
     private func Launch() LaunchConfiguration -> LaunchConfiguration()
 
-    private class BlockingDeliveryListener(timeout TimeSpan) : TraceListener {
+    private class BlockingDeliveryWriter(timeout TimeSpan) : System.IO.TextWriter {
         internal let Started TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        internal let OrdinaryWrite TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        public override prop Encoding Encoding -> Encoding.UTF8
 
-        public override func Write(message string?) { }
-        public override func WriteLine(message string?) {
-            if message == "ordinary trace lock probe" { let _ = OrdinaryWrite.TrySetResult() }
-        }
-
-        public override func TraceEvent(cache TraceEventCache?, source string, eventType TraceEventType, id int32, message string?) {
-            if message?.StartsWith("Galaxy.Runtime.Core.HostEvents:", StringComparison.Ordinal) == true {
+        public override func Write(message string?) {
+            if message?.Contains("Delivery failed.", StringComparison.Ordinal) == true {
                 let _ = Started.TrySetResult()
                 Release.Task.WaitAsync(timeout).GetAwaiter().GetResult()
             }

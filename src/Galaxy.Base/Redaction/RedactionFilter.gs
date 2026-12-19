@@ -129,6 +129,12 @@ public class RedactionFilter {
         return JsonRedactor(Snapshot(), trustedBase64Paths).Redact(document.RootElement)
     }
 
+    public func RedactLogText(text string) string ->
+        JsonRedactor(Snapshot(), nil, true).RedactLogText(text)
+
+    public func RedactLogFields(value JsonElement) JsonElement ->
+        JsonElement.Parse(JsonRedactor(Snapshot(), nil, true).Redact(value))
+
     public func CreateStream(writer TextWriter) StreamingRedactor {
         ArgumentNullException.ThrowIfNull(writer)
         return StreamingRedactor(this, writer)

@@ -5,12 +5,12 @@ import System
 import System.Globalization
 import System.Threading.Tasks
 
-func Main(args []string) int32 {
+async func Main(args []string) Task[int32] {
     if args.Length == 1 {
         if args[0] == "--test-wrapper-fault=framing" { return WrapperTestHooks.Report(true) }
         if args[0] == "--test-wrapper-fault=log-level" { return WrapperTestHooks.Report(false) }
     }
-    return WrapperCommand.Run(args, Console.Out)
+    return await WrapperCommand.RunAsync(args, Console.Out).ConfigureAwait(false)
 }
 
 internal shared class WrapperTestHooks {

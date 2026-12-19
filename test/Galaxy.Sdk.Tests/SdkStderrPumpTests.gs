@@ -15,12 +15,15 @@ public class SdkStderrPumpTests {
         let clock = ManualTimeProvider()
         let logger = PumpWarningLog()
         let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let echoed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let input = PumpStream(false, eof.Task)
         var actual uint8 = 0
         let pump = SdkStderrPump(input, (chunk, _) -> {
             actual = chunk.Span[0]
+            let _ = echoed.TrySetResult(true)
             return ValueTask.CompletedTask
         }, clock, logger)
+        await echoed.Task.WaitAsync(TimeSpan.FromSeconds(15))
         let finish = pump.FinishAtExitAsync()
         clock.Advance(TimeSpan.FromMilliseconds(4999))
         Assert.False(finish.IsCompleted)
@@ -39,8 +42,11 @@ public class SdkStderrPumpTests {
         let clock = ManualTimeProvider()
         let logger = PumpWarningLog()
         let input = PumpStream(blockRead)
+        let echoEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let echoEnded = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let pump = SdkStderrPump(input, (_, token) -> ValueTask(WaitForCancellationAsync(token, echoEnded)), clock, logger)
+        let pump = SdkStderrPump(input, (_, token) -> ValueTask(WaitForCancellationAsync(token, echoEntered, echoEnded)), clock, logger)
+        let entered = blockRead ? input.ReadEntered : echoEntered
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15))
         clock.Advance(TimeSpan.FromSeconds(20))
         Assert.Equal(0, input.Disposals)
         let finish = pump.FinishAtExitAsync()
@@ -62,6 +68,7 @@ public class SdkStderrPumpTests {
         let logger = PumpWarningLog(released.Task)
         let input = PumpStream(true)
         let pump = SdkStderrPump(input, (_, _) -> ValueTask.CompletedTask, clock, logger)
+        await input.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(15))
         let finish = pump.FinishAtExitAsync()
         try {
             clock.Advance(TimeSpan.FromSeconds(5))
@@ -77,14 +84,81 @@ public class SdkStderrPumpTests {
         Assert.Equal(1, logger.Warnings)
     }
 
-    private async func WaitForCancellationAsync(token CancellationToken, ended TaskCompletionSource[bool]) Task {
-        try { await Task.Delay(Timeout.Infinite, token) }
+    @Fact
+    public async func SynchronousEchoCannotBlockPumpConstruction() Task {
+        let clock = ManualTimeProvider()
+        let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        let input = PumpStream(false)
+        let constructing = Task.Run(() -> SdkStderrPump(input, (_, token) -> {
+            using let registration = token.Register(() -> release.Set())
+            let _ = entered.TrySetResult(true)
+            if !release.Wait(TimeSpan.FromSeconds(30)) { throw TimeoutException() }
+            token.ThrowIfCancellationRequested()
+            return ValueTask.CompletedTask
+        }, clock))
+        try {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            let pump = await constructing.WaitAsync(TimeSpan.FromSeconds(15))
+            let finish = pump.FinishAtExitAsync()
+            Assert.False(finish.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(5))
+            await finish.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(1, input.Disposals)
+        } finally { release.Set() }
+    }
+
+    @Fact
+    public async func BlockedCancellationRegistrationDoesNotDelayDisposalOrShutdown() Task {
+        let clock = ManualTimeProvider()
+        let echoEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let callbackEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseCallback = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let callbackCheckedSource = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let input = PumpStream(false)
+        let pump = SdkStderrPump(input, (_, token) -> {
+            let _ = token.Register(() -> {
+                let _ = callbackEntered.TrySetResult(true)
+                try {
+                    let _ = releaseCallback.Task.GetAwaiter().GetResult()
+                    let _ = callbackCheckedSource.TrySetResult(token.WaitHandle.WaitOne(0))
+                } catch (error Exception) { let _ = callbackCheckedSource.TrySetException(error) }
+            })
+            // This later registration interrupts the echo before the held callback runs.
+            let interrupted = Task.Delay(Timeout.Infinite, token)
+            let _ = echoEntered.TrySetResult(true)
+            return ValueTask(interrupted)
+        }, clock)
+        await echoEntered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+        let finish = pump.FinishAtExitAsync()
+        let advancing = Task.Run(() -> clock.Advance(TimeSpan.FromSeconds(5)))
+        try {
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            await advancing.WaitAsync(TimeSpan.FromSeconds(15))
+            await finish.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(1, input.Disposals)
+            Assert.False(callbackCheckedSource.Task.IsCompleted)
+        } finally {
+            let _ = releaseCallback.TrySetResult(true)
+            await advancing.WaitAsync(TimeSpan.FromSeconds(15))
+        }
+        Assert.True(await callbackCheckedSource.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+    }
+
+    private async func WaitForCancellationAsync(token CancellationToken, entered TaskCompletionSource[bool],
+                                                ended TaskCompletionSource[bool]) Task {
+        try {
+            let waiting = Task.Delay(Timeout.Infinite, token)
+            let _ = entered.TrySetResult(true)
+            await waiting
+        }
         finally { let _ = ended.TrySetResult(true) }
     }
 }
 
 internal class PumpStream : MemoryStream {
     internal var Disposals int32
+    internal let ReadEntered TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let ReadEnded TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let blockRead bool
     private let eof Task?
@@ -96,11 +170,14 @@ internal class PumpStream : MemoryStream {
 
     public override async func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
         if !blockRead {
+            let _ = ReadEntered.TrySetResult(true)
             if Position == Length && eof != nil { await eof.WaitAsync(token) }
             return await base.ReadAsync(buffer, offset, count, token)
         }
         try {
-            await Task.Delay(Timeout.Infinite, token)
+            let waiting = Task.Delay(Timeout.Infinite, token)
+            let _ = ReadEntered.TrySetResult(true)
+            await waiting
             return 0
         } finally { let _ = ReadEnded.TrySetResult(true) }
     }

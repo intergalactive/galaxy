@@ -20,6 +20,9 @@ if (args is ["--linux-spawn-with-lowered-nofile"] && OperatingSystem.IsLinux())
 if (args is ["--linux-spawn-closes-high-fd"] && OperatingSystem.IsLinux())
     return await ProbeSpawnClosesHighDescriptorAsync();
 
+if (args is ["--mac-spawn-inherits-stdin"] && OperatingSystem.IsMacOS())
+    return await ProbeSpawnInheritsStdinAsync();
+
 var options = new GalaxyClientOptions
 {
     DataDirectory = Path.Combine(AppContext.BaseDirectory, "unused-sdk-probe-data"),
@@ -123,13 +126,25 @@ static async Task ProbeEngineAsync()
     }
 }
 
+static async Task<int> ProbeSpawnInheritsStdinAsync()
+{
+    using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    var launch = new SdkProcessLaunch("/bin/cat", [], false);
+    int pid = launch.SpawnUnix(outputFd, outputFd);
+    output.DisposeLocalCopyOfClientHandle();
+    using var reader = new StreamReader(output);
+    var received = await reader.ReadToEndAsync();
+    return UnixProbe.Reap(pid, mac: true) && received == "sdk inherited stdin\n" ? 0 : 1;
+}
+
 static async Task<int> ProbeSpawnWithLoweredLimitAsync()
 {
     const int openFileLimit = 7;
-    if (LinuxProbe.GetLimit(openFileLimit, out var limits) != 0 || limits.Current <= 64)
+    if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0 || limits.Current <= 64)
         throw new InvalidOperationException("The Linux spawn probe needs a soft descriptor limit above 64.");
     limits.Current = (nuint)Math.Min(1024UL, (ulong)limits.Current - 1);
-    if (LinuxProbe.SetLimit(openFileLimit, ref limits) != 0)
+    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
         throw new InvalidOperationException("Could not lower the probe's soft descriptor limit.");
 
     using var pipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
@@ -139,29 +154,29 @@ static async Task<int> ProbeSpawnWithLoweredLimitAsync()
     pipe.DisposeLocalCopyOfClientHandle();
     using var reader = new StreamReader(pipe);
     var text = await reader.ReadToEndAsync();
-    return LinuxProbe.Reap(pid) && text == "spawned\n" ? 0 : 1;
+    return UnixProbe.Reap(pid) && text == "spawned\n" ? 0 : 1;
 }
 
 static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
 {
-    if (!LinuxProbe.SupportsClosingAboveSoftLimit())
+    if (!UnixProbe.SupportsClosingAboveSoftLimit())
         return 0;
 
     using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
     using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
     using var unrelated = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
     var unrelatedWriter = unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
-    int highFd = LinuxProbe.DuplicateInheritable(unrelatedWriter, 0, 256);
+    int highFd = UnixProbe.DuplicateInheritable(unrelatedWriter, 0, 256);
     if (highFd < 0)
         throw new InvalidOperationException("Could not duplicate the unrelated pipe above descriptor 255.");
     using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
     unrelated.DisposeLocalCopyOfClientHandle();
 
     const int openFileLimit = 7;
-    if (LinuxProbe.GetLimit(openFileLimit, out var limits) != 0)
+    if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
         throw new InvalidOperationException("Could not read the probe's descriptor limits.");
     limits.Current = 128;
-    if (LinuxProbe.SetLimit(openFileLimit, ref limits) != 0)
+    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
         throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
 
     var launch = new SdkProcessLaunch("/bin/cat", [], true);
@@ -183,13 +198,13 @@ static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
     finally
     {
         input.Dispose();
-        if (!LinuxProbe.Reap(pid))
+        if (!UnixProbe.Reap(pid))
             throw new InvalidOperationException("The spawned child did not exit successfully.");
     }
     return 0;
 }
 
-file static class LinuxProbe
+file static class UnixProbe
 {
     [StructLayout(LayoutKind.Sequential)]
     internal struct FileLimit
@@ -211,7 +226,10 @@ file static class LinuxProbe
     private static extern IntPtr GetGlibcVersion();
 
     [DllImport("libc", EntryPoint = "waitpid", SetLastError = true)]
-    private static extern int Wait(int pid, out int status, int flags);
+    private static extern int LinuxWait(int pid, out int status, int flags);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "waitpid", SetLastError = true)]
+    private static extern int MacWait(int pid, out int status, int flags);
 
     internal static bool SupportsClosingAboveSoftLimit()
     {
@@ -219,10 +237,10 @@ file static class LinuxProbe
         catch (EntryPointNotFoundException) { return true; } // musl
     }
 
-    internal static bool Reap(int pid)
+    internal static bool Reap(int pid, bool mac = false)
     {
         int result, status;
-        do { result = Wait(pid, out status, 0); }
+        do { result = mac ? MacWait(pid, out status, 0) : LinuxWait(pid, out status, 0); }
         while (result == -1 && Marshal.GetLastPInvokeError() == 4);
         return result == pid && status == 0;
     }

@@ -67,27 +67,29 @@ internal class SdkProcessLaunch {
             try {
                 Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
                 Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
-                return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
+                return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, stdinFd, mac, useLinuxCloseFrom)
             } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
         } finally { Marshal.FreeHGlobal(attributes) }
     }
 
     private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
                                   environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32,
-                                  useLinuxCloseFrom bool) int32 {
+                                  mac bool, useLinuxCloseFrom bool) int32 {
         let actions = Marshal.AllocHGlobal(512)
         try {
             Check(SdkUnixSpawn.ActionsInit(actions), "posix_spawn_file_actions_init")
             try {
                 if stdinFd >= 3 {
                     Check(SdkUnixSpawn.Dup(actions, stdinFd, 0), "posix_spawn_file_actions_adddup2")
+                } else if mac {
+                    Check(SdkUnixSpawn.InheritMacStdin(actions), "posix_spawn_file_actions_addinherit_np")
                 } else {
                     using let devNull = SdkNativeStringVector([]string{"/dev/null"})
                     Check(SdkUnixSpawn.OpenStdin(actions, devNull.First), "posix_spawn_file_actions_addopen")
                 }
                 Check(SdkUnixSpawn.Dup(actions, stdoutFd, 1), "posix_spawn_file_actions_adddup2")
                 Check(SdkUnixSpawn.Dup(actions, stderrFd, 2), "posix_spawn_file_actions_adddup2")
-                if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
+                if !mac {
                     SdkUnixSpawn.CloseLinuxDescriptors(actions, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
                 }
                 if StartInfo.WorkingDirectory.Length != 0 {
@@ -152,8 +154,8 @@ internal shared class SdkUnixSpawn {
     internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
     internal func Dup(actions nint, source int32, destination int32) int32 ->
         mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
-    internal func OpenStdin(actions nint, path nint) int32 ->
-        mac ? MacOpen(actions, 0, path, 0, 0) : LinuxOpen(actions, 0, path, 0, 0)
+    internal func InheritMacStdin(actions nint) int32 -> MacInherit(actions, 0)
+    internal func OpenStdin(actions nint, path nint) int32 -> LinuxOpen(actions, 0, path, 0, 0)
     internal func Chdir(actions nint, directory nint) int32 ->
         mac ? MacChdir(actions, directory) : LinuxChdir(actions, directory)
     internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32 ->
@@ -298,8 +300,8 @@ internal shared class SdkUnixSpawn {
     private func MacActionsDestroy(actions nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
     private func MacDup(actions nint, source int32, destination int32) int32;
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addopen")
-    private func MacOpen(actions nint, fd int32, path nint, flags int32, mode uint16) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addinherit_np")
+    private func MacInherit(actions nint, fd int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func MacChdir(actions nint, directory nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn")

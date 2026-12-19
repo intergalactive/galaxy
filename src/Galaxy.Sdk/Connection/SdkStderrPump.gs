@@ -14,7 +14,9 @@ internal class SdkStderrPump {
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let interrupted TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let drain Task
+    private var cancellationWorker Task?
     private var owner int32
+    private var timeoutStopUsers int32 = 2
 
     shared {
         private const Drained int32 = 1
@@ -35,7 +37,7 @@ internal class SdkStderrPump {
         this.echo = echo
         this.clock = clock
         this.logger = logger
-        drain = DrainAsync()
+        drain = Task.Run(() -> DrainAsync())
     }
 
     // The launcher calls once, at child exit or at the end of the kill wait.
@@ -51,9 +53,9 @@ internal class SdkStderrPump {
         } finally {
             if DeadlineWon() {
                 await interrupted.Task.ConfigureAwait(false)
+                ReleaseTimeoutStop()
                 if let sink = logger { QueueWarning(sink) }
-            }
-            stop.Dispose()
+            } else { stop.Dispose() }
         }
     }
 
@@ -79,12 +81,20 @@ internal class SdkStderrPump {
 
     private func Interrupt() {
         if Interlocked.CompareExchange(ref owner, TimedOut, 0) != 0 { return }
+        cancellationWorker = Task.Run(() -> CancelOnWorker())
+        try { input.Dispose() }
+        catch (Exception) { }
+        finally { let _ = interrupted.TrySetResult(true) }
+    }
+
+    private func CancelOnWorker() {
         try { stop.Cancel() }
         catch (AggregateException) { }
-        finally {
-            try { input.Dispose() }
-            catch (Exception) { }
-            finally { let _ = interrupted.TrySetResult(true) }
-        }
+        finally { ReleaseTimeoutStop() }
+    }
+
+    private func ReleaseTimeoutStop() {
+        // The drain and any cancellation callbacks may still be using the source.
+        if Interlocked.Decrement(ref timeoutStopUsers) == 0 { stop.Dispose() }
     }
 }

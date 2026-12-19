@@ -47,24 +47,34 @@ public class SdkProcessLaunchTests {
 
     @Fact
     public async func LinuxLegacySpawnWorksWithASoftLimitBelowTheHardLimit() Task {
-        await RunLinuxProbeAsync("--linux-spawn-with-lowered-nofile")
+        if OperatingSystem.IsLinux() { await RunSpawnProbeAsync("--linux-spawn-with-lowered-nofile") }
     }
 
     @Fact
     public async func LinuxSpawnClosesDescriptorsOpenedBeforeTheSoftLimitWasLowered() Task {
-        await RunLinuxProbeAsync("--linux-spawn-closes-high-fd")
+        if OperatingSystem.IsLinux() { await RunSpawnProbeAsync("--linux-spawn-closes-high-fd") }
     }
 
-    private async func RunLinuxProbeAsync(argument string) Task {
-        if !OperatingSystem.IsLinux() { return }
+    @Fact
+    public async func MacChildWithoutAStdinPipeInheritsStdin() Task {
+        if OperatingSystem.IsMacOS() {
+            await RunSpawnProbeAsync("--mac-spawn-inherits-stdin", "sdk inherited stdin")
+        }
+    }
+
+    private async func RunSpawnProbeAsync(argument string, stdin string? = nil) Task {
         let start = ProcessStartInfo{
             FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
-            UseShellExecute: false, RedirectStandardError: true
+            UseShellExecute: false, RedirectStandardError: true, RedirectStandardInput: stdin != nil
         }
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"))
         start.ArgumentList.Add(argument)
-        using let probe = Process.Start(start) ?? throw InvalidOperationException("Could not start the Linux spawn probe.")
+        using let probe = Process.Start(start) ?? throw InvalidOperationException("Could not start the SDK spawn probe.")
         try {
+            if let text = stdin {
+                await probe.StandardInput.WriteLineAsync(text).WaitAsync(TimeSpan.FromSeconds(15))
+                probe.StandardInput.Close()
+            }
             await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
             Assert.True(probe.ExitCode == 0, await probe.StandardError.ReadToEndAsync())
         } finally {

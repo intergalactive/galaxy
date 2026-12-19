@@ -29,9 +29,8 @@ public class RecursiveReadWriteLockTests {
         using let ownerScope = LockOwnerScope.Enter()
         let clock = ManualTimeProvider()
         let rwLock = RecursiveReadWriteLock.CreateRegistryMapLock(clock, LockOrderChecker(true))
-        using let outerHeld = ManualResetEventSlim(false)
-        using let writerQueuedEvent = ManualResetEventSlim(false)
-        using let allowRelease = ManualResetEventSlim(false)
+        let outerHeld = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let writerQueuedEvent = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let nestedDepthObserved = SetOnce[int32]()
         let asyncDepthObserved = SetOnce[int32]()
         var readerFault Exception? = nil
@@ -43,9 +42,9 @@ public class RecursiveReadWriteLockTests {
                 using let outerRead = rwLock.TryAcquireRead()!!
                 Assert.Equal(1, rwLock.CurrentReadDepth)
                 Assert.Equal(1, rwLock.TotalReadCount)
-                outerHeld.Set()
+                outerHeld.SetResult()
 
-                writerQueuedEvent.Wait()
+                writerQueuedEvent.Task.GetAwaiter().GetResult()
 
                 // Nested reads on the SAME thread proceed IMMEDIATELY even while a writer is queued.
                 using let nestedTry = rwLock.TryAcquireRead()!!
@@ -56,53 +55,49 @@ public class RecursiveReadWriteLockTests {
                 using let nestedAsync = nestedAsyncTask.GetAwaiter().GetResult()
                 let _ = asyncDepthObserved.TrySet(rwLock.CurrentReadDepth)
 
-                allowRelease.Wait()
             } catch (ex Exception) {
                 readerFault = ex
-                outerHeld.Set()
+                let _ = outerHeld.TrySetResult()
             }
         })
         readerThread.Start()
-        outerHeld.Wait()
-
-        // Queue a writer on another task so waitingWriters == 1.
-        await using let tasks = OwnedTaskScope(clock)
+        using let tasks = OwnedTaskScope(clock)
         let writerQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let writerEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseWriter = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
-        let writerHandle = tasks.Spawn(async (ct) -> {
-            using let ownerScope = LockOwnerScope.Enter()
-            let task = rwLock.AcquireWriteAsync("replace-entry", ct)
-            let _ = writerQueued.TrySetResult()
-            using let writeGuard = await task
-            let _ = writerEntered.TrySetResult()
-            await releaseWriter.Task.WaitAsync(ct)
-        })
+        var writerHandle OwnedTaskHandle? = nil
+        try {
+            await outerHeld.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Null(readerFault)
+            writerHandle = tasks.Spawn(async (ct) -> {
+                using let ownerScope = LockOwnerScope.Enter()
+                let task = rwLock.AcquireWriteAsync("replace-entry", ct)
+                writerQueued.SetResult()
+                using let writeGuard = await task
+                writerEntered.SetResult()
+                await releaseWriter.Task
+            })
 
-        await writerQueued.Task
-        Assert.Equal(1, rwLock.WaitingWriterCount)
-        Assert.False(writerEntered.Task.IsCompleted)
+            await writerQueued.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(1, rwLock.WaitingWriterCount)
+            Assert.False(writerEntered.Task.IsCompleted)
+            Assert.Null(rwLock.TryAcquireRead())
 
-        // A different thread requesting a NEW read must block behind the queued writer.
-        Assert.Null(rwLock.TryAcquireRead())
-
-        // Wake the reader thread to perform its nested reads while the writer is queued.
-        writerQueuedEvent.Set()
-        allowRelease.Set()
-        readerThread.Join()
-
+            // The reader performs its nested reads before releasing the outer guard.
+            writerQueuedEvent.SetResult()
+            await writerEntered.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.True(rwLock.IsWriteLockHeld)
+            Assert.Equal("replace-entry", rwLock.CurrentWriterOperation)
+        } finally {
+            let _ = writerQueuedEvent.TrySetResult()
+            releaseWriter.SetResult()
+            Assert.True(readerThread.Join(TestLiveness.Watchdog))
+        }
         Assert.Null(readerFault)
         Assert.Equal(2, nestedDepthObserved.Value)
         Assert.Equal(3, asyncDepthObserved.Value)
-
-        // Releasing the outer read wakes the queued writer.
-        await writerEntered.Task
-        Assert.True(rwLock.IsWriteLockHeld)
-        Assert.Equal("replace-entry", rwLock.CurrentWriterOperation)
-
-        releaseWriter.SetResult()
-        await writerHandle.Completion
+        await writerHandle.Completion.WaitAsync(TestLiveness.Watchdog)
         Assert.False(rwLock.IsWriteLockHeld)
         Assert.Null(rwLock.CurrentWriterOperation)
     }
@@ -164,53 +159,56 @@ public class RecursiveReadWriteLockTests {
         let clock = ManualTimeProvider()
         let rwLock = RecursiveReadWriteLock.CreateSessionLock(clock, LockOrderChecker(false))
 
-        using let holder1Ready = ManualResetEventSlim(false)
-        using let swapToHolder2 = ManualResetEventSlim(false)
-        using let holder2Ready = ManualResetEventSlim(false)
-        using let releaseHolder2 = ManualResetEventSlim(false)
+        let holder1Ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let swapToHolder2 = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let holder2Ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseHolder2 = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var holderFault Exception? = nil
 
         let holderThread = DedicatedThreadFactory.Create("p9-unlock-holder", () -> {
             try {
                 using let holderScope = LockOwnerScope.Enter()
-                let holder1 = rwLock.TryAcquireWrite("holder-1")!!
-                holder1Ready.Set()
-                swapToHolder2.Wait()
-                holder1.Dispose()
+                {
+                    using let holder1 = rwLock.TryAcquireWrite("holder-1")!!
+                    holder1Ready.SetResult()
+                    swapToHolder2.Task.GetAwaiter().GetResult()
+                }
 
                 using let holder2 = rwLock.TryAcquireWrite("holder-2")!!
-                holder2Ready.Set()
-                releaseHolder2.Wait()
+                holder2Ready.SetResult()
+                releaseHolder2.Task.GetAwaiter().GetResult()
             } catch (ex Exception) {
                 holderFault = ex
-                holder1Ready.Set()
-                holder2Ready.Set()
+                let _ = holder1Ready.TrySetResult()
+                let _ = holder2Ready.TrySetResult()
             }
         })
         holderThread.Start()
-        holder1Ready.Wait()
+        var nextNotification UnlockNotification? = nil
+        try {
+            await holder1Ready.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Null(holderFault)
+            using let notification = rwLock.SubscribeUnlock()
+            Assert.False(notification.IsNotified)
+            swapToHolder2.SetResult()
+            await holder2Ready.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Null(holderFault)
 
-        // Waiter signs up for unlock notification BEFORE attempting to acquire.
-        using let notification = rwLock.SubscribeUnlock()
-        Assert.False(notification.IsNotified)
-
-        // Unlock lands in the window between sign-up and attempt, and another writer grabs the lock.
-        swapToHolder2.Set()
-        holder2Ready.Wait()
-
-        // Waiter's attempt now sees holder-2 and returns nil, but its pre-subscribed notification MUST already be woken!
-        Assert.Null(rwLock.TryAcquireRead(notification))
-        Assert.True(notification.IsNotified)
-        await notification.WaitAsync(CancellationToken.None)
-
-        // A new subscription waits cleanly until holder-2 releases.
-        using let nextNotification = rwLock.SubscribeUnlock()
-        Assert.False(nextNotification.IsNotified)
-        releaseHolder2.Set()
-        holderThread.Join()
+            // The probe sees holder-2, but the earlier subscription already saw holder-1 release.
+            Assert.Null(rwLock.TryAcquireRead(notification))
+            Assert.True(notification.IsNotified)
+            await notification.WaitAsync(CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
+            nextNotification = rwLock.SubscribeUnlock()
+            Assert.False(nextNotification.IsNotified)
+        } finally {
+            let _ = swapToHolder2.TrySetResult()
+            releaseHolder2.SetResult()
+            Assert.True(holderThread.Join(TestLiveness.Watchdog))
+        }
+        using let subscription = nextNotification
         Assert.Null(holderFault)
-        Assert.True(nextNotification.IsNotified)
-        await nextNotification.WaitAsync(CancellationToken.None)
+        Assert.True(subscription.IsNotified)
+        await subscription.WaitAsync(CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -240,7 +238,7 @@ public class RecursiveReadWriteLockTests {
         }
 
         writer.Dispose()
-        await notifiedTask
+        await notifiedTask.WaitAsync(TestLiveness.Watchdog)
         Assert.False(lockHeldInPost, "Unlock notification fired while holding the internal lock.")
         Assert.True(lockWasFreeInPost)
     }
@@ -265,7 +263,7 @@ public class RecursiveReadWriteLockTests {
         let pending = abandoned.WaitAsync()
         abandoned.Dispose()
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
-            pending.WaitAsync(TimeSpan.FromSeconds(10)))
+            pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(0, rw.PendingWaiterCount)
     }
 
@@ -277,8 +275,8 @@ public class RecursiveReadWriteLockTests {
         let sessionLock = RecursiveReadWriteLock.CreateSessionLock(clock, LockOrderChecker(false))
         Assert.Equal(TimeSpan.FromSeconds(30), sessionLock.DefaultTimeout)
 
-        using let holderReady = ManualResetEventSlim(false)
-        using let releaseHolder = ManualResetEventSlim(false)
+        let holderReady = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseHolder = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var holderFault Exception? = nil
 
         // Hold the write lock on a dedicated OS thread so holder and waiters never share a thread.
@@ -286,43 +284,46 @@ public class RecursiveReadWriteLockTests {
             try {
                 using let holderScope = LockOwnerScope.Enter()
                 using let writeGuard = sessionLock.TryAcquireWrite("long-turn")!!
-                holderReady.Set()
-                releaseHolder.Wait()
+                holderReady.SetResult()
+                releaseHolder.Task.GetAwaiter().GetResult()
             } catch (ex Exception) {
                 holderFault = ex
-                holderReady.Set()
+                let _ = holderReady.TrySetResult()
             }
         })
         holderThread.Start()
-        holderReady.Wait()
+        try {
+            await holderReady.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Null(holderFault)
+            await TestLiveness.RunDedicated[Task](async () -> {
+                let freshContext = ExecutionContext.Capture()!!
+                using let ownerScope = LockOwnerScope.Enter()
+                let readWaiter = sessionLock.AcquireReadAsync()
+                let writeWaiter = StartInContext(freshContext, sessionLock, "second-op", CancellationToken.None)
+                Assert.False(readWaiter.IsCompleted)
+                Assert.False(writeWaiter.IsCompleted)
 
-        let freshContext = ExecutionContext.Capture()!!
-        using let ownerScope = LockOwnerScope.Enter()
-        let readWaiter = sessionLock.AcquireReadAsync()
-        let writeWaiter = StartInContext(freshContext, sessionLock, "second-op", CancellationToken.None)
-        Assert.False(readWaiter.IsCompleted)
-        Assert.False(writeWaiter.IsCompleted)
+                clock.Advance(TimeSpan.FromMilliseconds(29_999))
+                Assert.False(readWaiter.IsCompleted)
+                Assert.False(writeWaiter.IsCompleted)
 
-        clock.Advance(TimeSpan.FromMilliseconds(29_999))
-        Assert.False(readWaiter.IsCompleted)
-        Assert.False(writeWaiter.IsCompleted)
-
-        // Crossing exactly 30 s fails both bounded acquisitions with TimeoutException.
-        clock.Advance(TimeSpan.FromMilliseconds(1))
-        let readEx = await Assert.ThrowsAsync[TimeoutException](() -> readWaiter)
-        let writeEx = await Assert.ThrowsAsync[TimeoutException](() -> writeWaiter)
-
-        Assert.Contains("session-lock", readEx.Message, StringComparison.Ordinal)
-        Assert.Contains("long-turn", readEx.Message, StringComparison.Ordinal)
-        Assert.Contains("session-lock", writeEx.Message, StringComparison.Ordinal)
-        Assert.Contains("long-turn", writeEx.Message, StringComparison.Ordinal)
-
-        releaseHolder.Set()
-        holderThread.Join()
+                clock.Advance(TimeSpan.FromMilliseconds(1))
+                let readEx = await Assert.ThrowsAsync[TimeoutException](() -> readWaiter)
+                let writeEx = await Assert.ThrowsAsync[TimeoutException](() -> writeWaiter)
+                Assert.Contains("session-lock", readEx.Message, StringComparison.Ordinal)
+                Assert.Contains("long-turn", readEx.Message, StringComparison.Ordinal)
+                Assert.Contains("session-lock", writeEx.Message, StringComparison.Ordinal)
+                Assert.Contains("long-turn", writeEx.Message, StringComparison.Ordinal)
+            }).Unwrap().WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            releaseHolder.SetResult()
+            Assert.True(holderThread.Join(TestLiveness.Watchdog))
+        }
         Assert.Null(holderFault)
         Assert.Equal(0, sessionLock.WaitingWriterCount)
 
-        using let recovered = await sessionLock.AcquireWriteAsync("after-timeout")
+        using let ownerScope = LockOwnerScope.Enter()
+        using let recovered = await sessionLock.AcquireWriteAsync("after-timeout").WaitAsync(TestLiveness.Watchdog)
         Assert.Equal("after-timeout", sessionLock.CurrentWriterOperation)
     }
 
@@ -431,7 +432,7 @@ public class RecursiveReadWriteLockTests {
             }
         })
         reader1Thread.Start()
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         try {
             Assert.True(reader1Held.Wait(watchdog))
             Assert.Null(reader1Fault)
@@ -529,10 +530,11 @@ public class RecursiveReadWriteLockTests {
     }
 
     private class SingleThreadSyncContext : SynchronizationContext, IDisposable {
+        private let postGate object = Object()
         private let queue BlockingCollection[(SendOrPostCallback, object?)] =
             BlockingCollection[(SendOrPostCallback, object?)]()
         private let thread Thread
-        private let started ManualResetEventSlim = ManualResetEventSlim(false)
+        private var closed bool = false
         private var threadId int32 = 0
 
         public prop ThreadId int32 -> Volatile.Read(in threadId)
@@ -540,27 +542,37 @@ public class RecursiveReadWriteLockTests {
         internal init(name string) {
             thread = DedicatedThreadFactory.Create(name, () -> RunLoop())
             thread.Start()
-            started.Wait()
         }
 
         private func RunLoop() {
             SynchronizationContext.SetSynchronizationContext(this)
             let _ = Interlocked.Exchange(ref threadId, Environment.CurrentManagedThreadId)
-            started.Set()
             for item in queue.GetConsumingEnumerable() {
                 item.Item1(item.Item2)
             }
         }
 
         public override func Post(d SendOrPostCallback, state object?) {
-            queue.Add((d, state))
+            let _ = TryPost(d, state)
+        }
+
+        private func TryPost(d SendOrPostCallback, state object?) bool {
+            // A captured await can post even after shutdown has drained and disposed the queue.
+            lock postGate {
+                if closed {
+                    return false
+                }
+                return queue.TryAdd((d, state))
+            }
         }
 
         public func RunAsync[T](work Func[Task[T]]) Task[T] {
             let tcs = TaskCompletionSource[T](TaskCreationOptions.RunContinuationsAsynchronously)
-            Post((_) -> {
+            if !TryPost((_) -> {
                 let _ = ExecuteWorkAsync[T](work, tcs)
-            }, nil)
+            }, nil) {
+                let _ = tcs.TrySetException(ObjectDisposedException("SingleThreadSyncContext"))
+            }
             return tcs.Task
         }
 
@@ -576,11 +588,25 @@ public class RecursiveReadWriteLockTests {
         }
 
         public func Dispose() {
-            queue.CompleteAdding()
-            thread.Join()
-            started.Dispose()
+            lock postGate {
+                if closed {
+                    return
+                }
+                closed = true
+                queue.CompleteAdding()
+            }
+            Assert.True(thread.Join(TestLiveness.Watchdog), "The test synchronization context did not drain.")
             queue.Dispose()
         }
+    }
+
+    @Fact
+    public func SingleThreadContextDropsLateContinuationPosts() {
+        using let context = SingleThreadSyncContext("p9-late-post")
+        context.Dispose()
+        context.Post((_) -> {
+            throw InvalidOperationException("A closed context ran a late post.")
+        }, nil)
     }
 
     private class PauseableSyncContext : SynchronizationContext {
@@ -660,36 +686,42 @@ public class RecursiveReadWriteLockTests {
             }
         })
         holderThread.Start()
-        holderReady.Wait()
-
         var concurrentWriters = 0
         var completedWriters = 0
+        let allQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var queuedWriters = 0
         let writerTasks = List[Task[int32]]()
-        for i in 0 ... 4 {
-            let writerIndex = i
-            writerTasks.Add(singleWorker.RunAsync[int32](async () -> {
-                using let ownerScope = LockOwnerScope.Enter()
-                using let writeGuard = await rwLock.AcquireWriteAsync("writer-$writerIndex")
-                let active = Interlocked.Increment(ref concurrentWriters)
-                Assert.Equal(1, active)
-                Assert.Equal(singleWorker.ThreadId, Environment.CurrentManagedThreadId)
-                Assert.True(rwLock.IsWriteLockHeldByCurrentFlow)
-                await Task.Yield()
-                Assert.Equal(0, Interlocked.Decrement(ref concurrentWriters))
-                let _ = Interlocked.Increment(ref completedWriters)
-                return writerIndex
-            }))
+        try {
+            Assert.True(holderReady.Wait(TestLiveness.Watchdog))
+            for i in 0 ... 4 {
+                let writerIndex = i
+                writerTasks.Add(singleWorker.RunAsync[int32](async () -> {
+                    using let ownerScope = LockOwnerScope.Enter()
+                    let pending = rwLock.AcquireWriteAsync("writer-$writerIndex")
+                    queuedWriters++
+                    if queuedWriters == 4 {
+                        allQueued.SetResult()
+                    }
+                    using let writeGuard = await pending
+                    let active = Interlocked.Increment(ref concurrentWriters)
+                    Assert.Equal(1, active)
+                    Assert.Equal(singleWorker.ThreadId, Environment.CurrentManagedThreadId)
+                    Assert.True(rwLock.IsWriteLockHeldByCurrentFlow)
+                    await Task.Yield()
+                    Assert.Equal(0, Interlocked.Decrement(ref concurrentWriters))
+                    let _ = Interlocked.Increment(ref completedWriters)
+                    return writerIndex
+                }))
+            }
+            await allQueued.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(4, rwLock.WaitingWriterCount)
+        } finally {
+            releaseHolder.Set()
+            Assert.True(holderThread.Join(TestLiveness.Watchdog))
         }
-
-        // Wait until all 4 writers are queued behind the initial holder on the 1-worker context.
-        let _ = await singleWorker.RunAsync[bool](() -> Task.FromResult(true))
-        Assert.Equal(4, rwLock.WaitingWriterCount)
-
-        releaseHolder.Set()
-        holderThread.Join()
         Assert.Null(holderFault)
 
-        let results = await Task.WhenAll(writerTasks).WaitAsync(TimeSpan.FromSeconds(10))
+        let results = await Task.WhenAll(writerTasks).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(4, results.Length)
         Assert.Equal(4, Volatile.Read(in completedWriters))
         Assert.Equal(0, rwLock.WaitingWriterCount)
@@ -699,8 +731,9 @@ public class RecursiveReadWriteLockTests {
     @Fact
     public async func CallerScopePreservesOwnershipAndRankForGuardReturnedByAsyncHelper() Task {
         let checker = LockOrderChecker(true)
-        let rw = RecursiveReadWriteLock.CreateSessionLock(nil, checker)
-        let lower = OrderedMutex.CreateEventInterestMutex(nil, checker)
+        let clock = ManualTimeProvider()
+        let rw = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
+        let lower = OrderedMutex.CreateEventInterestMutex(clock, checker)
         using let single = SingleThreadSyncContext("p9-helper-owner")
         let result = single.RunAsync[bool](async () -> {
             using let outer = LockOwnerScope.Enter()
@@ -718,7 +751,7 @@ public class RecursiveReadWriteLockTests {
             Assert.Equal(1, rw.CurrentReadDepth)
             return true
         })
-        Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.True(await result.WaitAsync(TestLiveness.Watchdog))
     }
 
     private async func ReadInHelper(rw RecursiveReadWriteLock) Task[ReadLockGuard] {
@@ -730,11 +763,12 @@ public class RecursiveReadWriteLockTests {
     public async func ParallelBranchesOfOneOwnerSerializeEqualRankGrants() Task {
         using let ownerScope = LockOwnerScope.Enter()
         let checker = LockOrderChecker(true)
-        let first = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "first")
-        let second = RecursiveReadWriteLock.CreateSessionLock(TimeProvider.System, checker, "second")
+        let clock = ManualTimeProvider()
+        let first = RecursiveReadWriteLock.CreateSessionLock(clock, checker, "first")
+        let second = RecursiveReadWriteLock.CreateSessionLock(clock, checker, "second")
         let rankGate = ReadRankGate(ownerScope)
         let secondGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(second)!!
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         var winningGuard WriteLockGuard? = nil
         let context = ExecutionContext.Capture()!!
         let competing = TaskCompletionSource[LockOrderViolationException](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -798,7 +832,7 @@ public class RecursiveReadWriteLockTests {
     public async func AcquisitionParkedOnRankGateRechecksCancellationAndDeadline(mode string, cancel bool, retry bool) Task {
         let clock = ManualTimeProvider()
         let timeout = TimeSpan.FromSeconds(1)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
         let mutex = OrderedMutex.CreateEventInterestMutex(clock)
         let target object = if mode == "mutex" { (mutex as object)!! } else { (rw as object)!! }
@@ -854,7 +888,7 @@ public class RecursiveReadWriteLockTests {
             let ex = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending!!.WaitAsync(watchdog))
             Assert.Equal(cts.Token, ex.CancellationToken)
         } else {
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending!!.WaitAsync(watchdog))
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending!!).WaitAsync(watchdog)
         }
         Assert.Equal(0, rw.PendingWaiterCount)
         Assert.Equal(0, rw.WaitingWriterCount)
@@ -917,11 +951,11 @@ public class RecursiveReadWriteLockTests {
     public async func ReleaseAfterSampleDoesNotGrantAnExpiredAcquisition(mode string) Task {
         let clock = InlineAdvancingLockClock()
         let timeout = TimeSpan.FromSeconds(1)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
         let mutex = OrderedMutex.CreateEventInterestMutex(clock)
         let sampled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let resume = ManualResetEventSlim(false)
+        let resume = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let ownerScope = LockOwnerScope.Enter()
         using let holder IDisposable = if mode == "mutex" {
             (mutex.TryAcquire() as IDisposable)!!
@@ -930,11 +964,9 @@ public class RecursiveReadWriteLockTests {
         }
         clock.AdvanceOnSecondSample(() -> {
             sampled.SetResult()
-            if !resume.Wait(watchdog) {
-                throw InvalidOperationException("Test did not resume the clock sample.")
-            }
+            resume.Task.GetAwaiter().GetResult()
         }, false)
-        await using let workers = OwnedTaskScope(clock)
+        using let workers = OwnedTaskScope(clock)
         let attempt = workers.Spawn((token CancellationToken) ->
             AcquireFromFreshOwnerForRankTest(rw, mutex, mode, timeout, token, (_) -> { }))
         try {
@@ -943,9 +975,9 @@ public class RecursiveReadWriteLockTests {
             Assert.True(if mode == "mutex" { mutex.IsHeld } else { rw.IsWriteLockHeld })
             holder.Dispose()
         } finally {
-            resume.Set()
+            resume.SetResult()
         }
-        let ex = await Assert.ThrowsAsync[TimeoutException](() -> attempt.Completion.WaitAsync(watchdog))
+        let ex = await Assert.ThrowsAsync[TimeoutException](() -> attempt.Completion).WaitAsync(watchdog)
         Assert.Contains("Timed out acquiring", ex.Message, StringComparison.Ordinal)
         Assert.Equal(0, rw.PendingWaiterCount)
         Assert.Equal(0, mutex.PendingWaiterCount)
@@ -957,23 +989,25 @@ public class RecursiveReadWriteLockTests {
         let checker = LockOrderChecker(true)
         let registry = RecursiveReadWriteLock.CreateRegistryMapLock(clock, checker)
         let session = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let held = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let ownerScope = LockOwnerScope.Enter()
         using let cancel = CancellationTokenSource()
-        await using let workers = OwnedTaskScope(clock)
-        let holder = workers.Spawn(async (token CancellationToken) -> {
+        using let workers = OwnedTaskScope(clock)
+        let holder = workers.Spawn(async (_ CancellationToken) -> {
             using let independent = LockOwnerScope.Enter()
             using let writeGuard = session.TryAcquireWrite()!!
             held.SetResult()
-            await release.Task.WaitAsync(token)
+            await release.Task
         })
-        await held.Task.WaitAsync(watchdog)
-        let sessionPending = session.AcquireReadAsync(TimeSpan.FromSeconds(1), cancel.Token)
+        var sessionPending Task[ReadLockGuard]? = nil
         let registryGate = typeof(RecursiveReadWriteLock).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!.GetValue(registry)!!
         let rankGate = ReadRankGate(ownerScope)
         try {
+            await held.Task.WaitAsync(watchdog)
+            sessionPending = await TestLiveness.RunDedicated[Task[ReadLockGuard]](
+                () -> session.AcquireReadAsync(TimeSpan.FromSeconds(1), cancel.Token)).WaitAsync(watchdog)
             Assert.Equal(1, session.PendingWaiterCount)
             clock.AdvanceOnSecondSample(() -> {
                 Assert.False(Monitor.IsEntered(registryGate))
@@ -981,18 +1015,20 @@ public class RecursiveReadWriteLockTests {
                 clock.Inner.Advance(TimeSpan.FromSeconds(1))
                 Assert.Equal(0, session.PendingWaiterCount)
             })
-            using let registryGuard = await registry.AcquireWriteAsync(TimeSpan.FromSeconds(2), "inline expiry", CancellationToken.None)
-                .WaitAsync(watchdog)
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> sessionPending.WaitAsync(watchdog))
+            using let registryGuard = await TestLiveness.RunDedicated[Task[WriteLockGuard]](
+                () -> registry.AcquireWriteAsync(TimeSpan.FromSeconds(2), "inline expiry", CancellationToken.None))
+                .Unwrap().WaitAsync(watchdog)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> sessionPending!!).WaitAsync(watchdog)
             Assert.True(registry.IsWriteLockHeldByCurrentFlow)
         } finally {
-            cancel.Cancel()
+            release.SetResult()
             try {
-                using let unexpected = await sessionPending.WaitAsync(watchdog)
+                await cancel.CancelAsync().WaitAsync(watchdog)
+                if sessionPending != nil {
+                    using let unexpected = await sessionPending.WaitAsync(watchdog)
+                }
             } catch (OperationCanceledException) {
             } catch (TimeoutException) {
-            } finally {
-                release.SetResult()
             }
         }
         await holder.Completion.WaitAsync(watchdog)
@@ -1004,28 +1040,30 @@ public class RecursiveReadWriteLockTests {
         let checker = LockOrderChecker(true)
         let registry = RecursiveReadWriteLock.CreateRegistryMapLock(clock, checker)
         let session = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let sessionHeld = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseSession = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let writerQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let ownerScope = LockOwnerScope.Enter()
-        await using let workers = OwnedTaskScope(clock)
-        let holder = workers.Spawn(async (token CancellationToken) -> {
+        using let workers = OwnedTaskScope(clock)
+        let holder = workers.Spawn(async (_ CancellationToken) -> {
             using let independent = LockOwnerScope.Enter()
             using let sessionGuard = session.TryAcquireWrite()!!
             sessionHeld.SetResult()
-            await releaseSession.Task.WaitAsync(token)
+            await releaseSession.Task
         })
-        await sessionHeld.Task.WaitAsync(watchdog)
-        using let outer = registry.TryAcquireRead()!!
-        let sessionPending = session.AcquireWriteAsync()
-        let writer = workers.Spawn(async (token CancellationToken) -> {
-            using let independent = LockOwnerScope.Enter()
-            let pending = registry.AcquireWriteAsync("queued behind registry reader", token)
-            writerQueued.SetResult()
-            using let writeGuard = await pending
-        })
+        var sessionPending Task[WriteLockGuard]
+        var writer OwnedTaskHandle
         try {
+            await sessionHeld.Task.WaitAsync(watchdog)
+            using let outer = registry.TryAcquireRead()!!
+            sessionPending = session.AcquireWriteAsync()
+            writer = workers.Spawn(async (token CancellationToken) -> {
+                using let independent = LockOwnerScope.Enter()
+                let pending = registry.AcquireWriteAsync("queued behind registry reader", token)
+                writerQueued.SetResult()
+                using let writeGuard = await pending
+            })
             await writerQueued.Task.WaitAsync(watchdog)
             Assert.Equal(1, registry.WaitingWriterCount)
             Assert.False(sessionPending.IsCompleted)
@@ -1035,12 +1073,11 @@ public class RecursiveReadWriteLockTests {
             Assert.Equal(3, registry.CurrentReadDepth)
             Assert.False(writer.Completion.IsCompleted)
         } finally {
-            outer.Dispose()
             releaseSession.SetResult()
-            using let sessionGuard = await sessionPending.WaitAsync(watchdog)
-            await holder.Completion.WaitAsync(watchdog)
-            await writer.Completion.WaitAsync(watchdog)
         }
+        using let sessionGuard = await sessionPending.WaitAsync(watchdog)
+        await holder.Completion.WaitAsync(watchdog)
+        await writer.Completion.WaitAsync(watchdog)
     }
 
     @Fact
@@ -1052,12 +1089,12 @@ public class RecursiveReadWriteLockTests {
         using let original = SingleThreadSyncContext("p9-thread-hop")
         let held = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let resume = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let result = original.RunAsync[bool](async () -> {
             using let ownerScope = LockOwnerScope.Enter()
             using let outer = await session.AcquireReadAsync()
             held.SetResult()
-            await resume.Task.WaitAsync(watchdog).ConfigureAwait(false)
+            await resume.Task.ConfigureAwait(false)
             Assert.NotEqual(original.ThreadId, Environment.CurrentManagedThreadId)
             Assert.Equal(1, session.CurrentReadDepth)
             using let nested = session.TryAcquireRead()!!
@@ -1081,11 +1118,11 @@ public class RecursiveReadWriteLockTests {
     public async func IndependentWorkersDoNotInheritGuardsButCanReleaseThem() Task {
         using let ownerScope = LockOwnerScope.Enter()
         let rw = RecursiveReadWriteLock()
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let marker = AsyncLocal[string]()
         marker.Value = "preserved"
         using let read = rw.TryAcquireRead()!!
-        await using let tasks = OwnedTaskScope(TimeProvider.System)
+        using let tasks = OwnedTaskScope(ManualTimeProvider())
         let worker = tasks.Spawn[bool](async (token) -> {
             using let independent = LockOwnerScope.Enter()
             Assert.Equal("preserved", marker.Value)
@@ -1094,7 +1131,7 @@ public class RecursiveReadWriteLockTests {
             let write = rw.AcquireWriteAsync("independent worker", token)
             Assert.False(write.IsCompleted)
             read.Dispose()
-            using let writeGuard = await write.WaitAsync(watchdog)
+            using let writeGuard = await write
             return rw.IsWriteLockHeldByCurrentFlow
         })
         Assert.True(await worker.Completion.WaitAsync(watchdog))
@@ -1174,9 +1211,9 @@ public class RecursiveReadWriteLockTests {
             return true
         })
         try {
-            await checkedPending.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await checkedPending.Task.WaitAsync(TestLiveness.Watchdog)
             held.Dispose()
-            Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.True(await result.WaitAsync(TestLiveness.Watchdog))
         } finally {
             cancel.Cancel()
         }
@@ -1190,7 +1227,7 @@ public class RecursiveReadWriteLockTests {
         using let single = SingleThreadSyncContext("p9-nested-scope-pending")
         using let cancel = CancellationTokenSource()
         let checkedPending = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let result = single.RunAsync[bool](async () -> {
             using let outer = LockOwnerScope.Enter()
             using let inner = LockOwnerScope.Enter()
@@ -1248,14 +1285,16 @@ public class RecursiveReadWriteLockTests {
         Assert.Equal(0, rw.PendingWaiterCount)
     }
 
-    private class PauseBeforeLockMutationClock(release ManualResetEventSlim) : TimeProvider {
+    private class PauseBeforeLockMutationClock(release Task) : TimeProvider {
+        private var sampled int32 = 0
         internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         public override func GetTimestamp() int64 {
-            if Entered.TrySetResult() && !release.Wait(TimeSpan.FromSeconds(10)) {
-                throw TimeoutException("Test did not release the acquisition.")
+            if Interlocked.Exchange(ref sampled, 1) == 0 {
+                Entered.SetResult()
+                release.GetAwaiter().GetResult()
             }
-            return TimeProvider.System.GetTimestamp()
+            return 0L
         }
     }
 
@@ -1265,40 +1304,63 @@ public class RecursiveReadWriteLockTests {
     @InlineData(true, "write")
     @InlineData(true, "mutex")
     public async func ScopeDisposalRejectsAnInProgressUncontendedAcquisition(nested bool, mode string) Task {
-        using let release = ManualResetEventSlim(false)
-        let clock = PauseBeforeLockMutationClock(release)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = PauseBeforeLockMutationClock(release.Task)
         let rw = RecursiveReadWriteLock("close-race", clock, Timeout.InfiniteTimeSpan)
         let mutex = OrderedMutex.CreateEventInterestMutex(clock)
         using let outer = LockOwnerScope.Enter()
         using let inner = if nested { LockOwnerScope.Enter() } else { nil }
         let target = inner ?? outer
-        let started = Task.Run[bool](async () -> {
+        // Flow the same scope frame to the worker while it is parked in the clock.
+        let started = TestLiveness.RunDedicated[Task[bool]](async () -> {
             if mode == "mutex" {
                 using let acquired = await mutex.AcquireAsync()
             } else {
                 using let acquired = await StartReadOrWrite(rw, mode == "read", CancellationToken.None)
             }
             return true
-        })
+        }).Unwrap()
         try {
-            await clock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            // The first timestamp is sampled after the scope claim is retained.
+            await clock.Entered.Task.WaitAsync(TestLiveness.Watchdog)
             let _ = Assert.Throws[InvalidOperationException](() -> target.Dispose())
         } finally {
-            release.Set()
+            release.SetResult()
         }
-        Assert.True(await started.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.True(await started.WaitAsync(TestLiveness.Watchdog))
         target.Dispose()
         Assert.False(rw.IsWriteLockHeld)
         Assert.False(mutex.IsHeld)
         Assert.Equal(0, rw.PendingWaiterCount)
     }
 
+    private class ReadRetryClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let RetryThread TaskCompletionSource[int32] =
+            TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        private var observe int32 = 0
+
+        internal func ObserveNextSample() -> Volatile.Write(ref observe, 1)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+
+        public override func GetTimestamp() int64 {
+            if Interlocked.Exchange(ref observe, 0) != 0 {
+                RetryThread.SetResult(Environment.CurrentManagedThreadId)
+            }
+            return Inner.GetTimestamp()
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
     @Fact
     public async func ContendedAcquireOnCapturedSynchronizationContextPreservesOwnershipDepthRecursionAndOrdering() Task {
-        let clock = ManualTimeProvider()
+        let clock = ReadRetryClock()
         let checker = LockOrderChecker(true)
         let sessionLock = RecursiveReadWriteLock.CreateSessionLock(clock, checker)
-        let eventInterest = OrderedMutex.CreateEventInterestMutex(clock, checker)
+        let eventInterest = OrderedMutex.CreateEventInterestMutex(clock.Inner, checker)
         let probeLock = RecursiveReadWriteLock()
         using let uiContext = SingleThreadSyncContext("p9-captured-ctx")
 
@@ -1319,54 +1381,64 @@ public class RecursiveReadWriteLockTests {
             }
         })
         holderThread.Start()
-        holderReady.Wait()
-
-        await using let tasks = OwnedTaskScope(clock)
+        await using let tasks = OwnedTaskScope(clock.Inner)
+        let readSuspended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let queuedWriterStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var queuedWriterTask Task[bool]? = nil
         let independentContext = ExecutionContext.Capture()!!
 
-        let uiWork = uiContext.RunAsync[bool](async () -> {
-            using let ownerScope = LockOwnerScope.Enter()
-            let pendingRead = sessionLock.AcquireReadAsync()
-            // A failed probe must not replace the ambient owner of the suspended acquisition.
-            let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireRead())
-            let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireWrite("probe"))
-            using let readGuard = await pendingRead
-            // Must resume and own the read guard ON the captured SynchronizationContext thread.
-            Assert.Equal(uiContext.ThreadId, Environment.CurrentManagedThreadId)
-            Assert.Equal(1, sessionLock.CurrentReadDepth)
+        var uiWork Task[bool]? = nil
+        try {
+            Assert.True(holderReady.Wait(TestLiveness.Watchdog))
+            Assert.Null(holderFault)
+            uiWork = uiContext.RunAsync[bool](async () -> {
+                using let ownerScope = LockOwnerScope.Enter()
+                let pendingRead = sessionLock.AcquireReadAsync()
+                // A failed probe must not replace the ambient owner of the suspended acquisition.
+                let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireRead())
+                let _ = Assert.Throws[InvalidOperationException](() -> probeLock.TryAcquireWrite("probe"))
+                // The FIFO worker can only process this callback after the await has suspended.
+                uiContext.Post((_) -> readSuspended.SetResult(), nil)
+                using let readGuard = await pendingRead
+                // Verify caller ownership after the await as well as retry placement below.
+                Assert.Equal(uiContext.ThreadId, Environment.CurrentManagedThreadId)
+                Assert.Equal(1, sessionLock.CurrentReadDepth)
 
-            // Same-owner read->write upgrade rejects immediately.
-            let _ = Assert.Throws[LockRecursionException](() -> sessionLock.TryAcquireWrite("upgrade"))
+                // Same-owner read->write upgrade rejects immediately.
+                let _ = Assert.Throws[LockRecursionException](() -> sessionLock.TryAcquireWrite("upgrade"))
 
-            // Lock ordering sees SessionLock held on uiContext and rejects EventInterestMutex immediately.
-            let orderEx = Assert.Throws[LockOrderViolationException](() -> eventInterest.TryAcquire())
-            Assert.Equal(LockRank.SessionLock, orderEx.Violation.HeldRank)
-            Assert.Equal(LockRank.EventInterestMutex, orderEx.Violation.RequestedRank)
+                // Lock ordering sees SessionLock held on uiContext and rejects EventInterestMutex immediately.
+                let orderEx = Assert.Throws[LockOrderViolationException](() -> eventInterest.TryAcquire())
+                Assert.Equal(LockRank.SessionLock, orderEx.Violation.HeldRank)
+                Assert.Equal(LockRank.EventInterestMutex, orderEx.Violation.RequestedRank)
 
-            // Queue an independent writer and verify the nested read still proceeds immediately.
-            let queued = tasks.Spawn[bool]((ct) ->
-                StartInContext(independentContext, sessionLock, "queued-writer", ct, queuedWriterStarted))
-            queuedWriterTask = queued.Completion
-            await queuedWriterStarted.Task.WaitAsync(TimeSpan.FromSeconds(10))
-            Assert.Equal(1, sessionLock.WaitingWriterCount)
+                // Queue an independent writer and verify the nested read still proceeds immediately.
+                let queued = tasks.Spawn[bool]((ct) ->
+                    StartInContext(independentContext, sessionLock, "queued-writer", ct, queuedWriterStarted))
+                queuedWriterTask = queued.Completion
+                await queuedWriterStarted.Task.WaitAsync(TestLiveness.Watchdog)
+                Assert.Equal(1, sessionLock.WaitingWriterCount)
 
-            using let nestedRead = sessionLock.TryAcquireRead()!!
-            Assert.Equal(2, sessionLock.CurrentReadDepth)
-            nestedRead.Dispose()
-            Assert.Equal(1, sessionLock.CurrentReadDepth)
-            return true
-        })
+                using let nestedRead = sessionLock.TryAcquireRead()!!
+                Assert.Equal(2, sessionLock.CurrentReadDepth)
+                nestedRead.Dispose()
+                Assert.Equal(1, sessionLock.CurrentReadDepth)
+                return true
+            })
+            let _ = await Task.WhenAny(readSuspended.Task, uiWork).WaitAsync(TestLiveness.Watchdog)
+            Assert.True(readSuspended.Task.IsCompletedSuccessfully)
+            Assert.Equal(1, sessionLock.PendingWaiterCount)
+            // Only the read retry can sample this clock between arming and the next acquisition.
+            clock.ObserveNextSample()
+        } finally {
+            releaseHolder.Set()
+            Assert.True(holderThread.Join(TestLiveness.Watchdog))
+        }
 
-        // Ensure uiWork has entered AcquireReadAsync and suspended before releasing bg-holder.
-        let _ = await uiContext.RunAsync[bool](() -> Task.FromResult(true))
-        releaseHolder.Set()
-        holderThread.Join()
         Assert.Null(holderFault)
-
-        Assert.True(await uiWork.WaitAsync(TimeSpan.FromSeconds(10)))
-        Assert.True(await queuedWriterTask!!.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(uiContext.ThreadId, await clock.RetryThread.Task.WaitAsync(TestLiveness.Watchdog))
+        Assert.True(await uiWork.WaitAsync(TestLiveness.Watchdog))
+        Assert.True(await queuedWriterTask!!.WaitAsync(TestLiveness.Watchdog))
     }
 
     @Fact
@@ -1380,7 +1452,7 @@ public class RecursiveReadWriteLockTests {
         using let heldFirst = first.TryAcquireRead()!!
         using let single = SingleThreadSyncContext("p9-two-locks-same-flow")
         using let cancel = CancellationTokenSource()
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let queued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let checkedFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let result = single.RunAsync[bool](async () -> {
@@ -1396,14 +1468,14 @@ public class RecursiveReadWriteLockTests {
                 queued.SetResult()
             }
 
-            using let firstGuard = await firstPending.WaitAsync(watchdog)
+            using let firstGuard = await firstPending
             Assert.True(first.IsWriteLockHeldByCurrentFlow)
             let _ = Assert.Throws[LockRecursionException](() -> first.AcquireWriteAsync("nested"))
             let order = Assert.Throws[LockOrderViolationException](() -> lower.TryAcquire())
             Assert.Equal(LockRank.RegistryMap, order.Violation.HeldRank)
             let secondPending = second.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "second", cancel.Token)
             checkedFirst.SetResult()
-            using let secondGuard = await secondPending.WaitAsync(watchdog)
+            using let secondGuard = await secondPending
             Assert.True(first.IsWriteLockHeldByCurrentFlow)
             Assert.True(second.IsWriteLockHeldByCurrentFlow)
             return true
@@ -1446,11 +1518,11 @@ public class RecursiveReadWriteLockTests {
             return true
         })
         try {
-            await checkedWrite.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await checkedWrite.Task.WaitAsync(TestLiveness.Watchdog)
         } finally {
             held.Dispose()
         }
-        Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.True(await result.WaitAsync(TestLiveness.Watchdog))
     }
 
     @Theory
@@ -1485,9 +1557,9 @@ public class RecursiveReadWriteLockTests {
             return true
         })
         try {
-            await checkedSecond.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await checkedSecond.Task.WaitAsync(TestLiveness.Watchdog)
             held.Dispose()
-            Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.True(await result.WaitAsync(TestLiveness.Watchdog))
         } finally {
             cancel.Cancel()
         }
@@ -1531,9 +1603,9 @@ public class RecursiveReadWriteLockTests {
             return true
         })
         try {
-            let _ = await Task.WhenAny(retryQueued.Task, result).WaitAsync(TimeSpan.FromSeconds(10))
+            let _ = await Task.WhenAny(retryQueued.Task, result).WaitAsync(TestLiveness.Watchdog)
             held.Dispose()
-            Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.True(await result.WaitAsync(TestLiveness.Watchdog))
         } finally {
             cancel.Cancel()
         }
@@ -1541,24 +1613,26 @@ public class RecursiveReadWriteLockTests {
 
     @Fact
     public async func ContendedWritersInSeparateFlowsOnOneThreadBothAcquire() Task {
-        let rw = RecursiveReadWriteLock()
+        let rw = RecursiveReadWriteLock("two-writers", ManualTimeProvider(), Timeout.InfiniteTimeSpan)
         let freshContext = ExecutionContext.Capture()!!
         using let holderScope = LockOwnerScope.Enter()
         using let held = rw.TryAcquireRead()!!
         using let single = SingleThreadSyncContext("p9-two-writers-separate-flows")
+        let firstQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let secondQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let firstEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let secondEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let firstRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let secondRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let first = single.RunAsync[bool](() ->
-            StartInContext(freshContext, rw, "first", CancellationToken.None, nil, firstEntered, firstRelease.Task))
+            StartInContext(freshContext, rw, "first", CancellationToken.None, firstQueued, firstEntered, firstRelease.Task))
         let second = single.RunAsync[bool](() ->
-            StartInContext(freshContext, rw, "second", CancellationToken.None, nil, secondEntered, secondRelease.Task))
+            StartInContext(freshContext, rw, "second", CancellationToken.None, secondQueued, secondEntered, secondRelease.Task))
         try {
-            let _ = await single.RunAsync[bool](() -> Task.FromResult(true))
+            await Task.WhenAll(firstQueued.Task, secondQueued.Task).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(2, rw.WaitingWriterCount)
             held.Dispose()
-            let winner = await Task.WhenAny(firstEntered.Task, secondEntered.Task).WaitAsync(TimeSpan.FromSeconds(10))
+            let winner = await Task.WhenAny(firstEntered.Task, secondEntered.Task).WaitAsync(TestLiveness.Watchdog)
             if Object.ReferenceEquals(winner, firstEntered.Task) {
                 Assert.False(secondEntered.Task.IsCompleted)
                 firstRelease.SetResult()
@@ -1566,13 +1640,13 @@ public class RecursiveReadWriteLockTests {
                 Assert.False(firstEntered.Task.IsCompleted)
                 secondRelease.SetResult()
             }
-            await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(TimeSpan.FromSeconds(10))
+            await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(TestLiveness.Watchdog)
         } finally {
             held.Dispose()
             let _ = firstRelease.TrySetResult()
             let _ = secondRelease.TrySetResult()
         }
-        let _ = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10))
+        let _ = await Task.WhenAll(first, second).WaitAsync(TestLiveness.Watchdog)
     }
 
     private func StartInContext(
@@ -1606,10 +1680,10 @@ public class RecursiveReadWriteLockTests {
         let clock = ManualTimeProvider()
         let reporting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let reporterExited = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseReporter = ManualResetEventSlim(false)
+        let releaseReporter = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let checker = LockOrderChecker(true, false, (_ LockOrderViolation) -> {
             reporting.SetResult()
-            releaseReporter.Wait()
+            releaseReporter.Task.GetAwaiter().GetResult()
             reporterExited.SetResult()
         })
         let target = RecursiveReadWriteLock.CreateRegistryMapLock(clock, checker)
@@ -1625,18 +1699,17 @@ public class RecursiveReadWriteLockTests {
             return true
         })
         try {
-            await reporting.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await reporting.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(1, target.WaitingWriterCount)
-            cts.Cancel()
+            await TestLiveness.RunDedicated(() -> cts.Cancel()).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(0, target.WaitingWriterCount)
             Assert.Equal(0, target.PendingWaiterCount)
             Assert.False(writer.IsCompleted)
         } finally {
-            releaseReporter.Set()
-            await reporterExited.Task.WaitAsync(TimeSpan.FromSeconds(10))
-            releaseReporter.Dispose()
+            releaseReporter.SetResult()
         }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer)
+        await reporterExited.Task.WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.WaitAsync(TestLiveness.Watchdog))
     }
 
     @Theory
@@ -1646,7 +1719,7 @@ public class RecursiveReadWriteLockTests {
     public async func EarlyQuantizedTimerDoesNotWithdrawPendingAcquisition(mode string) Task {
         let clock = QuantizedTimerClock()
         let timeout = TimeSpan.FromMilliseconds(2.5)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let rw = RecursiveReadWriteLock.CreateSessionLock(clock)
         let mutex = OrderedMutex.CreateEventInterestMutex(clock, LockOrderChecker(false))
         using let holderScope = LockOwnerScope.Enter()
@@ -1667,7 +1740,7 @@ public class RecursiveReadWriteLockTests {
             Assert.Equal(1, clock.Deliveries)
             Assert.Equal(1, rw.PendingWaiterCount + mutex.PendingWaiterCount)
             clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
-            let ex = await Assert.ThrowsAsync[TimeoutException](() -> pending.WaitAsync(watchdog))
+            let ex = await Assert.ThrowsAsync[TimeoutException](() -> pending).WaitAsync(watchdog)
             Assert.Contains("Timed out acquiring", ex.Message, StringComparison.Ordinal)
             Assert.Equal(0, rw.PendingWaiterCount + mutex.PendingWaiterCount)
         } finally {
@@ -1697,9 +1770,6 @@ public class RecursiveReadWriteLockTests {
             return inner.CreateTimer(callback, state, dueTime, period)
         }
 
-        internal func AdvanceWatchdog() {
-            inner.Advance(TimeSpan.FromSeconds(2))
-        }
     }
 
     @Theory
@@ -1715,26 +1785,26 @@ public class RecursiveReadWriteLockTests {
         using let heldWrite = rw.TryAcquireWrite()!!
         using let heldMutex = mutex.TryAcquire()!!
         using let worker = SingleThreadSyncContext("p9-timer-arm")
+        using let cancel = CancellationTokenSource()
         let pending = worker.RunAsync[bool](async () -> {
             using let ownerScope = LockOwnerScope.Enter()
             if mode == "read" {
-                using let acquired = await rw.AcquireReadAsync(timeout, CancellationToken.None)
+                using let acquired = await rw.AcquireReadAsync(timeout, cancel.Token)
             } else if mode == "write" {
-                using let acquired = await rw.AcquireWriteAsync(timeout, nil, CancellationToken.None)
+                using let acquired = await rw.AcquireWriteAsync(timeout, nil, cancel.Token)
             } else {
-                using let acquired = await mutex.AcquireAsync(timeout, CancellationToken.None)
+                using let acquired = await mutex.AcquireAsync(timeout, cancel.Token)
             }
             return true
         })
-        let _ = await worker.RunAsync[bool](() -> Task.FromResult(true))
-        let created = Volatile.Read(in clock.TimersCreated)
-        if created != 0 {
-            clock.AdvanceWatchdog()
+        try {
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending).WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(0, Volatile.Read(in clock.TimersCreated))
+            Assert.Equal(0, rw.PendingWaiterCount)
+            Assert.Equal(0, mutex.PendingWaiterCount)
+        } finally {
+            cancel.Cancel()
         }
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending)
-        Assert.Equal(0, created)
-        Assert.Equal(0, rw.PendingWaiterCount)
-        Assert.Equal(0, mutex.PendingWaiterCount)
     }
 
     @Theory
@@ -1763,29 +1833,29 @@ public class RecursiveReadWriteLockTests {
             using let acquired = await pending
             return true
         })
-        let _ = await worker.RunAsync[bool](() -> Task.FromResult(true))
         try {
+            let _ = await worker.RunAsync[bool](() -> Task.FromResult(true)).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(1, rw.WaitingWriterCount)
             if cancel {
                 cts.Cancel()
             } else {
                 clock.Advance(TimeSpan.FromSeconds(1))
             }
-            await paused.FirstPosted.WaitAsync(TimeSpan.FromSeconds(10))
+            await paused.FirstPosted.WaitAsync(TestLiveness.Watchdog)
             Assert.False(writer.IsCompleted)
             Assert.Equal(0, rw.WaitingWriterCount)
             Assert.True(await worker.RunAsync[bool](() -> {
                 using let readerScope = LockOwnerScope.Enter()
                 using let reader = rw.TryAcquireRead()
                 return Task.FromResult(reader != nil)
-            }))
+            }).WaitAsync(TestLiveness.Watchdog))
         } finally {
             paused.FlushAllOnCurrentThread()
         }
         if cancel {
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.WaitAsync(TestLiveness.Watchdog))
         } else {
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> writer)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> writer).WaitAsync(TestLiveness.Watchdog)
         }
         Assert.Equal(0, rw.WaitingWriterCount)
     }
@@ -1806,77 +1876,58 @@ public class RecursiveReadWriteLockTests {
         // 2. Wakeup arrives, then clock crosses 30 s BEFORE retry continuation re-enters monitor => MUST throw TimeoutException without acquiring.
         let clock1 = ManualTimeProvider()
         let rwExpired = RecursiveReadWriteLock.CreateSessionLock(clock1, LockOrderChecker(false))
-        using let h1Ready = ManualResetEventSlim(false)
-        using let h1Release = ManualResetEventSlim(false)
-        let h1Thread = DedicatedThreadFactory.Create("p9-wakeup-exp", () -> {
-            using let holderScope = LockOwnerScope.Enter()
-            using let h1 = rwExpired.TryAcquireWrite("holder")!!
-            h1Ready.Set()
-            h1Release.Wait()
-        })
-        h1Thread.Start()
-        h1Ready.Wait()
-
-        let pauseCtx1 = PauseableSyncContext()
-        pauseCtx1.Pause()
-
-        let previous1 = SynchronizationContext.Current
-        var expiredWaiter Task[ReadLockGuard]
-        try {
-            SynchronizationContext.SetSynchronizationContext(pauseCtx1)
-            expiredWaiter = rwExpired.AcquireReadAsync()
-        } finally {
-            SynchronizationContext.SetSynchronizationContext(previous1)
-        }
-
-        // Release holder -> wakeup continuation is queued into paused pauseCtx1.
-        h1Release.Set()
-        h1Thread.Join()
-        await pauseCtx1.FirstPosted.WaitAsync(TimeSpan.FromSeconds(5))
-
-        // Advance virtual clock to 30 s BEFORE letting the wakeup continuation run.
-        clock1.Advance(TimeSpan.FromSeconds(30))
-        pauseCtx1.FlushAllOnCurrentThread()
-
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> expiredWaiter)
+        let expired = await RetryPausedReadAsync(rwExpired, CancellationToken.None,
+            () -> clock1.Advance(TimeSpan.FromSeconds(30))).WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAsync[TimeoutException](async () -> {
+            using let unexpected = await expired
+        }).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, rwExpired.TotalReadCount)
 
         // 3. Wakeup arrives, then CancellationToken is cancelled BEFORE retry continuation re-enters monitor => MUST throw OperationCanceledException without acquiring.
         let clock2 = ManualTimeProvider()
         let rwCanceled = RecursiveReadWriteLock.CreateSessionLock(clock2, LockOrderChecker(false))
-        using let h2Ready = ManualResetEventSlim(false)
-        using let h2Release = ManualResetEventSlim(false)
-        let h2Thread = DedicatedThreadFactory.Create("p9-wakeup-can", () -> {
-            using let holderScope = LockOwnerScope.Enter()
-            using let h2 = rwCanceled.TryAcquireWrite("holder")!!
-            h2Ready.Set()
-            h2Release.Wait()
-        })
-        h2Thread.Start()
-        h2Ready.Wait()
-
-        let pauseCtx2 = PauseableSyncContext()
-        pauseCtx2.Pause()
         using let cts = CancellationTokenSource()
-
-        let previous2 = SynchronizationContext.Current
-        var canceledWaiter Task[ReadLockGuard]
-        try {
-            SynchronizationContext.SetSynchronizationContext(pauseCtx2)
-            canceledWaiter = rwCanceled.AcquireReadAsync(cts.Token)
-        } finally {
-            SynchronizationContext.SetSynchronizationContext(previous2)
-        }
-
-        h2Release.Set()
-        h2Thread.Join()
-        await pauseCtx2.FirstPosted.WaitAsync(TimeSpan.FromSeconds(5))
-
-        cts.Cancel()
-        pauseCtx2.FlushAllOnCurrentThread()
-
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> canceledWaiter)
+        let canceled = await RetryPausedReadAsync(rwCanceled, cts.Token,
+            () -> cts.Cancel()).WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            using let unexpected = await canceled
+        }).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, rwCanceled.TotalReadCount)
+    }
+
+    private async func RetryPausedReadAsync(
+        rw RecursiveReadWriteLock, token CancellationToken, beforeRetry Action
+    ) Task[Task[ReadLockGuard]] {
+        let ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let holder = TestLiveness.RunDedicated(() -> {
+            using let independent = LockOwnerScope.ResetForIndependentWork()
+            using let owner = LockOwnerScope.Enter()
+            using let held = rw.TryAcquireWrite("holder")!!
+            ready.SetResult()
+            release.Task.GetAwaiter().GetResult()
+        })
+        let pause = PauseableSyncContext()
+        pause.Pause()
+        var waiter Task[ReadLockGuard]? = nil
+        try {
+            await ready.Task.WaitAsync(TestLiveness.Watchdog)
+            let previous = SynchronizationContext.Current
+            try {
+                SynchronizationContext.SetSynchronizationContext(pause)
+                waiter = rw.AcquireReadAsync(token)
+            } finally {
+                SynchronizationContext.SetSynchronizationContext(previous)
+            }
+            release.SetResult()
+            await holder.WaitAsync(TestLiveness.Watchdog)
+            await pause.FirstPosted.WaitAsync(TestLiveness.Watchdog)
+            beforeRetry()
+        } finally {
+            let _ = release.TrySetResult()
+            await TestLiveness.RunDedicated(() -> pause.FlushAllOnCurrentThread()).WaitAsync(TestLiveness.Watchdog)
+        }
+        return waiter
     }
 
     @ConcurrencyStressFact
@@ -1885,46 +1936,38 @@ public class RecursiveReadWriteLockTests {
         let rwLock = RecursiveReadWriteLock.CreateSessionLock(clock, LockOrderChecker(false))
         let mutex = OrderedMutex.CreateEventInterestMutex(clock, LockOrderChecker(false))
 
-        using let holderReady = ManualResetEventSlim(false)
-        using let releaseHolder = ManualResetEventSlim(false)
-        var holderFault Exception? = nil
-
-        let holderThread = DedicatedThreadFactory.Create("p9-leak-holder", () -> {
-            try {
-                using let holderScope = LockOwnerScope.Enter()
-                using let writeGuard = rwLock.TryAcquireWrite("leak-holder")!!
-                using let mutexGuard = mutex.TryAcquire()!!
-                holderReady.Set()
-                releaseHolder.Wait()
-            } catch (ex Exception) {
-                holderFault = ex
-                holderReady.Set()
-            }
+        let holderReady = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseHolder = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let holder = TestLiveness.RunDedicated(() -> {
+            using let holderScope = LockOwnerScope.Enter()
+            using let writeGuard = rwLock.TryAcquireWrite("leak-holder")!!
+            using let mutexGuard = mutex.TryAcquire()!!
+            holderReady.SetResult()
+            releaseHolder.Task.GetAwaiter().GetResult()
         })
-        holderThread.Start()
-        holderReady.Wait()
+        try {
+            await holderReady.Task.WaitAsync(TestLiveness.Watchdog)
+            let refs = await RunCancelledLockWaitsAsync(rwLock, mutex, 1000).WaitAsync(TestLiveness.Watchdog)
 
-        let refs = await RunCancelledLockWaitsAsync(rwLock, mutex, 1000)
+            Assert.Equal(0, rwLock.PendingWaiterCount)
+            Assert.Equal(0, rwLock.WaitingWriterCount)
+            Assert.Equal(0, mutex.PendingWaiterCount)
 
-        Assert.Equal(0, rwLock.PendingWaiterCount)
-        Assert.Equal(0, rwLock.WaitingWriterCount)
-        Assert.Equal(0, mutex.PendingWaiterCount)
+            GC.Collect()
+            await TestLiveness.RunDedicated(() -> GC.WaitForPendingFinalizers()).WaitAsync(TestLiveness.Watchdog)
+            GC.Collect()
 
-        GC.Collect()
-        GC.WaitForPendingFinalizers()
-        GC.Collect()
-
-        var aliveCount = 0
-        for wr in refs {
-            if wr.IsAlive {
-                aliveCount += 1
+            var aliveCount = 0
+            for wr in refs {
+                if wr.IsAlive {
+                    aliveCount += 1
+                }
             }
+            Assert.True(aliveCount < 30, "Expected cancelled lock wait tasks to be GC-collectible, but $aliveCount / 3000 remained alive.")
+        } finally {
+            releaseHolder.SetResult()
         }
-        Assert.True(aliveCount < 30, "Expected cancelled lock wait tasks to be GC-collectible, but $aliveCount / 3000 remained alive.")
-
-        releaseHolder.Set()
-        holderThread.Join()
-        Assert.Null(holderFault)
+        await holder.WaitAsync(TestLiveness.Watchdog)
     }
 
     private async func RunCancelledLockWaitsAsync(
@@ -2015,7 +2058,8 @@ public class RecursiveReadWriteLockTests {
         rwGate = rwGateField.GetValue(registryLock)
         mutexGate = mutexGateField.GetValue(eventInterest)
 
-        using let barrier = Barrier(2)
+        let barrier = Barrier(2)
+        let stop = CancellationTokenSource()
         var fault1 Exception? = nil
         var fault2 Exception? = nil
 
@@ -2023,7 +2067,7 @@ public class RecursiveReadWriteLockTests {
             try {
                 using let ownerScope = LockOwnerScope.Enter()
                 for iter in 0 ... 2 {
-                    barrier.SignalAndWait()
+                    barrier.SignalAndWait(stop.Token)
                     using let outer = sessionLock.TryAcquireRead()!!
                     using let viol = registryLock.TryAcquireRead()!!
                     viol.Dispose()
@@ -2038,7 +2082,7 @@ public class RecursiveReadWriteLockTests {
             try {
                 using let ownerScope = LockOwnerScope.Enter()
                 for iter in 0 ... 2 {
-                    barrier.SignalAndWait()
+                    barrier.SignalAndWait(stop.Token)
                     using let outer = sessionLock.TryAcquireRead()!!
                     if let viol = eventInterest.TryAcquire() {
                         viol.Dispose()
@@ -2050,10 +2094,18 @@ public class RecursiveReadWriteLockTests {
             }
         })
 
-        t1.Start()
-        t2.Start()
-        Assert.True(t1.Join(TimeSpan.FromSeconds(10)), "Thread 1 deadlocked in LockOrderChecker violation callback.")
-        Assert.True(t2.Join(TimeSpan.FromSeconds(10)), "Thread 2 deadlocked in LockOrderChecker violation callback.")
+        try {
+            t1.Start()
+            t2.Start()
+            Assert.True(t1.Join(TestLiveness.Watchdog), "Thread 1 deadlocked in LockOrderChecker violation callback.")
+            Assert.True(t2.Join(TestLiveness.Watchdog), "Thread 2 deadlocked in LockOrderChecker violation callback.")
+        } finally {
+            stop.Cancel()
+            if !t1.IsAlive && !t2.IsAlive {
+                barrier.Dispose()
+                stop.Dispose()
+            }
+        }
         Assert.Null(fault1)
         Assert.Null(fault2)
         Assert.False(rwMonitorWasHeld, "Violation callback ran while holding RecursiveReadWriteLock internal monitor.")

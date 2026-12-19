@@ -52,6 +52,9 @@ without waiting for cleanup lets that work race its parent's teardown.
   the session's 30-second teardown budget starts. Synchronous and asynchronous
   disposal revoke attachments and initiate the same drain. The engine retains
   the session until cleanup finishes, even if an asynchronous wait times out.
+  Engine shutdown forwards its clock to the session drains. Production uses
+  the system clock; tests can hold session cleanup on a manual clock without
+  consuming the 30-second budget.
 - **Cancellation.** [SchedulerRoot](../../src/Galaxy.Base/Concurrency/SchedulerRoot.gs)
   dispatches and awaits an owned task. Dispatch and spawned children keep
   ambient request context but start with independent P9 lock ownership.

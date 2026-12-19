@@ -384,6 +384,32 @@ public class RuntimeScopeTests {
         Assert.True(request.IsCompleted)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EngineJoinsUnframedLifetimeCallbacksWithoutPropagatingTheirFaults(direct bool) Task {
+        let engine = NewProcess().OpenEngine(Launch("/a"))
+        let connection = direct ? engine.OpenDirectConnection() : engine.OpenConnection()
+        await connection.Tasks.RequestDisposal().WaitAsync(TestLiveness.Watchdog)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = connection.LifetimeToken.Register(() -> {
+            entered.SetResult()
+            release.Task.GetAwaiter().GetResult()
+            throw InvalidOperationException("lifetime callback fixture fault")
+        })
+        var close Task? = nil
+        try {
+            if !direct { connection.Dispose() }
+            close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(close.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await close.WaitAsync(TestLiveness.Watchdog)
+    }
+
     @Fact
     public async func CallerCancellationCannotBlockSessionDisposalBeforeItsBudgetStarts() Task {
         using let engine = NewProcess().OpenEngine(Launch("/a"))
@@ -439,12 +465,29 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public func ConnectionCleanupPreservesSessionsOwnedByAnAuthenticatedSupervisor() {
+        using let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let owner = engine.OpenConnection()
+        using let supervisor = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess,
+            supervisedHost: true)
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        using let attachment = supervisor.AttachSession(session)
+
+        owner.Dispose()
+
+        Assert.Same(session, engine.FindSession(session.PublicId))
+        Assert.True(attachment.IsAttached)
+        supervisor.Dispose()
+        Assert.False(session.IsClosing)
+    }
+
+    @Fact
     public async func ClosingConnectionCancelsRequestsButOnlyEngineShutdownDrainsSharedSession() Task {
         let process = NewProcess()
         let engine = process.OpenEngine(Launch("/a"))
         using let other = process.OpenEngine(Launch("/b"))
         let connection = engine.OpenConnection()
-        let sibling = engine.OpenConnection()
+        let sibling = engine.OpenConnection(authenticated: true)
         using let unrelated = other.OpenConnection()
         Assert.NotEqual(0U, connection.ConnectionId)
         Assert.NotEqual(connection.ConnectionId, sibling.ConnectionId)

@@ -21,6 +21,9 @@ callback state, even if the runtime already removed the protocol connection.
   requests and writer have separate stop signals. A fault or timeout in cleanup
   cannot skip callback rejection or writer shutdown. A timed-out cleanup stays
   owned and reports its eventual outcome through the same diagnostics hook.
+  Notification-handler faults stay visible to the task owner without stopping
+  serial dispatch. The bounded notification drain also joins cancellation
+  handlers that bypass the serial worker in the public asynchronous API.
 - The runtime claims one close reason. A fatal response still uses its existing
   bounded drain of decoded replies before it seals the writer with the final frame.
   At fatal input close, reject callback waiters and start owned cleanup before
@@ -31,9 +34,13 @@ callback state, even if the runtime already removed the protocol connection.
   engine's session gate, even while decoded requests can still reply. Cleanup removes
   the closing connection's registrations, preserves shared sessions, and does not
   trigger reaping from extension, supervised-host or borrowed attachments.
+  An authenticated supervised host's live owning attachment still prevents
+  another connection's cleanup from reaping the shared session.
   Session shutdown remains owned by the session. Attachment transition types do
   not introduce session protocol behavior, and the token state does not install
   a handshake or a token provider.
+- Closing an unframed connection joins its lifetime callbacks before retiring
+  the engine's connection drain; a callback fault does not fail that join.
 - Managed in-process connections use the same Content-Length reader and ordered
   writer. The managed calls expose wait results asynchronously rather than
   blocking a caller thread. Ordinary close fences entry into the callback and discards

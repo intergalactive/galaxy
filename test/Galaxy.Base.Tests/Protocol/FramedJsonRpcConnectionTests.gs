@@ -137,6 +137,81 @@ public class FramedJsonRpcConnectionTests {
         Assert.Equal(0L, budget.RetainedBytes)
     }
 
+    @Fact
+    public async func NotificationFaultReachesOwnerAndDoesNotStopSerialDispatch() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let failure = InvalidOperationException("notification fixture fault")
+        let delivered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false), tasks, clock, () -> {})
+        let handler Func[InboundJsonRpcMessage, CancellationToken, Task] = (message, _) -> {
+            let notification = Assert.IsType[Notification](message.Classification)
+            if notification.Method == "first" { return Task.FromException(failure) }
+            Assert.Equal("second", notification.Method)
+            delivered.SetResult()
+            return Task.CompletedTask
+        }
+        let running = connection.RunAsync(handler, CancellationToken.None)
+
+        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"first\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"second\"}\n")
+        pipe.Writer.Complete()
+        await running.WaitAsync(TimeSpan.FromSeconds(10))
+
+        Assert.True(delivered.Task.IsCompletedSuccessfully)
+        Assert.Equal(1L, tasks.TotalFaultCount)
+        Assert.Same(failure, Assert.Single(tasks.DrainFaults()))
+    }
+
+    @Fact
+    public async func EofDrainsBypassedCancellationBeforeClosingTransport() Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let requestStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let requestCancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var received JsonRpcMessage? = nil
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false), tasks, clock,
+            () -> {
+                let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = received!!.Body.GetRawText() })
+                closed.SetResult()
+            })
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let running = connection.RunAsync(async (message, token) -> {
+            if message.Classification is Request {
+                using let registration = token.Register(requestCancelled.SetResult)
+                requestStarted.SetResult()
+                await release.Task.WaitAsync(token)
+                return
+            }
+            let notification = Assert.IsType[Notification](message.Classification)
+            Assert.Equal("$/cancelRequest", notification.Method)
+            received = notification.Message
+            entered.SetResult()
+            await release.Task.WaitAsync(token)
+        }, CancellationToken.None)
+        try {
+            await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" +
+                "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}\n")
+            await requestStarted.Task.WaitAsync(hangLimit)
+            await entered.Task.WaitAsync(hangLimit)
+            pipe.Writer.Complete()
+            let first = await Task.WhenAny([]Task{clock.DrainArmed.Task, requestCancelled.Task, running}).WaitAsync(hangLimit)
+            Assert.Same(clock.DrainArmed.Task, first)
+            clock.Advance(Limits.NotificationDrainTimeout - TimeSpan.FromTicks(1))
+            Assert.False(requestCancelled.Task.IsCompleted)
+            Assert.False(closed.Task.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await running.WaitAsync(hangLimit)
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+    }
+
     @Theory
     @InlineData(FramingKind.ContentLength, false, false)
     @InlineData(FramingKind.ContentLength, false, true)

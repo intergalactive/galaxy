@@ -452,6 +452,7 @@ internal class ConnectionScope : IDisposable {
             StopInput()
         } else {
             CleanupRegistrations()
+            cleanupCompletion = ObserveLifetimeStopAsync()
             CloseCallbackInput()
             FinishTransportClose()
         }
@@ -532,7 +533,14 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func OwnsAttachmentLocked(session SessionScope) bool ->
-        !IsExtension && !SupervisedHost && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
+        CanOwnSessionLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
+
+    private async func ObserveLifetimeStopAsync() Task {
+        try { await lifetimeStop.ConfigureAwait(false) }
+        catch (Exception) {
+            // Lifetime callbacks must not fault the engine's close join.
+        }
+    }
 
     private func FinishClose() {
         try {

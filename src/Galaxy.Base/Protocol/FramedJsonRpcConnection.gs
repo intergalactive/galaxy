@@ -206,10 +206,9 @@ public class FramedJsonRpcConnection {
         let notifications = NotificationWorker(tasks, handler)
         return RunCoreAsync((message, token) -> {
             if let notification = message.Classification as Notification {
-                if notification.Method != "$/cancelRequest" {
-                    notifications.Enqueue(message)
-                    return
-                }
+                if notification.Method == "$/cancelRequest" { notifications.DispatchBypass(message) }
+                else { notifications.Enqueue(message) }
+                return
             }
             let work Func[CancellationToken, Task] = handlerToken -> handler.Invoke(message, handlerToken)
             HandlerCompletion(message, tasks.Spawn(work, token)).ReleaseWhenComplete()
@@ -222,8 +221,11 @@ public class FramedJsonRpcConnection {
         private let tasks OwnedTaskScope
         private let handler Func[InboundJsonRpcMessage, CancellationToken, Task]
         private let stop CancellationTokenSource = CancellationTokenSource()
+        private let bypassesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private var activeBypasses int32 = 1
         private var work OwnedTaskHandle?
-        internal prop Failure Exception? { get; private set; }
+        private var failure Exception?
+        internal prop Failure Exception? -> Volatile.Read[Exception?](in failure)
 
         internal init(tasks OwnedTaskScope, handler Func[InboundJsonRpcMessage, CancellationToken, Task]) {
             this.tasks = tasks
@@ -233,6 +235,20 @@ public class FramedJsonRpcConnection {
         internal func Enqueue(message InboundJsonRpcMessage, before Action? = nil) {
             if work == nil { Start() }
             if !queue.Writer.TryWrite(Work(message, before)) { message.Dispose() }
+        }
+
+        internal func DispatchBypass(message InboundJsonRpcMessage) {
+            let handle = SpawnHandler(Work(message, nil), stop.Token)
+            Interlocked.Increment(ref activeBypasses)
+            handle.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+                RecordFailure(handle)
+                try { message.Dispose() }
+                finally { FinishBypass() }
+            })
+        }
+
+        private func FinishBypass() {
+            if Interlocked.Decrement(ref activeBypasses) == 0 { bypassesDrained.SetResult() }
         }
 
         private func Start() {
@@ -257,17 +273,33 @@ public class FramedJsonRpcConnection {
         private async func HandleNotificationAsync(next Work, token CancellationToken) Task {
             using let message = next.Message
             token.ThrowIfCancellationRequested()
+            let handle = SpawnHandler(next, token)
             try {
-                next.Before?.Invoke()
-                await handler.Invoke(message, token).ConfigureAwait(false)
-            } catch (ex Exception) {
-                Failure ??= ex
+                await handle.Completion.ConfigureAwait(false)
+            } catch (Exception) {
+                RecordFailure(handle)
             }
+        }
+
+        private func SpawnHandler(next Work, token CancellationToken) OwnedTaskHandle {
+            let run Func[CancellationToken, Task] = handlerToken -> {
+                handlerToken.ThrowIfCancellationRequested()
+                next.Before?.Invoke()
+                return handler.Invoke(next.Message, handlerToken)
+            }
+            return tasks.Spawn(run, token)
+        }
+
+        private func RecordFailure(handle OwnedTaskHandle) {
+            if let fault = handle.Fault { let _ = Interlocked.CompareExchange[Exception?](ref failure, fault, nil) }
         }
 
         internal func Finish() Task {
             let _ = queue.Writer.TryComplete()
-            return work?.Completion ?? Task.CompletedTask
+            // Release the reader's reservation after the last bypass has been dispatched.
+            FinishBypass()
+            if let serial = work { return Task.WhenAll(serial.Completion, bypassesDrained.Task) }
+            return bypassesDrained.Task
         }
 
         internal func Stop() {

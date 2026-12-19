@@ -137,6 +137,9 @@ public class ProcessLoggingTests {
                 " HTTPS_PROXY=http://u:semicolon;canary@semicolon.example" +
                 " FTP_PROXY='http://u:quoted&canary@quoted.example'" +
                 " ALL_PROXY='http://u'&fallback-canary@fallback.example" +
+                " HTTP_PROXY='unset';https://proxy.example" +
+                " HTTP_PROXY='unset';https://after-assignment-canary@proxy.example" +
+                " HTTP_PROXY='http://unset';https://after-authority-canary@proxy.example" +
                 " FTP_PROXY=http://u:amp&comma,canary@punctuation.example" +
                 " overlap https://u:overlap-pass@overlap-host.message", fields, engine)
             var output string
@@ -178,6 +181,12 @@ public class ProcessLoggingTests {
             Assert.Contains("HTTPS_PROXY=http://******@semicolon.example", output)
             Assert.Contains("http://******@quoted.example", output)
             Assert.Contains("http://******@fallback.example", output)
+            let message = if sink == "host" { JsonElement.Parse(output).GetProperty("message").GetString()!! } else { output }
+            Assert.Contains("HTTP_PROXY='unset';https://proxy.example", message)
+            Assert.Contains("HTTP_PROXY='unset';https://******@proxy.example", message)
+            Assert.Contains("HTTP_PROXY='http://unset';https://******@proxy.example", message)
+            Assert.DoesNotContain("after-assignment-canary", message)
+            Assert.DoesNotContain("after-authority-canary", message)
             Assert.Contains("FTP_PROXY=http://******@punctuation.example", output)
             Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
             Assert.Contains("http://******@ftp.example", output)

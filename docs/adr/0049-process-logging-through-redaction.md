@@ -30,7 +30,9 @@
   Honor matching quotes. Otherwise scan the whole token up to whitespace or
   a double quote, including apostrophes, semicolons, ampersands and commas.
   Scan each unhandled assignment value once for URL authorities, without
-  looking for nested assignments in that fallback pass.
+  looking for nested assignments in that fallback pass. Advance beyond a
+  closing apostrophe only to mask userinfo in an authority that began inside
+  the value.
   Union registered-secret and proxy spans before rewriting the text. Recheck
   escaped process text and diagnostic slots before writing them. Check the
   complete file and stderr lines for registered spellings that span parts of

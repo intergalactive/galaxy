@@ -163,10 +163,14 @@ public shared class ReplayRequestComparer {
 
     private func CompareObjects(path string, expected JsonObject, actual JsonObject, diffs List[ReplayDifference]) {
         let allKeys = SortedSet[string](StringComparer.Ordinal)
+        let expProperties = Dictionary[string, JsonNode?](expected.Count, StringComparer.Ordinal)
+        let actProperties = Dictionary[string, JsonNode?](actual.Count, StringComparer.Ordinal)
         for pair in expected {
+            expProperties.Add(pair.Key, pair.Value)
             let _ = allKeys.Add(pair.Key)
         }
         for pair in actual {
+            actProperties.Add(pair.Key, pair.Value)
             let _ = allKeys.Add(pair.Key)
         }
         for key in allKeys {
@@ -175,8 +179,8 @@ public shared class ReplayRequestComparer {
             } else {
                 path + "[" + ReplayJson.WriteCompact(JsonValue.Create(key)) + "]"
             }
-            let hasExp = expected.TryGetPropertyValue(key, out let expNode)
-            let hasAct = actual.TryGetPropertyValue(key, out let actNode)
+            let hasExp = expProperties.TryGetValue(key, out let expNode)
+            let hasAct = actProperties.TryGetValue(key, out let actNode)
             CompareProperties(childPath, hasExp, expNode, hasAct, actNode, diffs)
         }
     }

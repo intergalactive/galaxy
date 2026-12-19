@@ -133,8 +133,9 @@ reflection.
      Tool filters can match the pre-alias tool name.
      Background-agent aliases are discovered across a result before rewriting
      it. Truncate background-start sentences only in task results. For
-     recognized read-agent status results, discover text IDs only from the
-     status header, normalize counters outside quoted intent text, and remove
+     recognized read-agent status results, discover text IDs and normalize
+     counters only at the first header location, leaving status-like lines
+     in later parts intact. Keep quoted intent text unchanged and remove
      only standalone turn separator lines.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
@@ -167,8 +168,8 @@ reflection.
      compaction payloads already represented
      by a canonical SHA-256 digest are not hashed again.
    - `ReplayRequestComparer` compares normalized requests by deep JSON equality
-     without rounding JSON numbers. It reports exact JSON paths, difference
-     kinds, and expected/actual previews on divergence. Property names that
+     with ordinal property names and without rounding JSON numbers. It reports
+     exact JSON paths, difference kinds, and expected/actual previews on divergence. Property names that
      are not identifiers use JSON-quoted bracket notation. Missing or extra
      array elements have indexed paths, and an absent value differs from `null`.
      `true` and `false` are different values of the same JSON type.

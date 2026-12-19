@@ -299,7 +299,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     if isTask || isAgentApi {
                         RegisterStructuredResultIds(msg["content"], register)
                         if isReadAgent {
-                            DiscoverReadAgentIds(state, msg, register)
+                            let _ = state.LocateReadAgentHeader(msg, register, text -> RegisterIdsFromText(text, register, false))
                         } else {
                             state.TransformMessageTextParts(msg, text -> {
                                 RegisterIdsFromText(text, register, isTask)
@@ -316,29 +316,6 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                         return state.ApplyAgentIdReplacements(text)
                     })
                 }
-            }
-        }
-    }
-
-    private func DiscoverReadAgentIds(state ReplayNormalizationState, msg JsonObject, register Action[string]) {
-        let headerIds = List[string]()
-        let otherText = List[string]()
-        state.TransformMessageTextParts(msg, text -> {
-            let id = ReadAgentStatusHeader.IdFromResult(text)
-            if id != nil {
-                headerIds.Add(id)
-            } else {
-                otherText.Add(text)
-            }
-            return text
-        })
-        if headerIds.Count > 0 {
-            for id in headerIds {
-                register(id)
-            }
-        } else {
-            for text in otherText {
-                RegisterIdsFromText(text, register, false)
             }
         }
     }

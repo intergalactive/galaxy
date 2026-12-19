@@ -451,7 +451,14 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     private let turnSeparator Regex = Regex("(?m)^\\[Turn [0-9]+\\](?:\\r?\\n|\\z)", RegexOptions.CultureInvariant)
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformToolTexts("read_agent", text -> NormalizeReadAgentOutput(text))
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
+                let (normalizedName, rawName) = state.ResolveToolNames(msg)
+                if normalizedName == "read_agent" || rawName == "read_agent" {
+                    state.TransformReadAgentHeader(msg, text -> NormalizeReadAgentOutput(text))
+                }
+            }
+        }
     }
 
     private func NormalizeReadAgentOutput(text string) string {

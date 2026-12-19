@@ -604,6 +604,22 @@ public class ReplayNormalizationBehaviorTests {
         }
     }
 
+    @Fact
+    public func MultipartReadAgentResultNormalizesOnlyItsFirstStatusHeader() {
+        let fields = ", agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        let header = "Agent completed. agent_id: real-agent" + fields
+        let body = "Agent completed. agent_id: example-agent" + fields
+        let first = NormalizeReadAgentFixture(header, body, true)
+        let second = NormalizeReadAgentFixture(header, body.Replace("3s", "9s"), true)
+        let parts = first.Messages[0]!!["content"]!!
+        Assert.Contains("agent_id: api-agent", parts[0]!!.GetValue[string](), StringComparison.Ordinal)
+        Assert.EndsWith("elapsed: 0s, total_turns: 0", parts[0]!!.GetValue[string]())
+        Assert.Equal(body, parts[1]!!.GetValue[string]())
+        Assert.False(first.Mappings.AgentIds.ContainsKey("example-agent"))
+        Assert.False(ReplayRequestComparer.Compare(first, second).IsEqual)
+        ReplayRequestNormalizer.AssertFixedPoint(first, ReplayNormalizationOptions(), "Multipart read_agent status")
+    }
+
     private func NormalizeReadAgentFixture(header string, body string, multipart bool) NormalizedReplayRequest {
         let content = if multipart {
             JsonArray(JsonValue.Create(header), JsonValue.Create(body)).ToJsonString()
@@ -1135,6 +1151,29 @@ public class ReplayNormalizationBehaviorTests {
         let diff = ReplayRequestComparer.CompareRaw(pretty, reordered)
         Assert.False(diff.IsEqual)
         Assert.Contains("messages[0].tool_calls[0].function.arguments", diff.FormatReport(), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ComparerUsesOrdinalKeysEvenForCaseInsensitiveJsonObjects() {
+        let expected = NormalizeAssistantObjectWithKey("Path")
+        let actual = NormalizeAssistantObjectWithKey("path")
+        let differences = ReplayRequestComparer.Compare(expected, actual).Differences
+        Assert.Equal(2, differences.Count)
+        Assert.Equal(ReplayDifferenceKind.MissingProperty, differences[0].Kind)
+        Assert.EndsWith(".content.Path", differences[0].Path)
+        Assert.Equal(ReplayDifferenceKind.UnexpectedProperty, differences[1].Kind)
+        Assert.EndsWith(".content.path", differences[1].Path)
+    }
+
+    private func NormalizeAssistantObjectWithKey(key string) NormalizedReplayRequest {
+        let content = JsonObject(JsonNodeOptions{PropertyNameCaseInsensitive: true})
+        content[key] = JsonValue.Create("same")
+        let assistant = JsonObject()
+        assistant["role"] = JsonValue.Create("assistant")
+        assistant["content"] = content
+        let request = JsonObject()
+        request["messages"] = JsonArray(assistant)
+        return ReplayRequestNormalizer.Normalize(ReplayRequestInput(request))
     }
 
     @Fact

@@ -34,6 +34,7 @@ public class ReplayNormalizationState {
     internal let ToolNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let RawToolNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let RawToolNameByMessage Dictionary[JsonObject, string] = Dictionary[JsonObject, string]()
+    private let readAgentHeaderIndices Dictionary[JsonObject, int32] = Dictionary[JsonObject, int32]()
     internal let TaskConfiguredNameByCallId Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let ToolCallIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -224,6 +225,9 @@ public class ReplayNormalizationState {
             if RawToolNameByMessage.Remove(original, out let rawToolName) {
                 RawToolNameByMessage[msg] = rawToolName
             }
+            if readAgentHeaderIndices.Remove(original, out let headerIndex) {
+                readAgentHeaderIndices[msg] = headerIndex
+            }
         }
         return clone
     }
@@ -344,6 +348,48 @@ public class ReplayNormalizationState {
                 TransformMessageTextParts(msg, transform, decodeJson, soleText, decodeNestedJson)
             }
         }
+    }
+
+    internal func LocateReadAgentHeader(msg JsonObject, register Action[string]? = nil, withoutHeader Action[string]? = nil) int32 {
+        if readAgentHeaderIndices.TryGetValue(msg, out let knownIndex) {
+            return knownIndex
+        }
+        var index = 0
+        var headerIndex = -1
+        let earlierText = if withoutHeader != nil { List[string]() } else { nil }
+        TransformMessageTextParts(msg, text -> {
+            if headerIndex < 0 {
+                let id = ReadAgentStatusHeader.IdFromResult(text)
+                if id != nil {
+                    register?.Invoke(id)
+                    headerIndex = index
+                } else {
+                    earlierText?.Add(text)
+                }
+            }
+            index += 1
+            return text
+        })
+        if headerIndex < 0 && earlierText != nil && withoutHeader != nil {
+            for text in earlierText {
+                withoutHeader(text)
+            }
+        }
+        readAgentHeaderIndices[msg] = headerIndex
+        return headerIndex
+    }
+
+    internal func TransformReadAgentHeader(msg JsonObject, transform Func[string, string]) {
+        let headerIndex = LocateReadAgentHeader(msg)
+        if headerIndex < 0 {
+            return
+        }
+        var index = 0
+        TransformMessageTextParts(msg, text -> {
+            let current = index
+            index += 1
+            return if current == headerIndex { transform(text) } else { text }
+        })
     }
 
     internal func MapToolCallId(rawId string) string {

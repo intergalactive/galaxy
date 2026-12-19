@@ -25,28 +25,45 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   replaces it in P02.02. Support 1,000-level JSON nesting, 64 KiB header cap,
   16 MiB test-only maximum body cap with incremental chunked body reads (no
   upfront allocation of declared length), and strict UTF-8 decoding.
-- Execute every `PeerScript` entry in order: `expect`, `anyOrder` (backtracking
-  over overlapping patterns with isolated per-branch capture clones before
-  committing), `reply`, `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
+- Match runtime decoding: repair unpaired surrogate escapes for typed wire and
+  NDJSON reads while retaining original JSON-RPC ID tokens for replies.
+- Execute every `PeerScript` entry in order: `expect`, `anyOrder`, `reply`,
+  `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
   or `step`), `stderr`, `stdout`, `closeTransport`, `exit`, and `quiet`.
-- Track in-flight client wire request IDs separately from script aliases,
-  rejecting duplicate in-flight IDs until answered while permitting reuse after
-  `reply`.
-- Before succeeding on `closeTransport` or `exit`, non-blockingly drain any
-  already-queued inbound frames or framing errors and fail if an unexpected or
-  schema-invalid frame arrived before the cutoff.
+- `anyOrder` filters candidate frames by method, shape and literals, then
+  matches in declaration order so references can use earlier captures even
+  when frames arrive in reverse order. It commits aliases and captures only
+  after finding a complete assignment. Groups allow up to 256 expectations
+  and 100,000 search visits.
+- Register client wire request IDs as frames are decoded, separately from
+  script aliases. Reject duplicate IDs while the first reply is in flight.
+  Permit reuse after the reply write completes. Canonicalize numeric IDs as
+  exact integers (e.g. `1`, `1.0`, and `1e0`), distinct from strings.
+- Before succeeding on `closeTransport` or `exit`, the reader drains both its
+  buffered bytes and a snapshot of bytes already readable on stdin. Unexpected
+  frames, including a partial frame at the cutoff, fail the script without waiting
+  for more input.
 - Extend [`PatternMatcher`](../../conformance/patterns/Patterns.gs) with
   `Materialize` to resolve `$ref:<name>` into outbound `reply` and `send`
   payloads literally while preserving lossless numbers and key order, and
   rejecting unbound references or non-concrete pattern tokens (`$any`,
   `$capture:*`).
-- Use a single inbound frame reader feeding a channel so `quiet { ms }` checks
-  for early frames on an injected `TimeProvider` without dropping or splitting
-  bytes before subsequent `expect` entries.
-- Open stdout directly without initializing `Console.Out` and close any
-  duplicate pipe descriptor inherited from the runtime PAL on `closeTransport`
-  so clients observe immediate transport EOF while the peer process remains
-  alive for subsequent `stderr`, `wait`, or `exit` entries.
+- At a `quiet { ms }` deadline, the native reader drains a snapshot of readable
+  stdin before reporting success. It retains partial frames for subsequent
+  `expect` entries without sealing stdin. Terminal framing errors wake step
+  waits and report the original diagnostic.
+- Resolve method payload schemas by JSON Pointer against the complete API
+  schema. Normalize exact integer spellings only in schema-evaluation copies,
+  retaining the original tokens for forwarding and replies.
+- Close both native pipe endpoints and any duplicate descriptors on
+  `closeTransport`, so clients see EOF on reads and a broken pipe on writes
+  while the peer remains alive for subsequent `stderr`, `wait`, or `exit`.
+- Keep `stdout` to one unframed line without CR, LF, or framing headers
+  (`Content-Length` and `Content-Type`, case-insensitive). Only validated
+  JSON-RPC writes may emit frames. If a blocked pipe prevents the normal
+  timeout, teardown, or error reporting from completing, the peer watchdog
+  terminates with exit code 124. Record a failure verdict before writing its
+  diagnostic when possible.
 - When a script completes without an explicit `exit` and the transport is still
   open, wait for clean stdin EOF and fail if any unexpected trailing frame
   arrives. Accept and ignore standard `galaxy-runtime` launch flags so real SDK
@@ -75,6 +92,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   prepares a private per-run coordination directory outside `dataDirectory`,
   writes the normalized `{"incarnations": [...]}` script, and injects the peer
   `path` and `args` into `client.new` (`connection`) for owned connections.
+  Scenario arguments cannot override the harness's coordination flags; the peer
+  also rejects duplicate coordination options. A supplied non-object
+  `connection` is passed unchanged so the driver can reject it.
 - Each launch of `galaxy-conformance-peer` atomically claims the next 0-based
   incarnation index from `<state-file>.incarnation` using cross-process
   exclusive file locking and runs that incarnation's script.
@@ -88,9 +108,17 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
   own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
   written atomically via temp file + flush + move so concurrent incarnations
-  cannot overwrite each other. After driver teardown, the runner verifies that
+  cannot overwrite each other. On successful step completion the runner
+  signals end of outcomes and closes driver input, then waits for peer
+  verdicts and natural process exit within the remaining five-minute execution
+  budget. If the tree stalls, the runner falls back to bounded containment
+  cleanup. It checks the driver's exit status again after the grace wait, before
+  sending termination signals, so a failed graceful shutdown cannot pass.
+  After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
-  surfacing peer failures cleanly in JUnit XML without echoing raw payloads.
+  surfacing peer failures in JUnit XML using fixed categories and never copying
+  exception messages or other peer-provided text from verdict records.
+  An omitted `peer` and `peer: []` both define one optional empty incarnation.
 - Running any selected, unskipped wire-tier scenario with a non-empty `peer`
   script requires `--peer` and fails explicitly if omitted.
 
@@ -101,6 +129,11 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   self-test scenarios (`conformance/selftest/scenarios/`) strictly under
   `conformance/selftest/`. Invoke them via `Galaxy.Conformance.Runner selftest`;
   never register them in `conformance/manifests/` or `conformance/coverage.json`.
+  The self-test driver settles pending calls on transport loss, but does not
+  spawn a replacement until it has observed the prior process exit. Once
+  recovery is exhausted, new calls report `recoveryFailed`. A pending step can
+  receive a cancellation during recovery; the driver sends it after the request
+  and only on the connection that owns that request.
 - Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
   [the wire conformance workflow](../../.github/workflows/conformance-wire.yml).
   It runs `validate` and `selftest` only on pushes to `main` and pull requests

@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Peer
 
+import Galaxy.Conformance.Patterns
 import System
 import System.Globalization
 import System.IO
@@ -13,23 +14,33 @@ public shared class PeerJson {
     public const MaxJsonDepth int32 = 1100
 
     public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: MaxJsonDepth, AllowDuplicateProperties: false})
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: MaxJsonDepth})
-            value.WriteTo(writer)
-        }
-        return value
+        return ConformanceJson.Parse(text, MaxJsonDepth)
     }
 
     public func ParseBytes(bytes []uint8) JsonElement {
-        let text = UTF8Encoding(false, true).GetString(bytes)
-        return Parse(text)
+        return ConformanceJson.ParseBytes(bytes, MaxJsonDepth)
     }
 
-    public func SerializeBytes(value JsonElement) []uint8 {
+    public func SerializeBytes(value JsonElement) []uint8 -> SerializeFrameBytes(value, nil)
+
+    internal func SerializeFrameBytes(value JsonElement, rawId string?) []uint8 {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: MaxJsonDepth})
-        value.WriteTo(writer)
+        if let originalId = rawId {
+            writer.WriteStartObject()
+            for property in value.EnumerateObject() {
+                if property.NameEquals("id") {
+                    writer.WritePropertyName("id")
+                    // This token came from a parsed and validated inbound request.
+                    writer.WriteRawValue(originalId, skipInputValidation: true)
+                } else {
+                    property.WriteTo(writer)
+                }
+            }
+            writer.WriteEndObject()
+        } else {
+            value.WriteTo(writer)
+        }
         writer.Flush()
         return stream.ToArray()
     }
@@ -40,24 +51,33 @@ public class ContentLengthReader {
     public const MaxHeaderBytes int32 = 65536
     // Test-only body cap until P02.02 shared framing replaces this codec; prevents multi-GB allocations from bogus headers.
     public const MaxBodyBytes int32 = 16 * 1024 * 1024
-    private let stream Stream
+    private let read Func[[]uint8, int32, int32, CancellationToken, Task[int32]]
     private let buffer []uint8 = [8192]uint8
     private var offset int32 = 0
     private var count int32 = 0
 
     public init(stream Stream) {
-        this.stream = stream
+        this.read = (bytes, start, size, token) -> stream.ReadAsync(bytes, start, size, token)
+    }
+
+    internal init(read Func[[]uint8, int32, int32, CancellationToken, Task[int32]]) {
+        this.read = read
     }
 
     // Returns Undefined on clean EOF at a frame boundary; throws InvalidDataException on framing errors.
     public async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+        let (frame, _) = await ReadWireFrameAsync(token)
+        return frame
+    }
+
+    internal async func ReadWireFrameAsync(token CancellationToken) Task[(JsonElement, string?)] {
         let headerStream = MemoryStream()
         var crlfState = 0
         while true {
             let b = await ReadByteAsync(token)
             if b < 0 {
                 if headerStream.Length == 0 {
-                    return JsonElement()
+                    return (JsonElement(), nil)
                 }
                 throw InvalidDataException("unexpected EOF in Content-Length header block")
             }
@@ -101,7 +121,7 @@ public class ContentLengthReader {
             filled += read
         }
         try {
-            return PeerJson.ParseBytes(bodyStream.ToArray())
+            return ConformanceJson.ParseWire(bodyStream.ToArray(), PeerJson.MaxJsonDepth)
         } catch (e Exception) {
             throw InvalidDataException("invalid JSON frame body: ${e.Message}", e)
         }
@@ -171,7 +191,7 @@ public class ContentLengthReader {
 
     private async func ReadByteAsync(token CancellationToken) Task[int32] {
         if offset >= count {
-            count = await stream.ReadAsync(buffer, 0, buffer.Length, token)
+            count = await read(buffer, 0, buffer.Length, token)
             offset = 0
             if count == 0 {
                 return -1
@@ -189,7 +209,7 @@ public class ContentLengthReader {
             offset += take
             return take
         }
-        return await stream.ReadAsync(dest, destOffset, needed, token)
+        return await read(dest, destOffset, needed, token)
     }
 }
 
@@ -203,7 +223,11 @@ public class ContentLengthWriter {
     }
 
     public func WriteFrameAsync(frame JsonElement, token CancellationToken) Task {
-        let body = PeerJson.SerializeBytes(frame)
+        return WriteWireFrameAsync(frame, nil, token)
+    }
+
+    internal func WriteWireFrameAsync(frame JsonElement, rawId string?, token CancellationToken) Task {
+        let body = PeerJson.SerializeFrameBytes(frame, rawId)
         let header = Encoding.ASCII.GetBytes("Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n")
         return WriteUnderGateAsync(header, body, token)
     }

@@ -59,6 +59,24 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
   },
+  "S16-012": {
+    "sliceId": "P02.17",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
+    "testMethod": "DeadlineMapsToTheStandardTimeoutExceptionAndExactCatalogText"
+  },
+  "S16-021": {
+    "sliceId": "P02.17",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
+    "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
+  },
+  "S16-022": {
+    "sliceId": "P02.17",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
+    "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",

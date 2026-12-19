@@ -75,6 +75,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     private let terminate Func[TimeSpan, Task]
     private let waitForExit Func[CancellationToken, Task[int32]]
     private let waitForOutput Func[Task, Task, Task[bool]]
+    private let beforeTerminate Func[Task]?
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let pumps CancellationTokenSource = CancellationTokenSource()
     private let stdout Task
@@ -88,12 +89,13 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     internal init(child ProcessContainment, clock TimeProvider, terminate Func[TimeSpan, Task]? = nil,
                   waitForExit Func[CancellationToken, Task[int32]]? = nil,
-                  waitForOutput Func[Task, Task, Task[bool]]? = nil) {
+                  waitForOutput Func[Task, Task, Task[bool]]? = nil, beforeTerminate Func[Task]? = nil) {
         this.child = child
         this.clock = clock
         this.terminate = terminate ?? (grace -> child.TerminateAsync(grace))
         this.waitForExit = waitForExit ?? (token -> child.WaitForExitAsync(token))
         this.waitForOutput = waitForOutput ?? ((output, error) -> child.DrainOutputAsync(output, error, TimeSpan.FromSeconds(5), clock))
+        this.beforeTerminate = beforeTerminate
         stdout = PumpOutputAsync(pumps.Token)
         stderr = DiscardAsync(child.StandardError, pumps.Token, "stderr")
         rootExit = CollectRootExitAsync()
@@ -103,10 +105,16 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     shared {
         public async func StartAsync(path string, supervisor ContainmentLaunch, clock TimeProvider,
                                      token CancellationToken = default(CancellationToken)) Task[DriverProcess] {
+            return await StartWithGraceAsync(path, supervisor, clock, token, nil).ConfigureAwait(false)
+        }
+
+        internal async func StartWithGraceAsync(path string, supervisor ContainmentLaunch, clock TimeProvider,
+                                               token CancellationToken, beforeTerminate Func[ProcessContainment, Task]?) Task[DriverProcess] {
             ArgumentNullException.ThrowIfNull(clock)
             let launch = ContainmentLaunch(Path.GetFullPath(path), []string{"--conformance-protocol", "1"})
             let child = await ProcessContainment.StartAsync(launch, supervisor, token)
-            return DriverProcess(child, clock)
+            let complete Func[Task]? = if let finish = beforeTerminate { () -> finish(child) } else { nil }
+            return DriverProcess(child, clock, beforeTerminate: complete)
         }
 
         internal func Combine(first string?, second string?) string? {
@@ -249,11 +257,17 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     private async func ManageAsync() Task[DriverCleanup] {
-        let code = await rootExit.ConfigureAwait(false)
-        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
+        var code = await rootExit.ConfigureAwait(false)
         // The lifetime owns lifecycle requests, even if the root exited while
         // a descendant still holds the pipes or the scenario stopped reading.
         let inputError = CloseDriverInput()
+        if let grace = beforeTerminate {
+            await AwaitPeerGraceAsync(grace).ConfigureAwait(false)
+            if !code.HasValue {
+                code = await FinalExitSnapshotAsync(child.TryGetExitCodeAsync()).ConfigureAwait(false)
+            }
+        }
+        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
         let termination = await TerminateTreeAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)
         let drain = await DrainPumpsAsync().ConfigureAwait(false)
         await pumps.CancelAsync().ConfigureAwait(false)
@@ -264,6 +278,14 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         let completion Exception? = if let message = error { IOException(message) } else { nil }
         let _ = observations.Writer.TryComplete(completion)
         return cleanup
+    }
+
+    private async func AwaitPeerGraceAsync(grace Func[Task]) Task {
+        try {
+            await grace().ConfigureAwait(false)
+        } catch (Exception) {
+            // A damaged peer state file must not prevent containment cleanup.
+        }
     }
 
     private func WaitForRootAsync() Task[int32?] -> RootResultAsync(waitForExit(stop.Token))

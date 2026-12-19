@@ -35,6 +35,10 @@ public class RepositoryTests {
             Assert.True(products.Add(name), "Duplicate product: $name")
             Assert.True(LayeringRules.Classify(name) != Tier.External, "No tier mapped for $name")
             Assert.Empty(LayeringRules.Check(assembly))
+            if ExplicitConfigurationGuard.AppliesTo(assembly) {
+                let violations = ExplicitConfigurationGuard.Check(assembly)
+                Assert.True(violations.Length == 0, string.Join("\n", violations))
+            }
             lint.Check(assembly)
         }
         for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {

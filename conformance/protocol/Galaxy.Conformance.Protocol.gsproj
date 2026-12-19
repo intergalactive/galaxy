@@ -2,4 +2,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../patterns/Galaxy.Conformance.Patterns.gsproj" />
+  </ItemGroup>
 </Project>

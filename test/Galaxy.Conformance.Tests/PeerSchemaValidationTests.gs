@@ -13,6 +13,26 @@ import System.Threading.Tasks
 import Xunit
 
 public class PeerSchemaValidationTests {
+    @Theory
+    @InlineData("1", "1.0")
+    @InlineData("1e0", "1.0")
+    @InlineData("1e30", "1000000000000000000000000000000")
+    @InlineData("1e1000", "10e999")
+    @InlineData("-0e-100", "0")
+    public func RequestIds_AreValidatedAndCorrelatedAsExactIntegers(raw string, equivalent string) {
+        let validator = FixtureValidator()
+        let id = PeerJson.Parse(raw)
+        let key = ApiSchemaValidator.RequestIdKey(id)
+        Assert.Equal(ApiSchemaValidator.RequestIdKey(PeerJson.Parse(equivalent)), key)
+        Assert.NotEqual(ApiSchemaValidator.RequestIdKey(PeerJson.Parse("\"$equivalent\"")), key)
+        let pending = Dictionary[string, string](StringComparer.Ordinal)
+        pending.Add(key, "callback.ask")
+        Assert.Equal(FrameKind.Response, validator.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":$equivalent,\"error\":{\"code\":1,\"message\":\"test\"}}"), pending))
+        Assert.Equal(FrameKind.Request, validator.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":$raw,\"method\":\"ping\"}"), pending))
+    }
+
     private func FixtureBundlePath() string {
         return Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
     }
@@ -68,7 +88,7 @@ public class PeerSchemaValidationTests {
     public func ClientToPeerResponse_RejectsSchemaInvalidResultOrError(frameJson string, method string, expectedDiagnostic string) {
         let validator = FixtureValidator()
         let pending = Dictionary[string, string](StringComparer.Ordinal)
-        pending["n:1"] = method
+        pending[ApiSchemaValidator.RequestIdKey(PeerJson.Parse("1"))] = method
         let ex = Assert.Throws[InvalidDataException](() -> validator.ValidateClientToPeer(PeerJson.Parse(frameJson), pending))
         Assert.Contains(expectedDiagnostic, ex.Message, StringComparison.Ordinal)
     }
@@ -139,7 +159,7 @@ public class PeerSchemaValidationTests {
             .RunDriverAsync(driverPath, supervisor, invalidClientScenario, dir1.ChildPath("data"))
         Assert.Null(res1.Error)
         Assert.NotNull(res1.Failure)
-        Assert.Contains("failed schema validation", res1.Failure!!, StringComparison.Ordinal)
+        Assert.Contains("peer incarnation 0: script failed", res1.Failure!!, StringComparison.Ordinal)
 
         // 2. Peer script attempts to send schema-invalid reply result.
         using let dir2 = TestTempDirectory("schema-invalid-reply")
@@ -156,6 +176,6 @@ public class PeerSchemaValidationTests {
             .RunDriverAsync(driverPath, supervisor, invalidReplyScenario, dir2.ChildPath("data"))
         Assert.Null(res2.Error)
         Assert.NotNull(res2.Failure)
-        Assert.Contains("peer->client: method 'ping' result failed schema validation", res2.Failure!!, StringComparison.Ordinal)
+        Assert.Contains("peer incarnation 0: script failed", res2.Failure!!, StringComparison.Ordinal)
     }
 }

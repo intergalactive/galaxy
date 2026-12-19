@@ -5,7 +5,7 @@
     <RootNamespace>Galaxy.Tools.StringCatalog</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\..\test\Galaxy.Architecture.Metadata\Galaxy.Architecture.Metadata.gsproj" />
   </ItemGroup>
 </Project>

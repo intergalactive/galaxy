@@ -1,5 +1,6 @@
 package Galaxy.Conformance.SelfTest
 
+import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
@@ -28,13 +29,14 @@ async func Main(args []string) Task[int32] {
 internal class PendingCall {
     internal let StepId string
     internal let RpcId int64
-    internal let Connection PeerConnection
+    internal var Connection PeerConnection? = nil
+    internal var RequestWritten bool = false
+    internal var CancelRequested bool = false
     internal let Completion TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
 
-    internal init(stepId string, rpcId int64, connection PeerConnection) {
+    internal init(stepId string, rpcId int64) {
         StepId = stepId
         RpcId = rpcId
-        Connection = connection
     }
 }
 
@@ -73,10 +75,12 @@ public class SelfTestDriver {
     private var peerPath string? = nil
     private var peerArgs List[string] = List[string]()
     private var current PeerConnection? = nil
+    private var retiring PeerConnection? = nil
     private var inProgressRespawn TaskCompletionSource[bool]? = nil
     private var readySignal TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private var stopping bool = false
     private var started bool = false
+    private var terminal bool = false
     private var nextRpcId int64 = 0
     private var totalRespawns int32 = 0
     private var consecutiveZeroFrameExits int32 = 0
@@ -106,7 +110,7 @@ public class SelfTestDriver {
             Console.Error.WriteLine("selftest-driver: ${e.Message}")
             code = 1
         }
-        await ShutdownPeerAsync()
+        await ShutdownPeerAsync(code != 0)
         await Task.WhenAll(backgroundSteps)
         return code
     }
@@ -116,7 +120,7 @@ public class SelfTestDriver {
             if string.IsNullOrWhiteSpace(line) {
                 continue
             }
-            let step = JsonElement.Parse(line, JsonDocumentOptions{MaxDepth: MaxDepth, AllowDuplicateProperties: false})
+            let step = ConformanceJson.Parse(line, MaxDepth)
             let stepId = step.GetProperty("id").GetString()!!
             let op = step.GetProperty("op").GetString()!!
             let isAsync = step.TryGetProperty("async", out let asyncEl) && asyncEl.GetBoolean()
@@ -181,6 +185,7 @@ public class SelfTestDriver {
             lock stateGate {
                 stopping = false
                 started = true
+                terminal = false
                 totalRespawns = 0
                 consecutiveZeroFrameExits = 0
                 readySignal = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -188,6 +193,9 @@ public class SelfTestDriver {
             SpawnPeer()
             EmitResult(stepId, JsonElement.Parse("null"))
         } catch (e Exception) {
+            lock stateGate {
+                PublishTerminalLocked()
+            }
             EmitError(stepId, "startupFailed", nil, e.Message, nil)
         }
     }
@@ -195,26 +203,27 @@ public class SelfTestDriver {
     private async func ExecuteRpcStepAsync(stepId string, args JsonElement) Task {
         let method = args.GetProperty("method").GetString()!!
         let parameters = args.GetProperty("params")
-        let conn = await GetActiveConnectionAsync()
-        if conn == nil {
-            EmitError(stepId, "recoveryFailed", nil, "peer connection is not available", nil)
-            return
-        }
-        let rpcId = Interlocked.Increment(ref nextRpcId)
-        let pending = PendingCall(stepId, rpcId, conn)
-        let _ = pendingByRpcId.TryAdd(rpcId, pending)
-        let _ = pendingByStepId.TryAdd(stepId, pending)
+        let pending = RegisterLogicalCall(stepId)
+        let rpcId = pending.RpcId
 
         try {
+            let connection = await BindWhenReadyAsync(pending)
+            if connection == nil {
+                EmitError(stepId, "recoveryFailed", nil, "peer connection is not available", nil)
+                return
+            }
             let request = BuildRequestFrame(rpcId, method, parameters)
-            await WriteFrameAsync(conn, request)
+            await WriteFrameAsync(connection, request)
+            if MarkRequestWritten(pending) {
+                await WriteOwnedCancellationAsync(pending, connection)
+            }
             let response = await pending.Completion.Task
             if response.TryGetProperty("result", out let resultEl) {
                 EmitResult(stepId, resultEl)
             } else if response.TryGetProperty("error", out let errorEl) {
-                let code = errorEl.GetProperty("code").GetInt32()
+                let code = errorEl.GetProperty("code")
                 let message = errorEl.GetProperty("message").GetString()!!
-                let kind = if code == -32800 { "cancelled" } else { "rpcError" }
+                let kind = if ExactJsonNumber.TryGetIntegerKey(code, out let key) && key == "-328e2" { "cancelled" } else { "rpcError" }
                 EmitError(stepId, kind, code, message, nil)
             } else {
                 EmitError(stepId, "other", nil, "malformed JSON-RPC response", nil)
@@ -229,23 +238,84 @@ public class SelfTestDriver {
         }
     }
 
+    private func RegisterLogicalCall(stepId string) PendingCall {
+        lock stateGate {
+            nextRpcId++
+            let call = PendingCall(stepId, nextRpcId)
+            if !pendingByStepId.TryAdd(stepId, call) {
+                throw InvalidDataException("duplicate pending RPC step")
+            }
+            return call
+        }
+    }
+
+    private async func BindWhenReadyAsync(call PendingCall) Task[PeerConnection?] {
+        while true {
+            var ready Task[bool]? = nil
+            lock stateGate {
+                if stopping || !started || terminal {
+                    return nil
+                }
+                if let connection = current {
+                    call.Connection = connection
+                    let _ = pendingByRpcId.TryAdd(call.RpcId, call)
+                    return connection
+                }
+                if inProgressRespawn != nil {
+                    ready = readySignal.Task
+                }
+            }
+            if ready == nil || !await ready {
+                return nil
+            }
+        }
+    }
+
     private async func HandleCancelAsync(stepId string, args JsonElement) Task {
         let targetStep = args.GetProperty("step").GetString()!!
-        if !pendingByStepId.TryGetValue(targetStep, out let pending) {
-            EmitError(stepId, "other", nil, "no pending rpc step '$targetStep'", nil)
-            return
-        }
-        let conn = await GetActiveConnectionAsync()
-        if conn == nil {
-            EmitError(stepId, "runtimeRestarted", nil, "peer connection is not available", nil)
-            return
-        }
         try {
-            let cancelFrame = BuildCancelFrame(pending.RpcId)
-            await WriteFrameAsync(conn, cancelFrame)
+            let (pending, connection) = RequestCancellation(targetStep)
+            if let owner = connection {
+                await WriteOwnedCancellationAsync(pending, owner)
+            }
             EmitResult(stepId, JsonElement.Parse("null"))
         } catch (e Exception) {
             EmitError(stepId, "runtimeRestarted", nil, e.Message, nil)
+        }
+    }
+
+    private func RequestCancellation(stepId string) (PendingCall, PeerConnection?) {
+        lock stateGate {
+            if !pendingByStepId.TryGetValue(stepId, out let call) || stopping || terminal ||
+               (call.Connection != nil && call.Connection != current) || call.Completion.Task.IsCompleted {
+                throw IOException("RPC is no longer pending on an active connection")
+            }
+            let send = call.RequestWritten && !call.CancelRequested
+            call.CancelRequested = true
+            return (call, if send { call.Connection } else { nil })
+        }
+    }
+
+    private func MarkRequestWritten(call PendingCall) bool {
+        lock stateGate {
+            call.RequestWritten = true
+            return call.CancelRequested && call.Connection == current && !call.Completion.Task.IsCompleted
+        }
+    }
+
+    private func WriteOwnedCancellationAsync(call PendingCall, connection PeerConnection) Task {
+        return WriteFrameAsync(connection, BuildCancelFrame(call.RpcId), call)
+    }
+
+    private func StartOwnedCancellation(call PendingCall, connection PeerConnection, header []uint8, body []uint8) Task {
+        lock stateGate {
+            if stopping || current != connection || call.Connection != connection {
+                throw IOException("RPC connection has retired")
+            }
+            if call.Completion.Task.IsCompleted {
+                return Task.CompletedTask
+            }
+            return WriteFrameBytesAsync(connection.Process.StandardInput.BaseStream, header, body)
         }
     }
 
@@ -292,59 +362,21 @@ public class SelfTestDriver {
         }
     }
 
-    private async func GetActiveConnectionAsync() Task[PeerConnection?] {
-        while true {
-            var conn PeerConnection? = nil
-            var waitTask Task[bool]? = nil
-            lock stateGate {
-                if stopping || !started {
-                    return nil
-                }
-                conn = current
-                if conn == nil {
-                    waitTask = readySignal.Task
-                }
-            }
-            if conn != nil {
-                return conn
-            }
-            if let wt = waitTask {
-                let ready = await wt
-                if !ready {
-                    return nil
-                }
-                // Loop and re-read current under lock so a second loss between wake and read is handled cleanly.
-                continue
-            }
-            return nil
-        }
-    }
-
     private async func PumpPeerAsync(connection PeerConnection) Task {
         let reader = FrameReader(connection.Process.StandardOutput.BaseStream, MaxDepth, MaxHeaderBytes, MaxBodyBytes)
         try {
             while true {
-                let frame = await reader.ReadFrameAsync(CancellationToken.None)
+                let (frame, rawId) = await reader.ReadFrameAsync(CancellationToken.None)
                 if frame.ValueKind == JsonValueKind.Undefined {
                     break
                 }
                 connection.FramesReceived++
-                await DispatchInboundFrameAsync(connection, frame)
+                await DispatchInboundFrameAsync(connection, frame, rawId)
             }
         } catch (Exception) {
         }
 
-        // Wait briefly for process exit so we capture its exit code cleanly before respawning.
-        var exitCode int32 = -1
-        try {
-            await WaitForProcessAsync(connection.Process)
-            await connection.StderrDrain.WaitAsync(TimeSpan.FromSeconds(2))
-            exitCode = connection.Process.ExitCode
-        } catch (Exception) {
-        }
-
-        // Retire `current` and record any in-progress respawn BEFORE waking/faulting pending callers
-        // so a follow-up RPC never picks up the dead connection and client.stop awaits any respawn.
+        // Retire the transport before waking callers, independently of the process exit.
         var shouldRespawn = false
         var attempt int32 = 0
         var respawnGate TaskCompletionSource[bool]? = nil
@@ -352,6 +384,7 @@ public class SelfTestDriver {
             if current == connection {
                 current = nil
             }
+            retiring = connection
             if !stopping && started {
                 if connection.FramesReceived == 0 {
                     consecutiveZeroFrameExits++
@@ -366,21 +399,29 @@ public class SelfTestDriver {
                     inProgressRespawn = respawnGate
                     shouldRespawn = true
                 } else {
-                    let _ = readySignal.TrySetResult(false)
+                    PublishTerminalLocked()
                 }
             } else {
-                let _ = readySignal.TrySetResult(false)
+                PublishTerminalLocked()
             }
         }
 
         // Fail only in-flight RPC calls that belonged to this lost connection.
         for kv in pendingByRpcId.ToArray() {
             if kv.Value.Connection == connection && pendingByRpcId.TryRemove(kv.Key, out let call) {
-                let _ = call.Completion.TrySetException(IOException("peer exited with code $exitCode"))
+                let _ = call.Completion.TrySetException(IOException("peer transport closed"))
             }
         }
 
-        DisposeConnection(connection)
+        let exitCode = await ObserveExitAsync(connection).ConfigureAwait(false)
+        if exitCode.HasValue {
+            DisposeConnection(connection, false)
+        }
+        lock stateGate {
+            if exitCode.HasValue && retiring == connection {
+                retiring = nil
+            }
+        }
 
         if shouldRespawn {
             let gate = respawnGate!!
@@ -388,11 +429,11 @@ public class SelfTestDriver {
             try {
                 var abortedBeforeSpawn = false
                 lock stateGate {
-                    abortedBeforeSpawn = stopping
+                    abortedBeforeSpawn = stopping || !exitCode.HasValue
                 }
                 if abortedBeforeSpawn {
                     lock stateGate {
-                        let _ = readySignal.TrySetResult(false)
+                        PublishTerminalLocked()
                     }
                     return
                 }
@@ -406,7 +447,7 @@ public class SelfTestDriver {
                 var published = false
                 lock stateGate {
                     if stopping {
-                        let _ = readySignal.TrySetResult(false)
+                        PublishTerminalLocked()
                     } else {
                         peerPumps.Add(Task.Run(() -> PumpPeerAsync(spawned)))
                         current = spawned
@@ -418,13 +459,13 @@ public class SelfTestDriver {
                     DisposeConnection(spawned)
                     return
                 }
-                EmitRecovery("restarted", exitCode, attempt)
+                EmitRecovery("restarted", exitCode.Value, attempt)
             } catch (Exception) {
                 if let rep = replacement {
                     DisposeConnection(rep)
                 }
                 lock stateGate {
-                    let _ = readySignal.TrySetResult(false)
+                    PublishTerminalLocked()
                 }
             } finally {
                 lock stateGate {
@@ -437,11 +478,36 @@ public class SelfTestDriver {
         }
     }
 
-    private async func DispatchInboundFrameAsync(connection PeerConnection, frame JsonElement) Task {
+    private func PublishTerminalLocked() {
+        terminal = true
+        let _ = readySignal.TrySetResult(false)
+    }
+
+    private async func ObserveExitAsync(connection PeerConnection) Task[int32?] {
+        try {
+            await connection.Process.WaitForExitAsync().ConfigureAwait(false)
+            let code = connection.Process.ExitCode
+            await ObserveStderrAsync(connection.StderrDrain).ConfigureAwait(false)
+            return code
+        } catch (InvalidOperationException) {
+            return nil
+        } catch (Win32Exception) {
+            return nil
+        }
+    }
+
+    private async func ObserveStderrAsync(drain Task) Task {
+        try {
+            await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false)
+        } catch (Exception) {
+        }
+    }
+
+    private async func DispatchInboundFrameAsync(connection PeerConnection, frame JsonElement, rawId string?) Task {
         let hasMethod = frame.TryGetProperty("method", out let methodEl) && methodEl.ValueKind == JsonValueKind.String
         let hasId = frame.TryGetProperty("id", out let idEl)
 
-        if !hasMethod && hasId && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out let rpcId) {
+        if !hasMethod && hasId && ExactJsonNumber.TryGetInt64(idEl, out let rpcId) {
             if pendingByRpcId.TryRemove(rpcId, out let call) {
                 let _ = call.Completion.TrySetResult(frame.Clone())
             }
@@ -453,7 +519,7 @@ public class SelfTestDriver {
             let parameters = if frame.TryGetProperty("params", out let p) { p } else { JsonElement.Parse("{}") }
             if hasId {
                 EmitCallback(method, parameters)
-                let errorReply = BuildErrorReplyFrame(idEl, -32601, "Unhandled method $method")
+                let errorReply = BuildErrorReplyFrame(rawId ?? idEl.GetRawText(), -32601, "Unhandled method $method")
                 try {
                     await WriteFrameAsync(connection, errorReply)
                 } catch (Exception) {
@@ -474,15 +540,15 @@ public class SelfTestDriver {
         }
     }
 
-    private async func ShutdownPeerAsync() Task {
+    private async func ShutdownPeerAsync(force bool = true) Task {
         var conn PeerConnection? = nil
         var pendingRespawn TaskCompletionSource[bool]? = nil
         lock stateGate {
             stopping = true
-            conn = current
+            conn = current ?? retiring
             current = nil
             pendingRespawn = inProgressRespawn
-            let _ = readySignal.TrySetResult(false)
+            PublishTerminalLocked()
         }
         for kv in pendingByRpcId.ToArray() {
             if pendingByRpcId.TryRemove(kv.Key, out let call) {
@@ -495,23 +561,24 @@ public class SelfTestDriver {
             } catch (Exception) {
             }
             try {
-                await WaitForProcessAsync(active.Process)
+                await WaitForShutdownExitAsync(active.Process, force)
             } catch (Exception) {
             }
-            DisposeConnection(active)
+            if force {
+                RequestKill(active)
+            }
         }
         if let waitRespawn = pendingRespawn {
             await waitRespawn.Task
         }
-        var leftover PeerConnection? = nil
-        lock stateGate {
-            leftover = current
-            current = nil
-        }
-        if let active = leftover {
-            DisposeConnection(active)
-        }
         await Task.WhenAll(peerPumps)
+        if let active = conn {
+            DisposeConnection(active, force)
+        }
+    }
+
+    private func WaitForShutdownExitAsync(process Process, force bool) Task {
+        return if force { WaitForProcessAsync(process) } else { process.WaitForExitAsync() }
     }
 
     private async func WaitForProcessAsync(process Process) Task {
@@ -519,14 +586,24 @@ public class SelfTestDriver {
         await process.WaitForExitAsync(deadline.Token)
     }
 
-    private func DisposeConnection(connection PeerConnection) {
+    private func RequestKill(connection PeerConnection) {
+        try {
+            if !connection.Process.HasExited {
+                connection.Process.Kill(true)
+            }
+        } catch (InvalidOperationException) {
+        } catch (Win32Exception) {
+        }
+    }
+
+    private func DisposeConnection(connection PeerConnection, force bool = true) {
         if !connection.TryMarkDisposed() {
             return
         }
         let process = connection.Process
         try {
-            if !process.HasExited {
-                process.Kill(true)
+            if force && !process.HasExited {
+                RequestKill(connection)
                 let _ = process.WaitForExit(1000)
             }
         } catch (InvalidOperationException) {
@@ -537,11 +614,13 @@ public class SelfTestDriver {
         }
     }
 
-    private async func WriteFrameAsync(connection PeerConnection, body []uint8) Task {
+    private async func WriteFrameAsync(connection PeerConnection, body []uint8, owner PendingCall? = nil) Task {
         let header = Encoding.ASCII.GetBytes("Content-Length: ${body.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n")
         await connection.WriteGate.WaitAsync()
         try {
-            await WriteFrameBytesAsync(connection.Process.StandardInput.BaseStream, header, body)
+            let write = if let call = owner { StartOwnedCancellation(call, connection, header, body) }
+                        else { WriteFrameBytesAsync(connection.Process.StandardInput.BaseStream, header, body) }
+            await write.ConfigureAwait(false)
         } finally {
             let _ = connection.WriteGate.Release()
         }
@@ -581,13 +660,13 @@ public class SelfTestDriver {
         return ms.ToArray()
     }
 
-    private func BuildErrorReplyFrame(id JsonElement, code int32, message string) []uint8 {
+    private func BuildErrorReplyFrame(rawId string, code int32, message string) []uint8 {
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms, JsonWriterOptions{MaxDepth: MaxDepth})
         writer.WriteStartObject()
         writer.WriteString("jsonrpc", "2.0")
         writer.WritePropertyName("id")
-        id.WriteTo(writer)
+        writer.WriteRawValue(rawId, skipInputValidation: true)
         writer.WriteStartObject("error")
         writer.WriteNumber("code", code)
         writer.WriteString("message", message)
@@ -610,7 +689,7 @@ public class SelfTestDriver {
         WriteObservationLine(ms.ToArray())
     }
 
-    private func EmitError(stepId string, errorKind string, code int32?, message string, problems List[string]?) {
+    private func EmitError(stepId string, errorKind string, code JsonElement?, message string, problems List[string]?) {
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms, JsonWriterOptions{MaxDepth: MaxDepth})
         writer.WriteStartObject()
@@ -618,7 +697,8 @@ public class SelfTestDriver {
         writer.WriteString("step", stepId)
         writer.WriteString("errorKind", errorKind)
         if let c = code {
-            writer.WriteNumber("code", c)
+            writer.WritePropertyName("code")
+            c.WriteTo(writer)
         }
         writer.WriteString("message", message)
         if let probs = problems {
@@ -713,14 +793,14 @@ internal class FrameReader {
         this.maxBodyBytes = maxBodyBytes
     }
 
-    internal async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+    internal async func ReadFrameAsync(token CancellationToken) Task[(JsonElement, string?)] {
         let headerStream = MemoryStream()
         var state = 0
         while true {
             let b = await ReadByteAsync(token)
             if b < 0 {
                 if headerStream.Length == 0 {
-                    return JsonElement()
+                    return (JsonElement(), nil)
                 }
                 throw InvalidDataException("unexpected EOF in header")
             }
@@ -775,7 +855,7 @@ internal class FrameReader {
             bodyStream.Write(chunk, 0, read)
             filled += read
         }
-        return JsonElement.Parse(UTF8Encoding(false, true).GetString(bodyStream.ToArray()), JsonDocumentOptions{MaxDepth: maxDepth, AllowDuplicateProperties: false})
+        return ConformanceJson.ParseWire(bodyStream.ToArray(), maxDepth)
     }
 
     private async func ReadByteAsync(token CancellationToken) Task[int32] {

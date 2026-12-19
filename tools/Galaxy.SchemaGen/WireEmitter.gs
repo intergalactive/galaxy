@@ -6,11 +6,71 @@ import System.Globalization
 import System.IO
 import System.Text.Json
 
+internal class EmittedPropertyInfo {
+    internal let Wire string
+    internal let Member string
+    internal let BaseKind string
+    internal let TypeName string
+    internal let Required bool
+    internal let ExtensibleEnumType string?
+    internal let AllowsNull bool
+    internal let IsNullableStringElement bool
+    internal let IsValueType bool
+
+    internal init(
+        wire string,
+        member string,
+        baseKind string,
+        typeName string,
+        required bool,
+        extensibleEnumType string?,
+        allowsNull bool,
+        isNullableStringElement bool,
+        isValueType bool
+    ) {
+        Wire = wire
+        Member = member
+        BaseKind = baseKind
+        TypeName = typeName
+        Required = required
+        ExtensibleEnumType = extensibleEnumType
+        AllowsNull = allowsNull
+        IsNullableStringElement = isNullableStringElement
+        IsValueType = isValueType
+    }
+}
+
+internal class EmittedObjectInfo {
+    internal let Name string
+    internal let Properties List[EmittedPropertyInfo] = List[EmittedPropertyInfo]()
+
+    internal init(name string) {
+        Name = name
+    }
+}
+
+internal class EmittedEventInfo {
+    internal let Tag string
+    internal let Stem string
+    internal let VariantName string
+    internal let PayloadName string
+    internal let AlwaysEphemeral bool
+
+    internal init(tag string, stem string, variantName string, payloadName string, alwaysEphemeral bool) {
+        Tag = tag
+        Stem = stem
+        VariantName = variantName
+        PayloadName = payloadName
+        AlwaysEphemeral = alwaysEphemeral
+    }
+}
+
 internal partial class WireEmitter {
     private let context string
     private let names HashSet[string]
     private let references ApiReferences
     private let registered SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
+    private let referencedTypes SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
@@ -19,6 +79,10 @@ internal partial class WireEmitter {
     private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let rawSessionIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let source Source = Source()
+    internal let EmittedObjects Dictionary[string, EmittedObjectInfo] = Dictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
+    internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal let OptionalReferenceKinds Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal let EmittedEvents List[EmittedEventInfo] = List[EmittedEventInfo]()
 
     internal init(context string, names HashSet[string], references ApiReferences) {
         this.context = context
@@ -28,6 +92,9 @@ internal partial class WireEmitter {
         source.Line("import System")
         source.Line("import System.Collections.Generic")
         source.Line("import System.Text.Json")
+        if context == "SessionEventsJsonContext" {
+            source.Line("import System.Text.Json.Nodes")
+        }
         source.Line("import System.Text.Json.Serialization\n")
     }
 
@@ -50,16 +117,22 @@ internal partial class WireEmitter {
         // gsgen 0.6.85 emits invalid fast-path calls for nullable converter-backed
         // properties. Generate explicit type metadata for both read and write.
         source.Line("@JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,")
-        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})")
+        let converterList = if context == "SessionEventsJsonContext" { ", typeof(ContractInt64Converter), typeof(ContractUInt64Converter)" } else { "" }
+        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)$converterList})")
         source.Line("@JsonSerializable(typeof(JsonElement))")
         for name in registered {
             source.Line("@JsonSerializable(typeof($name))")
         }
         source.Line("public partial class $context : JsonSerializerContext { }")
+        for name in referencedTypes {
+            if !registered.Contains(name) {
+                throw InvalidDataException("'$context' references generated type '$name', but no declaration was emitted.")
+            }
+        }
         return source.Finish()
     }
 
-    private func Reserve(name string) {
+    internal func Reserve(name string) {
         if !names.Add(name) {
             throw InvalidDataException("Duplicate generated type '$name'.")
         }
@@ -70,14 +143,19 @@ internal partial class WireEmitter {
         let _ = registered.Add(name)
     }
 
-    internal func Definitions(root JsonElement) {
+    private func UseGeneratedType(name string) string {
+        let _ = referencedTypes.Add(name)
+        return name
+    }
+
+    internal func Definitions(root JsonElement, eventVariants HashSet[JsonElement]? = nil) {
         for key in []string{"definitions", "$$defs"} {
             let definitions = Field(root, key)
             if definitions.ValueKind == JsonValueKind.Object {
                 for item in definitions.EnumerateObject() {
                     if context == "SessionEventsJsonContext" &&
                        ((item.Name is "SessionEvent" or "SessionEventEnvelope" or "SessionEventWriterEnvelope") ||
-                        EventMarkers(references, item.Value).Internal) {
+                        EventMarkers(references, item.Value).Internal || eventVariants?.Contains(item.Value) == true) {
                         continue
                     }
                     Emit(root, Identifier(item.Name), item.Value)
@@ -159,15 +237,29 @@ internal partial class WireEmitter {
         if !shape.Fields.ContainsKey("sessionId") {
             let _ = bindSerialized.Add(name)
         }
+        let objectInfo = EmittedObjectInfo(name)
         let members = List[string]()
         let initializers = List[string]()
-        let unique = HashSet[string](StringComparer.Ordinal)
+        let symbols = GeneratedTypeNames(name)
+        let trackAssignments = context == "SessionEventsJsonContext" && !eventEnvelope
+        if eventEnvelope {
+            symbols.ReserveMembers([]string{"persistenceOrigin", "CopyForRecord", "CopyWithPayload"})
+            symbols.ReserveParameters("CopyForRecord", []string{"tag", "data"})
+            symbols.ReserveParameters("CopyWithPayload", []string{"tag", "data", "parameter"})
+        } else if trackAssignments {
+            symbols.ReserveMembers([]string{"ValidateRequiredAssigned"})
+            symbols.ReserveParameters("ValidateRequiredAssigned", []string{"path", "visited"})
+            for wire in shape.Fields.Keys {
+                if shape.Required.Contains(wire) {
+                    let member = Identifier(wire)
+                    symbols.ReserveMembers([]string{"_v_$member", "_has$member"})
+                }
+            }
+        }
+        if shape.HasExtensionData { let _ = symbols.Member(shape.ExtensionDataMember()) }
         var order = 0
         for wire, field in shape.Fields {
-            let member = Identifier(wire)
-            if !unique.Add(member) {
-                throw InvalidDataException("Duplicate generated property '$name.$member'.")
-            }
+            let member = symbols.Member(Identifier(wire))
             let required = shape.Required.Contains(wire)
             let anchor = shape.Anchors.GetValueOrDefault(wire)
             let rawField = !(eventEnvelope && (wire is "type" or "data")) && shape.RequiresRawField(wire)
@@ -179,6 +271,12 @@ internal partial class WireEmitter {
             } else {
                 MemberType(root, name + member, wire, field, anchor, literal)
             }
+            let origKind = kind
+            let (nonNull, branchAnchor, _) = ValueBranch(references, field, anchor)
+            let enumType = if origKind != "JsonElement" &&
+                              Field(ResolveSchema(references, nonNull, branchAnchor), "x-extensible-enum").ValueKind == JsonValueKind.Array {
+                origKind
+            } else { nil }
             // Nullable optional values need three states, not Nullable<T>'s two.
             let optionalNull = !required && allowsNull
             if optionalNull {
@@ -200,17 +298,34 @@ internal partial class WireEmitter {
             }
             let nullable = !raw && !optionalNull && (!required || allowsNull || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
+            let isNullableStringElement = optionalNull && origKind == "string" && kind == "JsonElement"
+            let isValueType = raw || optionalNull || (Primitive(kind) && kind != "string")
+            objectInfo.Properties.Add(EmittedPropertyInfo(
+                wire, member, kind, typeName, required, enumType, allowsNull, isNullableStringElement, isValueType
+            ))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
+            let constant = literal.Value
+            let value = if required && kind == "string" && constant != nil { Quote(constant) } else { initial }
+            let trackAssigned = trackAssignments && required
+            if trackAssigned {
+                members.Add("    private var _v_$member $typeName")
+                members.Add("    internal var _has$member bool")
+            }
             members.Add("    @JsonPropertyName(${Quote(wire)})")
             members.Add("    @JsonPropertyOrder(${order.ToString(CultureInfo.InvariantCulture)})")
             if !required {
                 let condition = if raw || optionalNull { "WhenWritingDefault" } else { "WhenWritingNull" }
                 members.Add("    @JsonIgnore(Condition = JsonIgnoreCondition.$condition)")
             }
-            members.Add("    public prop $member $typeName\n")
-            let constant = literal.Value
-            let value = if required && kind == "string" && constant != nil { Quote(constant) } else { initial }
-            initializers.Add("        $member = $value")
+            if trackAssigned {
+                members.Add("    public prop $member $typeName {\n        get -> _v_$member\n        set {\n            _v_$member = value\n            _has$member = true\n        }\n    }\n")
+                initializers.Add("        _v_$member = $value")
+                let assignedByDefault = if kind == "string" && constant != nil { "true" } else { "false" }
+                initializers.Add("        _has$member = $assignedByDefault")
+            } else {
+                members.Add("    public prop $member $typeName\n")
+                initializers.Add("        $member = $value")
+            }
             order++
         }
         if shape.HasExtensionData {
@@ -222,6 +337,30 @@ internal partial class WireEmitter {
         // Ordinary classes inherit Object.ToString and have no DebuggerDisplay:
         // neither diagnostics path can enumerate x-secret properties.
         source.Line("public partial class $name {")
+        if eventEnvelope {
+            source.Line("    internal var persistenceOrigin SessionEventEnvelope? = nil")
+            let copy = List[string]()
+            for wire in shape.Fields.Keys {
+                let member = Identifier(wire)
+                let value = switch wire {
+                    case "type": "tag"
+                    case "data": "data"
+                    default: "this.$member"
+                }
+                copy.Add("$member: $value")
+            }
+            if shape.HasExtensionData {
+                let member = shape.ExtensionDataMember()
+                copy.Add("$member: this.$member")
+            }
+            source.Line("    internal func CopyForRecord(tag string, data JsonElement) SessionEventEnvelope {")
+            source.Line("        let copy = SessionEventEnvelope{${string.Join(", ", copy)}}")
+            source.Line("        copy.persistenceOrigin = persistenceOrigin")
+            source.Line("        return copy\n    }")
+            source.Line("    internal func CopyWithPayload(tag string, data JsonElement, parameter string) SessionEventEnvelope {")
+            source.Line("        if persistenceOrigin != nil { ContractValidation.RequireWriterPayload(tag, data, parameter) }")
+            source.Line("        return CopyForRecord(tag, data.Clone())\n    }")
+        }
         for line in members {
             source.Line(line)
         }
@@ -230,6 +369,7 @@ internal partial class WireEmitter {
             source.Line(line)
         }
         source.Line("    }\n}\n")
+        EmittedObjects[name] = objectInfo
     }
 
     private func MemberType(
@@ -253,14 +393,14 @@ internal partial class WireEmitter {
             }
             let key = (field, references.UpdateDynamicAnchor(field, anchor))
             if activeNames.TryGetValue(key, out let active) {
-                return active
+                return UseGeneratedType(active)
             }
             if inlineNames.TryGetValue(key, out let existing) {
-                return existing
+                return UseGeneratedType(existing)
             }
             Emit(root, suggested, field, false, anchor)
             inlineNames.Add(key, suggested)
-            return suggested
+            return UseGeneratedType(suggested)
         }
         if MixedAlternatives(references, branch, branchAnchor) {
             return "JsonElement"
@@ -283,21 +423,21 @@ internal partial class WireEmitter {
         let reference = if branchReference != "" { branchReference } else { ReferenceName(root, field, anchor) }
         let key = TypeKey(references, branch, branchAnchor)
         if activeNames.TryGetValue(key, out let active) {
-            return active
+            return UseGeneratedType(active)
         }
         if inlineNames.TryGetValue(key, out let existing) {
-            return existing
+            return UseGeneratedType(existing)
         }
         if array || (objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object) {
             // A recursive map/list needs its named wrapper at the recursive
             // edge, not an infinitely expanded generic type.
             if !expandingCollections.Add(key) {
                 if reference != "" {
-                    return reference
+                    return UseGeneratedType(reference)
                 }
                 Emit(root, suggested, branch, false, branchAnchor)
                 inlineNames.Add(key, suggested)
-                return suggested
+                return UseGeneratedType(suggested)
             }
             let collection = CollectionType(root, suggested, schema, schemaAnchor, shape, array)
             let _ = expandingCollections.Remove(key)
@@ -306,14 +446,14 @@ internal partial class WireEmitter {
         if (objectShape && (shape.Fields.Count > 0 || shape.Additional.ValueKind == JsonValueKind.False)) ||
            Field(schema, "x-extensible-enum").ValueKind == JsonValueKind.Array {
             if reference != "" {
-                return reference
+                return UseGeneratedType(reference)
             }
             if shape.ConflictingAlternatives.Count > 0 && FindKindUnion(branch, branchAnchor) == nil {
                 return "JsonElement"
             }
             Emit(root, suggested, branch, false, branchAnchor)
             inlineNames.Add(key, suggested)
-            return suggested
+            return UseGeneratedType(suggested)
         }
         return ComposedValueType(branch, schema, types)
     }
@@ -350,6 +490,7 @@ internal partial class WireEmitter {
     // explicit null. A closed converter keeps gsgen metadata fully static.
     private func OptionalReference(name string, kind string) string {
         Register(name)
+        OptionalReferenceKinds.Add(name, kind)
         Reserve(name + "Converter")
         if kind == "string" || kind.Contains('[') {
             let _ = collections.Add(kind)
@@ -400,18 +541,18 @@ internal partial class WireEmitter {
     private func Scalar(name string, schema JsonElement, kind string) {
         let _ = bindSerialized.Add(name)
         Reserve(name + "Converter")
+        EmittedScalars[name] = kind
+        let symbols = GeneratedTypeNames(name)
+        symbols.ReserveMembers([]string{"Value"})
+        symbols.ReserveParameters("init", []string{"value"})
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public partial class $name {")
         let values = Field(schema, "x-extensible-enum")
         if values.ValueKind == JsonValueKind.Array {
-            let constants = HashSet[string](StringComparer.Ordinal)
             for value in values.EnumerateArray() {
                 let wire = value.GetString()!!
                 let member = Identifier(wire)
-                let constant = if member == "Value" || member == name { "Known$member" } else { member }
-                if !constants.Add(constant) {
-                    throw InvalidDataException("Duplicate open enum constant '$name.$constant'.")
-                }
+                let constant = symbols.Member(if member == "Value" || member == name { "Known$member" } else { member })
                 source.Line("    public const $constant string = ${Quote(wire)}")
             }
         }
@@ -426,8 +567,8 @@ internal partial class WireEmitter {
             case "string": "reader.GetString() ?? throw JsonException()"
             case "bool": "reader.GetBoolean()"
             case "decimal": "reader.GetDecimal()"
-            case "int64": "reader.GetInt64()"
-            case "uint64": "reader.GetUInt64()"
+            case "int64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
+            case "uint64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
             case "float64": "reader.GetDouble()"
             case "JsonElement": "JsonElement.ParseValue(ref reader)"
             default: "JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)) ?? throw JsonException()"

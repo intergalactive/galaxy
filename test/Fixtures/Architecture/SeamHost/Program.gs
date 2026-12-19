@@ -2,14 +2,30 @@ package SeamHost
 
 import Galaxy.Contracts
 import Galaxy.Runtime
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
+import System.Collections.Generic
 import System.Text.Json
 
 func Main(args []string) int32 {
     if args.Length != 0 {
         if args.Length == 1 && args[0] == "--dispatch" {
             DispatchProbe.Run()
+            return 0
+        }
+        if args.Length == 1 && args[0] == "--feature-flags" {
+            let registry = SeamRegistry()
+            let fixture = FlagHook()
+            registry.SessionConstruction.Register(fixture)
+            registry.SessionControl.Register(fixture)
+            registry.NativeSessionExecution.Register(fixture)
+            registry.MethodInvocation.Register(fixture)
+            registry.LifecycleProvider.Register(fixture)
+            registry.Build()
+            for flag in registry.MarkedFlags() {
+                Console.WriteLine("${flag.Name}:${flag.Availability}:${string.Join(",", flag.Aliases)}")
+            }
             return 0
         }
         if args.Length == 1 && args[0] == "--event-envelope" {
@@ -22,14 +38,21 @@ func Main(args []string) int32 {
                result.Envelope?.Data.GetRawText() != payload.RootElement.GetRawText() {
                 return 1
             }
+
             Console.WriteLine("event envelope passed")
             return 0
         }
         return 2
     }
-    let registry = FeatureRegistrationCatalog.CreateRegistry()
+    let registry = RuntimeHost.Process.FeatureHooks
     for registration in registry.Registrations() {
         Console.WriteLine(registration)
     }
     return 0
+}
+
+internal class FlagHook : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation,
+                          ILifecycleProvider, IFeatureFlagConsumer {
+    public prop FeatureId string -> "flag-probe"
+    public prop ConsumedFlags IEnumerable[string] -> []string{"galaxy_stable_mode_tools"}
 }

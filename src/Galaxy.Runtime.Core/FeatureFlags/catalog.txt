@@ -1,0 +1,64 @@
+# name | aliases (comma-separated) | availability | experimental_description
+AUTOPILOT_NO_PROGRESS_STOP||experimental|Stop autopilot after three turns without progress and pause the active objective.
+STREAM_INTERRUPTION_RECOVERY||off|
+REASONING_EXHAUSTION_RECOVERY||off|
+DECISIONS_API||experimental|Enable the decisions.ask method.
+THINKING_DISPLAY_UPDATES||off|
+CLAUDE_OPUS5_REFUSAL_FALLBACK||off|
+TOOL_SEARCH||experimental|Find deferred tools through tool search.
+TOOL_SEARCH_DISABLED||off|
+TOOL_SEARCH_ANTHROPIC||on|
+TOOL_SEARCH_OPENAI||on|
+GENERIC_CLIENT_TOOL_SEARCH||off|
+BUILTIN_TOOL_DEFERRAL|galaxy_builtin_tool_deferral|off|
+STABLE_MODE_TOOLS|galaxy_stable_mode_tools|off|
+TOOL_CALL_REPAIR||off|
+EDIT_RESULT_FEEDBACK||off|
+EDIT_BATCHING_EXAMPLES_ABLATION||off|
+REDUCE_USER_INTERVENTION_PROMPTS||off|
+SHELL_SPILL_HEAD_TAIL||off|
+SHELL_GUIDANCE_DEDUPE|galaxy_shell_guidance_dedupe|off|
+SHELL_PASSWORD_PROMPTS||experimental|Answer shell password prompts through the askpass broker.
+STOP_AGENT||off|
+EXECUTION_SUBAGENT||off|
+REMOVE_TASK_SUBAGENT||off|
+TASK_AGENT_LIST_PIN||off|
+REPO_CONTEXT_SIDEKICK_AGENT||off|
+REPO_CONTEXT_SIDEKICK_AGENT_FULL||off|
+SESSION_SEARCH_SIDEKICK_AGENT||off|
+galaxy-feature-agentic-memory||on|
+galaxy-feature-agentic-memory-disabled||off|
+CONTEXT_MANAGEMENT_TOOLS||off|
+CONTEXT_MANAGEMENT_TOOLS_SUBAGENTS||off|
+CONTEXT_MANAGEMENT_TOOLS_ISOLATED||off|
+COMPACTION_PROGRESS_DEADLINE||off|
+DYNAMIC_INSTRUCTIONS_RETRIEVAL||off|
+DYNAMIC_INSTRUCTIONS_RETRIEVAL_MCP||off|
+CHILD_CUSTOM_INSTRUCTIONS||off|
+EDIT_INSTRUCTION_DISCOVERY||off|
+CHILD_ON_DEMAND_INSTRUCTION_STATE_ISOLATION||off|
+WEBSOCKET_COMPACTION_FORK_LANE||off|
+MCP_APPS||off|
+MCP_SKILLS||off|
+MCP_TASKS||off|
+MCP_REGISTRY_INSTALL||on|
+MANAGED_MCP_SERVERS||off|
+EXTENSIONS||experimental|Enable extensions and the canvas-renderer capability.
+DISABLE_ADDITIONAL_DIRECTORY_HOOKS||off|
+BACKGROUND_SESSIONS||on|
+WORKTREE||on|
+SANDBOX||on|
+AUTO_APPROVAL||on|
+FIDES_IFC||off|
+GITHUB_LAYER||on|
+LIFECYCLE_DIAGNOSTICS_PERSISTENCE||off|
+COLLECT_DEBUG_LOGS||on|
+INLINE_IMAGES||on|
+INLINE_IMAGES_SIXEL||off|
+CONCISE_TRANSCRIPT||off|
+SESSIONS_SIDEBAR_TAB||on|
+VOICE||on|
+TASKBAR_PRESENCE||off|
+LOCAL_MODELS||experimental|Discover and manage local models.
+GITHUB_COPILOT_PROVIDER||off|
+CLAUDE_AGENT_PROVIDER||off|

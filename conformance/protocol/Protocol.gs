@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Conformance.Patterns
 import System
 import System.IO
 import System.Text
@@ -12,13 +13,7 @@ public shared class SuiteJson {
     public const MaxDepth int32 = 1100
 
     public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: MaxDepth, AllowDuplicateProperties: false})
-        // Escaped strings are normally decoded lazily, including unpaired surrogates.
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: MaxDepth})
-            value.WriteTo(writer)
-        }
-        return value
+        return ConformanceJson.Parse(text, MaxDepth)
     }
 
     public func Read(path string) JsonElement {

@@ -18,6 +18,17 @@ public class PatternMatcher {
         bindings = candidate
     }
 
+    // Prefilter only: an earlier expectation may bind a reference not bound yet.
+    public func CouldMatch(pattern JsonElement, actual JsonElement) bool {
+        let candidate = Dictionary[string, JsonElement](bindings, StringComparer.Ordinal)
+        try {
+            Compare(pattern, actual, "#", candidate, false, true)
+            return true
+        } catch (InvalidDataException) {
+            return false
+        }
+    }
+
     public func Clone() PatternMatcher {
         let copy = PatternMatcher()
         copy.bindings = Dictionary[string, JsonElement](bindings, StringComparer.Ordinal)
@@ -83,7 +94,7 @@ public class PatternMatcher {
     }
 
     private func Compare(expected JsonElement, actual JsonElement, path string,
-                         values Dictionary[string, JsonElement], literal bool) {
+                         values Dictionary[string, JsonElement], literal bool, allowUnboundReferences bool = false) {
         if !literal && expected.ValueKind == JsonValueKind.String {
             let token = expected.GetString()!!
             if token == "$$any" {
@@ -99,7 +110,7 @@ public class PatternMatcher {
                     Compare(stored, actual, "$path ($token)", values, true)
                 } else if capture {
                     values.Add(name, actual.Clone())
-                } else {
+                } else if !allowUnboundReferences {
                     throw InvalidDataException("$path: unbound reference '$name'")
                 }
                 return
@@ -119,7 +130,7 @@ public class PatternMatcher {
                     if !actual.TryGetProperty(field.Name, out let value) {
                         throw InvalidDataException("$child: missing property")
                     }
-                    Compare(field.Value, value, child, values, literal)
+                    Compare(field.Value, value, child, values, literal, allowUnboundReferences)
                 }
                 let count = expected.GetPropertyCount() - (if exact { 1 } else { 0 })
                 if (literal || exact) && actual.GetPropertyCount() != count {
@@ -131,7 +142,7 @@ public class PatternMatcher {
                     throw InvalidDataException("$path: expected ${expected.GetArrayLength()} items, got ${actual.GetArrayLength()}")
                 }
                 for i in 0 ... expected.GetArrayLength() {
-                    Compare(expected[i], actual[i], if literal { path } else { "$path/$i" }, values, literal)
+                    Compare(expected[i], actual[i], if literal { path } else { "$path/$i" }, values, literal, allowUnboundReferences)
                 }
             }
             case JsonValueKind.Number {
@@ -152,17 +163,48 @@ public class PatternMatcher {
 }
 
 public shared class ExactJsonNumber {
+    public func TryGetIntegerKey(value JsonElement, out key string) bool {
+        key = ""
+        if value.ValueKind != JsonValueKind.Number {
+            return false
+        }
+        let (coefficient, exponent) = Normalize(value)
+        if exponent.Sign < 0 {
+            return false
+        }
+        key = if exponent.IsZero { coefficient } else { coefficient + "e" + exponent.ToString(CultureInfo.InvariantCulture) }
+        return true
+    }
+
     public func TryGetNonNegativeInt32(value JsonElement, out result int32) bool {
+        result = 0
+        if !TryGetInt32(value, out let parsed) || parsed < 0 {
+            return false
+        }
+        result = parsed
+        return true
+    }
+
+    public func TryGetInt32(value JsonElement, out result int32) bool {
+        result = 0
+        if !TryGetInt64(value, out let wide) || wide < int64(int32.MinValue) || wide > int64(int32.MaxValue) {
+            return false
+        }
+        result = int32(wide)
+        return true
+    }
+
+    public func TryGetInt64(value JsonElement, out result int64) bool {
         result = 0
         if value.ValueKind != JsonValueKind.Number {
             return false
         }
         let (coefficient, exponent) = Normalize(value)
-        if coefficient[0] == '-' || exponent.Sign < 0 || coefficient.Length > 10 ||
-           exponent > BigInteger(10 - coefficient.Length) {
+        let digits = coefficient.Length - (if coefficient[0] == '-' { 1 } else { 0 })
+        if exponent.Sign < 0 || digits > 19 || exponent > BigInteger(19 - digits) {
             return false
         }
-        return Int32.TryParse(coefficient + String('0', int32(exponent)), NumberStyles.None,
+        return Int64.TryParse(coefficient + String('0', int32(exponent)), NumberStyles.AllowLeadingSign,
                               CultureInfo.InvariantCulture, out result)
     }
 

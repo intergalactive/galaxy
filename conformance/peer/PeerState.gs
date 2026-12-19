@@ -233,16 +233,16 @@ public class PeerResultLog {
         return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "ok", exitCode, nil))
     }
 
-    public func WriteFailedAsync(incarnation int32, error string) Task {
-        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "failed", nil, error))
+    public func WriteFailedAsync(incarnation int32) Task {
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "failed", nil, "scriptFailed"))
     }
 
-    public func WriteStartupFailureAsync(error string) Task {
+    public func WriteStartupFailureAsync() Task {
         let path = Path.Combine(verdictsDir, "startup-${Environment.ProcessId}-${Guid.NewGuid():N}.verdict.json")
-        return WriteAtomicAsync(path, EncodeVerdict(-1, "failed", nil, error))
+        return WriteAtomicAsync(path, EncodeVerdict(-1, "failed", nil, "startupFailed"))
     }
 
-    private func EncodeVerdict(incarnation int32, status string, exitCode int32?, error string?) []uint8 {
+    private func EncodeVerdict(incarnation int32, status string, exitCode int32?, reason string?) []uint8 {
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms)
         writer.WriteStartObject()
@@ -251,8 +251,8 @@ public class PeerResultLog {
         if let code = exitCode {
             writer.WriteNumber("exitCode", code)
         }
-        if let detail = error {
-            writer.WriteString("error", detail)
+        if let category = reason {
+            writer.WriteString("reason", category)
         }
         writer.WriteEndObject()
         writer.Flush()

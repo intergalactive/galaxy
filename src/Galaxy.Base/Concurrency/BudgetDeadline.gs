@@ -5,7 +5,7 @@ import System.Threading
 
 public class BudgetDeadline(
     clock TimeProvider, startTimestamp int64, budget TimeSpan,
-    expire Action, inclusiveBoundary bool = false
+    expire Action, inclusiveBoundary bool = false, onCallbackFailure Action[Exception]? = nil
 ) : IDisposable {
     private class Delivery(context ExecutionContext?) {
         internal let Context ExecutionContext? = context
@@ -122,6 +122,12 @@ public class BudgetDeadline(
                 } else if Object.ReferenceEquals(Volatile.Read(in timerState), active) {
                     expire()
                 }
+            }
+        } catch (error Exception) {
+            if let report = onCallbackFailure {
+                report(error)
+            } else {
+                rethrow
             }
         } finally {
             FinishDelivery()

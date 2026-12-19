@@ -238,40 +238,55 @@ internal class SessionHostEvents : IDisposable {
         let retry = RoutingRetry(attempt, blocker)
         routingRetry = retry
         try {
-            let deadline = BudgetDeadline(clock, clock.GetTimestamp(), routingRecheckInterval, () -> RecheckRouting(retry))
+            let deadline = BudgetDeadline(clock, clock.GetTimestamp(), routingRecheckInterval,
+                () -> RecheckRouting(retry), onCallbackFailure: error -> HandleRoutingRetryFailure(retry, error))
             retry.Deadline = deadline
             deadline.Arm()
         } catch (Exception) {
-            ClearRoutingRetryLocked()
+            if Object.ReferenceEquals(routingRetry, retry) { ClearRoutingRetryLocked() }
             rethrow
         }
         // A clock advance during Arm can expire the retry before Arm returns.
         retry.Arming = false
         if retry.FiredDuringArm {
-            let _ = scheduleDelivery(() -> RecheckRouting(retry))
+            let _ = scheduleDelivery(() -> {
+                try {
+                    RecheckRouting(retry)
+                } catch (error Exception) {
+                    HandleRoutingRetryFailure(retry, error)
+                }
+            })
         }
     }
 
     private func RecheckRouting(retry RoutingRetry) {
+        lock gate {
+            if !Object.ReferenceEquals(routingRetry, retry) || !Object.ReferenceEquals(offered, retry.Attempt) { return }
+            if retry.Arming {
+                retry.FiredDuringArm = true
+                return
+            }
+            ClearRoutingRetryLocked()
+            if !UpdateDeadlineLocked(retry.Attempt.Delivery.Host) { return }
+            // A live writerless recipient still blocks the head; only GC needs this retry.
+            if !retry.Blocker.TryGetTarget(out _) {
+                ScheduleLocked()
+            } else {
+                ArmRoutingRetryLocked(retry.Attempt, retry.Blocker)
+            }
+        }
+    }
+
+    private func HandleRoutingRetryFailure(retry RoutingRetry, error Exception) {
         try {
             lock gate {
-                if !Object.ReferenceEquals(routingRetry, retry) || !Object.ReferenceEquals(offered, retry.Attempt) { return }
-                if retry.Arming {
-                    retry.FiredDuringArm = true
-                    return
-                }
-                ClearRoutingRetryLocked()
-                if !UpdateDeadlineLocked(retry.Attempt.Delivery.Host) { return }
-                // A live writerless recipient still blocks the head; only GC needs this retry.
-                if !retry.Blocker.TryGetTarget(out _) {
-                    ScheduleLocked()
-                } else {
-                    ArmRoutingRetryLocked(retry.Attempt, retry.Blocker)
-                }
+                if Object.ReferenceEquals(routingRetry, retry) { ClearRoutingRetryLocked() }
             }
-        } catch (error Exception) {
-            subscriber.ReportDeliveryFailure(error)
+        } catch (cleanupError Exception) {
+            subscriber.ReportDeliveryFailure(AggregateException(error, cleanupError))
+            return
         }
+        subscriber.ReportDeliveryFailure(error)
     }
 
     private func CheckDeadline(host SessionHostRegistration, entry PendingEvent) {

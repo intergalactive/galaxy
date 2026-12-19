@@ -866,8 +866,10 @@ public class HostEventTests {
         return weak
     }
 
-    @Fact
-    public async func RoutingRetryRearmFailureLeavesThePendingEventDeliverable() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RoutingRetryRearmFailureLeavesThePendingEventDeliverable(earlyFire bool) Task {
         let clock = DeferredTimerClock()
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), clock: clock)
@@ -879,13 +881,26 @@ public class HostEventTests {
         await PumpBarrier(engine)
 
         var rejected = false
-        clock.BeforeNextTimerCreation(() -> {
+        let reject Action = () -> {
             rejected = true
             throw InvalidOperationException("Routing retry timer unavailable.")
-        })
-        clock.AdvanceAndRunTimers(TimeSpan.FromSeconds(1))
+        }
+        let interval = TimeSpan.FromSeconds(1)
+        if earlyFire {
+            clock.BeforeNextTimerChange(reject)
+        } else {
+            clock.BeforeNextTimerCreation(reject)
+            clock.Advance(interval)
+        }
+        clock.AdvanceTimers(interval)
         Assert.True(rejected)
         Assert.False(session.HostEvents.CanReportIdle)
+
+        var armed = false
+        clock.BeforeNextTimerCreation(() -> { armed = true })
+        session.HostEvents.RoutingChanged()
+        await PumpBarrier(engine)
+        Assert.True(armed)
 
         let frames = Capture(connection)
         Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
@@ -1071,11 +1086,21 @@ public class HostEventTests {
     }
 
     private class DeferredTimerClock : TimeProvider {
+        private class InterceptedTimer(inner ITimer, beforeChange Action) : ITimer {
+            public func Change(dueTime TimeSpan, period TimeSpan) bool {
+                beforeChange()
+                return inner.Change(dueTime, period)
+            }
+            public func Dispose() { inner.Dispose() }
+            public func DisposeAsync() ValueTask -> inner.DisposeAsync()
+        }
+
         private let time ManualTimeProvider = ManualTimeProvider()
         private let timers ManualTimeProvider = ManualTimeProvider()
         private var observation TaskCompletionSource? = nil
         private var afterRead Action? = nil
         private var beforeTimerCreation Action? = nil
+        private var beforeTimerChange Action? = nil
 
         public override prop TimestampFrequency int64 -> time.TimestampFrequency
         public override func GetTimestamp() int64 {
@@ -1087,7 +1112,8 @@ public class HostEventTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             Interlocked.Exchange[Action?](ref beforeTimerCreation, nil)?.Invoke()
-            return timers.CreateTimer(callback, state, dueTime, period)
+            let timer = timers.CreateTimer(callback, state, dueTime, period)
+            return InterceptedTimer(timer, () -> Interlocked.Exchange[Action?](ref beforeTimerChange, nil)?.Invoke())
         }
         internal func ObserveTimestamp() Task {
             let next = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1097,10 +1123,8 @@ public class HostEventTests {
         internal func Advance(delta TimeSpan) -> time.Advance(delta)
         internal func AdvanceAfterNextRead(delta TimeSpan) -> Volatile.Write(ref afterRead, () -> Advance(delta))
         internal func BeforeNextTimerCreation(action Action) -> Volatile.Write(ref beforeTimerCreation, action)
-        internal func AdvanceAndRunTimers(delta TimeSpan) {
-            time.Advance(delta)
-            timers.Advance(delta)
-        }
+        internal func BeforeNextTimerChange(action Action) -> Volatile.Write(ref beforeTimerChange, action)
+        internal func AdvanceTimers(delta TimeSpan) -> timers.Advance(delta)
     }
 
     private class NeverDrains : IOutboundFrameSink {

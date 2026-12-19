@@ -137,6 +137,124 @@ public class FramedJsonRpcConnectionTests {
         Assert.Equal(0L, budget.RetainedBytes)
     }
 
+    @Fact
+    public async func NotificationFaultReachesOwnerAndDoesNotStopSerialDispatch() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let failure = InvalidOperationException("notification fixture fault")
+        let delivered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false), tasks, clock, () -> {})
+        let handler Func[InboundJsonRpcMessage, CancellationToken, Task] = (message, _) -> {
+            let notification = Assert.IsType[Notification](message.Classification)
+            if notification.Method == "first" { return Task.FromException(failure) }
+            Assert.Equal("second", notification.Method)
+            delivered.SetResult()
+            return Task.CompletedTask
+        }
+        let running = connection.RunAsync(handler, CancellationToken.None)
+
+        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"first\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"second\"}\n")
+        pipe.Writer.Complete()
+        await running.WaitAsync(TimeSpan.FromSeconds(10))
+
+        Assert.True(delivered.Task.IsCompletedSuccessfully)
+        Assert.Equal(1L, tasks.TotalFaultCount)
+        Assert.Same(failure, Assert.Single(tasks.DrainFaults()))
+    }
+
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(false, true)
+    public async func ActionDispatcherDrainsRetainedNotificationsBeforeRequests(clean bool, timeOut bool) Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        using let caller = CancellationTokenSource()
+        let pipe = Pipe()
+        let retained = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        let request = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false),
+            tasks, clock, closed.SetResult)
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let running = connection.RunAsync(message -> {
+            if message.Classification is Request { request.SetResult(message) }
+            else { retained.SetResult(message) }
+        }, caller.Token)
+        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\"}\n")
+        using let pending = await request.Task.WaitAsync(hangLimit)
+        using let message = await retained.Task.WaitAsync(hangLimit)
+        if clean { pipe.Writer.Complete() }
+        else { caller.Cancel() }
+        let first = await Task.WhenAny([]Task{clock.DrainArmed.Task, clock.GraceArmed.Task, running}).WaitAsync(hangLimit)
+        Assert.Same(clock.DrainArmed.Task, first)
+        clock.Advance(Limits.NotificationDrainTimeout - TimeSpan.FromTicks(1))
+        Assert.False(clock.GraceArmed.Task.IsCompleted)
+        Assert.False(closed.Task.IsCompleted)
+        if timeOut { clock.Advance(TimeSpan.FromTicks(1)) }
+        else { message.Dispose() }
+        if clean {
+            await clock.GraceArmed.Task.WaitAsync(hangLimit)
+            pending.Dispose()
+            await running.WaitAsync(hangLimit)
+        } else {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> running.WaitAsync(hangLimit))
+            pipe.Writer.Complete()
+        }
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+    }
+
+    @Fact
+    public async func EofDrainsBypassedCancellationBeforeClosingTransport() Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let requestStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let requestCancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var received JsonRpcMessage? = nil
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false), tasks, clock,
+            () -> {
+                let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = received!!.Body.GetRawText() })
+                closed.SetResult()
+            })
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let running = connection.RunAsync(async (message, token) -> {
+            if message.Classification is Request {
+                using let registration = token.Register(requestCancelled.SetResult)
+                requestStarted.SetResult()
+                await release.Task.WaitAsync(token)
+                return
+            }
+            let notification = Assert.IsType[Notification](message.Classification)
+            Assert.Equal("$/cancelRequest", notification.Method)
+            received = notification.Message
+            entered.SetResult()
+            await release.Task.WaitAsync(token)
+        }, CancellationToken.None)
+        try {
+            await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" +
+                "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}\n")
+            await requestStarted.Task.WaitAsync(hangLimit)
+            await entered.Task.WaitAsync(hangLimit)
+            pipe.Writer.Complete()
+            let first = await Task.WhenAny([]Task{clock.DrainArmed.Task, requestCancelled.Task, running}).WaitAsync(hangLimit)
+            Assert.Same(clock.DrainArmed.Task, first)
+            clock.Advance(Limits.NotificationDrainTimeout - TimeSpan.FromTicks(1))
+            Assert.False(requestCancelled.Task.IsCompleted)
+            Assert.False(closed.Task.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await running.WaitAsync(hangLimit)
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+    }
+
     @Theory
     @InlineData(FramingKind.ContentLength, false, false)
     @InlineData(FramingKind.ContentLength, false, true)
@@ -256,51 +374,31 @@ public class FramedJsonRpcConnectionTests {
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 
-    @Theory
-    @InlineData(false, false)
-    @InlineData(true, false)
-    @InlineData(false, true)
-    public async func CleanEofDrainsPendingHandlerAndFlushUntilSharedDeadline(stallHandler bool, stallFlush bool) Task {
+    @Fact
+    public async func CleanEofStopsAWriterThatCannotFlushWithinItsBudget() Task {
         let clock = EofClock()
         using let tasks = OwnedTaskScope(clock)
         let pipe = Pipe()
         let sink = RecordingSink(true)
-        let handlerStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseHandler = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hangLimit = TimeSpan.FromSeconds(10)
         var closed = 0
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {
-            if !stallHandler && !stallFlush { Assert.True(sink.Flushed.Task.IsCompletedSuccessfully) }
             closed += 1
         })
-        let running = connection.RunAsync(async (message, token) -> {
-            handlerStarted.SetResult()
-            await releaseHandler.Task.WaitAsync(token)
-            Reply(connection, message)
-        }, CancellationToken.None)
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
         await WriteText(pipe, Request(FramingKind.ContentLength, 1))
-        await handlerStarted.Task
+        using let reply = await ReadReply(sink, FramingKind.ContentLength).WaitAsync(hangLimit)
+        AssertResult(reply, 1)
+        await sink.FlushStarted.Task.WaitAsync(hangLimit)
         pipe.Writer.Complete()
-        await clock.DrainArmed.Task
-        Assert.False(running.IsCompleted)
-        Assert.Equal(0, closed)
-
+        await clock.DrainArmed.Task.WaitAsync(hangLimit)
         clock.Advance(TimeSpan.FromMilliseconds(4999))
         Assert.False(running.IsCompleted)
-        if !stallHandler {
-            releaseHandler.SetResult()
-            using let reply = await ReadReply(sink, FramingKind.ContentLength)
-            AssertResult(reply, 1)
-            await sink.FlushStarted.Task
-            Assert.False(running.IsCompleted)
-            Assert.Equal(0, closed)
-        }
-        if stallHandler || stallFlush {
-            clock.Advance(TimeSpan.FromMilliseconds(1))
-        } else {
-            sink.ReleaseFlush()
-        }
-        await running
+        Assert.Equal(0, closed)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        await running.WaitAsync(hangLimit)
         Assert.Equal(1, closed)
+        Assert.False(sink.Flushed.Task.IsCompleted)
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 
@@ -864,6 +962,7 @@ public class FramedJsonRpcConnectionTests {
 
     private class EofClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
+        internal let GraceArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) { clock.Advance(delta) }
@@ -873,6 +972,7 @@ public class FramedJsonRpcConnectionTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
+            if dueTime == Limits.RequestCloseGrace { let _ = GraceArmed.TrySetResult() }
             if dueTime == Limits.RequestDrainTimeout { let _ = DrainArmed.TrySetResult() }
             return timer
         }

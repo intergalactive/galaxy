@@ -37,9 +37,10 @@ public class OutboundFrameWriter {
     private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, BestEffort bool)
 
     private let sendGate object = Object()
+    // Stop can discard the queue independently of the delivery worker.
     private let queue Channel[QueuedFrame] =
         Channel.CreateUnbounded[QueuedFrame](UnboundedChannelOptions{
-            SingleReader: true, SingleWriter: false, AllowSynchronousContinuations: false
+            SingleReader: false, SingleWriter: false, AllowSynchronousContinuations: false
         })
     private let encoder IFrameEncoder
     private let sink IOutboundFrameSink
@@ -49,6 +50,7 @@ public class OutboundFrameWriter {
     private let ownerToken CancellationToken
     private let connectionCancellation CancellationToken
     private let writer OwnedTaskHandle
+    private var stopping int32
     private var admissionSealed bool = false
     private var reliableEncodeFailed bool = false
 
@@ -95,6 +97,8 @@ public class OutboundFrameWriter {
     }
 
     public prop Completion Task -> writer.Completion
+    internal prop IsCompleted bool -> writer.IsCompleted
+    internal prop BufferedFrameCount int32 -> queue.Reader.Count
     public prop IsAccepting bool ->
         !Volatile.Read(in admissionSealed) && !connectionCancellation.IsCancellationRequested && !ownerToken.IsCancellationRequested
     internal prop HasReliableEncodeFailure bool -> Volatile.Read(in reliableEncodeFailed)
@@ -152,6 +156,8 @@ public class OutboundFrameWriter {
 
     // Seal the queue and let the writer flush the remaining frames.
     public func Complete() bool -> CompleteQueue(nil)
+
+    internal func Stop() -> StopAndDiscard(nil)
 
     public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool {
         lock sendGate {
@@ -220,7 +226,9 @@ public class OutboundFrameWriter {
             var finalFrame = false
             var fatalEncodeFailure IOException? = nil
             for i in 0 ... Limits.MaxFramesPerWriteWake {
+                if Volatile.Read(in stopping) != 0 { return }
                 if !queue.Reader.TryRead(out let frame) { break }
+                if Volatile.Read(in stopping) != 0 { return }
                 cancellationToken.ThrowIfCancellationRequested()
                 let (encoded, encodeFailure) = TryEncode(frame.Body, cancellationToken)
                 cancellationToken.ThrowIfCancellationRequested()
@@ -246,7 +254,7 @@ public class OutboundFrameWriter {
                     break
                 }
             }
-            if wrote {
+            if wrote && Volatile.Read(in stopping) == 0 {
                 await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
             }
             if let failure = fatalEncodeFailure { throw failure }
@@ -265,6 +273,7 @@ public class OutboundFrameWriter {
     }
 
     private func StopAndDiscard(error Exception?) {
+        Volatile.Write(ref stopping, 1)
         let _ = CompleteQueue(error)
         while queue.Reader.TryRead(out _) {}
     }

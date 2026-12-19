@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -384,6 +385,126 @@ public class RuntimeScopeTests {
         Assert.True(request.IsCompleted)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EngineJoinsUnframedLifetimeCallbacksWithoutPropagatingTheirFaults(direct bool) Task {
+        let engine = NewProcess().OpenEngine(Launch("/a"))
+        let connection = direct ? engine.OpenDirectConnection() : engine.OpenConnection()
+        await connection.Tasks.RequestDisposal().WaitAsync(TestLiveness.Watchdog)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = connection.LifetimeToken.Register(() -> {
+            entered.SetResult()
+            release.Task.GetAwaiter().GetResult()
+            throw InvalidOperationException("lifetime callback fixture fault")
+        })
+        var close Task? = nil
+        try {
+            if !direct { connection.Dispose() }
+            close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
+            Assert.True(connection.LifetimeToken.IsCancellationRequested)
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(close.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await close.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    @Fact
+    public async func EngineShutdownStopsWaitingForCrossThreadLifetimeCallbackAtDeadline() Task {
+        let clock = ManualTimeProvider()
+        let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        let connection = engine.OpenConnection()
+        let context = CrossThreadContext()
+        using let abort = CancellationTokenSource()
+        let attempted = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let returned = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = context.Register(connection.LifetimeToken, () -> {
+            Assert.Same(context, SynchronizationContext.Current)
+            Assert.NotEqual(context.SenderThreadId, Environment.CurrentManagedThreadId)
+            let shutdown = engine.DisposeAsync(clock).AsTask()
+            attempted.SetResult(shutdown)
+            shutdown.WaitAsync(abort.Token).GetAwaiter().GetResult()
+            returned.SetResult()
+        })
+        try {
+            connection.Dispose()
+            Assert.Equal(ConnectionPhase.Closed, connection.Phase)
+            Assert.True(connection.LifetimeToken.IsCancellationRequested)
+            let shutdown = await attempted.Task.WaitAsync(TestLiveness.Watchdog)
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
+            Assert.False(shutdown.IsCompleted)
+            Assert.False(returned.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            await shutdown.WaitAsync(TestLiveness.Watchdog)
+            await returned.Task.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            abort.Cancel()
+        }
+    }
+
+    @Fact
+    public async func OwnedWorkUnregistersWithoutWaitingForRunningLifetimeCallback() Task {
+        let clock = ManualTimeProvider()
+        let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        let connection = engine.OpenConnection()
+        let registered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finishWork = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let run Func[CancellationToken, Task] = async (_) -> {
+            using let registration = NonblockingCancellationRegistration(connection.LifetimeToken.UnsafeRegister(_ -> {
+                entered.SetResult()
+                release.Task.GetAwaiter().GetResult()
+            }, nil))
+            registered.SetResult()
+            await finishWork.Task
+        }
+        let owned = connection.Tasks.Spawn(run)
+        try {
+            await registered.Task.WaitAsync(TestLiveness.Watchdog)
+            connection.Dispose()
+            let shutdown = engine.DisposeAsync(clock).AsTask()
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            finishWork.SetResult()
+            await owned.Completion.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(shutdown.IsCompleted)
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+            await shutdown.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            let _ = release.TrySetResult()
+            let _ = finishWork.TrySetResult()
+        }
+    }
+
+    private class CrossThreadContext : SynchronizationContext {
+        internal prop SenderThreadId int32 { get; private set; }
+
+        internal func Register(token CancellationToken, callback Action) CancellationTokenRegistration {
+            let previous = SynchronizationContext.Current
+            SynchronizationContext.SetSynchronizationContext(this)
+            try { return token.Register(callback, useSynchronizationContext: true) }
+            finally { SynchronizationContext.SetSynchronizationContext(previous) }
+        }
+
+        public override func Send(callback SendOrPostCallback, state object?) {
+            SenderThreadId = Environment.CurrentManagedThreadId
+            let dispatched = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let thread = Thread(() -> {
+                SynchronizationContext.SetSynchronizationContext(this)
+                try {
+                    callback.Invoke(state)
+                    dispatched.SetResult()
+                } catch (failure Exception) { dispatched.SetException(failure) }
+            })
+            thread.IsBackground = true
+            thread.Start()
+            dispatched.Task.GetAwaiter().GetResult()
+        }
+    }
+
     @Fact
     public async func CallerCancellationCannotBlockSessionDisposalBeforeItsBudgetStarts() Task {
         using let engine = NewProcess().OpenEngine(Launch("/a"))
@@ -420,12 +541,67 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public func ConnectionCleanupReapsOnlySessionsItOrphans() {
+        let process = NewProcess()
+        using let engine = process.OpenEngine(Launch("/a"))
+        using let owner = engine.OpenConnection()
+        using let borrower = engine.OpenConnection()
+        let orphan = engine.OpenSession(CancellationToken.None, owner: owner)
+        let unowned = engine.OpenSession(CancellationToken.None)
+        using let observing = borrower.AttachSession(orphan, borrowed: true)
+        using let borrowing = owner.AttachSession(unowned, borrowed: true)
+
+        owner.Dispose()
+
+        Assert.True(orphan.IsClosing)
+        Assert.False(observing.IsAttached)
+        Assert.False(unowned.IsClosing)
+        Assert.False(borrowing.IsAttached)
+    }
+
+    @Fact
+    public func UnauthenticatedTokenRequiredConnectionClearsRegistrationsWithoutReaping() {
+        using let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection(tokenRequired: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let attachment = connection.AttachSession(session)
+        connection.Registry.CallbackFlags.Add("fixture", true)
+        Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
+        Assert.True(attachment.IsAttached)
+
+        connection.Dispose()
+
+        Assert.False(attachment.IsAttached)
+        Assert.Empty(connection.Registry.CallbackFlags)
+        Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Fact
+    public func ConnectionCleanupPreservesSessionsOwnedByAnAuthenticatedSupervisor() {
+        using let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let owner = engine.OpenConnection()
+        using let supervisor = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess,
+            supervisedHost: true)
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        using let attachment = supervisor.AttachSession(session)
+
+        owner.Dispose()
+
+        Assert.Same(session, engine.FindSession(session.PublicId))
+        Assert.True(attachment.IsAttached)
+        supervisor.Dispose()
+        Assert.False(session.IsClosing)
+    }
+
+    @Fact
     public async func ClosingConnectionCancelsRequestsButOnlyEngineShutdownDrainsSharedSession() Task {
         let process = NewProcess()
         let engine = process.OpenEngine(Launch("/a"))
         using let other = process.OpenEngine(Launch("/b"))
         let connection = engine.OpenConnection()
         let sibling = engine.OpenConnection()
+        Assert.Equal(ConnectionPhase.Active, sibling.Phase)
+        Assert.False(sibling.Authenticated)
         using let unrelated = other.OpenConnection()
         Assert.NotEqual(0U, connection.ConnectionId)
         Assert.NotEqual(connection.ConnectionId, sibling.ConnectionId)
@@ -435,6 +611,8 @@ public class RuntimeScopeTests {
         let session = engine.OpenSession(CancellationToken.None)
         let origin = connection.AttachSession(session)
         let peer = sibling.AttachSession(session)
+        Assert.False(sibling.HasOwningAttachment(session))
+        Assert.Null(sibling.FindOwningSession(session.PublicId))
         let _ = Assert.Throws[ArgumentException](() -> { let _ = unrelated.AttachSession(session) })
         let request = connection.Tasks.Spawn((token) -> Task.Delay(Timeout.InfiniteTimeSpan, token))
         connection.Dispose()

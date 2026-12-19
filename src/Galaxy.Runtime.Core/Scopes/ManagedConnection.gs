@@ -1,0 +1,154 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Protocol
+import System
+import System.IO.Pipelines
+import System.Threading
+import System.Threading.Tasks
+
+internal enum ManagedConnectionPhase { Open, Closing, Quiesced }
+
+// After quiescence only the signal and its timestamp need to survive in the ID table.
+internal class ManagedConnection {
+    shared {
+        @ThreadStatic
+        private var callbackActive bool
+        internal prop InCallback bool -> callbackActive
+    }
+
+    private let gate object = Object()
+    private let clock TimeProvider
+    private let quiesced TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var quiescedAt int64
+    private var input PipeWriter?
+    private var deliver Action[ReadOnlyMemory[uint8]]?
+    private var writer OutboundFrameWriter?
+    private var phase ManagedConnectionPhase = ManagedConnectionPhase.Open
+    private var callbackThread int32
+    private var draining bool
+    private var fenced bool
+
+    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]) {
+        clock = connection.Engine.Clock
+        deliver = callback
+        let pipe = Pipe(PipeOptions(pauseWriterThreshold: int64.MaxValue, resumeWriterThreshold: int64.MaxValue - 1L))
+        input = pipe.Writer
+        let running = connection.RunFramedAsync(pipe.Reader, FramingKind.ContentLength, InProcessFrameSink(Deliver),
+            clock, RuntimeInputEnded, CancellationToken.None, onInputEnd: RuntimeInputEnded, onWriter: BindWriter,
+            preserveWriterDrain: PreserveDrain)
+        running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+            let _ = running.Exception
+            RuntimeInputEnded()
+            lock gate { if writer == nil { FenceLocked() } }
+        })
+    }
+
+    internal async func WriteAsync(bytes ReadOnlyMemory[uint8]) Task[bool] {
+        var flush ValueTask[FlushResult]
+        lock gate {
+            if phase != ManagedConnectionPhase.Open { return false }
+            guard let active = input else { return false }
+            // The input pipe uses asynchronous reader continuations and does not backpressure producers.
+            flush = active.WriteAsync(bytes)
+        }
+        let result = await flush.ConfigureAwait(false)
+        return !result.IsCompleted && !result.IsCanceled
+    }
+
+    internal async func CloseAsync(drain bool, budget TimeSpan) Task[bool] {
+        let start = clock.GetTimestamp()
+        lock gate {
+            if phase == ManagedConnectionPhase.Open {
+                draining = drain
+                if drain { let _ = writer?.Complete() }
+                EndInputLocked()
+            }
+            if !drain && !draining && !fenced {
+                FenceLocked()
+                writer?.Stop()
+            }
+            if callbackThread == System.Environment.CurrentManagedThreadId { return false }
+        }
+        if quiesced.Task.IsCompletedSuccessfully {
+            return budget == TimeSpan.Zero || SignalledWithin(start, budget)
+        }
+        let maxTimer = TimeSpan.FromMilliseconds(uint32.MaxValue - 1U)
+        for {
+            let remaining = budget - clock.GetElapsedTime(start)
+            if remaining <= TimeSpan.Zero { return false }
+            // WaitAsync truncates sub-millisecond intervals; use the signal time to enforce the original deadline.
+            let interval = remaining > maxTimer ? maxTimer : TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
+            if await WaitForQuiescenceAsync(interval).ConfigureAwait(false) { return SignalledWithin(start, budget) }
+            if remaining <= maxTimer { return false }
+        }
+    }
+
+    private async func WaitForQuiescenceAsync(interval TimeSpan) Task[bool] {
+        try {
+            await quiesced.Task.WaitAsync(interval, clock).ConfigureAwait(false)
+            return true
+        } catch (TimeoutException) {
+            return quiesced.Task.IsCompletedSuccessfully
+        }
+    }
+
+    private func SignalledWithin(start int64, budget TimeSpan) bool ->
+        clock.GetElapsedTime(start, Volatile.Read(in quiescedAt)) <= budget
+
+    private func RuntimeInputEnded() {
+        lock gate {
+            EndInputLocked()
+            if writer?.IsCompleted == true { FenceLocked() }
+        }
+    }
+
+    private func EndInputLocked() {
+        if phase != ManagedConnectionPhase.Open { return }
+        phase = ManagedConnectionPhase.Closing
+        input?.Complete()
+        input = nil
+    }
+
+    private func BindWriter(output OutboundFrameWriter) {
+        lock gate { writer = output }
+        output.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+            lock gate {
+                EndInputLocked()
+                writer = nil
+                FenceLocked()
+            }
+        })
+    }
+
+    private func PreserveDrain() bool {
+        lock gate { return draining }
+    }
+
+    private func FenceLocked() {
+        fenced = true
+        deliver = nil
+        if callbackThread == 0 && phase != ManagedConnectionPhase.Quiesced {
+            phase = ManagedConnectionPhase.Quiesced
+            Volatile.Write(ref quiescedAt, clock.GetTimestamp())
+            quiesced.SetResult()
+        }
+    }
+
+    private func Deliver(frame ReadOnlyMemory[uint8]) {
+        var callback Action[ReadOnlyMemory[uint8]]
+        lock gate {
+            if fenced { return }
+            callback = deliver!!
+            callbackThread = System.Environment.CurrentManagedThreadId
+        }
+        callbackActive = true
+        try { callback.Invoke(frame) }
+        finally {
+            callbackActive = false
+            lock gate {
+                callbackThread = 0
+                if fenced { FenceLocked() }
+            }
+        }
+    }
+}

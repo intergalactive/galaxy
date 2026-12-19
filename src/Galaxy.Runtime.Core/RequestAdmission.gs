@@ -19,7 +19,7 @@ internal shared class RequestAdmission {
         RequestErrorEnvelope(RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil)
 
     internal func CheckShutdownCaller(connection ConnectionScope) RequestErrorEnvelope? ->
-        if connection.RequiresAuthentication { AuthenticationRequired() } else { nil }
+        if connection.PassesShutdownTokenGate { nil } else { AuthenticationRequired() }
 
     internal func CheckAccess(connection ConnectionScope, route NativeContractRoute?) RequestErrorEnvelope? {
         // The generated noExtension flag is retained; extension admission belongs to its owning slice.

@@ -19,11 +19,11 @@ public class ServerShutdownTests {
     private let watchdog TimeSpan = TimeSpan.FromSeconds(3)
 
     @Fact
-    public async func TokenGateRejectsShutdownWithoutLatchingAndAllowsAuthenticatedTcp() Task {
+    public async func TokenGatedShutdownRequiresAuthenticationAndConnect() Task {
         let host = RecordingHost()
         host.ReleasePreparation.SetResult()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
         using let connection = engine.OpenConnection(tokenRequired: true)
         let replies = Channel.CreateUnbounded[JsonElement]()
         let pipe = Pipe()
@@ -33,15 +33,57 @@ public class ServerShutdownTests {
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(1, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let denied = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(-32001, denied.GetProperty("error").GetProperty("code").GetInt32())
-            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
-            Assert.Empty(host.Calls)
             connection.MarkAuthenticated()
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(2, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let beforeConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(-32001, beforeConnect.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            Assert.Empty(host.Calls)
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(3, "connect") + "\n")).AsTask().WaitAsync(watchdog)
+            let connected = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.True(connected.GetProperty("result").GetProperty("ok").GetBoolean())
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(4, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let allowed = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal("{}", allowed.GetProperty("result").GetRawText())
         } finally {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func SessionDrainBudgetStartsAfterGatedFinalizerFinishes() Task {
+        let finalizerEntered = Signal()
+        let releaseFinalizer = Signal()
+        let host = RecordingHost(finish: (_ EngineScope) -> {
+            finalizerEntered.SetResult()
+            return releaseFinalizer.Task.WaitAsync(watchdog)
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        let clock = ShutdownClock()
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let started = Signal()
+        let releaseWork = Signal()
+        let work = session.Tasks.Spawn((_ CancellationToken) -> {
+            started.SetResult()
+            return releaseWork.Task
+        })
+        try {
+            await started.Task.WaitAsync(watchdog)
+            let closing = engine.DisposeAsync(clock).AsTask()
+            await finalizerEntered.Task.WaitAsync(watchdog)
+            Assert.False(clock.TimerCreated.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(31))
+            releaseFinalizer.SetResult()
+            await clock.TimerCreated.Task.WaitAsync(watchdog)
+            Assert.False(closing.IsCompleted)
+            releaseWork.SetResult()
+            await closing.WaitAsync(watchdog)
+            Assert.True(work.IsCompleted)
+        } finally {
+            let _ = releaseFinalizer.TrySetResult()
+            let _ = releaseWork.TrySetResult()
         }
     }
 
@@ -641,6 +683,7 @@ public class ServerShutdownTests {
     private class ShutdownClock : TimeProvider {
         private let inner ManualTimeProvider = ManualTimeProvider()
         private var timestamp int64
+        internal let TimerCreated TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(amount TimeSpan) {
             // Make the entire jump visible before waking any timer continuations.
@@ -649,7 +692,10 @@ public class ServerShutdownTests {
         }
         public override func GetTimestamp() int64 -> Volatile.Read(in timestamp)
         public override prop TimestampFrequency int64 -> inner.TimestampFrequency
-        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
-            inner.CreateTimer(callback, state, dueTime, period)
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            let _ = TimerCreated.TrySetResult()
+            return timer
+        }
     }
 }

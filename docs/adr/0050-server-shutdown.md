@@ -12,7 +12,8 @@ remain alive and retain control over final host release.
 ## Decision
 
 - `runtime.shutdown` goes through the generated native router. Token-gated
-  callers must be authenticated; shutdown does not require local authority.
+  callers must be authenticated and have completed `connect`; shutdown does
+  not require local authority.
   The lifecycle host authorizes each caller, then the engine starts or joins a
   single owned shutdown worker. `force` does not alter non-daemon shutdown.
 - Latching and session adoption use the same gate. Request-phase reads are
@@ -41,8 +42,8 @@ remain alive and retain control over final host release.
   to drain before removing the host. Async disposal joins the claim outside
   the gate. Calls from inside the finalizer do not join their own teardown.
   Other calls that wait for teardown must run outside engine-owned work.
-  Async disposal can join the connection and session drains even if the host
-  finalizer fails.
+  Async disposal waits for finalization before starting drain waits and reports
+  a finalizer failure only after joining the drains.
   An explicit host shutdown seals the pump and flushes accepted logs. Plain
   disposal still cancels the pump. There is no separate process-log sink or
   telemetry owner to flush yet.

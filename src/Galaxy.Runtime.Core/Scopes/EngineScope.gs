@@ -7,6 +7,7 @@ import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -366,19 +367,28 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RequireExternalShutdownCaller()
         let _ = TryStartClose(flushHostEvents: false)
         let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)
+        let finalizerFailure = await CaptureCloseFailureAsync(closing.Finalization).ConfigureAwait(false)
+        let drainFailure = await CaptureCloseFailureAsync(JoinCloseDrainsAsync(closing, clock)).ConfigureAwait(false)
+        finalizerFailure?.Throw()
+        drainFailure?.Throw()
+    }
+
+    private async func JoinCloseDrainsAsync(closing CloseSnapshot, clock TimeProvider) Task {
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
-            closing.Finalization,
             rejectionClose.Task.Unwrap(),
             Task.WhenAll(connections),
             Task.WhenAll(closing.Sessions.Select(session -> session.DisposeAsync(clock).AsTask())),
-            DrainHostEventsAfterFinalizationAsync(closing.Finalization, clock)
+            HostEvents.WaitForShutdownAsync(clock)
         ).ConfigureAwait(false)
     }
 
-    private async func DrainHostEventsAfterFinalizationAsync(finalizing Task, clock TimeProvider) Task {
-        // Do not cancel the event pump while an explicit host shutdown is flushing it.
-        await finalizing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
-        await HostEvents.WaitForShutdownAsync(clock).ConfigureAwait(false)
+    private async func CaptureCloseFailureAsync(work Task) Task[ExceptionDispatchInfo?] {
+        try {
+            await work.ConfigureAwait(false)
+            return nil
+        } catch (error Exception) {
+            return ExceptionDispatchInfo.Capture(error)
+        }
     }
 }

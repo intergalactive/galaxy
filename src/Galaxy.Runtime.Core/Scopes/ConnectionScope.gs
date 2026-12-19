@@ -45,7 +45,8 @@ internal class ConnectionScope : IDisposable {
     private var authenticated bool
     internal let TokenRequired bool
     private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
-    internal prop RequiresAuthentication bool -> TokenRequired && !Volatile.Read(in authenticated)
+    internal prop PassesShutdownTokenGate bool ->
+        !TokenRequired || (Volatile.Read(in handshakeCompleted) && Volatile.Read(in authenticated))
     internal let IsExtension bool
     internal let Transport ConnectionTransport
     internal let SupervisedHost bool
@@ -53,6 +54,7 @@ internal class ConnectionScope : IDisposable {
         (Transport is ConnectionTransport.Stdio or ConnectionTransport.LocalSocket or ConnectionTransport.InProcess)
     private var client ConnectedClient? = nil
     internal prop Client ConnectedClient? -> Volatile.Read(in client)
+    private var handshakeCompleted bool
     internal prop HasExperimentalOptIn bool -> Client?.Experimental == true
     internal prop WireFraming string {
         get {
@@ -117,6 +119,7 @@ internal class ConnectionScope : IDisposable {
 
     internal func CompleteHandshake(info JsonElement?, kinds []string, purpose string?, optIn bool) {
         RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
+        Volatile.Write(ref handshakeCompleted, true)
     }
 
     internal func RecordClient(info JsonElement?, supportsClientTasks bool, optIn bool, purpose string? = nil,

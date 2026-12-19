@@ -41,26 +41,21 @@ The marker is exactly `******`.
   find the longest suffix without testing every registered length. A scan
   does amortized linear transition work per shard, including on misses.
   The longest eligible hit at each end preserves the union of overlaps.
-  The automaton root is available at every source offset. At an escape's
-  first interior position a second decoder starts: it treats the remaining
-  characters as literal boundaries or, for a backslash pair, takes the
-  opposite alignment. A surrogate pair is two escapes producing two UTF-16
-  units. A decoded backslash never starts another escape. Malformed escapes
-  break only the affected paths.
-- At most two decoder phases differ at once. After a fork rejoins the
-  primary boundary, both consume the same units. Joined paths sharing a
-  shard and automaton state advance together. Paths with the same source
-  start coalesce; distinct starts retain their offsets for matching and
-  activation. A path is
-  retired once its live suffix lies wholly in the shared history. Escape
-  width bounds decoder divergence, not the number of earlier forks whose
-  automaton histories still match. At most one history joins per decoded
-  unit, and none survives more than the maximum spelling length in shared
-  units: at most 10,924 joined histories plus one divergent fork under
-  the existing quota. Decoder work is linear; matcher work depends on the
-  live histories, fixed shard limits, and terminal visits. Each fork
-  stores its backslash run and short literal remainder, not a copy of the
-  primary history. No potential match triggers speculative masking.
+  The raw scan is supplemented by at most two decoded alignments, each
+  with one automaton state per shard. The primary decodes from the start;
+  when it consumes a backslash pair, an alternate can start on the second
+  backslash to cover the opposite parity. A surrogate pair decodes into
+  two UTF-16 units. A decoded backslash never opens another escape.
+  Malformed escapes break only the affected alignment.
+- This is an interim rule pending [intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106).
+  There is no decoder restart inside Unicode hex digits: for example,
+  registering `41private` followed by a newline does not redact the
+  embedded spelling in `\u0041private\n`. If a later run needs a new
+  alternate, the previous alternate is discarded, so a match that still
+  depends on its history may also be missed. The filter does not mask a
+  speculative range. Keeping only two decoded alignments bounds transition
+  work by a constant per source character per shard (amortized), even
+  when many discarded starting offsets would have remained candidates.
 - Full blocks of 128 registrations are shared permanently. Only the unfinished
   block uses power-of-two shards that merge on additions; at most 14 shards
   are live in one snapshot. Provider changes do not rebuild them. At the
@@ -102,16 +97,17 @@ The marker is exactly `******`.
   at its first character, even when it finishes after disposal, expiry or
   eviction. A retired disposable cursor follows only candidates that started
   before retirement and is dropped as soon as none remain. Client cursors
-  keep scalar state per shard and share one primary position history, sized
-  by the longest compiled spelling (at most 10,924 code units before rounding).
+  keep scalar state per shard and share up to two decoded position histories,
+  each sized by the longest compiled spelling (at most 10,924 code units
+  before rounding).
   Merges map a live state through a surviving spelling and replay at most
   127 units from its nearest checkpoint, without retaining an old automaton.
   Activation offsets reject starts before registration, including mid-escape;
   cached deadline blocks skip groups of ineligible terminal suffixes.
   Buffered text covers only live disposable and client prefixes (mapped
-  back to source offsets across all lanes), incomplete escapes, unresolved
-  token chains and
-  arguments, and at least 192 characters of lookahead. Open variable-length
+  back to source offsets across both alignments), incomplete escapes,
+  unresolved token chains and arguments, and at least 192 characters of
+  lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are
   coalesced, including JWT segment state, quote and escape state, and

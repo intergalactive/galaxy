@@ -37,7 +37,6 @@ public class StreamingRedactor : IDisposable {
     internal prop ClientOutputVisits int64 -> clientScan.OutputVisits
     internal prop ClientWindowCapacity int32 -> clientScan.Capacity
     internal prop ClientCursorCount int32 -> clientScan.CursorCount
-    internal prop ClientEscapeLanes int32 -> clientScan.EscapeLanes
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
     internal init(filter RedactionFilter, writer TextWriter) {

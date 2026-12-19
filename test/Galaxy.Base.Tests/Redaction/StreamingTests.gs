@@ -357,7 +357,7 @@ public class StreamingTests {
     }
 
     @Fact
-    public func JoinedEscapeAlignmentsDoNotMaskUnrelatedOutput() {
+    public func DisplacedEscapeAlignmentDoesNotMaskUnrelatedOutput() {
         let filter = RedactionFilter(TimeProvider.System)
         let body = String('p', 8192 - 12)
         Assert.True(filter.AddClientValues([]string{"\nA\\u0042/end" + body, "B/end"}))
@@ -365,27 +365,29 @@ public class StreamingTests {
         let collision = "\\\\nA\\\\"
         let unrelated = String('.', 8192)
         let trailing = "u0042/end" + body + unrelated
-        let safe = prefix + "\\******" + unrelated
+        let safe = prefix + "\\\\nA\\******" + body + unrelated
         Assert.Equal(safe, filter.Redact(prefix + collision + trailing))
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write(prefix + collision)
         stream.Write(trailing)
-        Assert.StartsWith(prefix + "\\******" + String('.', 1024), output.ToString())
+        Assert.StartsWith(prefix + "\\\\nA\\******" + body + String('.', 1024), output.ToString())
         stream.Complete()
         Assert.Equal(safe, output.ToString())
     }
 
     @Fact
-    public func MatchesCanStartInsideUnicodeEscapesAcrossWritesAndDrains() {
+    public func MatchesStartingInsideUnicodeEscapesAreARecordedGap() {
         let filter = RedactionFilter(TimeProvider.System)
         Assert.True(filter.AddClientValues([]string{"41private\n", "20private\n"}))
-        for retained in []string{"\\u00", "\\\\u00", "\\\\\\u00", "\\uD83C\\uDF"} {
+        // https://github.com/intergalactive/galaxy/issues/106: the decoder
+        // does not restart inside the hex digits of a Unicode escape.
+        for retained in []string{"\\u00", "\\uD83C\\uDF"} {
             let ending = if retained.EndsWith("DF", StringComparison.Ordinal) { "20" } else { "41" }
             let secret = ending + "private\\n"
             for split in []int32{1, 3, 5, 9} {
                 let prefix = String('.', 8192 - split)
-                let expected = prefix + retained + "******!end"
+                let expected = prefix + retained + secret + "!end"
                 Assert.Equal(expected, filter.Redact(prefix + retained + secret + "!end"))
                 using let output = StringWriter()
                 using let stream = filter.CreateStream(output)
@@ -401,30 +403,25 @@ public class StreamingTests {
     }
 
     @Fact
-    public func DistinctHistoriesSurviveAfterDecoderPhasesRejoin() {
-        let filter = RedactionFilter(TimeProvider.System)
-        let values = [20]string
+    public func EscapeMissesTakeBoundedStepsRegardlessOfPrefixLength() {
         let escaped = StringBuilder()
-        for i in 0 ... values.Length {
-            values[i] = "41" + String('A', i) + "end\n"
-            let _ = escaped.Append("\\u0041")
+        for _ in 0 ... 16384 {
+            let _ = escaped.Append("\\n")
         }
-        Assert.True(filter.AddClientValues(values))
-        let prefix = escaped.ToString()
-        Assert.Equal("\\u00******!", filter.Redact(prefix + "end\\n!"))
-        using let output = StringWriter()
-        using let stream = filter.CreateStream(output)
-        stream.Write(prefix)
-        Assert.Equal(values.Length, stream.ClientEscapeLanes)
-        // Fill the next power-of-two shard while the joined histories are live.
-        let more = [12]string
-        for i in 0 ... more.Length {
-            more[i] = "unrelated-" + i.ToString()
+        let input = escaped.ToString()
+        for length in []int32{32, 8190} {
+            let filter = RedactionFilter(TimeProvider.System)
+            Assert.True(filter.AddClientValues([]string{"n" + String('\n', length) + "?"}))
+            using let output = StringWriter()
+            using let stream = filter.CreateStream(output)
+            // Restarting at each interior 'n' would keep length + 1
+            // histories alive and advance them on every later escape.
+            stream.Write(input)
+            Assert.InRange(stream.ClientSteps, int64(input.Length), 4L * input.Length)
+            Assert.NotEmpty(output.ToString())
+            stream.Complete()
+            Assert.Equal(input, output.ToString())
         }
-        Assert.True(filter.AddClientValues(more))
-        stream.Write("end\\n!")
-        stream.Complete()
-        Assert.Equal("\\u00******!", output.ToString())
     }
 
     @Fact

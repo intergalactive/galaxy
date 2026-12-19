@@ -13,10 +13,11 @@ import System.Text
 internal class SdkProcessLaunch {
     private let argv List[string] = List[string]()
     internal prop StartInfo ProcessStartInfo { get; }
+    internal prop WindowsEnvironment IReadOnlyDictionary[string, string]? { get; }
 
     internal init(fileName string, arguments IEnumerable[string], stdio bool,
                   environment IReadOnlyDictionary[string, string]? = nil,
-                  workingDirectory string? = nil, memoryLimit int64? = nil) {
+                  workingDirectory string? = nil, memoryLimit int64? = nil, nativeWindows bool = false) {
         StartInfo = ProcessStartInfo(fileName)
         StartInfo.UseShellExecute = false
         StartInfo.CreateNoWindow = true
@@ -32,6 +33,11 @@ internal class SdkProcessLaunch {
             argv.Add(argument)
         }
         StartInfo.Arguments = command.ToString()
+        if nativeWindows {
+            // ProcessStartInfo.Environment first imports the parent and throws on case collisions.
+            WindowsEnvironment = environment ?? throw ArgumentNullException("environment")
+            return
+        }
         if let supplied = environment {
             StartInfo.Environment.Clear()
             for entry in supplied { StartInfo.Environment.Add(entry.Key, entry.Value) }

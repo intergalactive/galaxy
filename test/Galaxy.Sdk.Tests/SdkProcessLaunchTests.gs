@@ -46,6 +46,11 @@ public class SdkProcessLaunchTests {
     }
 
     @Fact
+    public async func StdioLaunchUsesTheSelectedEnvironmentAndPipes() Task {
+        await RunSpawnProbeAsync("--sdk-stdio-launch")
+    }
+
+    @Fact
     public async func LinuxLegacySpawnWorksWithASoftLimitBelowTheHardLimit() Task {
         if OperatingSystem.IsLinux() { await RunSpawnProbeAsync("--linux-spawn-with-lowered-nofile") }
     }

@@ -1,0 +1,44 @@
+# ADR-0047: Launch the .NET SDK stdio runtime from validated options
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+
+## Context
+
+P02.19 adds owned stdio launch to the SDK (§4.1–§4.5). Configuration
+validation stays free of I/O. The launcher must preserve argument
+boundaries, respect the caller's environment choices, diagnose unusable
+working directories before spawn and isolate the runtime from terminal signals.
+
+## Decision
+
+- Resolve the explicit runtime path first, reserving the bundled candidate
+  for package discovery in P25.04. Do not search `PATH` or consult
+  `GALAXY_RUNTIME_PATH`. Resolve a relative explicit path against the caller's
+  directory, not the child's configured cwd.
+- Emit extra arguments first, then stdio and the SDK launch flags in §4.4
+  order. Pass all four secret-store spellings, but do not pass an
+  encrypted-store key in this slice. The wrapper still rejects stores other
+  than `memory` with S01-040 until their features land.
+- Preflight cwd at launch, not construction. Check directory type and
+  search/traverse access without enumerating the directory or changing the
+  caller's cwd. Use S16-005 for missing/non-directory and S16-006 for access
+  failure; the OS still checks cwd at spawn if it changes after preflight.
+- Snapshot exactly one environment base. Strip the askpass endpoint, set
+  process file logging explicitly, and apply the hexadecimal heap limit when
+  supplied. Preserve case on Unix. On Windows sort inherited names ordinally,
+  keep the first value per uppercase key, and warn through the SDK logger
+  once per collision without logging values.
+- Reuse the Unix process-group and descriptor-containment primitive with
+  three pipes. On Windows, pass the normalized Unicode environment block
+  directly to `CreateProcessW`, give the child its own hidden console, and
+  allow only the three stdio handles to be inherited by this child.
+  `ProcessStartInfo.Environment` first imports the parent into a
+  case-insensitive dictionary and can throw on the exact collisions that
+  the SDK is required to resolve.
+
+## Clarifications and follow-up
+
+The spec does not give a catalog string for an absent executable; the SDK
+reports a `GalaxyStartupException` explaining how to supply the path. Bundled
+discovery and the public start/handshake are not part of this slice.

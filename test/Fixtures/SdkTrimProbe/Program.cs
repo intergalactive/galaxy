@@ -26,6 +26,27 @@ if (args is ["--mac-spawn-inherits-stdin"] && OperatingSystem.IsMacOS())
 if (args is ["--mac-spawn-with-unavailable-stdin"] && OperatingSystem.IsMacOS())
     return await ProbeMacStdinAsync(unavailableStdin: true);
 
+if (args is ["--sdk-stdio-launch"])
+    return await ProbeStdioLaunchAsync();
+
+if (args is ["--sdk-env-echo", "--stdio", ..])
+{
+    Console.WriteLine(Environment.CurrentDirectory);
+    Console.WriteLine(Environment.GetEnvironmentVariable("GALAXY_ASKPASS_ENDPOINT") ?? "absent");
+    Console.WriteLine(Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit") ?? "absent");
+    Console.WriteLine(Environment.GetEnvironmentVariable("GALAXY_RUNTIME_PROCESS_FILE_LOGGING"));
+    Console.WriteLine(Environment.GetEnvironmentVariable("GALAXY_TEST_PARENT") ?? "absent");
+    Console.WriteLine(Environment.GetEnvironmentVariable("GALAXY_TEST_CONFIGURED") ?? "absent");
+    Console.WriteLine(Environment.GetEnvironmentVariables().Contains("GALAXY_TEST_CONFIGURED") ? "uppercase" : "not-uppercase");
+    if (OperatingSystem.IsWindows())
+        Console.WriteLine(StdioSignalProbe.HasHiddenPrivateConsole() ? "hidden-private-console" : "unexpected-console");
+    else
+        Console.WriteLine($"{Environment.GetEnvironmentVariable("Path")}/{Environment.GetEnvironmentVariable("PATH")}");
+    Console.Error.WriteLine("ready");
+    Console.WriteLine(Console.ReadLine());
+    return 0;
+}
+
 var options = new GalaxyClientOptions
 {
     DataDirectory = Path.Combine(AppContext.BaseDirectory, "unused-sdk-probe-data"),
@@ -81,6 +102,103 @@ Console.WriteLine("SDK JSON framing probe passed (Content-Length and NDJSON)");
 await ProbeEngineAsync();
 Console.WriteLine("SDK JSON-RPC engine probe passed (Content-Length outbound and callback)");
 return 0;
+
+static async Task<int> ProbeStdioLaunchAsync()
+{
+    string host = Environment.ProcessPath!;
+    string probe = Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll");
+    string cwd = Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))!.FullName;
+    Environment.SetEnvironmentVariable("GALAXY_RUNTIME_PATH", host);
+    Environment.SetEnvironmentVariable("GALAXY_ASKPASS_ENDPOINT", "inherited-endpoint");
+    Environment.SetEnvironmentVariable("GALAXY_RUNTIME_PROCESS_FILE_LOGGING", "1");
+    Environment.SetEnvironmentVariable("DOTNET_GCHeapHardLimit", "20000000");
+    Environment.SetEnvironmentVariable("GALAXY_TEST_PARENT", "parent-value");
+    if (!OperatingSystem.IsWindows())
+    {
+        Environment.SetEnvironmentVariable("Path", "mixed");
+        Environment.SetEnvironmentVariable("PATH", "upper");
+        // Isolate this probe before signaling its own group, not the test runner's group.
+        if (StdioSignalProbe.SetOwnGroup() != 0)
+            throw new InvalidOperationException("Could not isolate the signal probe.");
+    }
+
+    try
+    {
+        using var unexpected = new GalaxyClient(new GalaxyClientOptions { DataDirectory = cwd }).SpawnStdio();
+        throw new InvalidOperationException("GALAXY_RUNTIME_PATH unexpectedly selected an executable.");
+    }
+    catch (GalaxyStartupException error) when (error.Message.StartsWith("No runtime executable is available.", StringComparison.Ordinal))
+    {
+    }
+
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var configured = new Dictionary<string, string> { ["Galaxy_Test_Configured"] = "configured-value" };
+    if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("SYSTEMROOT") is { } systemRoot)
+        configured.Add("SYSTEMROOT", systemRoot);
+    if (!OperatingSystem.IsWindows())
+        configured.Add("GALAXY_TEST_CONFIGURED", "configured-value");
+
+    foreach (var (logging, connectionEnv, clientEnv, sendSignal) in new (bool?, bool, bool, bool)[]
+        { (true, false, false, true), (false, false, false, false), (null, false, false, false),
+          (null, true, false, false), (null, false, true, false) })
+    {
+        var client = new GalaxyClient(new GalaxyClientOptions
+        {
+            DataDirectory = cwd,
+            WorkingDirectory = cwd,
+            Connection = RuntimeConnection.ForStdio(host,
+                [probe, "--sdk-env-echo"], env: connectionEnv ? configured : null),
+            Env = clientEnv ? configured : null,
+            FileLogging = logging,
+            RuntimeMemoryLimitBytes = 268435456,
+        });
+        using var child = client.SpawnStdio();
+        using var output = new StreamReader(child.Output, leaveOpen: true);
+        using var error = new StreamReader(child.Error, leaveOpen: true);
+        Check("ready", await error.ReadLineAsync(deadline.Token));
+        Check(cwd, await output.ReadLineAsync(deadline.Token));
+        Check("absent", await output.ReadLineAsync(deadline.Token));
+        Check("10000000", await output.ReadLineAsync(deadline.Token));
+        Check(logging == true ? "1" : "0", await output.ReadLineAsync(deadline.Token));
+        bool replaced = connectionEnv || clientEnv;
+        Check(replaced ? "absent" : "parent-value", await output.ReadLineAsync(deadline.Token));
+        Check(replaced ? "configured-value" : "absent", await output.ReadLineAsync(deadline.Token));
+        Check(replaced ? "uppercase" : "not-uppercase", await output.ReadLineAsync(deadline.Token));
+        if (OperatingSystem.IsWindows())
+        {
+            Check("hidden-private-console", await output.ReadLineAsync(deadline.Token));
+        }
+        else
+        {
+            Check(replaced ? "/" : "mixed/upper", await output.ReadLineAsync(deadline.Token));
+            if (sendSignal)
+            {
+                if (StdioSignalProbe.GetGroup(child.Id) != child.Id)
+                    throw new InvalidOperationException("The child did not get its own process group.");
+                var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var handler = PosixSignalRegistration.Create(PosixSignal.SIGINT, context =>
+                {
+                    context.Cancel = true;
+                    delivered.TrySetResult();
+                });
+                if (StdioSignalProbe.SignalGroup(-Environment.ProcessId) != 0)
+                    throw new InvalidOperationException("Could not send SIGINT to the probe's process group.");
+                await delivered.Task.WaitAsync(deadline.Token);
+            }
+        }
+        await child.Input.WriteAsync("still running\n"u8.ToArray(), deadline.Token);
+        await child.Input.FlushAsync(deadline.Token);
+        Check("still running", await output.ReadLineAsync(deadline.Token));
+        Check(null, await output.ReadLineAsync(deadline.Token));
+    }
+    return 0;
+
+    static void Check(string expected, string actual)
+    {
+        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Expected '{expected}', received '{actual}'.");
+    }
+}
 
 static async Task ProbeEngineAsync()
 {
@@ -206,6 +324,36 @@ static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
             throw new InvalidOperationException("The spawned child did not exit successfully.");
     }
     return 0;
+}
+
+file static class StdioSignalProbe
+{
+    internal static int SetOwnGroup() => OperatingSystem.IsMacOS() ? MacSetGroup(0, 0) : LinuxSetGroup(0, 0);
+    internal static int GetGroup(int pid) => OperatingSystem.IsMacOS() ? MacGetGroup(pid) : LinuxGetGroup(pid);
+    internal static int SignalGroup(int group) => OperatingSystem.IsMacOS() ? MacKill(group, 2) : LinuxKill(group, 2);
+
+    internal static bool HasHiddenPrivateConsole() =>
+        GetConsoleProcessList(out uint process, 1) == 1 && process == (uint)Environment.ProcessId &&
+        IsWindowVisible(GetConsoleWindow()) == 0;
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetConsoleProcessList(out uint process, uint count);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")]
+    private static extern int IsWindowVisible(IntPtr window);
+    [DllImport("libc", EntryPoint = "setpgid")]
+    private static extern int LinuxSetGroup(int pid, int group);
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "setpgid")]
+    private static extern int MacSetGroup(int pid, int group);
+    [DllImport("libc", EntryPoint = "getpgid")]
+    private static extern int LinuxGetGroup(int pid);
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "getpgid")]
+    private static extern int MacGetGroup(int pid);
+    [DllImport("libc", EntryPoint = "kill")]
+    private static extern int LinuxKill(int group, int signal);
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "kill")]
+    private static extern int MacKill(int group, int signal);
 }
 
 file static class UnixProbe

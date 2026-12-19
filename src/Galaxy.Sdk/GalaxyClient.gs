@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Microsoft.Extensions.Logging
 import System
 
 public class GalaxyClient {
@@ -14,6 +15,8 @@ public class GalaxyClient {
     internal prop Identity ClientIdentity? -> identity
     internal prop Clock TimeProvider -> clock
     internal prop RecoverySupervisor IGalaxyRecoverySupervisor? -> recoverySupervisor
+
+    internal func SpawnStdio(logger ILogger? = nil) SdkStdioChild -> SdkStdioLaunch.Spawn(configuration, logger)
 
     public convenience init(options GalaxyClientOptions) {
         init(options, TimeProvider.System)

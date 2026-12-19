@@ -420,6 +420,25 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public func ConnectionCleanupReapsOnlySessionsItOrphans() {
+        let process = NewProcess()
+        using let engine = process.OpenEngine(Launch("/a"))
+        using let owner = engine.OpenConnection()
+        using let borrower = engine.OpenConnection()
+        let orphan = engine.OpenSession(CancellationToken.None, owner: owner)
+        let unowned = engine.OpenSession(CancellationToken.None)
+        using let observing = borrower.AttachSession(orphan, borrowed: true)
+        using let borrowing = owner.AttachSession(unowned, borrowed: true)
+
+        owner.Dispose()
+
+        Assert.True(orphan.IsClosing)
+        Assert.False(observing.IsAttached)
+        Assert.False(unowned.IsClosing)
+        Assert.False(borrowing.IsAttached)
+    }
+
+    @Fact
     public async func ClosingConnectionCancelsRequestsButOnlyEngineShutdownDrainsSharedSession() Task {
         let process = NewProcess()
         let engine = process.OpenEngine(Launch("/a"))

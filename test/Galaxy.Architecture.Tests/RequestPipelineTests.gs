@@ -10,6 +10,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.Linq
 import System.IO.Pipelines
 import System.Text
 import System.Text.Json
@@ -666,7 +667,7 @@ public class RequestPipelineTests {
         let reply = await host.ReadAsync()
         if stage == "committed" {
             Assert.True(reply.GetProperty("result").GetBoolean())
-            Assert.Equal(connection.Tasks.Token, await postResponse.Task.WaitAsync(HangLimit))
+            Assert.Equal(connection.LifetimeToken, await postResponse.Task.WaitAsync(HangLimit))
         } else if stage == "admission-fault" {
             Error(reply, "\"req\"", -32603, "Request $method failed with message: Unrelated admission failure")
         } else {
@@ -981,6 +982,103 @@ public class RequestPipelineTests {
     }
 
     @Fact
+    public async func FatalDrainSettlesPendingCallbackAndStartsCleanupBeforeWaitingForReply() Task {
+        let clock = FatalDeadlineClock()
+        let cleaned = Signal()
+        let callback = "fixture.callback"
+        let inbound = "fixture.inbound"
+        var cleanupCalls = 0
+        let hooks = RequestPipelineHooks{
+            OnConnectionClose: (_, _) -> {
+                let _ = Interlocked.Increment(ref cleanupCalls)
+                let _ = cleaned.TrySetResult()
+                return Task.CompletedTask
+            }
+        }
+        var connection ConnectionScope? = nil
+        await using let engine = Open([]NativeContractRoute{Route(callback, "clientSession"), Route(inbound, "server")},
+            registry -> {
+                registry.RegisterOutbound("clientSession", callback)
+                registry.RegisterServer(inbound, async (_, token) -> {
+                    await CallbackError(Call(connection!!, callback, token), -32096, "connection closed")
+                    await cleaned.Task.WaitAsync(token)
+                    return JsonElement.Parse("true")
+                })
+            }, hooks: hooks)
+        using let owner = engine.OpenConnection()
+        connection = owner
+        await using let host = WireHost(owner, clock: clock)
+        try {
+            await host.SendAsync(RequestBody("1", inbound))
+            Assert.Equal(callback, (await host.ReadAsync()).GetProperty("method").GetString())
+            Assert.Equal(1, owner.PendingCallbacks)
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            await clock.Armed.Task.WaitAsync(HangLimit)
+            clock.Advance(Limits.FatalLimitFlushTimeout - TimeSpan.FromTicks(1))
+
+            Assert.Equal("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}", (await host.ReadAsync()).GetRawText())
+            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                "{\"limit\":\"id\",\"max\":4096}")
+            await host.FinishInputAsync()
+            Assert.Equal(ConnectionCloseReason.FatalFrame, owner.CloseReason.GetValueOrDefault())
+            Assert.Equal(0, owner.PendingCallbacks)
+            Assert.Equal(1, cleanupCalls)
+            Assert.False(host.HasFrame())
+        } finally {
+            clock.Advance(Limits.FatalLimitFlushTimeout)
+        }
+    }
+
+    @Fact
+    public async func FatalCloseRefusesSessionOpenAfterEarlyCleanup() Task {
+        let clock = FatalDeadlineClock()
+        let entered = Signal()
+        let cleaned = Signal()
+        let release = Signal()
+        let inbound = "fixture.open"
+        let lateSession = "late-session"
+        var connection ConnectionScope? = nil
+        let hooks = RequestPipelineHooks{
+            OnConnectionClose: (_, _) -> {
+                cleaned.SetResult()
+                return Task.CompletedTask
+            }
+        }
+        await using let engine = Open([]NativeContractRoute{Route(inbound, "server")}, registry -> {
+            registry.RegisterServer(inbound, async (_, token) -> {
+                entered.SetResult()
+                await release.Task.WaitAsync(token)
+                let owner = connection!!
+                let _ = owner.Engine.OpenSession(token, owner: owner, publicId: lateSession)
+                return JsonElement.Parse("true")
+            })
+        }, hooks: hooks)
+        using let owner = engine.OpenConnection()
+        connection = owner
+        await using let host = WireHost(owner, clock: clock)
+        try {
+            await host.SendAsync(RequestBody("1", inbound))
+            await entered.Task.WaitAsync(HangLimit)
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            await cleaned.Task.WaitAsync(HangLimit)
+            Assert.True(owner.IsOpen())
+            Assert.Equal(ConnectionCloseReason.FatalFrame, owner.CloseReason.GetValueOrDefault())
+            release.SetResult()
+
+            Error(await host.ReadAsync(), "1", -32096, "no live connection ${owner.ConnectionId}")
+            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                "{\"limit\":\"id\",\"max\":4096}")
+            await host.FinishInputAsync()
+            Assert.Null(engine.FindSession(lateSession))
+        } finally {
+            let _ = release.TrySetResult()
+            clock.Advance(Limits.FatalLimitFlushTimeout)
+        }
+    }
+
+    @Fact
     public async func FatalDrainDeadlineClosesAndCancelsUnansweredRequest() Task {
         let started = Signal()
         let finished = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1038,6 +1136,302 @@ public class RequestPipelineTests {
             JsonElement.Parse("{\"sessionId\":\"not-the-binding\"}"), "session", Decode,
             _ -> throw InvalidOperationException("Unexpected fallback."), token)
 
+    @Theory
+    @InlineData("complete", false)
+    @InlineData("complete", true)
+    @InlineData("failed", false)
+    @InlineData("timed_out", false)
+    public async func EofTeardownCleansUpBeforeDrainingRequests(cleanupOutcome string, slowRequest bool) Task {
+        let started = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let cancelled = Signal()
+        let releaseRequest = Signal()
+        let releaseCleanup = Signal()
+        let notificationStarted = Signal()
+        let releaseNotification = Signal()
+        let notificationFinished = Signal()
+        let clock = TeardownClock()
+        let diagnostics = Channel.CreateUnbounded[TeardownDiagnostic]()
+        var calls = 0
+        let method = "fixture.callback"
+        let inbound = "fixture.inbound"
+        let hooks = RequestPipelineHooks{
+            OnNotification: async (_, _, token) -> {
+                notificationStarted.SetResult()
+                await releaseNotification.Task.WaitAsync(token)
+                notificationFinished.SetResult()
+            },
+            OnConnectionClose: async (closing, token) -> {
+                calls++
+                Assert.True(notificationFinished.Task.IsCompletedSuccessfully)
+                Assert.True((await started.Task).IsCancellationRequested)
+                Assert.True(closing.LifetimeToken.IsCancellationRequested)
+                if !slowRequest {
+                    if cleanupOutcome == "complete" { releaseRequest.SetResult() }
+                }
+                if cleanupOutcome == "failed" { throw InvalidOperationException("cleanup fixture") }
+                if cleanupOutcome == "timed_out" { await releaseCleanup.Task.WaitAsync(token) }
+            }
+        }
+        await using let engine = Open([]NativeContractRoute{Route(method, "clientSession"), Route(inbound, "server")},
+            registry -> {
+                registry.RegisterOutbound("clientSession", method)
+                registry.RegisterServer(inbound, async (_, token) -> {
+                    using let registration = token.Register(() -> cancelled.SetResult())
+                    started.SetResult(token)
+                    await releaseRequest.Task
+                    token.ThrowIfCancellationRequested()
+                    return JsonElement.Parse("true")
+                })
+            }, clock: clock, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock,
+            report: diagnostic -> { let _ = diagnostics.Writer.TryWrite(diagnostic) })
+        let writer = connection.RequestOutput
+        let phases = List[string]()
+        try {
+            await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notification\"}")
+            await notificationStarted.Task.WaitAsync(HangLimit)
+            await host.SendAsync(RequestBody("1", inbound))
+            let requestToken = await started.Task.WaitAsync(HangLimit)
+            let pending = Call(connection, method, requestToken)
+            Assert.Equal(1, (await host.ReadAsync()).GetProperty("id").GetInt32())
+            let running = host.FinishInputAsync()
+            await Phase(diagnostics, phases, "peer_eof")
+            Assert.Equal(ConnectionPhase.Closing, connection.Phase)
+            await Phase(diagnostics, phases, "notification_worker")
+            await clock.ExpectTimer(Limits.RequestDrainTimeout)
+            Assert.False(requestToken.IsCancellationRequested)
+            releaseNotification.SetResult()
+            await Phase(diagnostics, phases, "notification_worker_complete")
+            await Phase(diagnostics, phases, "active_request_grace")
+            await clock.ExpectTimer(TimeSpan.FromMilliseconds(25))
+            await cancelled.Task.WaitAsync(HangLimit)
+            Assert.False(pending.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(25))
+            await Phase(diagnostics, phases, "handle_close")
+            if cleanupOutcome == "timed_out" {
+                await clock.ExpectTimer(Limits.RequestDrainTimeout)
+                clock.Advance(Limits.RequestDrainTimeout - TimeSpan.FromTicks(1))
+                Assert.False(pending.IsCompleted)
+                Assert.False(running.IsCompleted)
+                clock.Advance(TimeSpan.FromTicks(1))
+            }
+            let cleanup = await Phase(diagnostics, phases, "handle_close_" + cleanupOutcome)
+            Assert.Equal(cleanupOutcome != "complete", cleanup.Warning)
+            if cleanupOutcome == "failed" { Assert.Equal("cleanup fixture", cleanup.Failure?.Message) }
+            await CallbackError(pending, -32096, "connection closed")
+            await Phase(diagnostics, phases, "active_requests")
+            if slowRequest {
+                await clock.ExpectTimer(Limits.RequestDrainTimeout)
+                clock.Advance(Limits.RequestDrainTimeout - TimeSpan.FromTicks(1))
+                Assert.False(running.IsCompleted)
+                clock.Advance(TimeSpan.FromTicks(1))
+                Assert.True((await Phase(diagnostics, phases, "active_requests_timed_out")).Warning)
+            } else {
+                if cleanupOutcome != "complete" { releaseRequest.SetResult() }
+                await Phase(diagnostics, phases, "active_requests_complete")
+            }
+            for name in []string{"flush", "flush_complete", "writer_join", "writer_join_complete", "writer_shutdown_complete", "complete"} {
+                await Phase(diagnostics, phases, name)
+            }
+            await running.WaitAsync(HangLimit)
+            if cleanupOutcome == "complete" && !slowRequest {
+                Assert.Equal(Limits.RequestCloseGrace, clock.GetElapsedTime(0L, clock.GetTimestamp()))
+            }
+            Assert.Equal(1, calls)
+            Assert.Equal(0, connection.PendingCallbacks)
+            Assert.True(writer.Completion.IsCompletedSuccessfully)
+            Assert.Equal(ConnectionPhase.Closed, connection.Phase)
+            Assert.Null(engine.Process.FindConnection(connection.ConnectionId))
+            await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
+            if !slowRequest { Assert.Equal(-32800, (await host.ReadAsync()).GetProperty("error").GetProperty("code").GetInt32()) }
+            if cleanupOutcome == "timed_out" {
+                releaseCleanup.SetResult()
+                await Phase(diagnostics, phases, "handle_close_complete")
+            }
+            Assert.False(diagnostics.Reader.TryPeek(out _))
+        } finally {
+            let _ = releaseNotification.TrySetResult()
+            let _ = releaseRequest.TrySetResult()
+            let _ = releaseCleanup.TrySetResult()
+        }
+    }
+
+    private async func Phase(diagnostics Channel[TeardownDiagnostic], phases List[string], expected string) Task[TeardownDiagnostic] {
+        let seen = await diagnostics.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)
+        phases.Add(seen.Phase)
+        Assert.True(seen.Phase == expected, "Expected $expected; sequence: ${string.Join(", ", phases)}")
+        return seen
+    }
+
+    @Fact
+    public async func ExpiredNotificationWorkerDoesNotDelayRequestDrain() Task {
+        let clock = TeardownClock()
+        let started = Signal()
+        let release = Signal()
+        let expired = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{OnNotification: (_, _, _) -> {
+            started.SetResult()
+            return release.Task
+        }}
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock, report: diagnostic -> {
+            if diagnostic.Phase == "notification_worker_timed_out" { expired.SetResult(diagnostic.Warning) }
+        })
+        try {
+            await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notification\"}")
+            await started.Task.WaitAsync(HangLimit)
+            let running = host.FinishInputAsync()
+            await clock.ExpectTimer(Limits.NotificationDrainTimeout)
+            clock.Advance(Limits.NotificationDrainTimeout)
+            Assert.True(await expired.Task.WaitAsync(HangLimit))
+            await running.WaitAsync(HangLimit)
+        } finally {
+            release.SetResult()
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ManagedCloseReportsOnlyAfterCallbacksQuiesce(drain bool) Task {
+        let clock = TeardownClock()
+        await using let engine = Open([]NativeContractRoute{Route("fixture.echo", "server")}, registry -> {
+            registry.RegisterServer("fixture.echo", (_, _) -> Task.FromResult(JsonElement.Parse("true")))
+        }, clock: clock)
+        let process = engine.Process
+        let first = Signal()
+        let releaseFirst = Signal()
+        let second = Signal()
+        let releaseSecond = Signal()
+        let ownsClose = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        var id = 0U
+        id = process.ConnectionOpenTracked(engine.ServerId, frame -> {
+            let text = Encoding.UTF8.GetString(frame.Span)
+            if text.EndsWith("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}", StringComparison.Ordinal) {
+                Assert.Equal(0U, process.ConnectionOpenTracked(engine.ServerId, _ -> {}))
+                first.SetResult()
+                releaseFirst.Task.GetAwaiter().GetResult()
+                if !drain {
+                    let selfClose = process.ConnectionCloseAsync(id)
+                    Assert.True(selfClose.IsCompletedSuccessfully)
+                    ownsClose.SetResult(selfClose.GetAwaiter().GetResult())
+                }
+            } else {
+                Assert.True(text.EndsWith("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":true}", StringComparison.Ordinal))
+                second.SetResult()
+                releaseSecond.Task.GetAwaiter().GetResult()
+            }
+        })
+        let writer = process.FindConnection(id)!!.RequestOutput
+        let body = RequestBody("1", "fixture.echo")
+        let inbound = Encoding.UTF8.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
+        try {
+            Assert.True(await process.ConnectionWriteAsync(id, inbound))
+            inbound.AsSpan().Clear()
+            await first.Task.WaitAsync(HangLimit)
+            Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":true}")))
+            if drain {
+                Assert.False(await process.ConnectionCloseAndWaitAsync(id, 0U))
+                Assert.False(await process.ConnectionWriteAsync(id, inbound))
+                Assert.False(writer.TryEnqueue(inbound))
+                releaseFirst.SetResult()
+                await second.Task.WaitAsync(HangLimit)
+                let expired = process.ConnectionCloseAndWaitAsync(id, 13U)
+                await clock.WaitForTimer(TimeSpan.FromMilliseconds(13))
+                clock.Advance(TimeSpan.FromMilliseconds(13))
+                Assert.False(await expired.WaitAsync(HangLimit))
+            } else {
+                releaseFirst.SetResult()
+                Assert.False(await ownsClose.Task.WaitAsync(HangLimit))
+            }
+        } finally {
+            let _ = releaseFirst.TrySetResult()
+            let _ = releaseSecond.TrySetResult()
+        }
+        await writer.Completion.WaitAsync(HangLimit)
+        Assert.Equal(drain, second.Task.IsCompletedSuccessfully)
+        let report = drain ? process.ConnectionCloseAndWaitAsync(id, 1_000U) : process.ConnectionCloseAsync(id)
+        Assert.True(await report.WaitAsync(HangLimit))
+        Assert.False(await process.ConnectionCloseAndWaitAsync(id, 0U))
+        Assert.False(await process.ConnectionWriteAsync(id, inbound))
+    }
+
+    @Fact
+    public async func ManagedLateCloseReportsAfterRuntimeRemovesConnection() Task {
+        let engine = Open([]NativeContractRoute{}, _ -> {}, clock: ManualTimeProvider())
+        let process = engine.Process
+        let id = process.ConnectionOpenTracked(engine.ServerId, _ -> Assert.Fail("Unexpected callback."))
+        await engine.DisposeAsync().AsTask().WaitAsync(HangLimit)
+        Assert.Null(process.FindConnection(id))
+        Assert.Equal(0U, process.ConnectionOpenTracked(engine.ServerId, _ -> {}))
+        Assert.True(await process.ConnectionCloseAndWaitAsync(id, 0U))
+        Assert.False(await process.ConnectionCloseAsync(id))
+    }
+
+    @Fact
+    public func LifecycleStateTablesAcceptOnlySpecifiedEdges() {
+        let expected = [](ConnectionPhase, ConnectionPhase){
+            (ConnectionPhase.Open, ConnectionPhase.Unauthenticated),
+            (ConnectionPhase.Open, ConnectionPhase.Active),
+            (ConnectionPhase.Unauthenticated, ConnectionPhase.Unauthenticated),
+            (ConnectionPhase.Unauthenticated, ConnectionPhase.Active),
+            (ConnectionPhase.Unauthenticated, ConnectionPhase.Closing),
+            (ConnectionPhase.Active, ConnectionPhase.Active),
+            (ConnectionPhase.Active, ConnectionPhase.Closing),
+            (ConnectionPhase.Closing, ConnectionPhase.Closed)
+        }
+        for from in Enum.GetValues[ConnectionPhase]() {
+            for to in Enum.GetValues[ConnectionPhase]() {
+                Assert.Equal(expected.Contains((from, to)), ConnectionLifecycle.Allows(from, to))
+            }
+        }
+        let attachmentEdges = [](AttachmentPhase, AttachmentPhase){
+            (AttachmentPhase.None, AttachmentPhase.Provisional),
+            (AttachmentPhase.Provisional, AttachmentPhase.Subscribed),
+            (AttachmentPhase.Subscribed, AttachmentPhase.Detaching),
+            (AttachmentPhase.Detaching, AttachmentPhase.None)
+        }
+        for from in Enum.GetValues[AttachmentPhase]() {
+            for to in Enum.GetValues[AttachmentPhase]() {
+                Assert.Equal(attachmentEdges.Contains((from, to)), ConnectionLifecycle.Allows(from, to))
+            }
+        }
+        using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let tcp = engine.OpenConnection(tokenRequired: true)
+        using let ws = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.WebSocket)
+        using let stdio = engine.OpenConnection(transport: ConnectionTransport.Stdio)
+        Assert.Equal(ConnectionPhase.Active, stdio.Phase)
+        Assert.Equal(ConnectionPhase.Unauthenticated, ws.Phase)
+        Assert.Equal(ConnectionPhase.Unauthenticated, tcp.Phase)
+        tcp.MarkAuthenticated()
+        Assert.Equal(ConnectionPhase.Active, tcp.Phase)
+        tcp.Dispose()
+        Assert.Equal(ConnectionPhase.Closed, tcp.Phase)
+    }
+
+    private class TeardownClock : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider(DateTimeOffset.MinValue)
+        private let armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+
+        internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        public override func GetTimestamp() int64 -> clock.GetTimestamp()
+        public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+        internal async func ExpectTimer(duration TimeSpan) Task {
+            Assert.Equal(duration, await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+        }
+        internal async func WaitForTimer(duration TimeSpan) Task {
+            while await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)) != duration {}
+        }
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = clock.CreateTimer(callback, state, dueTime, period)
+            let _ = armed.Writer.TryWrite(dueTime)
+            return timer
+        }
+    }
+
     private async func CallbackError(call Task[int64], code int32, message string) Task {
         let error = await Assert.ThrowsAsync[StructuredRequestException](() -> call.WaitAsync(HangLimit))
         Assert.Equal(code, error.Error.Code)
@@ -1073,13 +1467,14 @@ public class RequestPipelineTests {
         private var inputCompleted bool
 
         internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil,
-            flush Func[CancellationToken, Task]? = nil, flushAfterFrames int32 = 1, clock TimeProvider? = nil) {
+            flush Func[CancellationToken, Task]? = nil, flushAfterFrames int32 = 1, clock TimeProvider? = nil,
+            report Action[TeardownDiagnostic]? = nil) {
             this.connection = connection
             this.reply = reply
             this.flush = flush
             this.flushAfterFrames = flushAfterFrames
             running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, clock ?? ManualTimeProvider(), () -> {},
-                CancellationToken.None, budget)
+                CancellationToken.None, budget, report)
         }
 
         internal async func SendAsync(body string) Task {

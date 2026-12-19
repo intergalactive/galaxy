@@ -17,19 +17,6 @@ internal class LiteralCursor {
 
 internal data struct StreamMatch(Start int64, End int64)
 
-internal class ClientCursor {
-    internal let Start int32
-    internal let Count int32
-    internal var State int32 = 0
-    internal var Depth int32 = 0
-    internal var Suffixes ClientSuffixCache? = nil
-
-    internal init(shard ClientShard) {
-        Start = shard.Start
-        Count = shard.Count
-    }
-}
-
 // One writer per stream. Flush is an end-of-input boundary; the caller
 // retains ownership of the destination.
 public class StreamingRedactor : IDisposable {
@@ -39,17 +26,16 @@ public class StreamingRedactor : IDisposable {
     private let pass RedactionPass = RedactionPass()
     private let cursors List[LiteralCursor] = List[LiteralCursor]()
     private let hits List[StreamMatch] = List[StreamMatch]()
-    private var clientCursors List[ClientCursor] = List[ClientCursor]()
+    private let clientScan ClientScan = ClientScan()
     private let clientActivation List[int64] = List[int64]()
     private var rotating LiteralCursor? = nil
     private var accepted int64 = 0
     private var drained int64 = 0
     private var complete bool = false
     private var literalSteps int64 = 0
-    private var suffixVisits int64 = 0
     internal prop LiteralSteps int64 -> literalSteps
-    internal prop SuffixVisits int64 -> suffixVisits
-    internal prop ClientCursorCount int32 -> clientCursors.Count
+    internal prop ClientProbes int64 -> clientScan.Probes
+    internal prop ClientWindowCapacity int32 -> clientScan.Capacity
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
     internal init(filter RedactionFilter, writer TextWriter) {
@@ -77,9 +63,7 @@ public class StreamingRedactor : IDisposable {
                 for cursor in cursors {
                     tail = Math.Max(tail, cursor.Index.Depth(cursor.State))
                 }
-                for cursor in clientCursors {
-                    tail = Math.Max(tail, cursor.Depth)
-                }
+                tail = Math.Max(tail, snapshot.Client.Longest - 1)
                 if pending.Length - tail >= 4096 {
                     Drain(pending.Length - tail)
                 }
@@ -94,36 +78,7 @@ public class StreamingRedactor : IDisposable {
         while clientActivation.Count < matcher.Count {
             clientActivation.Add(accepted)
         }
-        let next = List[ClientCursor]()
-        for shard in matcher.Shards {
-            var sharedCursor ClientCursor? = nil
-            var depth = 0
-            for old in clientCursors {
-                if old.Start == shard.Start && old.Count == shard.Count {
-                    sharedCursor = old
-                    break
-                }
-                if old.Start >= shard.Start && old.Start < shard.Start + shard.Count {
-                    depth = Math.Max(depth, old.Depth)
-                }
-            }
-            if let same = sharedCursor {
-                next.Add(same)
-            } else {
-                let cursor = ClientCursor(shard)
-                if depth != 0 {
-                    cursor.Suffixes = ClientSuffixCache(accepted)
-                    // The longest live prefix contains every shorter live
-                    // suffix in the merged shards. Migrate just that prefix.
-                    for c in pending.ToString(pending.Length - depth, depth) {
-                        cursor.State = shard.Index.Step(cursor.State, c)
-                        literalSteps++
-                    }
-                }
-                next.Add(cursor)
-            }
-        }
-        clientCursors = next
+        clientScan.Prepare(matcher, clientActivation)
     }
 
     private func Activate(current LiteralCursor?, index PrefixIndex) LiteralCursor? {
@@ -146,34 +101,13 @@ public class StreamingRedactor : IDisposable {
     }
 
     private func Scan(chunk string, offset int32, count int32, matcher ClientMatcher) {
-        if cursors.Count == 0 && clientCursors.Count == 0 {
+        if cursors.Count == 0 && matcher.Count == 0 {
             accepted += count
             return
         }
         for i in offset ... offset + count {
             accepted++
-            var longest = 0
-            for k in 0 ... clientCursors.Count {
-                let cursor = clientCursors[k]
-                let index = matcher.Shards[k].Index
-                cursor.State = index.Step(cursor.State, chunk[i])
-                literalSteps++
-                var length = 0
-                if let cache = cursor.Suffixes {
-                    if accepted - cache.StartedAt < index.Longest {
-                        let before = cache.Visits
-                        length = index.ClientHit(cursor.State, accepted, clientActivation, cache)
-                        suffixVisits += cache.Visits - before
-                    } else {
-                        // Every possible match now starts after activation.
-                        cursor.Suffixes = nil
-                        length = index.Hit(cursor.State)
-                    }
-                } else {
-                    length = index.Hit(cursor.State)
-                }
-                longest = Math.Max(longest, length)
-            }
+            var longest = clientScan.Step(matcher, chunk[i], accepted, clientActivation)
             var j = cursors.Count - 1
             while j >= 0 {
                 let cursor = cursors[j]
@@ -195,10 +129,6 @@ public class StreamingRedactor : IDisposable {
             if longest > 0 {
                 hits.Add(StreamMatch(accepted - longest, accepted))
             }
-        }
-        for k in 0 ... clientCursors.Count {
-            let cursor = clientCursors[k]
-            cursor.Depth = matcher.Shards[k].Index.Depth(cursor.State)
         }
     }
 
@@ -224,7 +154,7 @@ public class StreamingRedactor : IDisposable {
             if pending.Length != 0 {
                 Drain(pending.Length)
             }
-            clientCursors.Clear()
+            clientScan.Clear()
             clientActivation.Clear()
             rotating = nil
             cursors.Clear()

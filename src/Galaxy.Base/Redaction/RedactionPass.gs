@@ -30,10 +30,13 @@ internal class TokenRun {
 
     internal prop Open bool -> !closed
     internal prop Quote char -> quote
+    internal prop Waiting bool -> waiting
+    internal var ArgumentOffset int32 = 0
     internal prop State RunState -> RunState(Kind, quote, escaped, pendingQuote, waiting, dots, segment)
 
-    internal func Consume(text string, start int32, finalWindow bool) int32 {
+    internal func Consume(text string, start int32, finalWindow bool, sealedArgument bool = false) int32 {
         var i = start
+        ArgumentOffset = start
         if pendingQuote {
             pendingQuote = false
             if i == text.Length || text[i] != quote {
@@ -46,8 +49,9 @@ internal class TokenRun {
             while i < text.Length && (text[i] == ' ' || text[i] == '\t') {
                 i++
             }
+            ArgumentOffset = i
             if i == text.Length {
-                return if finalWindow { start } else { i }
+                return if finalWindow && !sealedArgument { start } else { i }
             }
             waiting = false
             if Kind == RunKind.Password && (text[i] == '"' || text[i] == '\'') {
@@ -91,7 +95,7 @@ internal class TokenRun {
             i++
         }
         if i == first && quote == char(0) {
-            return start
+            return if sealedArgument { i } else { start }
         }
         return i
     }
@@ -119,12 +123,14 @@ internal class RedactionPass {
     private let jwtSegments List[SpanMatch] = List[SpanMatch](3)
     private var jwtHeaderEnd int32 = -1
     private let adjacent Dictionary[int32, Adjacency] = Dictionary[int32, Adjacency]()
+    private let awaitingArguments HashSet[int32] = HashSet[int32]()
     private let sealedChains List[SpanMatch] = List[SpanMatch]()
     private var carry int32 = 0
     private var cut int32 = 0
     private var inputLength int32 = 0
     private var tokenStop int32 = 0
     private var finalWindow bool = true
+    private var heldArgument int32 = 0
     private var budget MatchBudget? = nil
     internal prop Cut int32 -> cut
     internal prop TokenStop int32 -> tokenStop
@@ -186,6 +192,21 @@ internal class RedactionPass {
         Mask(start, end)
     }
 
+    private func ArgumentBoundary(start int32, evidence int32, incomplete bool) {
+        if adjacent.TryGetValue(start, out let previous) {
+            // Both paths seal at the limit even if the eventual argument is
+            // rejected: a stream may already have reached it before deciding.
+            if evidence - previous.Root >= AdjacencyLimit {
+                ResolveBoundary(start)
+                if !finalWindow {
+                    sealedChains.Add(SpanMatch(previous.Root, start))
+                }
+            } else if incomplete {
+                awaitingArguments.Add(start)
+            }
+        }
+    }
+
     internal func Mask(start int32, end int32) {
         if start < cut {
             let hit = SpanMatch(start, end)
@@ -205,13 +226,11 @@ internal class RedactionPass {
             Jwt(text, start, value)
             return
         }
-        if start >= cut {
-            if adjacent.ContainsKey(start) && TokenRun(kind).Consume(text, value, false) > value {
-                ResolveBoundary(start)
-            }
+        let followsFixed = adjacent.ContainsKey(start)
+        if start >= cut && !followsFixed {
             return
         }
-        if kind == RunKind.Password {
+        if kind == RunKind.Password && !followsFixed {
             var arg = value
             while arg < text.Length && (text[arg] == ' ' || text[arg] == '\t') {
                 arg++
@@ -220,18 +239,34 @@ internal class RedactionPass {
             if passwords.GetValueOrDefault(quote) > arg {
                 return
             }
-        } else if scanned.GetValueOrDefault(kind) > value {
+        } else if !followsFixed && scanned.GetValueOrDefault(kind) > value {
             return
         }
         let run = TokenRun(kind)
-        let end = Extend(text, start, value, run)
-        if end > value {
+        let end = run.Consume(text, value, finalWindow)
+        let incomplete = run.Waiting && !finalWindow
+        let evidence = run.ArgumentOffset
+        ArgumentBoundary(start, evidence, incomplete)
+        if incomplete && evidence - start < AdjacencyLimit {
+            heldArgument = Math.Min(heldArgument, start)
+            return
+        }
+        if !run.Waiting && end > value {
             Token(start, end)
+            TrackRun(text, start, end, run)
+        } else if evidence - start >= AdjacencyLimit {
+            Mask(start, evidence)
+            TrackRun(text, start, evidence, run)
         }
     }
 
     private func Extend(text string, start int32, value int32, run TokenRun) int32 {
-        let end = run.Consume(text, value, finalWindow)
+        let end = run.Consume(text, value, finalWindow, true)
+        TrackRun(text, start, end, run)
+        return end
+    }
+
+    private func TrackRun(text string, start int32, end int32, run TokenRun) {
         if run.Kind == RunKind.Password {
             // A nested argument can start a different quote mode, or open
             // a new quoted value at the outer argument's closing quote.
@@ -240,10 +275,9 @@ internal class RedactionPass {
         } else if run.Kind != RunKind.Jwt {
             scanned[run.Kind] = Math.Max(scanned.GetValueOrDefault(run.Kind), end)
         }
-        if end == text.Length && !finalWindow && run.Open {
+        if start < cut && end == text.Length && !finalWindow && run.Open {
             Remember(start, run)
         }
-        return end
     }
 
     private func SegmentEnd(text string, start int32) int32 {
@@ -278,18 +312,31 @@ internal class RedactionPass {
         var end = first
         var dots = 0
         var nonempty = true
+        var segmentStart = value
         while dots < 2 && end < text.Length && text[end] == '.' && nonempty {
             let next = end + 1
+            segmentStart = next
             end = SegmentEnd(text, next)
             nonempty = end > next
             dots++
         }
-        let incomplete = end == text.Length && !finalWindow
-        if end > value && ((dots == 2 && nonempty) || incomplete) {
+        let valid = dots == 2 && nonempty
+        let incomplete = !valid && end == text.Length && !finalWindow
+        let evidence = if valid { segmentStart + 1 } else { end }
+        ArgumentBoundary(start, evidence, incomplete)
+        if incomplete && evidence - start < AdjacencyLimit {
+            heldArgument = Math.Min(heldArgument, start)
+            return
+        }
+        if valid {
             Token(start, end)
-            if incomplete && start < cut && !duplicate {
-                Remember(start, TokenRun(RunKind.Jwt, dots, nonempty))
-            }
+        } else if evidence - start >= AdjacencyLimit {
+            Mask(start, end)
+        } else {
+            return
+        }
+        if end == text.Length && !finalWindow && start < cut && !duplicate {
+            Remember(start, TokenRun(RunKind.Jwt, dots, nonempty))
         }
     }
 
@@ -307,6 +354,8 @@ internal class RedactionPass {
         jwtSegments.Clear()
         jwtHeaderEnd = -1
         adjacent.Clear()
+        awaitingArguments.Clear()
+        heldArgument = boundary
         sealedChains.Clear()
         continuationStates.Clear()
         var cursor = carry
@@ -327,10 +376,11 @@ internal class RedactionPass {
         }
         PrefixIndex.ScanTokens(text, this)
         if !finalWindow {
+            cut = Math.Min(cut, heldArgument)
             for pair in adjacent {
                 // Farther from the end, enough lookahead was scanned to
                 // know that an unconfirmed chain has no terminal match.
-                if inputLength - pair.Key < TokenLookahead {
+                if inputLength - pair.Key < TokenLookahead || awaitingArguments.Contains(pair.Key) {
                     cut = Math.Min(cut, pair.Value.Root)
                 }
             }

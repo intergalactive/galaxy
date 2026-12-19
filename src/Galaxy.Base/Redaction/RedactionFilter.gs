@@ -10,13 +10,12 @@ import System.Text.Json
 public class RedactionFilter {
     public const Marker string = "******"
     private const ClientLimit int32 = 1024
-    // One trie state per character is an upper bound even without prefix sharing.
-    private const ClientStateLimit int32 = 1024 * 1024
 
     private class Entry {
         private let value string
         internal let Provider string?
         internal let Leases HashSet[Lease] = HashSet[Lease]()
+        private var literals []ClientLiteral = []ClientLiteral{}
 
         internal init(value string, provider string?) {
             this.value = value
@@ -37,17 +36,23 @@ public class RedactionFilter {
             return forms
         }
 
-        internal func StateCost() int32 {
-            var cost = 0
+        internal func Compile(index PrefixIndex) {
             for form in Forms() {
-                cost += form.Length
+                index.AddLiteral(form)
             }
-            return cost
         }
 
-        internal func Compile(index PrefixIndex, owner int32 = -1) {
-            for form in Forms() {
-                index.AddLiteral(form, owner)
+        internal func CompileClient(index ClientShardIndex, owner int32) {
+            if literals.Length == 0 {
+                let forms = Forms()
+                let compiled = [forms.Count]ClientLiteral
+                for i in 0 ... forms.Count {
+                    compiled[i] = ClientLiteral(forms[i])
+                }
+                literals = compiled
+            }
+            for literal in literals {
+                index.Add(literal, owner)
             }
         }
     }
@@ -76,9 +81,8 @@ public class RedactionFilter {
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
-    private var clientCost int32 = 0
     private var nextExpiry DateTimeOffset? = nil
-    private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0)
+    private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0, 0)
     private var rotatingIndex PrefixIndex? = nil
     private var rotationVersion int64 = 0
 
@@ -99,7 +103,6 @@ public class RedactionFilter {
     public func AddClientValues(values IEnumerable[string]) bool {
         ArgumentNullException.ThrowIfNull(values)
         let pending = List[Entry]()
-        var cost = 0
         for value in values {
             if value == nil || value.Length > 8192 || Encoding.UTF8.GetByteCount(value) > 8192 {
                 return false
@@ -108,21 +111,15 @@ public class RedactionFilter {
                 if pending.Count == ClientLimit {
                     return false
                 }
-                let entry = Entry(value, nil)
-                cost += entry.StateCost()
-                if cost > ClientStateLimit {
-                    return false
-                }
-                pending.Add(entry)
+                pending.Add(Entry(value, nil))
             }
         }
         lock gate {
-            if clients.Count + pending.Count > ClientLimit || clientCost + cost > ClientStateLimit {
+            if clients.Count + pending.Count > ClientLimit {
                 return false
             }
             if pending.Count != 0 {
                 clients.AddRange(pending)
-                clientCost += cost
             }
             return true
         }
@@ -253,6 +250,7 @@ public class RedactionFilter {
 
     private func BuildClients(previous ClientMatcher, values []Entry) ClientMatcher {
         let shards = List[ClientShard]()
+        var longest = previous.Longest
         var start = 0
         var size = ClientLimit
         // A binary partition of this append-only prefix shares all unchanged
@@ -269,18 +267,18 @@ public class RedactionFilter {
                 if let shard = existing {
                     shards.Add(shard)
                 } else {
-                    let index = PrefixIndex()
+                    let index = ClientShardIndex()
                     for i in start ... start + size {
-                        values[i].Compile(index, i)
+                        values[i].CompileClient(index, i)
                     }
-                    index.Build()
+                    longest = Math.Max(longest, index.Longest)
                     shards.Add(ClientShard(start, size, index))
                 }
                 start += size
             }
             size = size >> 1
         }
-        return ClientMatcher(shards.ToArray(), values.Length)
+        return ClientMatcher(shards.ToArray(), values.Length, longest)
     }
 
     internal func Snapshot() MatcherSnapshot {
@@ -290,7 +288,7 @@ public class RedactionFilter {
         // Serialize builders, not updates. Both source sets are captured
         // at the same instant; rotating builds are published only if current.
         lock compileGate {
-            var client = ClientMatcher([]ClientShard{}, 0)
+            var client = ClientMatcher([]ClientShard{}, 0, 0)
             var rotating PrefixIndex? = nil
             var clientEntries []Entry = []Entry{}
             var rotatingEntries HashSet[Entry]? = nil

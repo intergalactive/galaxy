@@ -5,6 +5,7 @@ import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.IO
 import System.Reflection
 import System.Text
 import System.Text.Encodings.Web
@@ -99,22 +100,31 @@ public class RegistrationTests {
     }
 
     @Fact
-    public func ClientShardBudgetCountsEncodedFormsAcrossAtomicBatches() {
+    public func FullClientQuotaCompilesAndScansControlCharacterFormsWithinBound() {
         let filter = RedactionFilter(clock)
-        let first = List[string]()
-        let second = List[string](){"not-admitted"}
-        let controls = String(char(1), 8189)
-        for i in 0 ... 16 {
-            let value = "${i:D3}$controls"
-            if i < 8 {
-                first.Add(value)
-            } else {
-                second.Add(value)
-            }
+        let values = [1024]string
+        let controls = String(char(1), 8187)
+        for i in 0 ... values.Length {
+            values[i] = "${i:D4}<$controls"
         }
-        Assert.True(filter.AddClientValues(first))
-        Assert.False(filter.AddClientValues(second))
-        Assert.Equal("****** not-admitted", filter.Redact(first[0] + " not-admitted"))
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        Assert.True(filter.AddClientValues(values))
+        Assert.False(filter.AddClientValues([]string{"not-admitted"}))
+        Assert.Equal("******!not-admitted", filter.Redact(values[0] + "!not-admitted"))
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1L, 384L * 1024L * 1024L)
+        Assert.Equal("******", filter.Redact(Convert.ToBase64String(Encoding.UTF8.GetBytes(values[511]))))
+        let encoded = JsonEncodedText.Encode(values[1023]).ToString()
+        let relaxed = JsonEncodedText.Encode(values[1023], JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()
+        Assert.NotEqual(encoded, relaxed)
+        Assert.Equal("******", filter.Redact(relaxed))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write("!" + encoded.Substring(0, 30000))
+        stream.Write(encoded.Substring(30000) + "!")
+        Assert.InRange(stream.ClientWindowCapacity, encoded.Length, 65536)
+        stream.Complete()
+        Assert.Equal("!******!", output.ToString())
+        Assert.InRange(stream.ClientProbes, 1L, 4L * (encoded.Length + 2))
     }
 
     @Fact

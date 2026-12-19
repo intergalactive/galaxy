@@ -94,6 +94,53 @@ public class StreamingTests {
     }
 
     @Fact
+    public func AdjacentTokensWaitForVariableArgumentEvidence() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let token = "github_pat_" + String('n', 82)
+        let prefix = String('.', 7999)
+        for signature in []string{"Bearer ", "Password=", "Pwd=", "x-ghcr-signature=", "eyJhbGciOiA", "eyJhbGciOiA."} {
+            let jwt = signature.StartsWith("eyJ", StringComparison.Ordinal)
+            let pad = String(if jwt { 'x' } else { ' ' }, 8192 - prefix.Length - token.Length - signature.Length)
+            let partial = prefix + token + signature + pad
+            let reject = if signature == "Bearer " || jwt { "!" } else { ";" }
+            let valid = if !jwt { "secret;" } else if signature.EndsWith(".", StringComparison.Ordinal) { ".signature!" } else { ".payload.signature!" }
+            for suffix in []string{reject, valid} {
+                using let output = StringWriter()
+                using let stream = filter.CreateStream(output)
+                stream.Write(partial)
+                Assert.Equal(prefix, output.ToString())
+                stream.Write(suffix + String('!', 4096))
+                stream.Complete()
+                let expected = filter.Redact(partial + suffix + String('!', 4096))
+                if suffix == reject {
+                    Assert.StartsWith(partial + reject, expected)
+                } else {
+                    Assert.StartsWith(prefix + "************", expected)
+                }
+                Assert.Equal(expected, output.ToString())
+            }
+        }
+    }
+
+    @Fact
+    public func UnconfirmedArgumentsSealAtTheSameBoundInTextAndStreams() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let prefix = String('.', 7999)
+        let token = "github_pat_" + String('n', 82)
+        for argument in []string{"Bearer " + String(' ', 8192), "eyJhbGciOiA" + String('x', 8192)} {
+            using let output = StringWriter()
+            using let stream = filter.CreateStream(output)
+            stream.Write(prefix + token)
+            stream.Write(argument)
+            stream.Write("!")
+            stream.Complete()
+            let expected = filter.Redact(prefix + token + argument + "!")
+            Assert.StartsWith(prefix + "************", expected)
+            Assert.Equal(expected, output.ToString())
+        }
+    }
+
+    @Fact
     public func VeryLongAmbiguousChainsSealTheSameBoundedBlockInTextAndStreams() {
         let filter = RedactionFilter(TimeProvider.System)
         let token = "github_pat_" + String('n', 82)
@@ -155,7 +202,8 @@ public class StreamingTests {
         stream.Write("yz")
         stream.Complete()
         Assert.Equal(String('x', 32) + "******", output.ToString())
-        Assert.InRange(stream.LiteralSteps, 8190L + 32L + 2L, 8190L + 2L * 32L + 2L)
+        Assert.Equal(32L, stream.LiteralSteps)
+        Assert.Equal(33L, stream.ClientProbes)
     }
 
     @Fact
@@ -187,13 +235,15 @@ public class StreamingTests {
     }
 
     @Fact
-    public func InterleavedClientAdditionsShareShardsAndKeepOnlyCurrentCursors() {
+    public func InterleavedClientAdditionsShareShardsAndKeepOneWindow() {
         let filter = RedactionFilter(TimeProvider.System)
         let partial = String('x', 8190)
         Assert.True(filter.AddClientValues([]string{partial + "yz"}))
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write(partial)
+        let capacity = stream.ClientWindowCapacity
+        Assert.InRange(capacity, 8192, 16384)
         for i in 1 ... 64 {
             let first = filter.Snapshot().Client.Shards[0]
             Assert.True(filter.AddClientValues([]string{"fresh-$i"}))
@@ -202,12 +252,12 @@ public class StreamingTests {
                 Assert.Same(first.Index, matcher.Shards[0].Index)
             }
             stream.Write("x")
-            Assert.InRange(stream.ClientCursorCount, 1, 6)
+            Assert.Equal(capacity, stream.ClientWindowCapacity)
         }
         stream.Write("yz")
         stream.Complete()
         Assert.Equal(String('x', 63) + "******", output.ToString())
-        Assert.InRange(stream.LiteralSteps, 8192L, 58000L)
+        Assert.InRange(stream.ClientProbes, 1L, 2000L)
     }
 
     @Fact
@@ -224,6 +274,29 @@ public class StreamingTests {
     }
 
     @Fact
+    public func PeriodicClientHitsVerifyOnlyNewBytesAfterTheFirstMatch() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let value = String('x', 8192)
+        Assert.True(filter.AddClientValues([]string{value}))
+        let input = String('x', 32768) + "!"
+        let matcher = filter.Snapshot().Client
+        let scan = ClientScan()
+        scan.Prepare(matcher)
+        for i in 0 ... input.Length {
+            let hit = scan.Step(matcher, input[i], int64(i) + 1)
+            if i == input.Length - 1 {
+                Assert.Equal(0, hit)
+            }
+        }
+        Assert.InRange(scan.Compared, 32768L, 65536L)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(input)
+        stream.Complete()
+        Assert.Equal("******!", output.ToString())
+    }
+
+    @Fact
     public func MergedClientShardSkipsIneligibleSuffixGroups() {
         let filter = RedactionFilter(TimeProvider.System)
         Assert.True(filter.AddClientValues([]string{String('x', 766) + "!"}))
@@ -236,17 +309,18 @@ public class StreamingTests {
             suffixes.Add(String('x', length))
         }
         Assert.True(filter.AddClientValues(suffixes))
-        // Different automaton states share the same 127 output suffixes.
-        // None can start after activation during these 256 characters.
+        // None of the 127 new literal lengths can start after activation
+        // during these 256 characters.
+        let before = stream.ClientProbes
         stream.Write(String('x', 256))
-        Assert.InRange(stream.SuffixVisits, 1L, 1024L)
+        Assert.Equal(before, stream.ClientProbes)
 
         // One suffix becomes eligible per character; the longest eligible
         // one must still win without repeatedly walking every rejected one.
         stream.Write(String('x', 127) + "?")
         stream.Complete()
         Assert.Equal(String('x', 383) + "******?", output.ToString())
-        Assert.InRange(stream.SuffixVisits, 1L, 4096L)
+        Assert.InRange(stream.ClientProbes, 127L, 300L)
     }
 
     @Fact

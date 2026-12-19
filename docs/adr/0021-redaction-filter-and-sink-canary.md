@@ -24,21 +24,28 @@ The marker is exactly `******`.
   Registering the same value refreshes its position, with independent expiry
   and disposal for each lease. Evicting the oldest value retires all its leases.
 - `AddClientValues` ignores empty strings, checks 8,192 UTF-8 bytes per value,
-  and commits the entire batch under one lock only if it fits both process
-  quotas: 1,024 values and 1,048,576 potential non-root trie states. The latter counts
-  UTF-16 code units across each value's distinct raw, Base64 and JSON-escaped
-  forms, without relying on prefix sharing. `false` means reject the call
-  (`-32602` at the RPC boundary). There is no connection-owned lease.
+  and commits the entire batch under one lock only if the total fits the
+  1,024-value process quota. `false` means reject the call (`-32602` at the
+  RPC boundary). There is no connection-owned lease.
 - Process-lifetime client registrations and disposable registrations (including
-  provider rotations) use separate immutable [prefix indexes](../../src/Galaxy.Base/Redaction/PrefixIndex.gs).
+  provider rotations) use separate immutable indexes.
   A scan captures both sets at one registry instant. On a cache miss the
   registry captures the source entries under its lock and compiles outside it.
-  Client registrations are partitioned into power-of-two shards. Additions
-  share unchanged shards; a registration moves only when its shard grows.
-  Provider changes never copy client shards. Raw strings, standard padded
-  Base64 of UTF-8 bytes, and JSON escapes (default and relaxed
-  `JsonEncodedText`) share each index. Matches are ordinal.
-- Aho-Corasick states advance forward for ordinal full-length literals and
+  Raw strings, standard padded Base64 of UTF-8 bytes, and JSON escapes
+  (default and relaxed `JsonEncodedText`) share each index. Matches are ordinal.
+- The [client index](../../src/Galaxy.Base/Redaction/ClientMatcher.gs) stores
+  each registration's distinct spellings once, with one pair of fingerprints
+  per spelling and lookup metadata grouped by length in power-of-two shards.
+  Additions share unchanged shards; compaction reuses the spelling strings
+  and fingerprints. Provider changes never copy client shards. Storage is
+  linear in the encoded text plus metadata per spelling, not trie states per
+  character. This supports the entire quota even for values whose JSON escapes
+  are six times longer than the original. A rolling prefix-fingerprint window
+  probes eligible length groups longest first. Fingerprints select candidates;
+  exact ordinal comparison decides a hit. For repeated hits, already verified
+  overlaps can be reused when the shift is a multiple of the spelling's period.
+- [Aho-Corasick states](../../src/Galaxy.Base/Redaction/PrefixIndex.gs)
+  advance forward for disposable literals and
   ASCII-folded token signatures. Failure links preserve the
   longest matching suffix. No bucket of registrations is compared at a
   shared prefix; only branching trie nodes allocate a dictionary. States
@@ -46,8 +53,11 @@ The marker is exactly `******`.
   folding is for routing; case-sensitive shapes are rechecked. Fixed token
   boundaries can be confirmed by an immediately adjacent valid token.
   Streams hold unresolved chains back until the terminal boundary can be
-  checked. To bound buffering, text and streams fail closed on validated
-  bodies once an ambiguous fixed-token chain reaches 4,096 characters.
+  checked. Spaces after an argument introducer and JWTs missing a nonempty
+  third segment do not by themselves confirm a boundary. To bound buffering,
+  text and streams fail closed once a fixed-token chain or an unconfirmed
+  argument reaches 4,096 characters. A sealed argument can continue with
+  lexical state alone; a short rejected argument cannot confirm the chain.
   Quoted passwords support backslash and doubled-quote escaping.
   [Validators](../../src/Galaxy.Base/Redaction/TokenPatterns.gs)
   apply anchored, non-backtracking regexes to bounded candidate bodies, not
@@ -63,16 +73,15 @@ The marker is exactly `******`.
   literal cursors as text is accepted. A literal is protected by the snapshot
   at its first character, even when it finishes after disposal, expiry or
   eviction. A retired disposable cursor follows only candidates that started
-  before retirement and is dropped as soon as none remain. Clients use one
-  cursor per current shard (at most ten at this quota), with no index
-  references in client cursors between writes. When shards merge, the new
-  cursor starts from their longest live buffered prefix; registration
-  offsets reject matches that began before activation, without hiding
-  shorter eligible suffixes. During migration, cached activation thresholds
-  let different automaton states skip groups of the same ineligible terminal
-  suffixes. The cache is dropped once every hit can start after activation.
-  Buffered text covers active literal prefixes, unresolved fixed-token
-  chains, and at least 192 characters of lookahead. Open variable-length
+  before retirement and is dropped as soon as none remain. Client additions
+  share one rolling history, sized by the longest spelling (at most 49,152
+  UTF-16 units before rounding the ring capacity). Shard merges neither
+  retain old indexes nor replay text. A group is not probed until its earliest
+  registration can complete, and per-registration offsets reject starts
+  before activation without hiding shorter eligible matches.
+  Buffered text covers active disposable prefixes, the longest possible
+  client prefix, unresolved fixed-token chains and arguments, and at least
+  192 characters of lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are
   coalesced, including JWT segment state, quote and escape state, and

@@ -31,9 +31,10 @@ owns the rejection task. The dispatcher performs these steps:
    are `runtime.shutdown`; `session.detach`, `session.destroy`, and
    `status.get` during host preparation; supervised-host `session.detach`
    even after preparation; and session-close settlement callbacks for work
-   already admitted. The latter are not enumerated or implemented at this
-   baseline, so no additional wire names are exempt. The session barrier bypass
-   list does not grant shutdown exceptions.
+   already admitted. Pending [intergalactive/galaxy#101](https://github.com/intergalactive/galaxy/issues/101),
+   a settlement passes only if its method and correlation match an outstanding
+   registration on the requesting connection. The session barrier bypass list
+   does not grant shutdown exceptions.
 4. Strip `token` from `connect` parameters after admission and before dispatch.
 5. Dispatch generated engine-handled leaves first. Until a lifecycle owner
    supplies the body, these return an unhandled-method error; they do not
@@ -92,10 +93,16 @@ supplies an engine `status.get` body; no production lifecycle leaves are
 added here.
 
 The shutdown wording names session-close settlement callbacks as a category,
-not a list of wire methods. Until their owners identify them, the gate only
-exempts the names and caller classes listed above. Invalid send mode specifies
-`-32602` but no dedicated wire wording, so the dispatcher uses `Invalid params`
-without data and does not echo the caller's value.
+not a list of wire methods. The interim internal hook lets the session-close
+owner register a method and a synchronous, side-effect-free session/request
+correlation predicate, and dispose the registration when that work is no longer
+outstanding. Closing the connection clears its registrations. This slice
+registers no production settlement methods; a match bypasses only the shutdown
+gate, not admission, routing, or session checks.
+
+[intergalactive/galaxy#102](https://github.com/intergalactive/galaxy/issues/102)
+tracks invalid send-mode wording. Until it is specified, the dispatcher returns
+`-32602` with `Invalid params`, no data, and no echo of the caller's value.
 
 The in-memory duplex test fixture adapts the
 [scripted peer](0016-scripted-peer-and-wire-tier.md) to act as the caller

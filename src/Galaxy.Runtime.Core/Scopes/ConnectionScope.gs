@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -43,6 +44,7 @@ internal class ConnectionScope : IDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeDrain Task
@@ -66,6 +68,43 @@ internal class ConnectionScope : IDisposable {
 
     internal func IsOpen() bool {
         lock Engine.SessionGate { return !closed }
+    }
+
+    // Correlation predicates only read the request and captured state: the gate can recheck under SessionGate.
+    internal func RegisterSettlement(method string, matches Func[Request, bool]) IDisposable {
+        lock Engine.SessionGate {
+            if closed { throw ObjectDisposedException("ConnectionScope") }
+            let registration = SettlementRegistration(this, method, matches)
+            let _ = settlements.Add(registration)
+            return registration
+        }
+    }
+
+    internal func MatchesSettlement(request Request) bool {
+        lock Engine.SessionGate {
+            for entry in settlements {
+                if entry.Method == request.Method && entry.Matches.Invoke(request) { return true }
+            }
+            return false
+        }
+    }
+
+    private class SettlementRegistration : IDisposable {
+        private let connection ConnectionScope
+        internal let Method string
+        internal let Matches Func[Request, bool]
+
+        internal init(connection ConnectionScope, method string, matches Func[Request, bool]) {
+            this.connection = connection
+            Method = method
+            Matches = matches
+        }
+
+        public func Dispose() {
+            lock connection.Engine.SessionGate {
+                let _ = connection.settlements.Remove(this)
+            }
+        }
     }
 
     // Both front doors converge here after the caller has resolved the session.
@@ -131,6 +170,7 @@ internal class ConnectionScope : IDisposable {
             }
             closed = true
             attachments.Clear()
+            settlements.Clear()
             Engine.TrackConnectionDrainLocked(closeDrain)
         }
         try {

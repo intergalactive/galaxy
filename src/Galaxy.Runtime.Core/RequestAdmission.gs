@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import System.Globalization
@@ -22,11 +23,13 @@ internal shared class RequestAdmission {
         return nil
     }
 
-    internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, method string) RequestErrorEnvelope? {
+    internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, request Request) RequestErrorEnvelope? {
+        let method = request.Method
         if phase == RequestShutdownPhase.Running ||
            method == "runtime.shutdown" ||
            (phase == RequestShutdownPhase.Preparing && (method is "session.detach" or "session.destroy" or "status.get")) ||
-           (method == "session.detach" && connection.SupervisedHost) {
+           (method == "session.detach" && connection.SupervisedHost) ||
+           connection.MatchesSettlement(request) {
             return nil
         }
         return RequestErrorEnvelope(RequestErrorCode.ShuttingDown, "SERVER_SHUTTING_DOWN", nil)

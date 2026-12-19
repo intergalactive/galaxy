@@ -171,7 +171,7 @@ internal class RequestPipeline {
         if metadata != nil {
             Reject(RequestStage.Admission, hooks.ExperimentalGate?.Invoke(connection, request, metadata))
         }
-        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, method))
+        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
         token.ThrowIfCancellationRequested()
 
         var parameters = request.Message.Parameters ?? default(JsonElement)
@@ -200,7 +200,7 @@ internal class RequestPipeline {
                                          token CancellationToken) Task[JsonElement] {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
-        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, method))
+        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
         let preparation = SessionPreparation.Prepare(request, engine.FindSession)
         if let error = preparation.Error {
             if metadata.Access.OwnerOnly {
@@ -217,20 +217,21 @@ internal class RequestPipeline {
             lease = await enter.Invoke(session.Scope, token).ConfigureAwait(false)
         }
         using let held = lease
-        let bound = ResolveActiveSession(connection, method, metadata, session.Scope, token)
+        let bound = ResolveActiveSession(connection, request, metadata, session.Scope, token)
         let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
     }
 
-    private func ResolveActiveSession(connection ConnectionScope, method string, metadata NativeContractRoute,
+    private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
                                       session SessionScope, token CancellationToken) BoundRoute {
+        let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if !connection.IsOpen() {
                 throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
             }
             Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
-            Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, method))
+            Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
             if !engine.IsSessionLiveLocked(session) {
                 if metadata.Access.OwnerOnly {
                     throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))

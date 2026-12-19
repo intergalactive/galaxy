@@ -40,7 +40,8 @@ public class RequestPipelineTests {
         let replies = await PlayAsync(connection, []string{
             RequestBody("1", "session.send", "{}"),
             RequestBody("2", "session.send", "{\"sessionId\":\"absent\",\"mode\":\"x\"}"),
-            RequestBody("3", "session.send", "{\"sessionId\":\"absent\"}")
+            RequestBody("3", "session.send", "{\"sessionId\":\"absent\"}"),
+            RequestBody("4", "session.send", "{\"sessionId\":\"public\",\"mode\":\"x\"}")
         })
         let missing = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", "session.send")})
         Assert.Equal("Missing sessionId in session.send request", missing)
@@ -49,11 +50,12 @@ public class RequestPipelineTests {
         let unknown = InterfaceStrings.Format("S02-004", []StringSlot{StringSlot("id", "absent")})
         Assert.Equal("Session not found for sessionId: absent", unknown)
         Error(replies[2], "3", -32603, "Request session.send failed with message: $unknown")
+        Error(replies[3], "4", -32602, "Invalid params")
         Assert.Equal(0, calls)
         Assert.Equal(initialActivity, session.LastActivity)
 
         let success = await PlayAsync(connection, []string{
-            RequestBody("4", "session.send", "{\"sessionId\":\"ignored\",\"session\\u0049d\":\"public\",\"mode\":null}")
+            RequestBody("5", "session.send", "{\"sessionId\":\"ignored\",\"session\\u0049d\":\"public\",\"mode\":null}")
         })
         Assert.True(Assert.Single[JsonElement](success).GetProperty("result").GetBoolean())
         Assert.Equal(1, calls)
@@ -153,6 +155,48 @@ public class RequestPipelineTests {
         let detach = []string{RequestBody("3", "session.detach")}
         Error(Assert.Single[JsonElement](await PlayAsync(supervised, detach)), "3", -32601, "Unhandled method session.detach")
         Error(Assert.Single[JsonElement](await PlayAsync(standard, detach)), "3", -32000, "SERVER_SHUTTING_DOWN")
+    }
+
+    @Fact
+    public async func ShutdownAllowsOnlyOutstandingCorrelatedSettlements() Task {
+        let method = "fixture.settle"
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        })
+        using let connection = engine.OpenConnection()
+        using let otherConnection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        let args = "{\"sessionId\":\"public\"}"
+        let matching = []string{RequestBody("1", method, args)}
+        engine.BeginShutdownPreparation()
+        Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+
+        using let registration = connection.RegisterSettlement(method, request -> {
+            let parameters = request.Message.Parameters ?? default(JsonElement)
+            return request.Message.Id.GetRawText() == "1" && parameters.ValueKind == JsonValueKind.Object &&
+                parameters.TryGetProperty("sessionId", out let binding) && binding.ValueKind == JsonValueKind.String &&
+                binding.GetString() == session.PublicId
+        })
+        engine.FinishShutdownPreparation()
+        let replies = await PlayAsync(connection, []string{
+            RequestBody("1", "fixture.other", args),
+            RequestBody("2", method, args),
+            RequestBody("1", method, "{\"sessionId\":\"other\"}"),
+            matching[0]
+        })
+        Error(replies[0], "1", -32000, "SERVER_SHUTTING_DOWN")
+        Error(replies[1], "2", -32000, "SERVER_SHUTTING_DOWN")
+        Error(replies[2], "1", -32000, "SERVER_SHUTTING_DOWN")
+        Assert.True(replies[3].GetProperty("result").GetBoolean())
+        Error(Assert.Single[JsonElement](await PlayAsync(otherConnection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+
+        registration.Dispose()
+        Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+        Assert.Equal(1, calls)
     }
 
     @Fact

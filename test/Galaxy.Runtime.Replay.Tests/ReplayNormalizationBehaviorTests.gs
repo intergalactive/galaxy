@@ -899,6 +899,19 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func MalformedNoticeCommentCannotBorrowALaterCommentTerminator() {
+        let prefix = "<reminder><reminder>Keep this nested notice too.</reminder><!-- unfinished</reminder>\n" +
+            "Keep this sentence.\n<!-- separate comment -->\n"
+        let first = prefix + "The file contains apples. Literal </reminder>."
+        let second = prefix + "The file contains pears. Literal </reminder>."
+        let expected = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(first))
+        let actual = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(second))
+        Assert.Equal(first, expected.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal(second, actual.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+    }
+
+    @Fact
     public func TruncatedSkillContextsKeepFrontmatterAndUnsortedFiles() {
         let openings = string.Concat(System.Linq.Enumerable.Repeat("<skill-context>", 16384))
         let text = openings + "\nBase directory for this skill: /guide\n---\nkeep: true\n---\nAdditional skill files:\n- z\n- a"

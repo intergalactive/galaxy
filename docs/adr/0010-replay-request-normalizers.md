@@ -118,7 +118,9 @@ reflection.
      Drop a metadata object only when removing memory IDs makes it empty.
      Notice stripping treats LF and CRLF as complete line breaks and removes
      only matched spans, ignoring tag-like text inside complete XML comments
-     and CDATA sections and leaving incomplete openings and surrounding text intact. Whole
+     and CDATA sections. A comment's first `--` must be followed by `>`;
+     CDATA ends at the first `]]>`. Malformed markup inside a notice makes
+     that notice ineligible for removal; do not search past it for a close. Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.

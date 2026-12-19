@@ -78,9 +78,17 @@ internal class SdkProcessLaunch {
         try {
             Check(SdkUnixSpawn.ActionsInit(actions), "posix_spawn_file_actions_init")
             try {
-                if stdinFd >= 3 { Check(SdkUnixSpawn.Dup(actions, stdinFd, 0), "posix_spawn_file_actions_adddup2") }
+                if stdinFd >= 3 {
+                    Check(SdkUnixSpawn.Dup(actions, stdinFd, 0), "posix_spawn_file_actions_adddup2")
+                } else {
+                    using let devNull = SdkNativeStringVector([]string{"/dev/null"})
+                    Check(SdkUnixSpawn.OpenStdin(actions, devNull.First), "posix_spawn_file_actions_addopen")
+                }
                 Check(SdkUnixSpawn.Dup(actions, stdoutFd, 1), "posix_spawn_file_actions_adddup2")
                 Check(SdkUnixSpawn.Dup(actions, stderrFd, 2), "posix_spawn_file_actions_adddup2")
+                if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
+                    SdkUnixSpawn.CloseLinuxDescriptors(actions)
+                }
                 if StartInfo.WorkingDirectory.Length != 0 {
                     using let directory = SdkNativeStringVector([]string{StartInfo.WorkingDirectory})
                     Check(SdkUnixSpawn.Chdir(actions, directory.First), "posix_spawn_file_actions_addchdir_np")
@@ -130,6 +138,7 @@ internal class SdkNativeStringVector : IDisposable {
 
 internal shared class SdkUnixSpawn {
     private let mac bool = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+    private const OpenFileLimit int32 = 7 // Linux RLIMIT_NOFILE
 
     internal func AttrInit(attrs nint) int32 -> mac ? MacAttrInit(attrs) : LinuxAttrInit(attrs)
     internal func AttrDestroy(attrs nint) int32 -> mac ? MacAttrDestroy(attrs) : LinuxAttrDestroy(attrs)
@@ -139,10 +148,43 @@ internal shared class SdkUnixSpawn {
     internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
     internal func Dup(actions nint, source int32, destination int32) int32 ->
         mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
+    internal func OpenStdin(actions nint, path nint) int32 ->
+        mac ? MacOpen(actions, 0, path, 0, 0) : LinuxOpen(actions, 0, path, 0, 0)
     internal func Chdir(actions nint, directory nint) int32 ->
         mac ? MacChdir(actions, directory) : LinuxChdir(actions, directory)
     internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32 ->
         mac ? MacSpawn(out pid, file, actions, attrs, argv, envp) : LinuxSpawn(out pid, file, actions, attrs, argv, envp)
+
+    internal func CloseLinuxDescriptors(actions nint) {
+        try {
+            CheckCloseAction(LinuxCloseFrom(actions, 3))
+            return
+        } catch (EntryPointNotFoundException) {
+            // musl 1.2.5 has addclose but not addclosefrom.
+        }
+        if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
+            throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
+        }
+        // Cover all slots up to the hard limit, including descriptors another thread
+        // opens between preparation and spawn. A lowered limit can leave higher FDs open.
+        let upper = int32(Math.Min(uint64(limits.Maximum), uint64(int32.MaxValue)))
+        let above = List[int32]()
+        for path in Directory.EnumerateFileSystemEntries("/proc/self/fd") {
+            if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) &&
+                fd >= 3 && fd >= upper {
+                above.Add(fd)
+            }
+        }
+        above.Sort()
+        for var index = above.Count - 1; index >= 0; index-- { CheckCloseAction(LinuxClose(actions, above[index])) }
+        // Descending order lets musl relocate its private spawn error pipe to a
+        // slot already visited, rather than repeatedly moving it up to the limit.
+        for var fd = upper - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
+    }
+
+    private func CheckCloseAction(status int32) {
+        if status != 0 { throw Win32Exception(status, "Could not isolate Linux SDK child descriptors.") }
+    }
 
     @DllImport("libc", EntryPoint: "posix_spawnattr_init")
     private func LinuxAttrInit(attrs nint) int32;
@@ -158,6 +200,14 @@ internal shared class SdkUnixSpawn {
     private func LinuxActionsDestroy(actions nint) int32;
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_adddup2")
     private func LinuxDup(actions nint, source int32, destination int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addopen")
+    private func LinuxOpen(actions nint, fd int32, path nint, flags int32, mode uint32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addclosefrom_np")
+    private func LinuxCloseFrom(actions nint, first int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addclose")
+    private func LinuxClose(actions nint, fd int32) int32;
+    @DllImport("libc", EntryPoint: "getrlimit", SetLastError: true)
+    private func LinuxGetLimit(resource int32, out limits SdkLinuxFileLimit) int32;
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func LinuxChdir(actions nint, directory nint) int32;
     @DllImport("libc", EntryPoint: "posix_spawn")
@@ -177,8 +227,16 @@ internal shared class SdkUnixSpawn {
     private func MacActionsDestroy(actions nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
     private func MacDup(actions nint, source int32, destination int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addopen")
+    private func MacOpen(actions nint, fd int32, path nint, flags int32, mode uint16) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func MacChdir(actions nint, directory nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn")
     private func MacSpawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32;
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct SdkLinuxFileLimit {
+    internal var Current nuint
+    internal var Maximum nuint
 }

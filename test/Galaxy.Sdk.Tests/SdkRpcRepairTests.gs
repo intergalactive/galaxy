@@ -140,6 +140,68 @@ public class SdkRpcRepairTests {
     }
 
     @Fact
+    public async func CancelWhileQueuedSettlesBeforeAnEarlierFlushAndWritesNeitherFrame() Task {
+        let gate = SdkFlushGate()
+        let peer = RequestPeer(FramingKind.Ndjson, flushGate: gate)
+        using let cancel = CancellationTokenSource()
+        try {
+            let first = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            await gate.Entered.Task.WaitAsync(peer.Deadline)
+            let queued = peer.Requests.CallAsync("queued", nil, cancel.Token)
+            cancel.Cancel()
+            let error = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> queued.WaitAsync(peer.Deadline))
+            Assert.Equal(cancel.Token, error.CancellationToken)
+            Assert.False(gate.Release.Task.IsCompleted)
+            let successor = peer.Requests.CallAsync("status.get", nil, CancellationToken.None)
+            let _ = gate.Release.TrySetResult(nil)
+            let firstFrame = await peer.ReadAsync()
+            let secondFrame = await peer.ReadAsync()
+            Assert.Equal("ping", firstFrame.GetProperty("method").GetString())
+            Assert.Equal("status.get", secondFrame.GetProperty("method").GetString())
+            await peer.ReplyAsync(firstFrame.GetProperty("id").GetRawText(), "\"result\":true")
+            await peer.ReplyAsync(secondFrame.GetProperty("id").GetRawText(), "\"result\":true")
+            Assert.True((await first.WaitAsync(peer.Deadline)).GetBoolean())
+            Assert.True((await successor.WaitAsync(peer.Deadline)).GetBoolean())
+        } finally {
+            let _ = gate.Release.TrySetResult(nil)
+            await peer.FinishAsync()
+        }
+        Assert.Equal(2, gate.Writes)
+    }
+
+    @Fact
+    public async func CancelWhileSerializingWinsBeforeAdmissionEvenIfSerializationFails() Task {
+        let preparing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let resume = ManualResetEventSlim(false)
+        using let cancel = CancellationTokenSource()
+        let serializer Func[SdkOutboundRequest, []uint8] = request -> {
+            if request.Method == "cancel" {
+                let _ = preparing.TrySetResult(true)
+                if !resume.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
+                throw JsonException("Injected late serializer failure")
+            }
+            return JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
+        }
+        let peer = RequestPeer(FramingKind.ContentLength, serializer: serializer)
+        try {
+            let call = peer.Requests.CallAsync("cancel", nil, cancel.Token)
+            await preparing.Task.WaitAsync(peer.Deadline)
+            cancel.Cancel()
+            let error = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> call.WaitAsync(peer.Deadline))
+            Assert.Equal(cancel.Token, error.CancellationToken)
+            resume.Set()
+            let successor = peer.Requests.CallAsync("status.get", nil, CancellationToken.None)
+            let frame = await peer.ReadAsync()
+            Assert.Equal("status.get", frame.GetProperty("method").GetString())
+            await peer.ReplyAsync(frame.GetProperty("id").GetRawText(), "\"result\":true")
+            Assert.True((await successor.WaitAsync(peer.Deadline)).GetBoolean())
+        } finally {
+            resume.Set()
+            await peer.FinishAsync()
+        }
+    }
+
+    @Fact
     public async func CallbackReplyStillPreparingWhenEofWinsNeverStartsWriting() Task {
         let preparing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let resume = ManualResetEventSlim(false)

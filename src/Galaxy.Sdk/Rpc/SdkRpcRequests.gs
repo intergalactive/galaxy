@@ -24,7 +24,7 @@ internal class SdkRpcRequests {
     private let pending Dictionary[int64, PendingSdkRequest] = Dictionary[int64, PendingSdkRequest]()
     private let callbacks Dictionary[string, SdkInboundCall] = Dictionary[string, SdkInboundCall](StringComparer.Ordinal)
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
-    private let outgoing Queue[SdkWireWrite] = Queue[SdkWireWrite]()
+    private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
     private var closed Exception?
@@ -83,7 +83,7 @@ internal class SdkRpcRequests {
             let id = nextId
             call = PendingSdkRequest(id, token)
             pending.Add(id, call)
-            Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
+            call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
@@ -93,26 +93,41 @@ internal class SdkRpcRequests {
         }
     }
 
-    private func Enqueue(work SdkWireWrite) {
-        outgoing.Enqueue(work)
+    private func Enqueue(work SdkWireWrite) LinkedListNode[SdkWireWrite] {
+        let node = outgoing.AddLast(work)
         let _ = ready.Release()
+        return node
     }
 
     private func ScheduleCancellation(call PendingSdkRequest) {
-        lock gate { ScheduleCancellationLocked(call) }
+        lock gate {
+            if !IsPending(call) || CancelBeforeAdmissionLocked(call) || call.CancelQueued { return }
+            call.CancelQueued = true
+            let _ = Enqueue(RequestWrite(SdkRequestWrite(call, nil)))
+        }
     }
 
     private func ScheduleParseError() {
         lock gate {
-            if closed == nil { Enqueue(ParseErrorWrite{}) }
+            if closed == nil { let _ = Enqueue(ParseErrorWrite{}) }
         }
     }
 
-    private func ScheduleCancellationLocked(call PendingSdkRequest) {
-        if call.Sent && call.Token.IsCancellationRequested && !call.CancelQueued && IsPending(call) {
-            call.CancelQueued = true
-            Enqueue(RequestWrite(SdkRequestWrite(call, nil)))
+    private func WasCancelledBeforeAdmission(call PendingSdkRequest) bool ->
+        !call.Admitted && call.Token.IsCancellationRequested
+
+    // Called with the gate held and only while this call owns its pending entry.
+    private func CancelBeforeAdmissionLocked(call PendingSdkRequest) bool {
+        if !WasCancelledBeforeAdmission(call) { return false }
+        let _ = pending.Remove(call.Id)
+        if let node = call.QueuedWrite {
+            outgoing.Remove(node)
+            call.QueuedWrite = nil
+            // The writer may already have consumed the wake-up for this node.
+            let _ = ready.Wait(0)
         }
+        let _ = call.Completion.TrySetCanceled(call.Token)
+        return true
     }
 
     private func IsPending(call PendingSdkRequest) bool ->
@@ -120,7 +135,7 @@ internal class SdkRpcRequests {
 
     private func FailRequest(call PendingSdkRequest, error Exception) {
         lock gate {
-            if !IsPending(call) { return }
+            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return }
             let _ = pending.Remove(call.Id)
         }
         let _ = call.Completion.TrySetException(error)
@@ -132,7 +147,12 @@ internal class SdkRpcRequests {
         lock gate {
             if closed != nil { return false }
             closed = error
-            remaining = List[PendingSdkRequest](pending.Values)
+            remaining = List[PendingSdkRequest]()
+            for call in pending.Values {
+                call.QueuedWrite = nil
+                if WasCancelledBeforeAdmission(call) { let _ = call.Completion.TrySetCanceled(call.Token) }
+                else { remaining.Add(call) }
+            }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
             for callback in activeCallbacks { callback.Abandon() }
             pending.Clear()
@@ -164,14 +184,23 @@ internal class SdkRpcRequests {
             var work SdkWireWrite
             lock gate {
                 if closed != nil { return }
-                work = outgoing.Dequeue()
+                let node = outgoing.First
+                if node == nil { continue }
+                work = node.Value
+                outgoing.RemoveFirst()
+                switch work {
+                    case original is RequestWrite {
+                        if original.Work.Request != nil { original.Work.Call.QueuedWrite = nil }
+                    }
+                    default { }
+                }
             }
             var bytes []uint8
-            var sent PendingSdkRequest? = nil
+            var request SdkRequestWrite? = nil
             switch work {
                 case outbound is RequestWrite {
                     if !TryPrepareRequest(outbound.Work, out bytes) { continue }
-                    if outbound.Work.Request != nil { sent = outbound.Work.Call }
+                    request = outbound.Work
                 }
                 case response is CallbackWrite { bytes = PrepareReply(response.Reply, response.Method) }
                 case _ is ParseErrorWrite { bytes = parseError }
@@ -179,7 +208,14 @@ internal class SdkRpcRequests {
                 default { throw InvalidOperationException("Unknown SDK writer item.") }
             }
             // Claim a prepared write against close, without holding the gate during I/O.
-            lock gate { if closed != nil { return } }
+            lock gate {
+                if closed != nil { return }
+                if let write = request {
+                    let call = write.Call
+                    if !IsPending(call) || CancelBeforeAdmissionLocked(call) { continue }
+                    if write.Request != nil { call.Admitted = true }
+                }
+            }
             stop.Token.ThrowIfCancellationRequested()
             let flush = await transport.WriteJsonAsync(bytes, stop.Token).ConfigureAwait(false)
             if flush.IsCompleted || flush.IsCanceled {
@@ -187,20 +223,13 @@ internal class SdkRpcRequests {
                 if Close(stop, error) { throw error }
                 return
             }
-            if let call = sent {
-                lock gate {
-                    call.Sent = true
-                    // A token that fired during the flush must still enqueue a notification.
-                    ScheduleCancellationLocked(call)
-                }
-            }
         }
     }
 
     private func TryPrepareRequest(work SdkRequestWrite, out bytes []uint8) bool {
         let call = work.Call
         bytes = Array.Empty[uint8]()
-        lock gate { if !IsPending(call) { return false } }
+        lock gate { if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false } }
         if let request = work.Request {
             try {
                 if let serializer = serializeRequest { bytes = serializer.Invoke(request) }
@@ -210,13 +239,7 @@ internal class SdkRpcRequests {
                 FailRequest(call, ex)
                 return false
             }
-            lock gate {
-                if !IsPending(call) { return false }
-                if !call.Token.IsCancellationRequested { call.Sending = true }
-            }
-            if call.Sending { return true }
-            FailRequest(call, OperationCanceledException(call.Token))
-            return false
+            return true
         }
         let notification = SdkOutboundCancellation(SdkCancellationId(call.Id))
         bytes = JsonSerializer.SerializeToUtf8Bytes(notification, SdkJsonContext.Outgoing.SdkOutboundCancellation)
@@ -267,7 +290,7 @@ internal class SdkRpcRequests {
             case callback is InboundCallback { StartCallback(callback.Key, callback.Id, callback.Method, callback.Parameters) }
             case cancellation is InboundCancellation { CancelCallback(cancellation.Key) }
             case _ is InvalidInboundRequest {
-                lock gate { if closed == nil { Enqueue(InvalidRequestWrite{}) } }
+                lock gate { if closed == nil { let _ = Enqueue(InvalidRequestWrite{}) } }
             }
             case _ is IgnoreEnvelope { }
         }
@@ -361,7 +384,7 @@ internal class SdkRpcRequests {
     private func ReceiveResponse(response InboundResponse, message JsonElement) {
         var call PendingSdkRequest
         lock gate {
-            if !pending.TryGetValue(response.Key, out let current) || !current.Sending { return }
+            if !pending.TryGetValue(response.Key, out let current) || !current.Admitted { return }
             call = current
             let _ = pending.Remove(response.Key)
         }
@@ -392,7 +415,7 @@ internal class SdkRpcRequests {
         lock gate {
             if callbacks.TryGetValue(call.Key, out let active) && Object.ReferenceEquals(call, active) {
                 let _ = callbacks.Remove(call.Key)
-                Enqueue(CallbackWrite(reply, call.Method))
+                let _ = Enqueue(CallbackWrite(reply, call.Method))
             }
         }
     }
@@ -404,7 +427,7 @@ internal class SdkRpcRequests {
             call = active
             let _ = callbacks.Remove(key)
             call.Abandon()
-            Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled())), call.Method))
+            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled())), call.Method))
         }
         call.SignalCancellation()
     }
@@ -465,8 +488,8 @@ internal class PendingSdkRequest {
     internal prop Id int64 { get; }
     internal prop Token CancellationToken { get; }
     internal let Completion TaskCompletionSource[JsonElement] = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
-    internal var Sending bool
-    internal var Sent bool
+    internal var QueuedWrite LinkedListNode[SdkWireWrite]?
+    internal var Admitted bool
     internal var CancelQueued bool
 
     internal init(id int64, token CancellationToken) {

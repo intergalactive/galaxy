@@ -55,10 +55,13 @@ after that point fault the claimed call so its cancellation registration
 can be released. Expected request serialization errors are handled before
 framing or writing; pipe failures remain connection failures.
 
-Cancellation before the writer starts a request needs no notification.
-After a successful send, cancellation enqueues `$/cancelRequest` with the
-same ID, but does not complete the pending wait. A normal reply still
-succeeds; an RPC `-32800` uses the SDK's cancellation error mapping.
+Cancellation before transport admission removes the pending call and its
+queued write under the writer gate and settles with the caller's token,
+even while an earlier flush or the call's own serializer is blocked.
+Neither the request nor a notification is written. Once admitted,
+cancellation enqueues `$/cancelRequest` with the same ID behind the
+in-flight write and keeps waiting. A normal reply still succeeds; an RPC
+`-32800` uses the SDK's cancellation error mapping.
 
 Inbound callbacks use a separate ID map. The worker claims start under the
 same lock that removes calls on cancellation or close, then invokes the
@@ -112,14 +115,22 @@ replaces inheritance, even when empty. An explicit memory limit overlays
 the child pipe ends and owns reaping. The spawn primitive uses
 `POSIX_SPAWN_SETPGROUP` with group zero so the child's PID is its group ID.
 It requires a resolved executable path and does not change the parent's
-working directory.
+working directory. Without a stdin pipe the child reads from `/dev/null`.
+After remapping stdio, macOS uses the spawn
+close-on-exec default and Linux closes every other descriptor in the child.
+Linux uses the libc close-from action when available; the musl fallback
+adds descending close actions for the entire hard-limit range and any
+open descriptors above a lowered limit. Unlike a snapshot of ordinary
+open descriptors, the range also covers concurrent host opens. If the
+isolation actions cannot be installed, launch fails without spawning.
 
 The launcher owns the stderr pump and supplies cancellation-aware read and
 echo endpoints. The pump runs during the child's lifetime. Once the launcher
 reports child exit or the end of the kill wait, it starts a five-second
 deadline on the injected clock. Expiration cancels the in-flight operation
-and disposes the owned stream exactly once. The shutdown wait joins the pump,
-and reports deadline interruption as one warning, not a shutdown error.
+and disposes the owned stream exactly once. The shutdown wait joins the pump
+and queues one deadline warning off the completion path. A blocked or
+throwing logger cannot hold up shutdown or turn the warning into a stop error.
 
 ## Alternatives Considered
 

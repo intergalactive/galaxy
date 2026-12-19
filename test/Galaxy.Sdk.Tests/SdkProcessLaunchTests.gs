@@ -1,6 +1,7 @@
 package Galaxy.Sdk.Tests
 
 import Galaxy.Sdk
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.IO
@@ -44,6 +45,37 @@ public class SdkProcessLaunchTests {
     }
 
     @Fact
+    public async func LinuxChildDoesNotHoldAnUnrelatedPipeOpen() Task {
+        if !OperatingSystem.IsLinux() { return }
+        using let input = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None)
+        using let output = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
+        using let unrelated = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
+        let launch = SdkProcessLaunch("/bin/cat", Array.Empty[string](), true, Dictionary[string, string]())
+        let fd = DuplicateInheritable(unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt32(), 0, 3)
+        Assert.True(fd >= 3)
+        using let inheritable = SafeFileHandle(IntPtr(fd), true)
+        unrelated.DisposeLocalCopyOfClientHandle()
+        let outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
+        let pid = launch.SpawnUnix(outputFd, outputFd, input.ClientSafePipeHandle.DangerousGetHandle().ToInt32())
+        try {
+            inheritable.Dispose()
+            input.DisposeLocalCopyOfClientHandle()
+            output.DisposeLocalCopyOfClientHandle()
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let bytes = [1]uint8
+            // The child is still waiting on its own stdin when the unrelated pipe reaches EOF.
+            Assert.Equal(0, await unrelated.ReadAsync(bytes, 0, 1, deadline.Token).WaitAsync(deadline.Token))
+            input.WriteByte(42)
+            Assert.Equal(1, await output.ReadAsync(bytes, 0, 1, deadline.Token).WaitAsync(deadline.Token))
+            Assert.Equal(uint8(42), bytes[0])
+        } finally {
+            input.Dispose()
+            let status = await Task.Run(() -> Wait(pid, false)).WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(0, status)
+        }
+    }
+
+    @Fact
     public async func UnixChildOwnsItsProcessGroupAndUsesMappedPipes() Task {
         let mac = OperatingSystem.IsMacOS()
         if !mac && !OperatingSystem.IsLinux() { return }
@@ -80,6 +112,8 @@ public class SdkProcessLaunchTests {
     }
 
     shared {
+        @DllImport("libc", EntryPoint: "fcntl")
+        private func DuplicateInheritable(fd int32, command int32, minimum int32) int32;
         @DllImport("libc", EntryPoint: "getpgid")
         private func LinuxGroup(pid int32) int32;
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getpgid")

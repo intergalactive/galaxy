@@ -19,6 +19,13 @@ internal class SdkStderrPump {
     shared {
         private const Drained int32 = 1
         private const TimedOut int32 = 2
+
+        private func QueueWarning(logger ILogger) {
+            let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
+                try { logger.LogWarning("The SDK stopped draining runtime stderr at the deadline.") }
+                catch (Exception) { }
+            }, nil)
+        }
     }
 
     // Both endpoints must honor cancellation; the launcher owns the input stream.
@@ -44,8 +51,7 @@ internal class SdkStderrPump {
         } finally {
             if DeadlineWon() {
                 await interrupted.Task.ConfigureAwait(false)
-                try { logger?.LogWarning("The SDK stopped draining runtime stderr at the deadline.") }
-                catch (Exception) { }
+                if let sink = logger { QueueWarning(sink) }
             }
             stop.Dispose()
         }

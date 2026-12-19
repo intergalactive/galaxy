@@ -11,5 +11,11 @@ Galaxy.Base "Galaxy"
 # The Core seam name overlaps the ACP mode label.
 Galaxy.Runtime.Core "Autopilot"
 
+# JSON source generation records the CLR member names for the model and mode wire fields.
+Galaxy.Contracts "Mode"
+Galaxy.Contracts "Model"
+# The event validator checks the protocol's lowercase plan mode.
+Galaxy.Contracts "plan"
+
 # The JSON-RPC 2.0 standard -32700 message overlaps the ACP parse-error label.
 Galaxy.Base "Parse error"

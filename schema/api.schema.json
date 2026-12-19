@@ -13,11 +13,11 @@
       "properties": {
         "code": { "type": "integer" },
         "message": { "type": "string" },
-        "data": {}
+        "data": { "x-raw-json": true }
       }
     },
     "SessionId": { "type": "string", "minLength": 1 },
-    "RequestId": { "type": ["string", "number", "null"] },
+    "RequestId": { "type": ["string", "number", "null"], "x-raw-json": true },
     "Uuid": { "type": "string", "format": "uuid" }
   }
 }

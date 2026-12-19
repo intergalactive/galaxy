@@ -23,7 +23,9 @@ add RPC leaves and event or diagnostic types.
 reflection. `lint` checks the three documents and, when present, the separate
 `remote.schema.json`. It checks schema keyword shapes and annotations in
 schema positions, not example data. It does not fetch references or validate
-runtime instances. Diagnostics include the source file and location:
+runtime instances. The [authoring profile](0041-contract-schema-authoring-profile.md)
+also limits how schemas map to SDK types. Diagnostics include the source file
+and location:
 
 | Rule | Constraint |
 | --- | --- |
@@ -33,6 +35,7 @@ runtime instances. Diagnostics include the source file and location:
 | SG015–SG018 | Feature namespace, known `x-feature`, protocol stability and access flags |
 | SG019–SG022 | `x-secret`, `x-extensible-enum`, `deprecated` and `x-stability` |
 | SG023 | Local API reference targets; member stability on the four v1 partial surfaces and experimental leaves |
+| SG026–SG028 | Authoring profile: reference targets, explicit object declarations and supported forms |
 
 Nested names and dotted keys map to the same wire path; every `.`-separated
 segment must be non-empty and non-whitespace. A leaf cannot also
@@ -84,8 +87,8 @@ Numeric keyword checks use the original decimal digits and exponent, without
 binary rounding. Each feature annotation is checked separately. Locations
 escape `~` and `/` in property names as `~0` and `~1` (RFC 6901).
 
-`bundle` validates only its inputs, then writes compact UTF-8 without a BOM
-or trailing newline. It preserves authored object key order, array order and
+`bundle` runs lint before writing compact UTF-8 without a BOM or trailing
+newline. It preserves authored object key order, array order and
 number tokens. In particular, `properties` order is wire order for generators;
 reordering it changes the digest, while whitespace changes do not. Each
 compact document is inserted byte-for-byte under the following fixed wrapper:

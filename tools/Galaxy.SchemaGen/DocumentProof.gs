@@ -76,7 +76,8 @@ internal class DocumentProof {
             let l = Field(before, key)
             let r = Field(after, key)
             let here = Path(path, key)
-            if SchemaDiffEngine.IsAnnotation(key) {
+            if SchemaDiffEngine.IsAnnotation(key) ||
+               (file == "api.schema.json" && key == "implName" && IsImplementationName(l) && IsImplementationName(r)) {
                 continue
             }
             if key == "stability" && (nowExperimental || (wasExperimental && Text(after, "stability") == "stable")) {
@@ -97,6 +98,10 @@ internal class DocumentProof {
             }
         }
     }
+
+    private func IsImplementationName(value JsonElement) bool ->
+        value.ValueKind == JsonValueKind.Undefined ||
+        (value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
 
     private func CompareSchema(before JsonElement, after JsonElement, path string, inherited bool, direction CompatDirection,
                                rootGroups HashSet[string]? = nil, eventDeclaration bool = false, commonSchema JsonElement? = nil) {

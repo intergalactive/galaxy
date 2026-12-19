@@ -102,6 +102,44 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func SealedWriterRejectsPromptBeforeCleanupSettlesQueuedCallbacks() Task {
+        let method = "userInput.request"
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: CallbackRegistration([]string{method})))
+        let cleanupStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseCleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{OnConnectionClose: (_, _) -> {
+            cleanupStarted.SetResult()
+            return releaseCleanup.Task
+        }}
+        await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{EngineRoute(method)},
+            clock: ManualTimeProvider(), requestHooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection, publicId: "bound")
+        let attachment = connection.FindOwningAttachment(session)!!
+        await using let peer = CallbackPeer(connection)
+        let args = JsonElement.Parse("{}")
+        let queued = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+            args, CancellationToken.None)
+        Assert.Equal(method, (await peer.ReadAsync(watchdog)).GetProperty("method").GetString())
+
+        try {
+            Assert.True(connection.RequestOutput.Complete())
+            let refused = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+                args, CancellationToken.None)
+            Assert.True(refused.IsCompleted)
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> refused)
+            Assert.Equal(RequestErrorCode.ConnectionInactive, error.Error.Code)
+            await cleanupStarted.Task.WaitAsync(watchdog)
+            Assert.Equal(1, connection.PendingCallbacks)
+            Assert.False(queued.IsCompleted)
+        } finally {
+            let _ = releaseCleanup.TrySetResult()
+        }
+        let closed = await Assert.ThrowsAsync[StructuredRequestException](() -> queued.WaitAsync(watchdog))
+        Assert.Equal(RequestErrorCode.ConnectionInactive, closed.Error.Code)
+    }
+
+    @Fact
     public async func ShellPromptAndDismissalUseThePinnedAttachmentEvenAfterAProviderChange() Task {
         let capability = "shell-authentication"
         let effect = "shell_authentication_request"

@@ -237,11 +237,15 @@ internal class ConnectionScope : IDisposable {
                 callbackId = id
                 callbacks.Add(id, waiter)
                 queued = writer!!.TryEnqueue(body)
-                if !queued { closeWriter = RefuseCallbackWriterLocked() }
+                if !queued {
+                    let _ = callbacks.Remove(id)
+                    waiter.SetResult(CallbackClosed())
+                    closeWriter = RefuseCallbackWriterLocked()
+                }
             }
         }
         if closeWriter { StopInput() }
-        return (queued, WaitForReplyAsync(id, waiter.Task, token))
+        return (queued, queued ? WaitForReplyAsync(id, waiter.Task, token) : waiter.Task)
     }
 
     private async func WaitForReplyAsync(id int64, reply Task[CallbackReply], token CancellationToken) Task[CallbackReply] {

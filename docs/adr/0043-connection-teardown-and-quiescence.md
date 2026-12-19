@@ -21,6 +21,8 @@ callback state, even if the runtime already removed the protocol connection.
   requests and writer have separate stop signals. A fault or timeout in cleanup
   cannot skip callback rejection or writer shutdown. A timed-out cleanup stays
   owned and reports its eventual outcome through the same diagnostics hook.
+  A callback the writer never accepts fails immediately with connection
+  inactive (`-32096`); callbacks already queued retain the teardown order.
   Notification-handler faults stay visible to the task owner without stopping
   serial dispatch. The bounded notification drain also joins cancellation
   handlers that bypass the serial worker in the public asynchronous API.

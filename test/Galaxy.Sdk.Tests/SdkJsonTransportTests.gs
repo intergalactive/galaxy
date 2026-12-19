@@ -149,6 +149,14 @@ public class SdkJsonTransportTests {
             Assert.IsType[InvalidDataException](truncatedBody.InnerException).Message)
     }
 
+    @Fact
+    public async func UnsupportedContentTypeDoesNotExposeThePeerValueInExceptionText() Task {
+        let value = "application/x-peer-token-'secret-canary"
+        let error = await ReadFramingFailureAsync("Content-Length: 2\r\nContent-Type: $value\r\n\r\n{}")
+        Assert.Equal("Unsupported Content-Type.", Assert.IsType[InvalidDataException](error.InnerException).Message)
+        Assert.DoesNotContain("secret-canary", error.ToString(), StringComparison.Ordinal)
+    }
+
     private async func ReadFramingFailureAsync(wire string) Task[GalaxyProtocolException] {
         using let input = MemoryStream(Encoding.ASCII.GetBytes(wire))
         let reader = PipeReader.Create(input)

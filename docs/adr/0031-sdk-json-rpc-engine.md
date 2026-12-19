@@ -22,8 +22,9 @@ The SDK reports a failed decode of a consumed NDJSON row as `-32700` with
 `id: null` through the ordered writer, then reads the next row. A fatal
 framing outcome or a Content-Length decode failure terminates the connection;
 the server's terminal error-flush rule does not specify client behavior, so the
-SDK does not attempt another write on that path. Fatal codec diagnostics are
-preserved in the inner exception without changing the outer protocol message.
+SDK does not attempt another write on that path. The inner exception reports
+a fixed framing reason without peer-supplied values, and the outer protocol
+message stays unchanged.
 
 Use separate generated `JsonElement` type metadata for incoming JSON (maximum
 depth 1000) and outgoing JSON (maximum depth 64). Keep raw JSON numbers as

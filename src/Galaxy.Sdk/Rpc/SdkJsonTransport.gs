@@ -44,7 +44,7 @@ internal class SdkJsonTransport {
                 case _ is EndOfStream { return nil }
                 default {
                     var inner Exception? = nil
-                    if let fatal = frame as FatalError { inner = InvalidDataException(fatal.Message) }
+                    if let fatal = frame as FatalError { inner = InvalidDataException(SafeFramingReason(fatal.Message)) }
                     throw GalaxyProtocolException("The SDK could not read a complete JSON frame.", inner)
                 }
             }
@@ -68,6 +68,31 @@ internal class SdkJsonTransport {
 
     shared {
         private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
+        private let safeFramingReasons []string = []string{
+            "Content-Length header block exceeds 64 KiB.",
+            "Expected CRLF in the header block.",
+            "Unexpected end of stream in the Content-Length header block.",
+            "Content-Length exceeds the decoder's body limit.",
+            "Unexpected end of stream in the Content-Length body.",
+            "Expected a header name and ':' in the Content-Length header block.",
+            "Duplicate Content-Length header.",
+            "Invalid Content-Length header.",
+            "Duplicate Content-Type header.",
+            "Missing Content-Length header.",
+            "Unexpected end of stream in an NDJSON line.",
+            "NDJSON line exceeds the decoder's byte limit."
+        }
+
+        private func SafeFramingReason(message string) string {
+            // The codec has no structured fault kind; never return its diagnostic verbatim.
+            if message.StartsWith("Unsupported Content-Type '", StringComparison.Ordinal) {
+                return "Unsupported Content-Type."
+            }
+            for reason in safeFramingReasons {
+                if string.Equals(message, reason, StringComparison.Ordinal) { return reason }
+            }
+            return "Invalid framing."
+        }
 
         internal func ValidateUtf8(body ReadOnlyMemory[uint8]) {
             // Both codecs return arrays. The portable overload validates without decoding a string.

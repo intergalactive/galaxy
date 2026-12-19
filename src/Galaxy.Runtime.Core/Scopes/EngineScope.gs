@@ -34,6 +34,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     private let hostLogging StagedHostLogging?
+    // Guarded by the process registry gate.
+    internal var IsPublished bool = false
     private var loggingClose Task = Task.CompletedTask
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()

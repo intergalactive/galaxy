@@ -114,16 +114,17 @@ internal shared class EmbeddedHostStart {
         let data = launch.DataDirectory!!
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
         let logging = process.Logging
-        for key in duplicateKeys {
-            let safeKey = SafeSlot(process, key)
-            let warning = "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling."
-            WriteDiagnostic(stderr, process.Redaction.RedactRegistered(warning))
-        }
-        let staged = logging.StageHostLogging(launch.LogLevel, stderr)
+        let staged = StagedHostLogging(launch.LogLevel)
         try {
+            let _ = logging.TryStageStderr(staged, stderr)
+            for key in duplicateKeys {
+                let safeKey = SafeSlot(process, key)
+                logging.EnqueueStartupWarning(staged,
+                    "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling.")
+            }
             if (options & FileLoggingOption) != 0U && launch.LogLevel != RuntimeLogLevel.None {
                 try {
-                    if !logging.TryStageHostFile(staged, data, logDirectory, knobs, clock) {
+                    if !logging.TryStageFile(staged, data, logDirectory, knobs, clock, createDirectory: false) {
                         throw InvalidOperationException("The process file logger is already configured.")
                     }
                 } catch (error Exception) {

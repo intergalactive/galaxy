@@ -258,6 +258,31 @@ public class ProcessLoggingTests {
     }
 
     @Fact
+    public async func StandaloneFileSetupDoesNotHoldTheLoggingLockDuringFilesystemWork() Task {
+        using let dir = TestTempDirectory("standalone-file-setup")
+        using let release = ManualResetEventSlim()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let limit = TimeSpan.FromSeconds(5)
+        let clock = GatedFileSetupClock(entered, release, limit + limit)
+        let logger = NewProcess().Logging
+        let setup = TestLiveness.RunDedicated(() -> {
+            Assert.True(logger.TryConfigureFile(dir.Path, nil, false, LogEnv("1"), clock, out let file))
+            return file
+        })
+        try {
+            await entered.Task.WaitAsync(limit)
+            let register = TestLiveness.RunDedicated(() -> logger.TryRegisterStderr(TextWriter.Null))
+            Assert.True(await register.WaitAsync(limit))
+            Assert.False(setup.IsCompleted)
+        } finally {
+            release.Set()
+            let file = await setup.WaitAsync(limit)
+            await file.StopAsync().WaitAsync(limit)
+            await logger.StopStderrAsync().WaitAsync(limit)
+        }
+    }
+
+    @Fact
     public async func ABlockedSinkDropsWithoutWaitingOrRetryingAndReentryIsDropped() Task {
         let logger = NewProcess().Logging
         using let release = ManualResetEventSlim()
@@ -616,6 +641,14 @@ public class ProcessLoggingTests {
         values.Add("DEBUG", debug)
         let env = LogEnvironment(values)
         return EnvironmentKnobRegistry(env, TimeProvider.System)
+    }
+
+    private class GatedFileSetupClock(entered TaskCompletionSource, release ManualResetEventSlim, limit TimeSpan) : TimeProvider {
+        public override func GetUtcNow() DateTimeOffset {
+            let _ = entered.TrySetResult()
+            if !release.Wait(limit) { throw TimeoutException("File setup gate did not open.") }
+            return DateTimeOffset.UnixEpoch
+        }
     }
 }
 

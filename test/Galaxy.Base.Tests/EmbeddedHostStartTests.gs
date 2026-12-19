@@ -366,6 +366,36 @@ public class EmbeddedHostStartTests {
         Assert.DoesNotContain("collision-value-", warningText, StringComparison.Ordinal)
     }
 
+    @OsFact(TestOs.Windows, "Exercises a Windows environment collision with a blocked stderr writer.")
+    public async func WindowsCollisionWarningDoesNotWaitForStderr() Task {
+        using let temp = TestTempDirectory("embedded-windows-env-blocked-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        using let release = ManualResetEventSlim()
+        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let output = StringWriter()
+        using let errors = ActionWriter((line string) -> {
+            let _ = writing.TrySetResult()
+            if release.Wait(limit + limit) { output.Write(line) }
+        })
+        let process = NewProcess()
+        let values = []KeyValuePair[string, string]{
+            KeyValuePair[string, string]("Path", "mixed"),
+            KeyValuePair[string, string]("PATH", "upper")
+        }
+        let start = TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process,
+            Encode([]string{"--data-dir=$data", "--log-level=error"}), nil, 0U, errors,
+            EnvironmentKnobRegistry.Process, TimeProvider.System, values))
+        try {
+            await writing.Task.WaitAsync(limit)
+            Assert.NotEqual(0U, await start.WaitAsync(limit))
+        } finally {
+            release.Set()
+            let id = await start.WaitAsync(limit)
+            if let engine = process.FindServer(id) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+        }
+        Assert.Contains("'PATH'", output.ToString(), StringComparison.Ordinal)
+    }
+
     private async func Connect(process ProcessScope, server uint32) Task[JsonElement] {
         let received = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
         let connection = process.ConnectionOpenTracked(server, frame -> { let _ = received.TrySetResult(Encoding.UTF8.GetString(frame.Span)) })

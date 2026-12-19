@@ -70,18 +70,23 @@ public class ProcessScope {
             }
         }
         let router = NativeRouter(routes, registry)
+        var engine EngineScope
         lock gate {
-            let engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
+            engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                 captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging)
-            // Lookups take the same gate; the engine is not visible before logging commits.
-            if hostLogging != nil { Logging.PublishHostLogging(hostLogging) }
-            return engine
+            if hostLogging == nil { engine.IsPublished = true }
         }
+        if hostLogging != nil {
+            // Reserve IDs during construction, but publish logging without the registry gate.
+            Logging.PublishHostLogging(hostLogging)
+            lock gate { engine.IsPublished = true }
+        }
+        return engine
     }
 
     internal func FindServer(id uint32) EngineScope? {
         lock gate {
-            if servers.TryGet(id, out let engine) {
+            if servers.TryGet(id, out let engine) && engine.IsPublished {
                 return engine
             }
             return nil
@@ -90,7 +95,7 @@ public class ProcessScope {
 
     internal func FindHost(id uint32) EngineScope? {
         lock gate {
-            if hosts.TryGet(id, out let engine) {
+            if hosts.TryGet(id, out let engine) && engine.IsPublished {
                 return engine
             }
             return nil
@@ -101,7 +106,7 @@ public class ProcessScope {
     internal func OpenConnection(engine EngineScope, authenticated bool, extension bool, transport ConnectionTransport,
                                  supervisedHost bool, tokenRequired bool) ConnectionScope {
         lock gate {
-            if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
+            if !engine.IsPublished || !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
             }
             // Sweep unqueried keys only after the GC has had a chance to clear weak values.

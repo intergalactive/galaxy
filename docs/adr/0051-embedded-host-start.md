@@ -31,9 +31,10 @@ transport switches or process lifecycle.
   architecture check permits only the snapshot's direct call. It confers no
   new environment-based configuration. Reject Windows override key collisions,
   use upper-case keys, and select the ordinal-first process spelling while
-  emitting one redacted stderr warning per duplicate key without values,
-  even when the runtime log ceiling would suppress warnings. Invalid entries are
-  discarded; no variable is copied to another name.
+  offering one redacted stderr warning per duplicate key without values
+  to the bounded sink. This bypasses the runtime log ceiling and does not
+  wait for the writer. Invalid entries are discarded; no variable is copied
+  to another name.
 - The launcher creates the data directory. Session state and disposable caches
   resolve to `session-state` and `cache` beneath it regardless of the host
   environment or session storage provider. Startup creates neither path.
@@ -48,7 +49,10 @@ transport switches or process lifecycle.
   file logging. A missing directory is never created by embedded startup;
   the file sink can initialize when the launcher supplies it. Only a
   constructed engine publishes the staged sinks and level and enables their
-  background file maintenance. Failed construction releases sink reservations
+  background file maintenance. Logging is committed outside the registry lock;
+  lookups hide reserved IDs until that commit completes. Embedded and
+  standalone log setup reserve sink slots before doing filesystem work
+  outside the logging lock. Failed construction releases sink reservations
   before returning and leaves the previous logger unchanged. Embedded engine
   cleanup drains the sinks that startup registered. The existing executable's
   serving and shutdown integration remain separate.

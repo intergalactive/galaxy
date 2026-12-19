@@ -3,10 +3,13 @@ package Galaxy.Runtime.Core
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
+import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
@@ -24,6 +27,7 @@ public class ProcessScope {
     private let ids ConnectionIdCounter = ConnectionIdCounter()
     private let connections Dictionary[uint32, WeakReference[ConnectionScope]] =
         Dictionary[uint32, WeakReference[ConnectionScope]]()
+    private let managed ConcurrentDictionary[uint32, ManagedConnection] = ConcurrentDictionary[uint32, ManagedConnection]()
     private var collection int32 = GC.CollectionCount(0)
     private let beforeClosingConnections Action?
 
@@ -101,16 +105,71 @@ public class ProcessScope {
                 }
             }
             var id = ids.Next()
-            while connections.ContainsKey(id) {
+            while connections.ContainsKey(id) || managed.ContainsKey(id) {
                 id = ids.Next()
             }
+
             let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost, tokenRequired)
             connections.Add(id, WeakReference[ConnectionScope](connection))
             return connection
         }
     }
 
+    @ProcessGlobalMutator
+    internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?) uint32 {
+        if deliver == nil || ManagedConnection.InCallback { return 0U }
+        guard let engine = FindServer(serverId) else { return 0U }
+        try {
+            lock engine.SessionGate {
+                let connection = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess)
+                try {
+                    let entry = ManagedConnection(connection, deliver)
+                    if !managed.TryAdd(connection.ConnectionId, entry) {
+                        throw InvalidOperationException("Managed connection id already exists.")
+                    }
+                    return connection.ConnectionId
+                } catch (Exception) {
+                    connection.Dispose()
+                    rethrow
+                }
+            }
+        } catch (ObjectDisposedException) {
+            return 0U
+        }
+    }
+
+    internal func ConnectionWriteAsync(id uint32, bytes ReadOnlyMemory[uint8]) Task[bool] {
+        if let entry = FindManaged(id) { return entry.WriteAsync(bytes) }
+        return Task.FromResult(false)
+    }
+
+    internal func ConnectionCloseAsync(id uint32) Task[bool] -> ReportCloseAsync(id, false, Limits.CAbiCloseQuiesceTimeout)
+
+    internal func ConnectionCloseAndWaitAsync(id uint32, timeoutMs uint32) Task[bool] ->
+        ReportCloseAsync(id, true, TimeSpan.FromMilliseconds(timeoutMs))
+
+    private func FindManaged(id uint32) ManagedConnection? -> managed.GetValueOrDefault(id)
+
+    private async func ReportCloseAsync(id uint32, drain bool, budget TimeSpan) Task[bool] {
+        if let entry = FindManaged(id) {
+            if !(await entry.CloseAsync(drain, budget).ConfigureAwait(false)) { return false }
+            return managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
+        }
+        return false
+    }
+
     internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
+
+    // Called with the engine's session gate held to fence reap against attachment.
+    internal func HasSessionCleanupOwner(session SessionScope) bool {
+        lock gate {
+            for weak in connections.Values {
+                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) &&
+                        connection.KeepsSessionAliveLocked(session) { return true }
+            }
+            return false
+        }
+    }
 
     internal func FindConnection(id uint32) ConnectionScope? {
         lock gate {

@@ -297,6 +297,33 @@ public class OutboundFrameWriterTests {
         Assert.Equal(1L, tasks.TotalFaultCount)
     }
 
+    @Fact
+    public async func StopDiscardsBufferedFramesWhileTheSinkIsStillBlocked() Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        using let stream = MemoryStream()
+        let sink = GatedStreamSink(stream, clock)
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), sink, UnexpectedFatal)
+        let hangLimit = TimeSpan.FromSeconds(15)
+
+        Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
+        try {
+            await sink.FirstWriteStarted.Task.WaitAsync(hangLimit)
+            Assert.True(writer.TryEnqueue(Bytes([]uint8{2})))
+            Assert.True(writer.TryEnqueue(Bytes([]uint8{3})))
+            Assert.Equal(2, writer.BufferedFrameCount)
+
+            writer.Stop()
+            Assert.Equal(0, writer.BufferedFrameCount)
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.False(writer.TryEnqueue(Bytes([]uint8{4})))
+        } finally {
+            sink.ReleaseFirstWrite.SetResult()
+        }
+        await writer.Completion.WaitAsync(hangLimit)
+        Assert.Equal([]uint8{0xaa, 1, 0xbb}, stream.ToArray())
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

@@ -157,8 +157,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
                 throw ArgumentException("Connection belongs to another engine.", "owner")
             }
+            owner?.RequireRegistrationOpenLocked()
             let connection = if owner?.IsDirect == true { nil } else { owner }
-            connection?.RequireCanAttachLocked()
             if FindSessionLocked(id) != nil {
                 throw InvalidOperationException("The session id is already active.")
             }

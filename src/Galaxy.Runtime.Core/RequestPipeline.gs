@@ -24,6 +24,7 @@ internal class RequestPipelineHooks {
     internal prop OnRejected Action[RequestRejection]? { get; init; }
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
 // Each request gets a distinct dispatch token, even when a caller reuses a wire ID.
@@ -164,6 +165,11 @@ internal class RequestPipeline {
 
     internal func Stop() Task -> tasks.RequestDisposal()
 
+    internal func HandleConnectionClose(connection ConnectionScope, token CancellationToken) Task {
+        if let close = hooks.OnConnectionClose { return close.Invoke(connection, token) }
+        return Task.CompletedTask
+    }
+
     internal func PrepareNotification(connection ConnectionScope, message Notification) Action? {
         let value = message.Message.Parameters.GetValueOrDefault()
         if message.Method == "$/cancelRequest" && value.ValueKind == JsonValueKind.Object &&
@@ -241,7 +247,7 @@ internal class RequestPipeline {
         outbound OutboundFrameWriter, lifetime InboundRequestLifetime, id (JsonValueKind, string),
         admission CancellationToken, token CancellationToken, caller CancellationToken, retained InboundJsonRpcMessage?) Task {
         using let admitLink = caller.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(admission, caller) : nil
-        using let registration = caller.UnsafeRegister(_ -> lifetime.Cancel(), nil)
+        using let registration = NonblockingCancellationRegistration(caller.UnsafeRegister(_ -> lifetime.Cancel(), nil))
         let admissionToken = admitLink?.Token ?? admission
         var result = default(JsonElement)
         var error RequestErrorEnvelope? = nil
@@ -276,7 +282,7 @@ internal class RequestPipeline {
             }
             await dispatch.CompleteAsync(connection, request.Message, result, error,
                 (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
-                connection.Tasks.Token).ConfigureAwait(false)
+                connection.LifetimeToken).ConfigureAwait(false)
         } finally {
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)

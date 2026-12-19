@@ -11,12 +11,13 @@ with accepted exceptions and outstanding decisions.
 ## Required checks
 
 P01's check name is **`checkpoint-p01`** in the CI workflow. It requires the
-existing build/test matrix and schema gate to succeed and passing JUnit
-reports from `linux-x64`, `osx-arm64` and `win-x64`. It starts no second
-build matrix. A lightweight PR can satisfy the check without running the
-product matrix; that is not phase-exit evidence. Dispatch CI on `main` for
-full evidence on the resulting commit.
+existing build/test matrix, explicit evidence that lint, compatibility,
+golden and byte-identical regeneration checks ran, and passing JUnit
+reports from the existing wire integration test on `linux-x64`, `osx-arm64`
+and `win-x64`. PR label changes run only the isolated schema recheck. A
+lightweight PR can satisfy the check without running the product matrix;
+that is not phase-exit evidence. Record the verdict from the merge commit
+on `main` in a follow-up.
 
-The workflow publishes the check; it does not make it required in GitHub.
-The repository owner must add `checkpoint-p01` to the required status checks
-on `main` (see [the phase-exit policy issue](https://github.com/intergalactive/galaxy/issues/49)).
+The workflow publishes the check; it does not change branch protection.
+See [the phase-exit policy issue](https://github.com/intergalactive/galaxy/issues/49).

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class SchemaGatePushTests(unittest.TestCase):
     def setUp(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = (ROOT / ".github/workflows/schema-recheck.yml").read_text()
         detect = workflow.split("      - name: Detect schema, generator, or golden changes\n", 1)[1]
         self.script = dedent(detect.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
 
@@ -40,10 +40,11 @@ class SchemaGatePushTests(unittest.TestCase):
         self.git(repo, "-c", "user.name=Schema Test", "-c", "user.email=schema@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Test commit")
 
-    def detect(self, before):
+    def detect(self, before, checkpoint=False, event="push", pr_base=""):
         self.output.write_text("")
-        env = dict(os.environ, EVENT_NAME="push", GITHUB_REF_NAME_FULL="refs/heads/main",
-                   PUSH_BEFORE=before, GITHUB_OUTPUT=str(self.output))
+        env = dict(os.environ, EVENT_NAME=event, GITHUB_REF_NAME_FULL="refs/heads/main",
+                   PUSH_BEFORE=before, PR_BASE_SHA=pr_base, GITHUB_OUTPUT=str(self.output),
+                   CHECKPOINT=str(checkpoint).lower())
         return subprocess.run(["bash", "-c", self.script], cwd=self.checkout, env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -69,3 +70,25 @@ class SchemaGatePushTests(unittest.TestCase):
                 result = self.detect(before)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"base_ref={parent}\nrun=false\n", self.output.read_text())
+
+    def test_checkpoint_compares_the_real_base_even_without_schema_changes(self):
+        parent = self.git(self.checkout, "rev-parse", "HEAD^")
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                result = self.detect(parent, checkpoint=True, event=event, pr_base=parent)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f"base_ref={parent}\nrun=true\n", self.output.read_text())
+
+
+class CheckpointSchemaEvidenceTests(unittest.TestCase):
+    def test_successful_schema_job_without_evidence_cannot_pass_full_checkpoint(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = workflow.split("      - name: Require CI results\n", 1)[1]
+        script = dedent(gate.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        for verified in ("", "false", "true"):
+            with self.subTest(verified=verified):
+                env = dict(os.environ, CHANGES_RESULT="success", BUILD_RESULT="success",
+                           SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true",
+                           SCHEMA_CHECKPOINT_VERIFIED=verified)
+                result = subprocess.run(["bash", "-e", "-c", script], env=env, timeout=30)
+                self.assertEqual(verified == "true", result.returncode == 0)

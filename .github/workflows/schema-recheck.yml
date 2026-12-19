@@ -1,0 +1,145 @@
+name: Schema recheck
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+  workflow_call:
+    inputs:
+      checkpoint:
+        type: boolean
+        default: false
+    outputs:
+      checkpoint_verified:
+        value: ${{ jobs.schema-checks.outputs.checkpoint_verified }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  MSBUILDDISABLENODEREUSE: "1"
+
+jobs:
+  schema-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: schema-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'label' || github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      checkpoint_verified: ${{ steps.lint.outcome == 'success' && steps.compat.outcome == 'success' && steps.golden.outcome == 'success' && steps.regenerate.outcome == 'success' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect schema, generator, or golden changes
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CHECKPOINT: ${{ inputs.checkpoint == true }}
+        run: |
+          set -euo pipefail
+          schema_paths=(schema/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/ .gitattributes
+            .github/workflows/ci.yml .github/workflows/schema-recheck.yml
+            Directory.Build.props Directory.Build.targets Directory.Packages.props global.json)
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$PR_BASE_SHA"
+            fi
+            MERGE_BASE="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            echo "base_ref=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+
+            CHANGED="$(git diff --name-only "$MERGE_BASE" HEAD -- "${schema_paths[@]}")"
+            if [ "$CHECKPOINT" = true ] || [ -n "$CHANGED" ]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          BASE_REF=""
+          if [[ "$GITHUB_REF_NAME_FULL" == refs/tags/v* ]]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ]; then
+              BASE_REF="$PREV_TAG"
+            elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
+              BASE_REF="$(git rev-parse HEAD^)"
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              if ! git fetch --no-tags -- origin "$PUSH_BEFORE" || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::error::Cannot load prior push commit $PUSH_BEFORE."
+                exit 1
+              fi
+            fi
+            BASE_REF="$PUSH_BEFORE"
+          elif git rev-parse --verify --quiet HEAD^ >/dev/null 2>&1; then
+            BASE_REF="$(git rev-parse HEAD^)"
+          fi
+          echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
+          if [ "$CHECKPOINT" != true ] && [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_NAME_FULL" != refs/tags/* ]] && [ -n "$BASE_REF" ]; then
+            CHANGED="$(git diff --name-only "$BASE_REF" HEAD -- "${schema_paths[@]}")"
+            if [ -z "$CHANGED" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Setup .NET 11.0.101
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Build Galaxy.SchemaGen
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        run: dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
+
+      - name: Schema lint
+        id: lint
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        run: dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll lint --schema-dir schema
+
+      - name: Schema compatibility gate
+        id: compat
+        if: ${{ steps.detect.outputs.run == 'true' && (inputs.checkpoint || steps.detect.outputs.base_ref != '') }}
+        shell: bash
+        env:
+          COMPAT_BASE_REF: ${{ steps.detect.outputs.base_ref }}
+        run: |
+          : "${COMPAT_BASE_REF:?Missing schema compatibility baseline}"
+          EXTRA_ARGS=()
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] ||
+             [ "$(jq '[.pull_request.labels[].name] | index("schema-break-ok") != null' "$GITHUB_EVENT_PATH")" = "true" ]; then
+            EXTRA_ARGS+=(--waive-experimental)
+          fi
+          dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll \
+            compat --base-git "$COMPAT_BASE_REF" --candidate schema "${EXTRA_ARGS[@]}"
+
+      - name: Generated-code golden gate
+        id: golden
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        run: |
+          dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll \
+            golden --check --schema-dir schema --golden-dir src/Galaxy.Contracts/Generated
+
+      - name: Compare two fresh generations byte for byte
+        id: regenerate
+        if: ${{ inputs.checkpoint }}
+        shell: bash
+        run: |
+          cli=tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll
+          for output in artifacts/schema-repeat/{first,second}; do
+            dotnet "$cli" golden --update --schema-dir schema --golden-dir "$output"
+          done
+          diff -r artifacts/schema-repeat/first artifacts/schema-repeat/second

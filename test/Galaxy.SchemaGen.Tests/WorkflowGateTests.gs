@@ -14,29 +14,29 @@ public class WorkflowGateTests {
         Assert.True(File.Exists(ciPath), "Expected CI workflow at '$ciPath'.")
         let lines = File.ReadAllText(ciPath).Replace("\r\n", "\n").Split('\n')
 
-        // Verify triggers include push (main + tags) and pull_request (including labeled/unlabeled).
         let onBlock = ExtractTopSection(lines, "on:")
         Assert.Contains(onBlock, l -> l.Trim() == "- main")
         Assert.Contains(onBlock, l -> l.Trim() == "tags:")
-        Assert.Contains(onBlock, l -> l.Contains("labeled", StringComparison.Ordinal) && l.Contains("unlabeled", StringComparison.Ordinal))
+        Assert.DoesNotContain(onBlock, l -> l.Contains("labeled", StringComparison.Ordinal))
 
-        // Verify build-and-test skips labeled/unlabeled PR events and release tags (CI minute discipline),
-        // and Alpine container configures git safe.directory for host-owned /work.
+        // Release tags skip the product matrix; Alpine configures git for the host-owned mount.
         let buildJob = ExtractJobSection(lines, "build-and-test")
         Assert.NotEmpty(buildJob)
         let buildIf = buildJob.FirstOrDefault(l -> l.TrimStart().StartsWith("if:", StringComparison.Ordinal))
         Assert.NotNull(buildIf)
-        Assert.Contains("labeled", buildIf!!, StringComparison.Ordinal)
-        Assert.Contains("unlabeled", buildIf!!, StringComparison.Ordinal)
         Assert.Contains("refs/tags/", buildIf!!, StringComparison.Ordinal)
         let buildText = string.Join("\n", buildJob)
         Assert.Contains("git config --global --add safe.directory /work", buildText, StringComparison.Ordinal)
 
-        // Verify lightweight schema-gates job on ubuntu-24.04 runs lint, compat, and golden --check.
         let gateJob = ExtractJobSection(lines, "schema-gates")
-        Assert.NotEmpty(gateJob)
-        Assert.Contains(gateJob, l -> l.Trim() == "runs-on: ubuntu-24.04")
-        let gateText = string.Join("\n", gateJob)
+        Assert.Contains(gateJob, l -> l.Trim() == "uses: ./.github/workflows/schema-recheck.yml")
+        let schemaPath = Path.Combine(Path.GetDirectoryName(ciPath)!!, "schema-recheck.yml")
+        let schema = File.ReadAllText(schemaPath).Replace("\r\n", "\n").Split('\n')
+        let schemaTriggers = ExtractTopSection(schema, "on:")
+        Assert.Contains(schemaTriggers, l -> l.Trim() == "types: [labeled, unlabeled]")
+        Assert.Contains(schemaTriggers, l -> l.Trim() == "workflow_call:")
+        let gateText = string.Join("\n", ExtractJobSection(schema, "schema-checks"))
+        Assert.Contains("runs-on: ubuntu-24.04", gateText, StringComparison.Ordinal)
 
         // Must detect schema/, tools/Galaxy.SchemaGen/, and committed goldens changes.
         Assert.Contains("schema/", gateText, StringComparison.Ordinal)

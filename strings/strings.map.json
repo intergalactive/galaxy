@@ -137,6 +137,18 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
+  "S02-003": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "UnknownMethodAndRemovedConnectionPreserveTheWireId"
+  },
+  "S02-004": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
+  },
   "S02-007": {
     "sliceId": "P02.27",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -148,6 +160,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.FramedJsonRpcConnectionTests",
     "testMethod": "EarlierFramesAreAnsweredBeforeTheExactContentTypeError"
+  },
+  "S02-014": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
+  },
+  "S02-018": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "GeneratedLocalAuthorityDoesNotGrantNetworkCallersAccess"
   },
   "S02-021": {
     "sliceId": "P02.02",
@@ -238,5 +262,29 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "SharedWaitingInstructionIsStable"
+  },
+  "SX-001": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
+  },
+  "SX-002": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "UnknownMethodAndRemovedConnectionPreserveTheWireId"
+  },
+  "SX-006": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
+  },
+  "SX-009": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
   }
 }

@@ -47,6 +47,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0027](0027-generated-router-and-native-handler-registry.md) | Generated Router and Native Handler Registry | Accepted | 2026-12-18 |
 | [0028](0028-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-18 |
 | [0029](0029-wrapper-argument-parser-and-diagnostics.md) | Wrapper argument parser and diagnostics | Accepted | 2026-12-18 |
+| [0030](0030-request-pipeline-admission-and-errors.md) | Request Pipeline, Admission, and Error Mapping | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |

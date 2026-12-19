@@ -88,14 +88,14 @@ internal shared class UnixFilePermissions {
     }
 
     internal func RequirePrivateParent(handle SafeFileHandle, path string) {
-        if OperatingSystem.IsMacOS() && DarwinHasAcl(handle, true) {
+        if OperatingSystem.IsMacOS() && DarwinHasAcl(DarwinGetAcl(handle), DarwinAclCheck.Inheritable) {
             throw IOException("Cannot stage an atomic write in '$path': the directory has inheritable ACL entries.")
         }
     }
 
     internal func RejectTargetAcl(handle SafeFileHandle, path string) {
         if OperatingSystem.IsMacOS() {
-            if DarwinHasAcl(handle, false) { throw ExtendedAcl(path) }
+            if DarwinHasAcl(DarwinGetAcl(handle), DarwinAclCheck.Any) { throw ExtendedAcl(path) }
         } else {
             let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
             try {
@@ -114,7 +114,7 @@ internal shared class UnixFilePermissions {
         if OperatingSystem.IsMacOS() {
             let input = Marshal.StringToCoTaskMemUTF8(path)
             try {
-                if DarwinHasAcl(DarwinGetLinkAcl(input, 0x100), false) { throw ExtendedAcl(path) }
+                if DarwinHasAcl(DarwinGetLinkAcl(input, 0x100), DarwinAclCheck.Any) { throw ExtendedAcl(path) }
             } finally {
                 Marshal.FreeCoTaskMem(input)
             }
@@ -153,24 +153,40 @@ internal shared class UnixFilePermissions {
         }
     }
 
-    private func DarwinHasAcl(handle SafeFileHandle, inheritableOnly bool) bool ->
-        DarwinHasAcl(DarwinGetAcl(handle), inheritableOnly)
+    internal func HasUnsafeDarwinDirectoryAcl(path string) bool {
+        let input = Marshal.StringToCoTaskMemUTF8(path)
+        try {
+            // Match stat's symlink semantics: inspect the directory, not the link.
+            return DarwinHasAcl(DarwinGetFileAcl(input, 0x100), DarwinAclCheck.GrantOrInheritable)
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
 
-    private func DarwinHasAcl(acl nint, inheritableOnly bool) bool {
+    private enum DarwinAclCheck { Any, Inheritable, GrantOrInheritable }
+
+    private func DarwinHasAcl(acl nint, check DarwinAclCheck) bool {
         if acl == IntPtr.Zero {
             let error = Marshal.GetLastPInvokeError()
-            if error == 2 || error == 45 || error == 93 { return false } // ENOENT, ENOTSUP, ENOATTR
+            // Atomic writes also inspect entries that may no longer exist (ENOENT).
+            if (error == 2 && check != DarwinAclCheck.GrantOrInheritable) || error == 45 || error == 93 { return false }
             throw AclError("Cannot inspect the extended ACL", error)
         }
         if acl == IntPtr(1) { return false } // Darwin _FILESEC_REMOVE_ACL
         try {
             var selector = 0 // ACL_FIRST_ENTRY
             while DarwinGetEntry(acl, selector, out let entry) == 0 {
-                if !inheritableOnly { return true }
+                if check == DarwinAclCheck.Any { return true }
                 if DarwinGetFlags(entry, out let flags) != 0 {
                     throw AclError("Cannot inspect ACL inheritance", Marshal.GetLastPInvokeError())
                 }
                 if DarwinGetFlag(flags, (1 << 5) | (1 << 6)) != 0 { return true } // FILE_INHERIT | DIRECTORY_INHERIT
+                if check == DarwinAclCheck.GrantOrInheritable {
+                    if DarwinGetTag(entry, out let tag) != 0 {
+                        throw AclError("Cannot inspect the ACL entry type", Marshal.GetLastPInvokeError())
+                    }
+                    if tag != 2 { return true } // ACL_EXTENDED_DENY; unknown tags fail closed.
+                }
                 selector = -1 // ACL_NEXT_ENTRY
             }
             let error = Marshal.GetLastPInvokeError()
@@ -243,11 +259,17 @@ internal shared class UnixFilePermissions {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd", SetLastError: true)
     private func DarwinGetAcl(fd SafeFileHandle) nint;
 
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_file", SetLastError: true)
+    private func DarwinGetFileAcl(path nint, kind int32) nint;
+
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_link_np", SetLastError: true)
     private func DarwinGetLinkAcl(path nint, kind int32) nint;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_entry", SetLastError: true)
     private func DarwinGetEntry(acl nint, selector int32, out entry nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_tag_type", SetLastError: true)
+    private func DarwinGetTag(entry nint, out tag int32) int32;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_flagset_np", SetLastError: true)
     private func DarwinGetFlags(entry nint, out flags nint) int32;

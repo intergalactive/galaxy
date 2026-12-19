@@ -18,7 +18,8 @@ public shared class LaunchDirectory {
             } else {
                 let status = UnixFilePermissions.Read(path)
                 if (status.Mode & 0xF000) != 0x4000 { return LaunchDirectoryStatus.Missing }
-                status.User == UnixFilePermissions.EffectiveUser() && (status.Mode & 0x3F) == 0
+                status.User == UnixFilePermissions.EffectiveUser() && (status.Mode & 0x3F) == 0 &&
+                    (!OperatingSystem.IsMacOS() || !UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(path))
             }
             return if ownedAndPrivate { LaunchDirectoryStatus.Valid } else { LaunchDirectoryStatus.Unsafe }
         } catch (IOException) {

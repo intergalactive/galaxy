@@ -5,6 +5,7 @@ import Galaxy.Base.Time
 import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
+import System.Diagnostics
 import System.IO
 import System.Linq
 import System.Security.AccessControl
@@ -123,6 +124,34 @@ public class WrapperArgumentTests {
         let data = PrivateDataDirectory(temp)
         File.SetUnixFileMode(data, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead)
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
+    }
+
+    @OsTheory(TestOs.MacOS, "Needs Darwin ACLs independent of Unix mode bits.")
+    @InlineData("everyone allow read", true)
+    @InlineData("everyone deny write,file_inherit", true)
+    @InlineData("everyone deny write", false)
+    public func DarwinLaunchValidationChecksAclEvenWithPrivateMode(ace string, unsafeAcl bool) {
+        if !OperatingSystem.IsMacOS() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
+        chmod.ArgumentList.Add("+a")
+        chmod.ArgumentList.Add(ace)
+        chmod.ArgumentList.Add(data)
+        using let process = Process.Start(chmod)!!
+        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
+        Assert.Equal(0, process.ExitCode)
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data))
+
+        let args = []string{"--data-dir", data}
+        if unsafeAcl {
+            AssertError("S01-037", args,
+                "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
+        } else {
+            let (plan, diagnostic) = WrapperArguments.Parse(args)
+            Assert.Null(diagnostic)
+            Assert.NotNull(plan)
+        }
     }
 
     @OsTheory(TestOs.Windows, "Needs Windows discretionary ACLs.")

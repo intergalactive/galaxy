@@ -17,7 +17,7 @@ public class GateStressTests {
         let random = Random(seed)
         let rounds = if stressEnabled { 256 } else { 16 }
         try {
-            await using let tasks = OwnedTaskScope(ManualTimeProvider())
+            using let tasks = OwnedTaskScope(ManualTimeProvider())
             for round in 0 ... rounds {
                 let admissions = AdmissionGate()
                 await RaceCountedGate(tasks, random, () -> admissions.TryAdmit(),
@@ -89,7 +89,7 @@ public class GateStressTests {
         let random = Random(seed)
         let rounds = if stressEnabled { 512 } else { 32 }
         try {
-            await using let tasks = OwnedTaskScope(ManualTimeProvider())
+            using let tasks = OwnedTaskScope(ManualTimeProvider())
             for round in 0 ... rounds {
                 await RaceCommits(tasks, random)
             }
@@ -153,7 +153,7 @@ public class GateStressTests {
         let rounds = if stressEnabled { 512 } else { 16 }
         try {
             using let budget = CancellationTokenSource(TestLiveness.Watchdog)
-            await using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
+            using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
             for round in 0 ... rounds {
                 await RaceRefusingRetirement(tasks, random, budget.Token)
             }
@@ -209,7 +209,7 @@ public class GateStressTests {
         let rounds = if stressEnabled { 512 } else { 16 }
         try {
             using let budget = CancellationTokenSource(TestLiveness.Watchdog)
-            await using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
+            using let tasks = OwnedTaskScope(ManualTimeProvider(), budget.Token)
             for round in 0 ... rounds {
                 await RaceIdleRetirementAgainstAdmission(tasks, random, budget.Token)
             }

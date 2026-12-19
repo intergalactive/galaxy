@@ -1876,21 +1876,28 @@ public class RecursiveReadWriteLockTests {
         // 2. Wakeup arrives, then clock crosses 30 s BEFORE retry continuation re-enters monitor => MUST throw TimeoutException without acquiring.
         let clock1 = ManualTimeProvider()
         let rwExpired = RecursiveReadWriteLock.CreateSessionLock(clock1, LockOrderChecker(false))
-        let _ = await Assert.ThrowsAsync[TimeoutException](
-            () -> RetryPausedReadAsync(rwExpired, CancellationToken.None,
-                () -> clock1.Advance(TimeSpan.FromSeconds(30)))).WaitAsync(TestLiveness.Watchdog)
+        let expired = await RetryPausedReadAsync(rwExpired, CancellationToken.None,
+            () -> clock1.Advance(TimeSpan.FromSeconds(30))).WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAsync[TimeoutException](async () -> {
+            using let unexpected = await expired
+        }).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, rwExpired.TotalReadCount)
 
         // 3. Wakeup arrives, then CancellationToken is cancelled BEFORE retry continuation re-enters monitor => MUST throw OperationCanceledException without acquiring.
         let clock2 = ManualTimeProvider()
         let rwCanceled = RecursiveReadWriteLock.CreateSessionLock(clock2, LockOrderChecker(false))
         using let cts = CancellationTokenSource()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](
-            () -> RetryPausedReadAsync(rwCanceled, cts.Token, () -> cts.Cancel())).WaitAsync(TestLiveness.Watchdog)
+        let canceled = await RetryPausedReadAsync(rwCanceled, cts.Token,
+            () -> cts.Cancel()).WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            using let unexpected = await canceled
+        }).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(0, rwCanceled.TotalReadCount)
     }
 
-    private async func RetryPausedReadAsync(rw RecursiveReadWriteLock, token CancellationToken, beforeRetry Action) Task {
+    private async func RetryPausedReadAsync(
+        rw RecursiveReadWriteLock, token CancellationToken, beforeRetry Action
+    ) Task[Task[ReadLockGuard]] {
         let ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let holder = TestLiveness.RunDedicated(() -> {
@@ -1920,7 +1927,7 @@ public class RecursiveReadWriteLockTests {
             let _ = release.TrySetResult()
             await TestLiveness.RunDedicated(() -> pause.FlushAllOnCurrentThread()).WaitAsync(TestLiveness.Watchdog)
         }
-        using let unexpected = await waiter
+        return waiter
     }
 
     @ConcurrencyStressFact

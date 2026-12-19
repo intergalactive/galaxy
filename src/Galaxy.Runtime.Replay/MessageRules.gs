@@ -134,12 +134,18 @@ internal shared class MessageBlockHelper {
             }
             let _ = output.Append(text, retained, start - retained)
             retained = end
-            if output.Length > 0 && output[output.Length - 1] == '\n' && retained < text.Length && text[retained] == '\n' {
-                retained += 1
-                scannedPositions += 1
-                if output.Length > 1 && output[output.Length - 2] == '\n' && retained < text.Length && text[retained] == '\n' {
-                    retained += 1
-                    scannedPositions += 1
+            if output.Length > 0 && output[output.Length - 1] == '\n' {
+                let firstBreak = LineBreakLength(text, retained)
+                retained += firstBreak
+                scannedPositions += firstBreak
+                var previous = output.Length - 2
+                if previous >= 0 && output[previous] == '\r' {
+                    previous -= 1
+                }
+                if firstBreak > 0 && previous >= 0 && output[previous] == '\n' {
+                    let secondBreak = LineBreakLength(text, retained)
+                    retained += secondBreak
+                    scannedPositions += secondBreak
                 }
             }
             if edits != nil {
@@ -151,6 +157,13 @@ internal shared class MessageBlockHelper {
             return text
         }
         return output.Append(text, retained, text.Length - retained).ToString()
+    }
+
+    private func LineBreakLength(text string, index int32) int32 {
+        if index < text.Length && text[index] == '\n' {
+            return 1
+        }
+        return if index + 1 < text.Length && text[index] == '\r' && text[index + 1] == '\n' { 2 } else { 0 }
     }
 
     internal func StripMultipartNotices(parts List[UserPartState], tagName string) List[UserPartState]? {
@@ -569,7 +582,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             }
         } else if node is JsonObject obj {
             let kind = ReplayJson.GetStringOrEmpty(obj, "type")
-            if kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference" {
+            if ReplayJson.IsOpaqueToolPart(kind) {
                 return (node, false)
             }
             let keys = if kind == "text" { []string{"text"} } else {
@@ -584,13 +597,8 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
                 changed = changed || fieldChanged
             }
         } else if ReplayJson.TryGetString(node, out let text) {
-            if ReplayJson.TryParseJsonContainer(text, out let parsed) {
-                let (_, payloadChanged) = NormalizeMcpResult(state, parsed)
-                return if payloadChanged {
-                    (JsonValue.Create(ReplayJson.WriteCompact(parsed)), true)
-                } else { (node, false) }
-            }
-            let updated = MessageBlockHelper.OutsideMemories(text, segment -> NormalizeMcpBlocks(state, segment))
+            let updated = ReplayJson.TransformOrderedToolStrings(text, value ->
+                MessageBlockHelper.OutsideMemories(value, segment -> NormalizeMcpBlocks(state, segment)))
             if updated != text {
                 return (JsonValue.Create(updated), true)
             }
@@ -646,7 +654,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
             }
         }
         let root = if fields.TryGetValue("root-uri", out let rootUri) { rootUri } else { "" }
-        let (rootPath, aliasedRootPath) = ResolveSkillRoot(root, server, name, hashes)
+        let (rootPath, aliasedRootPath) = ResolveSkillRoot(root, server, hashes)
         return attributes.Replace(header, attribute -> {
             let value = attribute.Groups["value"]
             let updated = switch attribute.Groups["key"].Value {
@@ -670,24 +678,18 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
         uri.Success && server.Length > 0 && uri.Groups["scheme"].Value.Equals("mcp://", StringComparison.OrdinalIgnoreCase) &&
         uri.Groups["authority"].Value == server
 
-    private func ResolveSkillRoot(value string, server string, name string, hashes Dictionary[string, string]) (string, string) {
+    private func ResolveSkillRoot(value string, server string, hashes Dictionary[string, string]) (string, string) {
         let root = resourceUri.Match(value)
         if !IsServerUri(root, server) {
             return ("", "")
         }
         let spelling = root.Groups["path"].Value
         let path = if spelling.EndsWith('/') { spelling } else { spelling + "/" }
-        if hashes.Count == 0 {
+        if hashes.Count == 0 || path.Length <= 1 {
             return (path, path)
-        }
-        if path.Length <= 1 {
-            return ("", "")
         }
         let start = path.LastIndexOf('/', path.Length - 2) + 1
         let directory = path.Substring(start, path.Length - start - 1)
-        if directory != name && directory != name.Substring(name.IndexOf(':') + 1) {
-            return ("", "")
-        }
         return (path, path.Substring(0, start) + ReplaceSkillHashes(directory, hashes) + "/")
     }
 

@@ -104,7 +104,8 @@ reflection.
      unchanged. Apply memory protection after identifying JSON boundaries:
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
-     JSON boundaries still apply to notice stripping after flattening. Whole
+     JSON boundaries still apply to notice stripping after flattening, and
+     stripping treats LF and CRLF as complete line breaks. Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.
@@ -138,7 +139,9 @@ reflection.
      its aliases are not mistaken for raw IDs. Serialized wire JSON does not
      carry that provenance.
    - MCP skill aliases are allocated in ordinal object-key order (including
-     embedded JSON) and array order. Both native and JSON-text tool results
+     embedded JSON) and array order. Within nested JSON text, splice only
+     changed string values, retaining property order, duplicate keys, and
+     the spelling of untouched tokens. Both native and JSON-text tool results
      skip image, file, and tool-reference objects and visit only the `text`
      field in text parts. Where S2.18 unwraps a success envelope, only its
      payload allocates aliases; retained envelopes keep their other fields
@@ -150,8 +153,9 @@ reflection.
      beneath the base-directory header at the start of the skill body.
      Strip the leading plan marker only on the first pass.
      Aliases only change identity attributes and
-     MCP URIs under the declared skill root on that server, not other resources
-     or instructions.
+     the declared MCP skill root and its descendants on that server, even if
+     the root directory differs from the skill name. Other resources and
+     instructions stay unchanged.
      Compaction recognition checks the start of the joined user message, and
      compaction payloads already represented
      by a canonical SHA-256 digest are not hashed again.

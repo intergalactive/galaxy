@@ -41,6 +41,35 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func NestedMcpAliasesPreserveUnrelatedJsonAndDuplicateValues() {
+        let a = ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("first")))
+        let z = ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("second")))
+        let nested = "{ \"z\" : $z, \"dup\" : 1, \"a\" : [$a], \"note\" : \"\\u0041\", \"dup\" : 2 }"
+        let expected = nested.Replace(a, ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("mcp-server-0"))))
+            .Replace(z, ReplayJson.WriteCompact(JsonValue.Create(HashlessMcpBlock("mcp-server-1"))))
+        let payload = "{\"nested\":" + ReplayJson.WriteCompact(JsonValue.Create(nested)) + "}"
+        let changed = payload.Replace(" : 1,", " : 9,")
+        for encoded in []bool{false, true} {
+            let normalized = NormalizeMcpFixture(payload, encoded)
+            let content = normalized.Messages[0]!!["content"]!!
+            let obj = if encoded { JsonNode.Parse(content.GetValue[string]())!! } else { content }
+            Assert.Equal(expected, obj["nested"]!!.GetValue[string]())
+            Assert.False(ReplayRequestComparer.Compare(normalized, NormalizeMcpFixture(changed, encoded)).IsEqual)
+        }
+    }
+
+    @Fact
+    public func NoticeRemovalPreservesLineSpacingForLfAndCrlf() {
+        for newline in []string{"\n", "\r\n"} {
+            for gap in []string{newline, newline + newline} {
+                let source = "Before" + gap + "<reminder>transient</reminder>" + gap + "After"
+                let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(source))
+                Assert.Equal("Before" + gap + "After", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+            }
+        }
+    }
+
+    @Fact
     public func UnixTypedPathsAndPatchHeadersPreserveLiteralRelativeBackslashes() {
         let options = ReplayNormalizationOptions(workingDirectory: "/repo")
         for tool in []string{"view", "apply_patch"} {
@@ -553,6 +582,21 @@ public class ReplayNormalizationBehaviorTests {
         let normalized = request.Messages[0]!!["content"]!!.GetValue[string]()
         Assert.Contains("root-uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0\"", normalized, StringComparison.Ordinal)
         Assert.Contains("uri=\"mcp://mcp-server-0/work/guide-mcp-hash-0/SKILL.md\"", normalized, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func HashedMcpSkillAliasesTheDeclaredRootEvenWithADifferentDirectoryName() {
+        for (root, expected) in [](string, string){("manual", "manual"), ("manual-1234abcd", "manual-mcp-hash-0")} {
+            for inside in []bool{true, false} {
+                let uri = if inside { "mcp://srv/work/$root/SKILL.md?raw#intro" } else { "mcp://srv/work/${root}-other/SKILL.md" }
+                let block = "<skill-context source=\"mcp\" name=\"docs:guide-1234abcd\" server-id=\"srv\" " +
+                    "root-uri=\"mcp://srv/work/$root/\" uri=\"$uri\">Instructions</skill-context>"
+                let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(block)).Messages[0]!!["content"]!!.GetValue[string]()
+                let expectedUri = if inside { "mcp://mcp-server-0/work/$expected/SKILL.md?raw#intro" } else { uri }
+                Assert.Contains("root-uri=\"mcp://mcp-server-0/work/$expected/\"", normalized, StringComparison.Ordinal)
+                Assert.Contains(" uri=\"$expectedUri\"", normalized, StringComparison.Ordinal)
+            }
+        }
     }
 
     @Fact

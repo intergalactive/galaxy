@@ -159,6 +159,98 @@ internal shared class ReplayJson {
                                         decodeNestedJson bool = false) string ->
         TransformStringValuesCore(text, transform, plainTextTransform, discoverJson, if decodeNestedJson { 32 } else { -1 })
 
+    internal func IsOpaqueToolPart(kind string) bool ->
+        kind == "image_url" || kind == "image" || kind == "file" || kind == "tool_reference"
+
+    internal func TransformOrderedToolStrings(text string, transform Func[string, string], remainingDepth int32 = 32) string {
+        if remainingDepth == 0 {
+            return text
+        }
+        if !IsJsonContainer(text) {
+            return transform(text)
+        }
+        let bytes = Encoding.UTF8.GetBytes(text)
+        var reader = Utf8JsonReader(bytes.AsSpan())
+        let _ = reader.Read()
+        let tokens = List[(int32, int32, string)]()
+        CollectToolStrings(ref reader, tokens)
+        let edits = List[(int32, int32, string)]()
+        // Allocate aliases in traversal order, then splice edits in source order.
+        for (start, end, value) in tokens {
+            let updated = TransformOrderedToolStrings(value, transform, remainingDepth - 1)
+            if updated != value {
+                edits.Add((start, end, updated))
+            }
+        }
+        if edits.Count == 0 {
+            return text
+        }
+        edits.Sort((a, b) -> a.Item1.CompareTo(b.Item1))
+        using let output = MemoryStream()
+        var cursor = 0
+        for (start, end, updated) in edits {
+            output.Write(bytes, cursor, start - cursor)
+            let encoded = Encoding.UTF8.GetBytes(WriteCompact(JsonValue.Create(updated)))
+            output.Write(encoded, 0, encoded.Length)
+            cursor = end
+        }
+        output.Write(bytes, cursor, bytes.Length - cursor)
+        return Encoding.UTF8.GetString(output.ToArray())
+    }
+
+    private func CollectToolStrings(ref reader Utf8JsonReader, output List[(int32, int32, string)]) {
+        if reader.TokenType == JsonTokenType.StartArray {
+            while reader.Read() && reader.TokenType != JsonTokenType.EndArray {
+                CollectToolStrings(ref reader, output)
+            }
+        } else if reader.TokenType == JsonTokenType.StartObject {
+            var scan = reader
+            var kind = ""
+            while scan.Read() && scan.TokenType == JsonTokenType.PropertyName {
+                let isType = ReadToolString(ref scan) == "type"
+                let _ = scan.Read()
+                if isType {
+                    kind = if scan.TokenType == JsonTokenType.String { ReadToolString(ref scan) ?? "" } else { "" }
+                }
+                scan.Skip()
+            }
+            if IsOpaqueToolPart(kind) {
+                reader.Skip()
+                return
+            }
+            let properties = List[(string, List[(int32, int32, string)])]()
+            while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+                let key = ReadToolString(ref reader)
+                let _ = reader.Read()
+                if kind == "text" && key != "text" {
+                    reader.Skip()
+                    continue
+                }
+                let values = List[(int32, int32, string)]()
+                CollectToolStrings(ref reader, values)
+                if values.Count > 0 {
+                    properties.Add((key ?? "", values))
+                }
+            }
+            for property in properties.OrderBy(entry -> entry.Item1, StringComparer.Ordinal) {
+                output.AddRange(property.Item2)
+            }
+        } else if reader.TokenType == JsonTokenType.String {
+            let value = ReadToolString(ref reader)
+            if value != nil {
+                output.Add((Convert.ToInt32(reader.TokenStartIndex), Convert.ToInt32(reader.BytesConsumed), value))
+            }
+        }
+    }
+
+    private func ReadToolString(ref reader Utf8JsonReader) string? {
+        try {
+            return reader.GetString()
+        } catch (InvalidOperationException) {
+            return nil
+        }
+    }
+
     private func TransformStringValuesCore(text string, transform Func[string, string],
                                           plainTextTransform Func[string, string]?,
                                           discoverJson Action[JsonNode?]?, remainingDepth int32) string {

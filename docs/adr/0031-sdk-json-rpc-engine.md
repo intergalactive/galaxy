@@ -115,8 +115,9 @@ replaces inheritance, even when empty. An explicit memory limit overlays
 the child pipe ends and owns reaping. The spawn primitive uses
 `POSIX_SPAWN_SETPGROUP` with group zero so the child's PID is its group ID.
 It requires a resolved executable path and does not change the parent's
-working directory. Without a stdin pipe macOS explicitly preserves fd 0
-with `posix_spawn_file_actions_addinherit_np`; Linux uses `/dev/null`.
+working directory. Without a stdin pipe macOS checks fd 0 with `F_GETFD` and
+explicitly inherits it if open. If fd 0 is closed, macOS opens `/dev/null`
+for stdin, as Linux does for all launches without a stdin pipe.
 After setting up stdio, macOS uses the spawn close-on-exec default and
 Linux uses the libc close-from action when available. On musl without
 that action, descending close actions cover the hard `RLIMIT_NOFILE`
@@ -134,16 +135,14 @@ close-on-exec stdio sources. Descriptors opened concurrently without
 close-on-exec can still escape the snapshot. Hosts using legacy glibc
 should open unrelated descriptors with close-on-exec atomically.
 
-The launcher owns the stderr pump and supplies cancellation-aware read and
-echo endpoints. The pump runs on its own worker, even when either endpoint
-does its work synchronously. Once the launcher
-reports child exit or the end of the kill wait, it starts a five-second
-deadline on the injected clock. Expiration queues cancellation separately
-from disposing the owned stream, which happens exactly once. The shutdown
-wait joins the pump but not cancellation registrations or the warning logger.
-The token source stays valid until both the drain and cancellation worker
-have finished. Callback and logger failures do not turn an overrun into a
-stop error.
+The launcher supplies cancellation-aware read and echo endpoints. The drain
+runs on its own worker and disposes its stream when it exits. At child exit
+or the end of the kill wait, shutdown gives the drain five seconds on the
+injected clock to finish. Expiration queues cancellation and a warning and
+allows shutdown to return without waiting for the read, echo, cancellation
+callbacks, stream disposal, or logger. The detached token source stays valid
+until both the drain and cancellation worker finish. Failures after the
+deadline do not turn an overrun into a stop error.
 
 ## Alternatives Considered
 

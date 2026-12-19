@@ -12,7 +12,7 @@ internal class SdkStderrPump {
     private let clock TimeProvider
     private let logger ILogger?
     private let stop CancellationTokenSource = CancellationTokenSource()
-    private let interrupted TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let finished TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let drain Task
     private var cancellationWorker Task?
     private var owner int32
@@ -30,7 +30,7 @@ internal class SdkStderrPump {
         }
     }
 
-    // Both endpoints must honor cancellation; the launcher owns the input stream.
+    // The drain owns the stream; the launcher does not wait for it after the deadline.
     internal init(input Stream, echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask],
                   clock TimeProvider, logger ILogger? = nil) {
         this.input = input
@@ -44,26 +44,26 @@ internal class SdkStderrPump {
     internal async func FinishAtExitAsync() Task {
         using let timer = clock.CreateTimer(_ -> Interrupt(), nil,
             TimeSpan.FromMilliseconds(SdkTimeouts.StderrDrainMilliseconds), Timeout.InfiniteTimeSpan)
-        try {
-            await drain.ConfigureAwait(false)
-        } catch (error Exception) {
-            if !DeadlineWon() || !(error is OperationCanceledException || error is ObjectDisposedException || error is IOException) {
-                rethrow
-            }
-        } finally {
-            if DeadlineWon() {
-                await interrupted.Task.ConfigureAwait(false)
-                ReleaseTimeoutStop()
-                if let sink = logger { QueueWarning(sink) }
-            } else { stop.Dispose() }
+        let timedOut = await finished.Task.ConfigureAwait(false)
+        if timedOut {
+            if let sink = logger { QueueWarning(sink) }
         }
     }
 
     private async func DrainAsync() Task {
+        var failure Exception? = nil
         try {
+            using let owned = input
             await CopyAsync(stop.Token).ConfigureAwait(false)
-        } finally {
-            if Interlocked.CompareExchange(ref owner, Drained, 0) == 0 { input.Dispose() }
+        } catch (error Exception) {
+            failure = error
+        }
+        if Interlocked.CompareExchange(ref owner, Drained, 0) == 0 {
+            stop.Dispose()
+            if let error = failure { let _ = finished.TrySetException(error) }
+            else { let _ = finished.TrySetResult(false) }
+        } else {
+            ReleaseTimeoutStop()
         }
     }
 
@@ -77,14 +77,10 @@ internal class SdkStderrPump {
         }
     }
 
-    private func DeadlineWon() bool -> Interlocked.CompareExchange(ref owner, 0, 0) == TimedOut
-
     private func Interrupt() {
         if Interlocked.CompareExchange(ref owner, TimedOut, 0) != 0 { return }
         cancellationWorker = Task.Run(() -> CancelOnWorker())
-        try { input.Dispose() }
-        catch (Exception) { }
-        finally { let _ = interrupted.TrySetResult(true) }
+        let _ = finished.TrySetResult(true)
     }
 
     private func CancelOnWorker() {

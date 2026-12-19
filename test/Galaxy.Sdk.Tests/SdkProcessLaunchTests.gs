@@ -62,10 +62,17 @@ public class SdkProcessLaunchTests {
         }
     }
 
-    private async func RunSpawnProbeAsync(argument string, stdin string? = nil) Task {
+    @Fact
+    public async func MacChildUsesDevNullWhenTheParentHasClosedStdin() Task {
+        if OperatingSystem.IsMacOS() {
+            await RunSpawnProbeAsync("--mac-spawn-with-closed-stdin", keepStdinOpen: true)
+        }
+    }
+
+    private async func RunSpawnProbeAsync(argument string, stdin string? = nil, keepStdinOpen bool = false) Task {
         let start = ProcessStartInfo{
             FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
-            UseShellExecute: false, RedirectStandardError: true, RedirectStandardInput: stdin != nil
+            UseShellExecute: false, RedirectStandardError: true, RedirectStandardInput: stdin != nil || keepStdinOpen
         }
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"))
         start.ArgumentList.Add(argument)

@@ -8,6 +8,12 @@ class ClassifyChangesTests(unittest.TestCase):
         # A deletion is reported by git diff --name-only as the fixture's path.
         self.assertEqual((True, False), classify(["test/Fixtures/Architecture/missing-r3.md"]))
 
+    def test_publish_only_probe_fixture_change_publishes(self):
+        for path in ["test/Fixtures/ConnectionTokenProbe/Program.gs",
+                     "test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj"]:
+            with self.subTest(path=path):
+                self.assertEqual((True, True), classify([path]))
+
     def test_ordinary_docs_only_change_does_not_run_tests_or_publish(self):
         self.assertEqual((False, False), classify(["README.md", "docs/adr/README.md"]))
 

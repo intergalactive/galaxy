@@ -274,6 +274,16 @@ public class ReplayNormalizationState {
         return name
     }
 
+    internal func ExtractToolCallName(callObj JsonObject) string {
+        if callObj["function"] is JsonObject fnObj {
+            let name = ReplayJson.GetStringOrEmpty(fnObj, "name")
+            if name.Length > 0 {
+                return name
+            }
+        }
+        return if callObj["custom"] is JsonObject customObj { ReplayJson.GetStringOrEmpty(customObj, "name") } else { "" }
+    }
+
     internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true,
                                            soleText bool = false, decodeNestedJson bool = false) {
         if decodeJson && !soleText && ReplayJson.GetStringOrEmpty(msg, "role") == "user" &&
@@ -404,6 +414,15 @@ public class ReplayNormalizationState {
 
     private func ReadAgentTextPart(node JsonNode?) JsonNode? ->
         if node is JsonObject part && ReplayJson.GetStringOrEmpty(part, "type") == "text" { part["text"] } else { node }
+
+    internal func ResolveReadAgentId(id string) string {
+        let rawId = id.Trim()
+        if IsNormalizedReplay || !AgentIdMap.TryGetValue(rawId, out let alias) {
+            return id
+        }
+        let leading = id.Length - id.TrimStart().Length
+        return id.Substring(0, leading) + alias + id.Substring(leading + rawId.Length)
+    }
 
     internal func MapToolCallId(rawId string) string {
         if ToolCallIdMap.TryGetValue(rawId, out let existing) {

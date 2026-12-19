@@ -862,18 +862,48 @@ internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
     public prop Order int32 -> 25
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformToolTexts(nil, text -> {
-            if ReplayJson.TryParseJsonContainer(text, out _) {
-                return text
+        // The first pass has not yet recorded tool-call names, even for replay inputs.
+        let rawCallNames = Dictionary[string, (string, string)](StringComparer.Ordinal)
+        if state.ToolNameByCallId.Count == 0 {
+            for item in state.Messages {
+                if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "assistant" &&
+                   msg["tool_calls"] is JsonArray calls {
+                    for call in calls {
+                        if call is JsonObject obj {
+                            let id = ReplayJson.GetStringOrEmpty(obj, "id")
+                            let name = state.ExtractToolCallName(obj)
+                            if id.Length > 0 && name.Length > 0 {
+                                let first = if rawCallNames.TryGetValue(id, out let names) { names.Item1 } else { name }
+                                rawCallNames[id] = (first, name)
+                            }
+                        }
+                    }
+                }
             }
-            let trimmed = text.Trim()
-            // Trimming must not manufacture anchored protocol text.
-            if trimmed != text && (CatalogRecognizers.IsInterruption(trimmed) ||
-                (char.IsWhiteSpace(text[0]) && ReadAgentStatusHeader.IdFromResult(trimmed) != nil)) {
-                return text
+        }
+        for item in state.Messages {
+            if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
+                let (normalized, raw) = state.ResolveToolNames(msg)
+                let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
+                let readAgent = if rawCallNames.TryGetValue(callId, out let names) {
+                    names.Item1 == "read_agent" || names.Item2 == "read_agent"
+                } else { normalized == "read_agent" || raw == "read_agent" }
+                state.TransformMessageTextParts(msg, text -> TrimToolText(text, readAgent), decodeJson: false)
             }
-            return trimmed
-        }, decodeJson: false)
+        }
+    }
+
+    private func TrimToolText(text string, readAgent bool) string {
+        if ReplayJson.TryParseJsonContainer(text, out _) {
+            return text
+        }
+        let trimmed = text.Trim()
+        // Trimming must not manufacture anchored protocol text.
+        if trimmed != text && (CatalogRecognizers.IsInterruption(trimmed) ||
+            (readAgent && char.IsWhiteSpace(text[0]) && ReadAgentStatusHeader.IdFromResult(trimmed) != nil)) {
+            return text
+        }
+        return trimmed
     }
 }
 
@@ -972,7 +1002,7 @@ internal class ToolCallIdNormalizationRule : IReplayNormalizationRule {
                             if rawId.Length > 0 {
                                 let mappedId = state.MapToolCallId(rawId)
                                 callObj["id"] = JsonValue.Create(mappedId)
-                                let toolName = ExtractToolCallName(callObj)
+                                let toolName = state.ExtractToolCallName(callObj)
                                 state.RecordToolCallNames(mappedId, toolName)
                                 if toolName == "task" {
                                     let configured = ExtractTaskConfiguredName(callObj)
@@ -992,22 +1022,6 @@ internal class ToolCallIdNormalizationRule : IReplayNormalizationRule {
                 }
             }
         }
-    }
-
-    private func ExtractToolCallName(callObj JsonObject) string {
-        if callObj.TryGetPropertyValue("function", out let fnNode) && fnNode is JsonObject fnObj {
-            let name = ReplayJson.GetStringOrEmpty(fnObj, "name")
-            if name.Length > 0 {
-                return name
-            }
-        }
-        if callObj.TryGetPropertyValue("custom", out let customNode) && customNode is JsonObject customObj {
-            let name = ReplayJson.GetStringOrEmpty(customObj, "name")
-            if name.Length > 0 {
-                return name
-            }
-        }
-        return ""
     }
 
     private func ExtractTaskConfiguredName(callObj JsonObject) string {

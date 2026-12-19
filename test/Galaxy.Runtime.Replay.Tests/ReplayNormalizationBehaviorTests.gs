@@ -449,6 +449,49 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func ReadAgentPreservesTurnSeparatorsInsideMemoryBlocks() {
+        let header = "Agent completed. agent_id: ext-1, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        let memory = "<memories>\r\n[Turn 2]\r\nKeep this.\r\n</memories>"
+        let result = NormalizeReadAgentFixture(header, "[Turn 1]\r\n" + memory + "\r\n[Turn 3]\r\nDone", false)
+        let content = result.Messages[0]!!["content"]!!.GetValue[string]()
+        Assert.EndsWith("\n\n" + memory + "\r\nDone", content)
+        Assert.DoesNotContain("[Turn 1]", content)
+        Assert.DoesNotContain("[Turn 3]", content)
+    }
+
+    @Fact
+    public func ReadAgentTrimExceptionDoesNotApplyToReadAgentLookalikesFromView() {
+        let header = "Agent completed. agent_id: example, agent_type: explore, status: completed, description: Scan, elapsed: 9s, total_turns: 1"
+        let padded = "\r\n" + header + "\r\n"
+        for tool in []string{"view", "read_agent"} {
+            let prefix = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call\",\"type\":\"function\"," +
+                "\"function\":{\"name\":\"$tool\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":"
+            let raw = prefix + JsonValue.Create(padded).ToJsonString() + "}]}"
+            let result = ReplayRequestNormalizer.NormalizeJson(raw)
+            let expected = if tool == "view" { header } else { padded }
+            Assert.Equal(expected, result.Messages[1]!!["content"]!!.GetValue[string]())
+            ReplayRequestNormalizer.AssertFixedPoint(result, ReplayNormalizationOptions(), "$tool trim behavior")
+        }
+    }
+
+    @Fact
+    public func ReadAgentCanonicalizesCountersWithACommaInTheAgentAlias() {
+        let status = "Agent completed. agent_id: raw-agent, agent_type: explore, status: completed, description: Scan, elapsed: 9s, total_turns: 1"
+        let body = "Agent completed. agent_id: example, agent_type: explore, status: completed, description: Body, elapsed: 7s, total_turns: 4"
+        let content = JsonArray(JsonValue.Create(status), JsonValue.Create(body)).ToJsonString()
+        let request = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"task\",\"type\":\"function\"," +
+            "\"function\":{\"name\":\"task\",\"arguments\":\"{\\\"name\\\":\\\"Build, test\\\"}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"task\",\"content\":\"Started agent_id: raw-agent\"}," +
+            "{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$content}]}"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+        let parts = normalized.Messages[2]!!["content"]!!
+        Assert.Equal("Agent completed. agent_id: Build, test, agent_type: explore, status: completed, description: Scan, elapsed: 0s, total_turns: 0",
+            parts[0]!!.GetValue[string]())
+        Assert.Equal(body, parts[1]!!.GetValue[string]())
+        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Read-agent alias with a comma")
+    }
+
+    @Fact
     public func OnlyTaskOriginResultsDiscardRecognizedStartSentenceTails() {
         let start = AgentResultText("raw-first", true)
         let text = JsonNode.Parse(start)!!.GetValue[string]()

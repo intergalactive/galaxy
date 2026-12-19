@@ -136,10 +136,11 @@ reflection.
      read-agent results, require the catalog heading and ordered status fields
      at the start of a top-level text part, after an optional BOM. Do not
      search embedded JSON or skip leading blank lines. Discover and replace
-     the ID and normalize counters at the first matching header only;
-     without one, skip read-agent status and ID normalization. Keep quoted
-     intent text unchanged and remove
-     only standalone turn separator lines.
+     the ID and normalize counters at the first matching header only.
+     Render the alias and counters from the same raw-header parse. Without
+     a header, skip read-agent status and ID normalization. Trim other tools
+     normally, keep quoted intent text unchanged, and remove standalone turn
+     separators only outside complete memory blocks.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while
      keeping `S11-029` / `S11-030` tails verbatim.

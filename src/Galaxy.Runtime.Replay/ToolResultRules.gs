@@ -417,7 +417,7 @@ internal class ReadShellOversizedOutputRule : IReplayNormalizationRule {
 internal shared class ReadAgentStatusHeader {
     // The free-text description precedes the final ordered counter fields and may itself contain field-like text.
     private let statusFields Regex = Regex(
-        "\\A(?<identity>agent_id: (?<id>[^,\\r\\n]+), agent_type: (?<type>[^,\\r\\n]+), status: )(?<status>idle|completed|running|failed|cancelled)" +
+        "\\Aagent_id: (?<id>[^\\r\\n]+?), agent_type: (?<type>[^,\\r\\n]+), status: (?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: [^\\r\\n]*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
         "(?:, model: [^,\\s\"']+?(?=[,\\s]|\\.\\z|\\z))?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
@@ -441,19 +441,13 @@ internal shared class ReadAgentStatusHeader {
     }
 
     internal func IdFromResult(text string) string? {
-        let (_, _, fields) = MatchFields(text.Substring(0, FirstLineLength(text)))
+        let lineLength = FirstLineLength(text)
+        let (_, _, fields) = MatchFields(text.Substring(0, lineLength))
         return if fields != nil && fields.Success && !string.IsNullOrWhiteSpace(fields.Groups["id"].Value) &&
-            !string.IsNullOrWhiteSpace(fields.Groups["type"].Value) { fields.Groups["id"].Value.Trim() } else { nil }
-    }
-
-    internal func ReplaceId(text string, transform Func[string, string]) string {
-        let (_, fieldsStart, fields) = MatchFields(text.Substring(0, FirstLineLength(text)))
-        if fields == nil || !fields.Success {
-            return text
-        }
-        let id = fields.Groups["id"]
-        let start = fieldsStart + id.Index
-        return text.Substring(0, start) + transform(id.Value) + text.Substring(start + id.Length)
+            !string.IsNullOrWhiteSpace(fields.Groups["type"].Value) &&
+            !MessageBlockHelper.IntersectsMemory(MessageBlockHelper.MemoryRanges(text), 0, lineLength) {
+            fields.Groups["id"].Value.Trim()
+        } else { nil }
     }
 }
 
@@ -470,13 +464,13 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
                 let (normalizedName, rawName) = state.ResolveToolNames(msg)
                 if normalizedName == "read_agent" || rawName == "read_agent" {
-                    state.TransformReadAgentHeader(msg, text -> NormalizeReadAgentOutput(text))
+                    state.TransformReadAgentHeader(msg, text -> NormalizeReadAgentOutput(text, state))
                 }
             }
         }
     }
 
-    private func NormalizeReadAgentOutput(text string) string {
+    private func NormalizeReadAgentOutput(text string, state ReplayNormalizationState) string {
         let lineLength = ReadAgentStatusHeader.FirstLineLength(text)
         let header = text.Substring(0, lineLength)
         let body = text.Substring(lineLength)
@@ -484,14 +478,24 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
         if fields == nil || !fields.Success {
             return text
         }
+        let memories = MessageBlockHelper.MemoryRanges(text)
+        if MessageBlockHelper.IntersectsMemory(memories, 0, lineLength) {
+            return text
+        }
         let status = fields.Groups["status"].Value
         let normalizedHeader = header.Substring(0, headingStart) +
             CatalogRecognizers.NormalizeReadAgentStatusHeading(header.Substring(headingStart, fieldsStart - headingStart)) +
-            fields.Groups["identity"].Value + (if status == "idle" { "completed" } else { status }) +
+            "agent_id: " + state.ResolveReadAgentId(fields.Groups["id"].Value) +
+            ", agent_type: " + fields.Groups["type"].Value + ", status: " +
+            (if status == "idle" { "completed" } else { status }) +
             fields.Groups["description"].Value + ", elapsed: 0s, total_turns: 0" +
             fields.Groups["running"].Value + (if fields.Groups["duration"].Success { ", duration: 0s" } else { "" }) +
             CatalogRecognizers.NormalizeReadAgentStatusSuffix(fields.Groups["suffix"].Value)
-        return (normalizedHeader + turnSeparator.Replace(body, "")).Trim()
+        let normalizedBody = turnSeparator.Replace(body, match ->
+            if MessageBlockHelper.IntersectsMemory(memories, lineLength + match.Index, lineLength + match.Index + match.Length) {
+                match.Value
+            } else { "" })
+        return (normalizedHeader + normalizedBody).Trim()
     }
 }
 

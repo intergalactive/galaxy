@@ -132,7 +132,13 @@ public class OutboundFrameWriter {
     }
 
     private func RunAsync(cancellationToken CancellationToken) Task {
-        let context = enterContext?.Invoke()
+        var context IDisposable?
+        try {
+            context = enterContext?.Invoke()
+        } catch (error Exception) {
+            Fail(error)
+            rethrow
+        }
         return FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken, context)
     }
 
@@ -141,17 +147,23 @@ public class OutboundFrameWriter {
         try {
             await drain.ConfigureAwait(false)
         } catch (ex Exception) {
-            let cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
-            StopAndDiscard(cancelled ? nil : ex)
-            if cancelled { rethrow }
-            try {
-                onFatal(ex)
-            } catch (callbackFault Exception) {
-                throw AggregateException(ex, callbackFault)
+            if ex is OperationCanceledException && cancellationToken.IsCancellationRequested {
+                StopAndDiscard(nil)
+            } else {
+                Fail(ex)
             }
             rethrow
         }
         StopAndDiscard(nil)
+    }
+
+    private func Fail(error Exception) {
+        StopAndDiscard(error)
+        try {
+            onFatal(error)
+        } catch (callbackFault Exception) {
+            throw AggregateException(error, callbackFault)
+        }
     }
 
     private async func DrainAsync(cancellationToken CancellationToken) Task {

@@ -695,6 +695,19 @@ public class OwnedTaskScopeTests {
     }
 
     @Fact
+    public async func ClockAwareShutdownFromOwnedTaskRejectsBeforeLatching() Task {
+        let taskScope = OwnedTaskScope()
+        await using let cleanup = ScopeCleanup(taskScope)
+        let clock = ManualTimeProvider()
+        let handle = taskScope.Spawn(async (token) -> {
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> taskScope.ShutdownAsync(TimeSpan.Zero, clock))
+            Assert.False(taskScope.IsShuttingDown)
+            Assert.False(token.IsCancellationRequested)
+        })
+        await handle.Completion.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    @Fact
     public async func ReentrantShutdownFromOwnedTask_ThrowsInvalidOperationExceptionWithoutDeadlock() Task {
         // Regression test for Issue #4: an owned worker awaiting ShutdownAsync or DisposeAsync on
         // its own scope (including nested scopes) must be rejected immediately rather than deadlocking.

@@ -27,7 +27,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   work without consulting the timer or consumer's origin. The pump
   belongs to the engine's shared task domain. The pump and connection
   writer start without inheriting the caller's request context and install
-  the owning engine's origin before running callbacks.
+  the owning engine's origin before running callbacks. If writer context
+  setup fails, writer admission closes and the fatal callback runs.
   Engine close removes the subscription and requests shutdown. Async close
   rejects reentrancy from the pump before changing admission and joins the
   pump with the connection and session drains. The pump shutdown budget

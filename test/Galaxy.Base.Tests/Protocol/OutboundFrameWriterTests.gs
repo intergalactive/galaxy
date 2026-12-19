@@ -29,6 +29,34 @@ public class OutboundFrameWriterTests {
     }
 
     @Fact
+    public async func ContextFactoryFailureSealsAdmissionAndInvokesFatalCallback() Task {
+        await using let tasks = OwnedTaskScope()
+        let contextStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let error = InvalidOperationException("Context setup failed.")
+        let enter Func[IDisposable] = () -> {
+            contextStarted.SetResult()
+            release.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult()
+            throw error
+        }
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), InProcessFrameSink(_ -> {
+            throw InvalidOperationException("A frame reached the sink without a context.")
+        }), fatal.SetResult, enterContext: enter)
+        try {
+            await contextStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
+        } finally {
+            release.SetResult()
+        }
+        let thrown = await Assert.ThrowsAsync[InvalidOperationException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.Same(error, thrown)
+        Assert.False(writer.IsAccepting)
+        Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
+        Assert.Same(error, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+    }
+
+    @Fact
     public async func RejectedReliableFrameFaultsTheWriter() Task {
         await using let tasks = OwnedTaskScope()
         let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)

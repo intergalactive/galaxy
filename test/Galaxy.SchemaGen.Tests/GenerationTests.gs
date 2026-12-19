@@ -15,9 +15,29 @@ public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
 
     @Fact
+    public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
+        using let schema = SchemaFixture()
+        schema.Api["definitions"]!!["Normal"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"normal\"}}}")
+        schema.Api["definitions"]!!["Preview"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"required\":[\"kind\"],\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"," +
+            "\"properties\":{\"kind\":{\"const\":\"preview\"}}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"oneOf\":[" +
+            "{\"$$ref\":\"#/definitions/Normal\"},{\"$$ref\":\"#/definitions/Preview\"}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(nil, false, \"kind\", \"preview\"", router, StringComparison.Ordinal)
+        Assert.Contains("NativeParamRule(nil, false, nil, nil, true, \"sessions\")", router, StringComparison.Ordinal)
+        Assert.DoesNotContain("NativeParamRule(nil, false, \"kind\", \"normal\"", router, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse(
+        AddDefinitions(schema,
             "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":{\"$$ref\":\"external.json\"}}," +
             "\"if\":{\"properties\":{\"shadow\":{\"const\":\"tag\"}}},\"then\":{\"not\":{\"type\":\"number\"}}}," +
             "\"Holder\":{\"type\":\"object\",\"properties\":{\"direct\":{\"x-raw-json\":true,\"type\":\"string\",\"const\":\"before\"}," +
@@ -151,13 +171,14 @@ public class GenerationTests {
     @InlineData("{\"Value\":{\"type\":\"string\"}}", "Value.Value")
     @InlineData("{\"OptionalMoney\":{\"type\":\"object\"}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{\"type\":\"object\"}}", "ContractRouterTable")
+    @InlineData("{\"NativeParamRule\":{\"type\":\"object\"}}", "NativeParamRule")
     @InlineData("{\"SessionEventBuilder\":{\"type\":\"object\"}}", "SessionEventBuilder")
     @InlineData("{\"SessionEventRecordValidator\":{\"type\":\"object\"}}", "SessionEventRecordValidator")
     @InlineData("{\"SessionEventPayloadStatus\":{\"type\":\"object\"}}", "SessionEventPayloadStatus")
     @InlineData("{\"SessionEventValidationResult\":{\"type\":\"object\"}}", "SessionEventValidationResult")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse(definitions)
+        AddDefinitions(schema, definitions)
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -287,7 +308,7 @@ public class GenerationTests {
     @InlineData("JsonTypeInfo")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
+        AddDefinitions(schema, "{\"$symbol\":{\"type\":\"string\"}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -299,17 +320,22 @@ public class GenerationTests {
     public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
         using let schema = SchemaFixture()
         let names = []string{"Uri", "TimeZoneInfo"}
-        let definitions = JsonObject()
         for name in names {
-            definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")
+            schema.Api["definitions"]!![name] = JsonNode.Parse("{\"type\":\"string\"}")
         }
-        schema.Api["definitions"] = definitions
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         for name in names {
             Assert.Contains("public partial class $name {", types, StringComparison.Ordinal)
+        }
+    }
+
+    private func AddDefinitions(schema SchemaFixture, definitions string) {
+        let target = schema.Api["definitions"]!!.AsObject()
+        for definition in JsonNode.Parse(definitions)!!.AsObject() {
+            target.Add(definition.Key, definition.Value?.DeepClone())
         }
     }
 

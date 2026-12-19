@@ -17,6 +17,7 @@ public shared class ContractRouterTable {
         let result = Dictionary[(string, bool), ContractRoute]()
         result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.getSchema", true), ContractRoute("server", "runtime.getSchema", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("secrets.addFilterValues", true), ContractRoute("server", "secrets.addFilterValues", 1, "public", ContractAccess(false, false, false)))
         return result
     }
 }
@@ -32,8 +33,10 @@ public shared class ContractMetadataTable {
     public func LookupOutgoing(method string) ContractMetadata? -> entries.GetValueOrDefault((method, false))
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
+        result.Add(("connect", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result
     }
@@ -50,6 +53,7 @@ public shared class ContractExperimentalFieldsTable {
     public func LookupOutgoing(method string) IReadOnlyList[string]? -> entries.GetValueOrDefault((method, false))
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
+        result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
         return result
     }
 }

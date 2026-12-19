@@ -1,5 +1,8 @@
 package Galaxy.Runtime.Core
 
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
@@ -21,6 +24,69 @@ internal shared class RequestAdmission {
                 RequestErrorFinalization.StringData("method", method))
         }
         return nil
+    }
+
+    internal func CheckExperimental(connection ConnectionScope, route NativeContractRoute, args JsonElement) RequestErrorEnvelope? {
+        if connection.IsDirect { return nil }
+        let optedIn = if route.WireName == Handshake.Method { Handshake.RequestsOptIn(args) }
+            else { connection.HasExperimentalOptIn }
+        if !optedIn && route.Stability == "experimental" { return Experimental(route.WireName, nil) }
+        if !optedIn {
+            if let hit = FindRestricted(route.ParamRules, args, "", connection.Engine.Router, true) {
+                return Experimental(route.WireName, hit)
+            }
+        }
+        if let hit = FindRestricted(route.ParamRules, args, "", connection.Engine.Router, false) {
+            return RequestErrorEnvelope(RequestErrorCode.InvalidParams, "Invalid params: feature '$hit' is unavailable.",
+                RequestErrorFinalization.StringData("feature", hit))
+        }
+        return nil
+    }
+
+    private func FindRestricted(rules IReadOnlyList[NativeParamRule], args JsonElement, path string,
+                                router NativeRouter, experimental bool) string? {
+        for rule in rules {
+            if rule.Each {
+                if args.ValueKind == JsonValueKind.Array {
+                    for item in args.EnumerateArray() {
+                        if let hit = Restricted(rule, item, path, router, experimental) { return hit }
+                    }
+                }
+            } else if let member = rule.Member {
+                if args.ValueKind == JsonValueKind.Object && args.TryGetProperty(member, out let value) {
+                    let name = if path.Length == 0 { member } else { "$path.$member" }
+                    if let hit = Restricted(rule, value, name, router, experimental) { return hit }
+                }
+            } else if let hit = Restricted(rule, args, path, router, experimental) { return hit }
+        }
+        return nil
+    }
+
+    private func Restricted(rule NativeParamRule, value JsonElement, path string, router NativeRouter,
+                            experimental bool) string? {
+        if value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined { return nil }
+        if let tag = rule.TagKey {
+            var actual = value
+            if tag.Length > 0 && (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(tag, out actual)) {
+                return nil
+            }
+            if actual.ValueKind != JsonValueKind.String || actual.GetString() != rule.TagValue { return nil }
+        }
+        if experimental && rule.Experimental { return path }
+        if !experimental && rule.Feature != nil && !router.HasFeature(rule.Feature) { return rule.Feature }
+        return FindRestricted(rule.Children, value, path, router, experimental)
+    }
+
+    private func Experimental(method string, field string?) RequestErrorEnvelope {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("method", method)
+        if !string.IsNullOrEmpty(field) { writer.WriteString("field", field) }
+        writer.WriteEndObject()
+        writer.Flush()
+        return RequestErrorEnvelope(RequestErrorCode.ExperimentalNotEnabled, InterfaceStrings.Format("S02-013"),
+            JsonElement.Parse(buffer.WrittenSpan))
     }
 
     internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, request Request) RequestErrorEnvelope? {

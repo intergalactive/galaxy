@@ -13,6 +13,11 @@ public class ServerRpcProxy {
         this.transport = transport
     }
 
+    public func ConnectAsync(parameters ConnectParams, token CancellationToken) Task[ConnectResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.ConnectParams)
+        return ContractWire.RequestAsync(transport, "connect", payload, RpcJsonContext.Default.ConnectResult, token)
+    }
+
     public func PingAsync(parameters PingParams, token CancellationToken) Task[PingResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.PingParams)
         return ContractWire.RequestAsync(transport, "ping", payload, RpcJsonContext.Default.PingResult, token)
@@ -21,6 +26,12 @@ public class ServerRpcProxy {
     public func RuntimeGetSchemaAsync(parameters RuntimeGetSchemaParams, token CancellationToken) Task[RuntimeGetSchemaResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.RuntimeGetSchemaParams)
         return ContractWire.RequestAsync(transport, "runtime.getSchema", payload, RpcJsonContext.Default.RuntimeGetSchemaResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func SecretsAddFilterValuesAsync(parameters SecretsAddFilterValuesParams, token CancellationToken) Task[SecretsAddFilterValuesResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SecretsAddFilterValuesParams)
+        return ContractWire.RequestAsync(transport, "secrets.addFilterValues", payload, RpcJsonContext.Default.SecretsAddFilterValuesResult, token)
     }
 
     public func StatusGetAsync(parameters StatusGetParams, token CancellationToken) Task[StatusGetResult] {

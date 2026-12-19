@@ -6,6 +6,256 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+public partial class ConnectClientInfo {
+    @JsonPropertyName("editorName")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EditorName string?
+
+    @JsonPropertyName("editorVersion")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EditorVersion string?
+
+    @JsonPropertyName("extensionName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExtensionName string?
+
+    @JsonPropertyName("extensionVersion")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExtensionVersion string?
+
+    public init() {
+        EditorName = nil
+        EditorVersion = nil
+        ExtensionName = nil
+        ExtensionVersion = nil
+    }
+}
+
+@JsonConverter(typeof(ConnectTaskKindConverter))
+public partial class ConnectTaskKind {
+    public const Agent string = "agent"
+    public const Shell string = "shell"
+    public const Client string = "client"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ConnectTaskKindConverter : JsonConverter[ConnectTaskKind] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ConnectTaskKind {
+        return ConnectTaskKind(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ConnectTaskKind, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ConnectFramingConverter))
+public partial class ConnectFraming {
+    public const ContentLength string = "content-length"
+    public const Ndjson string = "ndjson"
+    public const Websocket string = "websocket"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ConnectFramingConverter : JsonConverter[ConnectFraming] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ConnectFraming {
+        return ConnectFraming(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ConnectFraming, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(RuntimeConfigurationSecretStoreConverter))
+public partial class RuntimeConfigurationSecretStore {
+    public const Memory string = "memory"
+    public const File string = "file"
+    public const EncryptedFile string = "encrypted-file"
+    public const OsKeychain string = "os-keychain"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class RuntimeConfigurationSecretStoreConverter : JsonConverter[RuntimeConfigurationSecretStore] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) RuntimeConfigurationSecretStore {
+        return RuntimeConfigurationSecretStore(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value RuntimeConfigurationSecretStore, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(RuntimeConfigurationProxyModeConverter))
+public partial class RuntimeConfigurationProxyMode {
+    public const Environment string = "environment"
+    public const Ambient string = "ambient"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class RuntimeConfigurationProxyModeConverter : JsonConverter[RuntimeConfigurationProxyMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) RuntimeConfigurationProxyMode {
+        return RuntimeConfigurationProxyMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value RuntimeConfigurationProxyMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class RuntimeConfiguration {
+    @JsonPropertyName("dataDirectory")
+    @JsonPropertyOrder(0)
+    public prop DataDirectory string
+
+    @JsonPropertyName("configSources")
+    @JsonPropertyOrder(1)
+    public prop ConfigSources List[string]?
+
+    @JsonPropertyName("secretStore")
+    @JsonPropertyOrder(2)
+    public prop SecretStore RuntimeConfigurationSecretStore?
+
+    @JsonPropertyName("proxyMode")
+    @JsonPropertyOrder(3)
+    public prop ProxyMode RuntimeConfigurationProxyMode?
+
+    @JsonPropertyName("logging")
+    @JsonPropertyOrder(4)
+    public prop Logging RuntimeLogging?
+
+    @JsonPropertyName("managedPolicySources")
+    @JsonPropertyOrder(5)
+    public prop ManagedPolicySources List[ManagedPolicySource]?
+
+    @JsonPropertyName("runtimeVersion")
+    @JsonPropertyOrder(6)
+    public prop RuntimeVersion string
+
+    @JsonPropertyName("framing")
+    @JsonPropertyOrder(7)
+    public prop Framing ConnectFraming?
+
+    @JsonPropertyName("offline")
+    @JsonPropertyOrder(8)
+    public prop Offline RuntimeOffline?
+
+    @JsonPropertyName("ownerlessSessionSeconds")
+    @JsonPropertyOrder(9)
+    public prop OwnerlessSessionSeconds int64
+
+    @JsonPropertyName("automations")
+    @JsonPropertyOrder(10)
+    public prop Automations bool
+
+    public init() {
+        DataDirectory = ""
+        ConfigSources = nil
+        SecretStore = nil
+        ProxyMode = nil
+        Logging = nil
+        ManagedPolicySources = nil
+        RuntimeVersion = ""
+        Framing = nil
+        Offline = nil
+        OwnerlessSessionSeconds = default(int64)
+        Automations = default(bool)
+    }
+}
+
+@JsonConverter(typeof(RuntimeLoggingLevelConverter))
+public partial class RuntimeLoggingLevel {
+    public const None string = "none"
+    public const Error string = "error"
+    public const Warn string = "warn"
+    public const Info string = "info"
+    public const Debug string = "debug"
+    public const Trace string = "trace"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class RuntimeLoggingLevelConverter : JsonConverter[RuntimeLoggingLevel] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) RuntimeLoggingLevel {
+        return RuntimeLoggingLevel(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value RuntimeLoggingLevel, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class RuntimeLogging {
+    @JsonPropertyName("level")
+    @JsonPropertyOrder(0)
+    public prop Level RuntimeLoggingLevel?
+
+    @JsonPropertyName("directory")
+    @JsonPropertyOrder(1)
+    public prop Directory string
+
+    @JsonPropertyName("fileLogging")
+    @JsonPropertyOrder(2)
+    public prop FileLogging bool
+
+    public init() {
+        Level = nil
+        Directory = ""
+        FileLogging = default(bool)
+    }
+}
+
+@JsonConverter(typeof(ManagedPolicySourceKindConverter))
+public partial class ManagedPolicySourceKind {
+    public const File string = "file"
+    public const Mdm string = "mdm"
+    public const Registry string = "registry"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ManagedPolicySourceKindConverter : JsonConverter[ManagedPolicySourceKind] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ManagedPolicySourceKind {
+        return ManagedPolicySourceKind(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ManagedPolicySourceKind, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class ManagedPolicySource {
+    @JsonPropertyName("kind")
+    @JsonPropertyOrder(0)
+    public prop Kind ManagedPolicySourceKind?
+
+    @JsonPropertyName("location")
+    @JsonPropertyOrder(1)
+    public prop Location string
+
+    public init() {
+        Kind = nil
+        Location = ""
+    }
+}
+
+public partial class RuntimeOffline {
+    @JsonPropertyName("enabled")
+    @JsonPropertyOrder(0)
+    public prop Enabled bool
+
+    @JsonPropertyName("allowedHosts")
+    @JsonPropertyOrder(1)
+    public prop AllowedHosts List[string]?
+
+    public init() {
+        Enabled = default(bool)
+        AllowedHosts = nil
+    }
+}
+
 public partial class JsonRpcError {
     @JsonPropertyName("code")
     @JsonPropertyOrder(0)
@@ -84,6 +334,114 @@ public partial class LifecycleDiagnostic {
 
     public init() {
         Message = ""
+    }
+}
+
+public partial class ConnectParams {
+    @JsonPropertyName("token")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Token string?
+
+    @JsonPropertyName("clientInfo")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientInfo ConnectClientInfo?
+
+    @JsonPropertyName("supportedTaskKinds")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SupportedTaskKinds List[ConnectTaskKind]?
+
+    @JsonPropertyName("encodings")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Encodings List[string]?
+
+    @JsonPropertyName("experimental")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Experimental bool?
+
+    @JsonPropertyName("purpose")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Purpose string?
+
+    public init() {
+        Token = nil
+        ClientInfo = nil
+        SupportedTaskKinds = nil
+        Encodings = nil
+        Experimental = nil
+        Purpose = nil
+    }
+}
+
+@JsonConverter(typeof(ConnectResultEncodingConverter))
+public partial class ConnectResultEncoding {
+    public const Json string = "json"
+    public const Msgpack string = "msgpack"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ConnectResultEncodingConverter : JsonConverter[ConnectResultEncoding] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ConnectResultEncoding {
+        return ConnectResultEncoding(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ConnectResultEncoding, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class ConnectResult {
+    @JsonPropertyName("ok")
+    @JsonPropertyOrder(0)
+    public prop Ok bool
+
+    @JsonPropertyName("protocolVersion")
+    @JsonPropertyOrder(1)
+    public prop ProtocolVersion int64
+
+    @JsonPropertyName("version")
+    @JsonPropertyOrder(2)
+    public prop Version string
+
+    @JsonPropertyName("taskKinds")
+    @JsonPropertyOrder(3)
+    public prop TaskKinds List[ConnectTaskKind]?
+
+    @JsonPropertyName("encoding")
+    @JsonPropertyOrder(4)
+    public prop Encoding ConnectResultEncoding?
+
+    @JsonPropertyName("framing")
+    @JsonPropertyOrder(5)
+    public prop Framing ConnectFraming?
+
+    @JsonPropertyName("features")
+    @JsonPropertyOrder(6)
+    public prop Features List[string]?
+
+    @JsonPropertyName("contractDigest")
+    @JsonPropertyOrder(7)
+    public prop ContractDigest string
+
+    @JsonPropertyName("runtimeConfiguration")
+    @JsonPropertyOrder(8)
+    public prop RuntimeConfiguration RuntimeConfiguration?
+
+    public init() {
+        Ok = default(bool)
+        ProtocolVersion = default(int64)
+        Version = ""
+        TaskKinds = nil
+        Encoding = nil
+        Framing = nil
+        Features = nil
+        ContractDigest = ""
+        RuntimeConfiguration = nil
     }
 }
 
@@ -167,6 +525,25 @@ public partial class RuntimeGetSchemaResult {
     }
 }
 
+public partial class SecretsAddFilterValuesParams {
+    @JsonPropertyName("values")
+    @JsonPropertyOrder(0)
+    public prop Values List[string]?
+
+    public init() {
+        Values = nil
+    }
+}
+
+public partial class SecretsAddFilterValuesResult {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -194,14 +571,30 @@ public partial class StatusGetResult {
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})
 @JsonSerializable(typeof(JsonElement))
+@JsonSerializable(typeof(ConnectClientInfo))
+@JsonSerializable(typeof(ConnectFraming))
+@JsonSerializable(typeof(ConnectParams))
+@JsonSerializable(typeof(ConnectResult))
+@JsonSerializable(typeof(ConnectResultEncoding))
+@JsonSerializable(typeof(ConnectTaskKind))
 @JsonSerializable(typeof(JsonRpcError))
 @JsonSerializable(typeof(LifecycleDiagnostic))
+@JsonSerializable(typeof(ManagedPolicySource))
+@JsonSerializable(typeof(ManagedPolicySourceKind))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(RequestId))
+@JsonSerializable(typeof(RuntimeConfiguration))
+@JsonSerializable(typeof(RuntimeConfigurationProxyMode))
+@JsonSerializable(typeof(RuntimeConfigurationSecretStore))
 @JsonSerializable(typeof(RuntimeGetSchemaParams))
 @JsonSerializable(typeof(RuntimeGetSchemaParamsName))
 @JsonSerializable(typeof(RuntimeGetSchemaResult))
+@JsonSerializable(typeof(RuntimeLogging))
+@JsonSerializable(typeof(RuntimeLoggingLevel))
+@JsonSerializable(typeof(RuntimeOffline))
+@JsonSerializable(typeof(SecretsAddFilterValuesParams))
+@JsonSerializable(typeof(SecretsAddFilterValuesResult))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(StatusGetParams))
 @JsonSerializable(typeof(StatusGetResult))

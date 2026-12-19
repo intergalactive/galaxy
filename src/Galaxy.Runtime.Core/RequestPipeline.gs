@@ -182,6 +182,9 @@ internal class RequestPipeline {
         if route == nil || route.EngineHandled {
             throw StructuredRequestException(RequestAdmission.Unhandled(method))
         }
+        if let refused = RequestAdmission.CheckExperimental(connection, route, args) {
+            throw StructuredRequestException(refused)
+        }
         if route.Scope == "clientSession" && (String.IsNullOrEmpty(sessionId) ||
             !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) {
             throw ArgumentException("Session callbacks require a session id and object parameters.")
@@ -276,7 +279,9 @@ internal class RequestPipeline {
         Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
         let metadata = router.FindInbound(method)
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
-        if metadata != nil {
+        if metadata != nil && !connection.IsDirect {
+            Reject(RequestStage.Admission, RequestAdmission.CheckExperimental(connection, metadata,
+                request.Message.Parameters ?? default(JsonElement)))
             Reject(RequestStage.Admission, hooks.ExperimentalGate?.Invoke(connection, request, metadata))
         }
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
@@ -290,6 +295,9 @@ internal class RequestPipeline {
             lifetime.EnterHandler(token)
             if method == ServerQueries.StatusMethod && engine.Queries != nil {
                 return engine.Queries.GetStatus(parameters, token)
+            }
+            if method == Handshake.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+                return Handshake.Connect(connection, parameters, token)
             }
             if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
                 return result.Response
@@ -404,7 +412,7 @@ internal class RequestPipeline {
                 if kind.ValueKind == JsonValueKind.String && kind.GetString() == "client" { tasksSupported = true }
             }
         }
-        connection.RecordClient(info, tasksSupported)
+        let _ = connection.RecordClient(info, tasksSupported, Handshake.RequestsOptIn(parameters))
         return result
     }
 

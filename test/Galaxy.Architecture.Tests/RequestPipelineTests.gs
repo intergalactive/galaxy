@@ -12,7 +12,9 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.IO
 import System.IO.Pipelines
+import System.Linq
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json
@@ -22,6 +24,159 @@ import System.Threading.Tasks
 import Xunit
 
 public class RequestPipelineTests {
+    @Fact
+    public async func FramedConnectReportsLaunchConfigurationAndNegotiatesConnectionState() Task {
+        let data = Path.Combine(AppContext.BaseDirectory, "handshake-data")
+        let first = Path.Combine(data, "first")
+        let second = Path.Combine(data, "second")
+        let launch = LaunchConfiguration(dataDirectory: data, configSources: []string{first, second},
+            proxyMode: ProxyMode.Ambient, logLevel: RuntimeLogLevel.Warn,
+            offline: true, offlineAllowedHosts: []string{"example.test"}, keepOwnerlessSessions: TimeSpan.FromSeconds(7),
+            automationsEnabled: true)
+        await using let engine = RuntimeHost.Process.OpenEngine(launch)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", "connect"))
+        let result = (await host.ReadAsync()).GetProperty("result")
+        Assert.True(result.GetProperty("ok").GetBoolean())
+        Assert.Equal(1, result.GetProperty("protocolVersion").GetInt32())
+        Assert.Equal(BuildIdentity.Version, result.GetProperty("version").GetString())
+        Assert.Equal("[\"agent\",\"shell\"]", result.GetProperty("taskKinds").GetRawText())
+        Assert.Equal("json", result.GetProperty("encoding").GetString())
+        Assert.Equal("ndjson", result.GetProperty("framing").GetString())
+        Assert.Equal("[]", result.GetProperty("features").GetRawText())
+        let paths = JsonSerializer.Serialize([]string{first, second})
+        let root = JsonSerializer.Serialize(data)
+        let logs = JsonSerializer.Serialize(Path.Combine(data, "logs"))
+        let version = JsonSerializer.Serialize(BuildIdentity.Version)
+        let expected = JsonElement.Parse("{\"dataDirectory\":$root,\"configSources\":$paths,\"secretStore\":\"memory\"," +
+            "\"proxyMode\":\"ambient\",\"logging\":{\"level\":\"warn\",\"directory\":$logs,\"fileLogging\":false}," +
+            "\"managedPolicySources\":[],\"runtimeVersion\":$version,\"framing\":\"content-length\"," +
+            "\"offline\":{\"enabled\":true,\"allowedHosts\":[\"example.test\"]},\"ownerlessSessionSeconds\":7,\"automations\":true}")
+        Assert.True(JsonElement.DeepEquals(expected, result.GetProperty("runtimeConfiguration")))
+        await host.SendAsync(RequestBody("2", "runtime.getSchema", "{\"name\":\"bundle\"}"))
+        Assert.Equal((await host.ReadAsync()).GetProperty("result").GetProperty("digest").GetString(),
+            result.GetProperty("contractDigest").GetString())
+
+        await host.SendAsync(RequestBody("3", "connect", "{\"purpose\":\"mcp-server\"}"))
+        let exactMessage = InterfaceStrings.Format("S02-013")
+        Assert.Equal("EXPERIMENTAL_NOT_ENABLED", exactMessage)
+        Error(await host.ReadAsync(), "3", -32020, exactMessage, "{\"method\":\"connect\",\"field\":\"purpose\"}")
+        await host.SendAsync(RequestBody("4", "connect", "{\"experimental\":true,\"purpose\":\"x\"}"))
+        Error(await host.ReadAsync(), "4", -32602, "Invalid params")
+        await host.SendAsync(RequestBody("5", "connect", "{\"clientInfo\":{\"editorName\":1}}"))
+        Error(await host.ReadAsync(), "5", -32602, "Invalid params")
+        Assert.False(connection.HasExperimentalOptIn)
+
+        await host.SendAsync(RequestBody("6", "connect", "{\"experimental\":true,\"purpose\":\"mcp-server\"," +
+            "\"clientInfo\":{\"editorName\":\"ed\",\"editorVersion\":\"unreleased\",\"extensionVersion\":\"2.4.0-rc.1\"}," +
+            "\"supportedTaskKinds\":[\"shell\",\"client\"],\"encodings\":[\"msgpack\"]}"))
+        let upgraded = (await host.ReadAsync()).GetProperty("result")
+        Assert.Equal("[\"secrets\"]", upgraded.GetProperty("features").GetRawText())
+        Assert.Equal("json", upgraded.GetProperty("encoding").GetString())
+        Assert.Equal("[\"agent\",\"shell\"]", upgraded.GetProperty("taskKinds").GetRawText())
+        let client = connection.Client!!
+        Assert.Equal("mcp-server", client.Purpose)
+        Assert.Equal[string]([]string{"shell", "client"}, client.SupportedTaskKinds!!)
+        Assert.True(client.SupportsClientTasks)
+        let identity = client.ClientInfo!!
+        Assert.Equal("ed", identity.GetProperty("editorName").GetString())
+        Assert.False(identity.TryGetProperty("editorVersion", out _))
+        Assert.Equal("2.4.0-rc.1", identity.GetProperty("extensionVersion").GetString())
+        await host.SendAsync(RequestBody("7", "connect", "{\"purpose\":\"mcp-server\"}"))
+        Error(await host.ReadAsync(), "7", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"connect\",\"field\":\"purpose\"}")
+        await host.SendAsync(RequestBody("8", "connect", "{\"experimental\":false}"))
+        Assert.Equal("[\"secrets\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
+    }
+
+    @Fact
+    public async func SecretsRpcIsGatedAndCommitsOnlyValidWholeBatchesForTheProcess() Task {
+        let process = FixtureProcess(_ -> {})
+        await using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        let filter = process.Redaction
+        let method = "secrets.addFilterValues"
+        let canary = "s3cr3t-canary"
+        let batch = "{\"values\":[\"$canary\"]}"
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", method, batch))
+        Error(await host.ReadAsync(), "1", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"secrets.addFilterValues\"}")
+        Assert.Equal(canary, filter.Redact(canary))
+        await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetProperty("ok").GetBoolean())
+        let oversized = String('x', 8193)
+        let tooMany = JsonSerializer.Serialize(Enumerable.Repeat("x", 1025).ToArray())
+        let cases = [](string, string){
+            ("{\"values\":\"x\"}", "x"),
+            ("{\"values\":[\"a\",1]}", "a"),
+            ("{\"values\":[\"first\",\"$oversized\"]}", "first"),
+            ("{\"values\":$tooMany}", "x")
+        }
+        var id = 2
+        for (invalid, untouched) in cases {
+            id++
+            await host.SendAsync(RequestBody("$id", method, invalid))
+            Error(await host.ReadAsync(), "$id", -32602, "Invalid params")
+            Assert.Equal(untouched, filter.Redact(untouched))
+        }
+        await host.SendAsync(RequestBody("7", method, batch))
+        Assert.Equal("{}", (await host.ReadAsync()).GetProperty("result").GetRawText())
+        Assert.Equal("******", filter.Redact(canary))
+        await host.FinishInputAsync()
+        Assert.False(connection.IsOpen())
+        Assert.Equal("******", filter.Redact(canary))
+    }
+
+    @Fact
+    public async func AdmissionChecksTheFirstExperimentalMemberAndAbsentMemberFeatures() Task {
+        var calls = 0
+        let method = "fixture.control"
+        let preview = "fixture.preview"
+        let rules = []NativeParamRule{
+            NativeParamRule("options", false, nil, nil, false, nil, []NativeParamRule{
+                NativeParamRule("kind", false, "", "preview", true, nil),
+                NativeParamRule("later", false, nil, nil, true, nil)
+            }),
+            NativeParamRule("requiresFeature", false, nil, nil, false, "absent-test-feature")
+        }
+        await using let engine = Open([]NativeContractRoute{
+            NativeContractRoute(method, "server", method, true, nil, ContractAccess(false, false, false),
+                "stable", "fixture", "public", false, rules),
+            NativeContractRoute(preview, "server", preview, true, nil, ContractAccess(false, false, false),
+                "experimental", "fixture-preview", "public", false),
+            Route("connect", "server")
+        }, registry -> {
+            let handle Func[JsonElement, CancellationToken, Task[JsonElement]] = (_, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            }
+            registry.RegisterServer(method, handle)
+            registry.RegisterServer(preview, handle)
+            registry.RegisterServer("connect", (_, _) -> Task.FromResult(JsonElement.Parse("{}")))
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", method, "{\"options\":{\"kind\":\"preview\",\"later\":true}}"))
+        Error(await host.ReadAsync(), "1", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"fixture.control\",\"field\":\"options.kind\"}")
+        await host.SendAsync(RequestBody("2", method, "{\"requiresFeature\":true}"))
+        Error(await host.ReadAsync(), "2", -32602, "Invalid params: feature 'absent-test-feature' is unavailable.",
+            "{\"feature\":\"absent-test-feature\"}")
+        Assert.Equal(0, calls)
+        await host.SendAsync(RequestBody("3", preview))
+        Error(await host.ReadAsync(), "3", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"fixture.preview\"}")
+        Assert.Equal(0, calls)
+        await host.SendAsync(RequestBody("4", method, "{\"options\":{\"kind\":\"normal\"},\"future\":true}"))
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
+        Assert.Equal(1, calls)
+        await host.SendAsync(RequestBody("5", "connect", "{\"experimental\":true}"))
+        Assert.Equal("{}", (await host.ReadAsync()).GetProperty("result").GetRawText())
+        await host.SendAsync(RequestBody("6", preview))
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
+        await host.SendAsync(RequestBody("7", method, "{\"options\":{\"kind\":\"preview\",\"later\":true}}"))
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
+        Assert.Equal(3, calls)
+    }
+
     @Fact
     public async func ProductionPingAndStatusUseTheEngineClockAndBuildIdentity() Task {
         let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 19, 3, 4, 5, TimeSpan.Zero).AddTicks(1234567L))
@@ -1191,6 +1346,10 @@ public class RequestPipelineTests {
 
     private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
                       hooks RequestPipelineHooks? = nil) EngineScope {
+        return FixtureProcess(register).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+    }
+
+    private func FixtureProcess(register Action[NativeHandlerRegistry]) ProcessScope {
         let registry = SeamRegistry()
         let fixture = Fixtures(register)
         registry.SessionConstruction.Register(fixture)
@@ -1200,7 +1359,7 @@ public class RequestPipelineTests {
         registry.LifecycleProvider.Register(fixture)
         registry.NativeHandlerRegistrars.Register(fixture)
         registry.Build()
-        return ProcessScope(registry).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+        return ProcessScope(registry)
     }
 
     private func RequestBody(id string, method string, args string = "{}") string ->

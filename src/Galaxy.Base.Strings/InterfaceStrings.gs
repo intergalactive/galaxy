@@ -68,6 +68,7 @@ public shared class InterfaceStrings {
         StringEntry.Alias("S02-007", StringKeys.S01_001),
         StringEntry(StringKeys.S02_008, "Unsupported Content-Type '<value>'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack",
             "", []SlotBinding{SlotBinding("value", "value")}),
+        StringEntry("S02-013", "EXPERIMENTAL_NOT_ENABLED"),
         StringEntry("S02-014", "OFFLINE"),
         StringEntry("S02-018", "<method> needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
             "", []SlotBinding{SlotBinding("method", "method")}),

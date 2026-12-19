@@ -38,7 +38,7 @@ public shared class ContractGenerator {
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire", "ContractValidation",
                 "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport",
-                "NativeContractRoute", "NativeRouterTable",
+                "NativeContractRoute", "NativeParamRule", "NativeRouterTable",
                 "OptionalMoney", "SessionEventBuilder", "SessionEventPayloadStatus", "SessionEventPersistence",
                 "SessionEventRecordValidator", "SessionEventValidationResult",
                 // Unqualified framework types referenced by ContractSupport.gs and emitted sources.
@@ -82,7 +82,7 @@ public shared class ContractGenerator {
                 ["SessionEventValidation.g.gs"] = validation,
                 ["SessionEventBuilders.g.gs"] = builders,
                 ["ContractTables.g.gs"] = sdk.Tables(),
-                ["NativeRouter.g.gs"] = NativeRouterEmitter.Emit(methods),
+                ["NativeRouter.g.gs"] = NativeRouterEmitter.Emit(methods, references),
                 ["RpcProxies.g.gs"] = sdk.Proxies(),
                 ["ClientHandlers.g.gs"] = sdk.Handlers()
             }

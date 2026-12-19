@@ -3,6 +3,28 @@ package Galaxy.Contracts
 
 import System
 import System.Collections.Generic
+import System.Linq
+
+public sealed class NativeParamRule {
+    public let Member string?
+    public let Each bool
+    public let TagKey string?
+    public let TagValue string?
+    public let Experimental bool
+    public let Feature string?
+    public let Children IReadOnlyList[NativeParamRule]
+
+    public init(member string?, each bool, tagKey string?, tagValue string?, experimental bool, feature string?,
+                children IEnumerable[NativeParamRule]? = nil) {
+        Member = member
+        Each = each
+        TagKey = tagKey
+        TagValue = tagValue
+        Experimental = experimental
+        Feature = feature
+        Children = Array.AsReadOnly(children?.ToArray() ?? Array.Empty[NativeParamRule]())
+    }
+}
 
 public sealed class NativeContractRoute {
     public let WireName string
@@ -15,10 +37,12 @@ public sealed class NativeContractRoute {
     public let Feature string
     public let Visibility string
     public let EngineHandled bool
+    public let ParamRules IReadOnlyList[NativeParamRule]
     public prop IsInbound bool -> Scope == "server" || Scope == "session"
 
     public init(wireName string, methodScope string, implementationPath string, declaresParams bool, implementationNameOverride string?,
-                access ContractAccess, stability string, feature string, visibility string, engineHandled bool) {
+                access ContractAccess, stability string, feature string, visibility string, engineHandled bool,
+                paramRules IEnumerable[NativeParamRule]? = nil) {
         WireName = wireName
         Scope = methodScope
         ImplementationPath = Array.AsReadOnly(implementationPath.Split('.'))
@@ -29,13 +53,16 @@ public sealed class NativeContractRoute {
         Feature = feature
         Visibility = visibility
         EngineHandled = engineHandled
+        ParamRules = Array.AsReadOnly(paramRules?.ToArray() ?? Array.Empty[NativeParamRule]())
     }
 }
 
 public shared class NativeRouterTable {
     public let All IReadOnlyList[NativeContractRoute] = Array.AsReadOnly([]NativeContractRoute{
+        NativeContractRoute("connect", "server", "connect", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("purpose", false, nil, nil, true, nil)})}),
         NativeContractRoute("ping", "server", "ping", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("runtime.getSchema", "server", "runtime.getSchema", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
+        NativeContractRoute("secrets.addFilterValues", "server", "secrets.addFilterValues", true, nil, ContractAccess(false, false, false), "experimental", "secrets", "public", false),
         NativeContractRoute("status.get", "server", "status.get", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true),
     })
 

@@ -147,6 +147,11 @@ internal shared class GenerationProfile {
 
     private func CheckForm(node JsonElement, file string, path string) string? {
         if SchemaRules.IsBoolean(node) {
+            if node.ValueKind == JsonValueKind.True && file == "session-events.schema.json" &&
+               path.StartsWith("/definitions/", StringComparison.Ordinal) &&
+               path.EndsWith("/additionalProperties", StringComparison.Ordinal) {
+                return nil
+            }
             return Unsupported(file, path, "boolean schema")
         }
         let objectOnly = DeclaresObjectShape(Field(node, "type"))
@@ -167,6 +172,7 @@ internal shared class GenerationProfile {
             if IsObjectApplicator(key) && !objectOnly {
                 return Unsupported(file, here, key)
             }
+            let eventDefinition = file == "session-events.schema.json" && path.StartsWith("/definitions/", StringComparison.Ordinal)
             let allowed = switch key {
                 case "type": IsType(value)
                 case "properties" or "definitions": IsSchemaMap(value)
@@ -174,7 +180,7 @@ internal shared class GenerationProfile {
                 case "minLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
                 case "format": value.ValueKind == JsonValueKind.String &&
                                value.GetString() is "date-time" or "uuid"
-                default: false
+                default: eventDefinition && IsEventKeyword(key, value, path)
             }
             if !allowed {
                 return Unsupported(file, here, key)
@@ -185,6 +191,27 @@ internal shared class GenerationProfile {
             }
         }
         return nil
+    }
+
+    private func IsEventKeyword(key string, value JsonElement, path string) bool {
+        return switch key {
+            case "$$ref": path.IndexOf('/', "/definitions/".Length) >= 0 && Pointer(value) != nil
+            case "oneOf" or "anyOf": value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
+                value.EnumerateArray().All(arm -> arm.ValueKind == JsonValueKind.Object &&
+                    (arm.GetPropertyCount() == 1 && Pointer(Field(arm, "$$ref")) != nil ||
+                     key == "anyOf" && arm.GetPropertyCount() == 1 && Text(arm, "type") == "null"))
+            case "const": value.ValueKind is JsonValueKind.String or JsonValueKind.True or JsonValueKind.False
+            case "enum": value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
+                value.EnumerateArray().All(member -> member.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+            case "items": value.ValueKind == JsonValueKind.Object
+            case "maxLength": value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let size) && size >= 0
+            case "additionalProperties": value.ValueKind is JsonValueKind.Object or JsonValueKind.True
+            case "stability" or "x-stability": value.ValueKind == JsonValueKind.String && value.GetString() is "stable" or "experimental"
+            case "visibility": value.ValueKind == JsonValueKind.String && value.GetString() is "internal" or "public"
+            case "x-type": value.ValueKind == JsonValueKind.String && value.GetString() is "decimal" or "int64" or "uint64"
+            case "x-extensible-enum": IsStringList(value)
+            default: false
+        }
     }
 
     private func IsSchema(value JsonElement) bool ->

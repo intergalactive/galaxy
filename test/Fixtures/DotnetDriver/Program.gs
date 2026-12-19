@@ -2,6 +2,7 @@ package DotnetDriverFixture
 
 import Galaxy.Conformance
 import Galaxy.Conformance.Dotnet
+import Galaxy.Conformance.Patterns
 import Galaxy.Conformance.Peer
 import System
 import System.Collections.Generic
@@ -192,23 +193,43 @@ internal class PeerInstance {
             while true {
                 let response = await reader.ReadFrameAsync(reading.Token)
                 if response.ValueKind == JsonValueKind.Undefined {
-                    throw EndOfStreamException("peer closed its output")
+                    CloseCalls(EndOfStreamException("peer closed its output"))
+                    return
                 }
-                if response.ValueKind != JsonValueKind.Object || SuiteJson.Text(response, "jsonrpc") != "2.0" {
-                    throw InvalidDataException("unexpected peer response")
-                }
-                let id = response.GetProperty("id").GetInt32()
+                let id = ResponseId(response)
                 lock calls {
                     if calls.Remove(id, out let call) {
                         let _ = call.Reply.TrySetResult(response)
                     } else if !cancelled.Remove(id) {
-                        throw InvalidDataException("unexpected peer response id $id")
+                        throw InvalidDataException("unexpected peer response ID")
                     }
                 }
             }
         } catch (e Exception) {
             CloseCalls(e)
+            if e is InvalidDataException || !reading.IsCancellationRequested ||
+               !(e is OperationCanceledException || e is IOException || e is ObjectDisposedException) {
+                rethrow
+            }
         }
+    }
+
+    private func ResponseId(response JsonElement) int32 {
+        if response.ValueKind != JsonValueKind.Object ||
+           !response.TryGetProperty("jsonrpc", out let version) || version.ValueKind != JsonValueKind.String ||
+           version.GetString() != "2.0" || response.TryGetProperty("method", out _) ||
+           !response.TryGetProperty("id", out let field) || !ExactJsonNumber.TryGetInt32(field, out let id) {
+            throw InvalidDataException("invalid peer response envelope")
+        }
+        let hasResult = response.TryGetProperty("result", out _)
+        let hasError = response.TryGetProperty("error", out let error)
+        if hasResult == hasError || (hasError &&
+           (error.ValueKind != JsonValueKind.Object || !error.TryGetProperty("code", out let code) ||
+            !ExactJsonNumber.TryGetIntegerKey(code, out _) ||
+            !error.TryGetProperty("message", out let message) || message.ValueKind != JsonValueKind.String)) {
+            throw InvalidDataException("invalid peer response envelope")
+        }
+        return id
     }
 
     private func CloseCalls(error Exception) {

@@ -57,7 +57,8 @@ Bind a [behavior interpreter](../../conformance/drivers/dotnet/CallbackBehaviorI
 per handler. Report `callback` once per invocation, including throws. Select
 nested `sequence` positions before waiting, repeating the final item. Use
 `TimeProvider.System` for `delayMs` in the executable and a manual clock in
-tests. `waitForCancel` additionally reports `callback.cancelled`. Distinguish
+tests. A selected `waitForCancel` reports `callback.cancelled` even if
+cancellation interrupts an enclosing delay. Distinguish
 a JSON `return` from permission-only `noResult` and from a session-local
 `store: "memory"` provider. Validate nested behaviors against the same
 restrictions as the [scenario schema](../../conformance/schema/scenario.schema.json).
@@ -92,8 +93,9 @@ recorded peer verdict rather than the process exit code. Cancellation or
 driver failure forces cleanup and never returns a successful stop outcome.
 Each process owns its stderr drain, reply pump and request IDs. Cancellation queues
 `$/cancelRequest` without interrupting a frame; the pump discards a late
-reply only for a cancelled ID. Stop detaches the old instance before waiting,
-so a restart cannot redirect its drain to a new process. The fixture exercises
+reply only for a cancelled ID. Malformed frames and unsolicited replies
+fail shutdown even when no RPC is pending. Stop detaches the old instance
+before waiting, so a restart cannot redirect its drain to a new process. The fixture exercises
 the [trivial wire scenario](../../conformance/selftest/scenarios/selftest-001.json)
 and interleavings without adding SDK coverage.
 The [integration tests](../../test/Galaxy.Conformance.Tests/DotnetDriverTests.gs)

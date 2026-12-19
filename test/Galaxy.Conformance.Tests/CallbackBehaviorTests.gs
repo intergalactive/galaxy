@@ -49,18 +49,22 @@ public class CallbackBehaviorTests {
         }
     }
 
-    @Fact
-    public async func OnlyWaitForCancelEmitsCallbackCancelled() Task {
+    @Theory
+    @InlineData("{\"waitForCancel\":true}")
+    @InlineData("{\"delayMs\":1000,\"then\":{\"sequence\":[{\"delayMs\":25,\"then\":{\"waitForCancel\":true}}]}}")
+    public async func OnlyWaitForCancelEmitsCallbackCancelled(behavior string) Task {
         using let stop = CancellationTokenSource()
-        let wait = Bind("hook", "{\"waitForCancel\":true}").InvokeAsync(empty, stop.Token)
-        let delayed = Bind("transform", "{\"delayMs\":25,\"then\":{\"throw\":\"never\"}}").InvokeAsync(empty, stop.Token)
+        let wait = Bind("hook", behavior).InvokeAsync(empty, stop.Token)
+        let throwing = Bind("transform", "{\"delayMs\":25,\"then\":{\"throw\":\"never\"}}").InvokeAsync(empty, stop.Token)
+        let returning = Bind("lookup", "{\"delayMs\":25,\"then\":{\"return\":null}}").InvokeAsync(empty, stop.Token)
         Assert.False(wait.IsCompleted)
         stop.Cancel()
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> wait)
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> delayed)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> throwing)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> returning)
         let lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        Assert.Equal(3, lines.Length)
-        let cancelled = SuiteJson.Parse(lines[2])
+        Assert.Equal(4, lines.Length)
+        let cancelled = SuiteJson.Parse(lines[3])
         Assert.Equal("callback.cancelled", SuiteJson.Text(cancelled, "kind"))
         Assert.Equal("hook", SuiteJson.Text(cancelled, "name"))
         Assert.False(cancelled.TryGetProperty("args", out _))

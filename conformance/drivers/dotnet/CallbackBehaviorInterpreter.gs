@@ -94,6 +94,9 @@ public class CallbackBehaviorInterpreter {
             observation = ObserveAsync("callback", args)
         }
         await observation
+        if action.TryGetProperty("waitForCancel", out _) {
+            return await WaitForCancellationAsync(delays, token)
+        }
         await DelayAsync(delays, token)
         if action.TryGetProperty("return", out let value) {
             return CallbackResult(value, false, nil)
@@ -113,7 +116,7 @@ public class CallbackBehaviorInterpreter {
                 return CallbackResult(JsonElement(), false, stores[session])
             }
         }
-        return await ReportCancellationAsync(Task.Delay(Timeout.InfiniteTimeSpan, clock, token))
+        throw InvalidOperationException("unknown callback terminal action")
     }
 
     private async func DelayAsync(delays List[int32], token CancellationToken) Task {
@@ -122,9 +125,10 @@ public class CallbackBehaviorInterpreter {
         }
     }
 
-    private async func ReportCancellationAsync(wait Task) Task[CallbackResult] {
+    private async func WaitForCancellationAsync(delays List[int32], token CancellationToken) Task[CallbackResult] {
         try {
-            await wait
+            await DelayAsync(delays, token)
+            await Task.Delay(Timeout.InfiniteTimeSpan, clock, token)
         } catch (OperationCanceledException) {
             await ObserveAsync("callback.cancelled", JsonElement())
             rethrow

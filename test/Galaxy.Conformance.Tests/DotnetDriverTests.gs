@@ -376,6 +376,22 @@ public class DotnetDriverTests {
     }
 
     @Theory
+    @InlineData("{\"stdout\":{\"text\":\"truncated header\"}}")
+    @InlineData("{\"send\":{\"method\":\"host.ping\",\"params\":{\"nonce\":\"test\"},\"as\":\"unexpected\"}}")
+    public async func UnsolicitedInvalidPeerOutputFailsShutdown(entry string) Task {
+        using let directory = TestTempDirectory("dotnet-driver-bad-reply")
+        let scenario = SuiteJson.Parse("{\"id\":\"selftest-304\",\"title\":\"invalid peer output\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\"},{\"op\":\"client.start\"}]," +
+            "\"peer\":[" + entry + ",{\"exit\":{\"code\":0}}]}")
+        let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
+        let options = PeerLaunchOptions(Exe("galaxy-conformance-peer"), bundle)
+        let result = await RunScenarioAsync(ScenarioRunner("dotnet", TimeProvider.System, options),
+                                           "galaxy-conformance-dotnet-fixture", scenario, directory.ChildPath("data"))
+        Assert.NotNull(result.Error)
+        Assert.Contains("driver exited with code 1", result.Error!!.Message, StringComparison.Ordinal)
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public async func PeerStopWaitsForReleaseOrCancellationAndClosesBothReadPipes(cancel bool) Task {

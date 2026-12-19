@@ -1,0 +1,413 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
+import Galaxy.Contracts
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Architecture.Tests")
+
+internal class RequestPipelineHooks {
+    internal prop TokenGate Func[ConnectionScope, Request, RequestErrorEnvelope?]? { get; init; }
+    internal prop ExperimentalGate Func[ConnectionScope, Request, NativeContractRoute, RequestErrorEnvelope?]? { get; init; }
+    internal prop DispatchLifecycle Func[ConnectionScope, string, JsonElement, CancellationToken, NativeResult?]? { get; init; }
+    // Lifecycle-owned leases span the native invocation; the transport still owns the request task.
+    internal prop EnterLifecycleLock Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
+    internal prop EnterSessionBarrier Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
+    internal prop OnSessionPreparation Action? { get; init; }
+    internal prop OnRejected Action[RequestRejection]? { get; init; }
+    internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
+}
+
+// Each request gets a distinct dispatch token, even when a caller reuses a wire ID.
+internal class RequestDispatch {
+    private let gate object = Object()
+    private let notifications List[ReadOnlyMemory[uint8]] = List[ReadOnlyMemory[uint8]]()
+    private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
+    private var sealedDispatch bool
+
+    internal func NotifyAfterResponse(method string, parameters JsonElement) {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WriteString("method", method)
+        if parameters.ValueKind != JsonValueKind.Undefined {
+            writer.WritePropertyName("params")
+            parameters.WriteTo(writer)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        lock gate {
+            if sealedDispatch { throw InvalidOperationException("Request dispatch has completed.") }
+            notifications.Add(buffer.WrittenMemory)
+        }
+    }
+
+    internal func RunAfterResponse(run Func[CancellationToken, Task]) {
+        lock gate {
+            if sealedDispatch { throw InvalidOperationException("Request dispatch has completed.") }
+            postWork.Add(run)
+        }
+    }
+
+    internal func CompleteAsync(request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
+                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool],
+                                token CancellationToken) Task {
+        lock gate { sealedDispatch = true }
+        if !publish(WriteResponse(request, result, error), error == nil ? notifications : nil) ||
+            error != nil { return Task.CompletedTask }
+        return RunPostWorkAsync(token)
+    }
+
+    private async func RunPostWorkAsync(token CancellationToken) Task {
+        for i in 0 ... postWork.Count {
+            await postWork[i].Invoke(token).ConfigureAwait(false)
+        }
+    }
+
+    internal func WriteResponse(request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?) ReadOnlyMemory[uint8] {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WritePropertyName("id")
+        request.WriteIdValue(writer)
+        if error != nil {
+            writer.WriteStartObject("error")
+            writer.WriteNumber("code", error.Code)
+            writer.WriteString("message", error.Message)
+            if let data = error.Data {
+                writer.WritePropertyName("data")
+                writer.WriteRawValue(data.GetRawText(), skipInputValidation: true)
+            }
+            writer.WriteEndObject()
+        } else {
+            writer.WritePropertyName("result")
+            if result.ValueKind == JsonValueKind.Undefined { writer.WriteNullValue() } else { result.WriteTo(writer) }
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return buffer.WrittenMemory
+    }
+}
+
+internal class RequestPipeline {
+    private let engine EngineScope
+    private let hooks RequestPipelineHooks
+    private let tasks OwnedTaskScope
+
+    internal init(engine EngineScope, hooks RequestPipelineHooks) {
+        this.engine = engine
+        this.hooks = hooks
+        tasks = engine.CreateOwnedTaskScope()
+    }
+
+    // The classified message transfers to this task; the writer owns its encoded copies.
+    internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
+                        token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
+        let dispatch = RequestDispatch()
+        let lifetime = InboundRequestLifetime()
+        let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
+        let own = Object.ReferenceEquals(connection.Engine, engine)
+        try {
+            if own && !connection.TryRegisterInbound(id, lifetime) {
+                let reject Func[CancellationToken, Task] = _ -> {
+                    CompleteDuplicate(request, outbound, dispatch, retained)
+                    return Task.CompletedTask
+                }
+                lifetime.Settle()
+                return tasks.Spawn(reject)
+            }
+            let work Func[CancellationToken, Task] = stop -> RunScopedAsync(connection, request, dispatch, outbound,
+                lifetime, id, own ? connection.Tasks.Token : stop, stop, token, retained)
+            if own {
+                try {
+                    return connection.Tasks.Spawn(work, lifetime.PeerToken)
+                } catch (ObjectDisposedException) {
+                    // A frame already handed off by a closing transport still needs an admission verdict.
+                }
+            }
+            return tasks.Spawn(work, token)
+        } catch (Exception) {
+            connection.RemoveInbound(id, lifetime)
+            Release(request, retained)
+            rethrow
+        }
+    }
+
+    internal func Stop() Task -> tasks.RequestDisposal()
+
+    internal func PrepareNotification(connection ConnectionScope, message Notification) Action? {
+        let value = message.Message.Parameters.GetValueOrDefault()
+        if message.Method == "$/cancelRequest" && value.ValueKind == JsonValueKind.Object &&
+            value.TryGetProperty("id", out let id) {
+            // Resolve at the reader boundary. A delayed notification must not
+            // reach a newer request that happens to reuse this id.
+            if let lifetime = connection.FindInbound(id) { return lifetime.Cancel }
+        }
+        return nil
+    }
+
+    internal func NotifyAsync(inbound InboundJsonRpcMessage, token CancellationToken) Task {
+        token.ThrowIfCancellationRequested()
+        if let message = inbound.Classification as Notification {
+            if let notify = hooks.OnNotification {
+                return notify.Invoke(message.Method, message.Message.Parameters, token)
+            }
+        }
+        return Task.CompletedTask
+    }
+
+    internal async func InvokeCallbackAsync[T](connectionId uint32, method string, args JsonElement, sessionId string?,
+        decode Func[JsonElement, T], fallback Func[CallbackFailure, T], token CancellationToken) Task[T] {
+        let connection = engine.Process.FindConnection(connectionId)
+        if connection == nil || !Object.ReferenceEquals(connection.Engine, engine) || !connection.IsOpen() {
+            throw StructuredRequestException(RequestAdmission.Inactive(connectionId))
+        }
+        let route = engine.Router.FindOutbound(method)
+        if route == nil || route.EngineHandled {
+            throw StructuredRequestException(RequestAdmission.Unhandled(method))
+        }
+        if route.Scope == "clientSession" && (String.IsNullOrEmpty(sessionId) ||
+            !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) {
+            throw ArgumentException("Session callbacks require a session id and object parameters.")
+        }
+        let reply = await connection.IssueCallback(method, args, route.Scope == "clientSession" ? sessionId : nil, token).
+            ConfigureAwait(false)
+        switch reply {
+            case result is CallbackResult {
+                try { return decode(result.Value) }
+                catch (ex JsonException) { return fallback(CallbackFailure(nil, ex, nil)) }
+            }
+            case failure is CallbackFailed { return fallback(failure.Failure) }
+            case _ { throw OutboundCallback.ClosedError() }
+        }
+    }
+
+    private func CompleteDuplicate(request Request, outbound OutboundFrameWriter, dispatch RequestDispatch,
+        retained InboundJsonRpcMessage?) {
+        try {
+            let error = RequestErrorEnvelope(RequestErrorCode.InvalidRequest, FramedJsonRpcConnection.DuplicateInFlightMessage, nil)
+            let _ = outbound.TryEnqueueReply(dispatch.WriteResponse(request.Message, default(JsonElement), error), retained, nil)
+        } finally {
+            Release(request, retained)
+        }
+    }
+
+    private func Release(request Request, retained InboundJsonRpcMessage?) {
+        if retained != nil { retained.Dispose() } else { request.Message.Dispose() }
+    }
+
+    private func RunScopedAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
+        outbound OutboundFrameWriter, lifetime InboundRequestLifetime, id (JsonValueKind, string),
+        admission CancellationToken, token CancellationToken, caller CancellationToken, retained InboundJsonRpcMessage?) Task {
+        using let hostScope = RuntimeContext.HostEventIsolationId.Push(engine.HostId)
+        using let clientScope = RuntimeContext.CurrentClientRequest.Push(connection.Client)
+        using let requestScope = RuntimeContext.Dispatch.Push(dispatch)
+        return RunAsync(connection, request, dispatch, outbound, lifetime, id, admission, token, caller, retained)
+    }
+
+    private async func RunAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
+        outbound OutboundFrameWriter, lifetime InboundRequestLifetime, id (JsonValueKind, string),
+        admission CancellationToken, token CancellationToken, caller CancellationToken, retained InboundJsonRpcMessage?) Task {
+        using let admitLink = caller.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(admission, caller) : nil
+        using let registration = caller.UnsafeRegister(_ -> lifetime.Cancel(), nil)
+        let admissionToken = admitLink?.Token ?? admission
+        var result = default(JsonElement)
+        var error RequestErrorEnvelope? = nil
+        try {
+            try {
+                result = await InvokeAsync(connection, request, lifetime, admissionToken, token).ConfigureAwait(false)
+            } catch (rejection RequestRejectedException) {
+                error = rejection.Error
+                hooks.OnRejected?.Invoke(RequestRejection(rejection.Stage, rejection.Error.Code))
+            } catch (failure Exception) {
+                if let cancel = failure as OperationCanceledException {
+                    let cancelled = if lifetime.IsAdmitting {
+                        cancel.CancellationToken == admissionToken && admissionToken.IsCancellationRequested
+                    } else {
+                        token.IsCancellationRequested ||
+                            (cancel.CancellationToken == lifetime.PeerToken && lifetime.PeerToken.IsCancellationRequested)
+                    }
+                    if cancelled {
+                        error = RequestErrorEnvelope(RequestErrorCode.RequestCancelled, InterfaceStrings.Format("SX-004", 2), nil)
+                    }
+                }
+                if error == nil {
+                    let finalized = RequestErrorFinalization.FromException(request.Method, failure)
+                    error = finalized.Error
+                    if finalized.Metric.Outcome != ErrorMetricOutcome.Structured {
+                        hooks.OnRejected?.Invoke(RequestRejection(RequestStage.Finalization, error.Code))
+                    }
+                }
+            }
+            await dispatch.CompleteAsync(request.Message, result, error,
+                (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
+                connection.Tasks.Token).ConfigureAwait(false)
+        } finally {
+            connection.RemoveInbound(id, lifetime)
+            Release(request, retained)
+        }
+    }
+
+    private func InvokeAsync(connection ConnectionScope, request Request, lifetime InboundRequestLifetime,
+        admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        let method = request.Method
+        let router = engine.Router
+        if !Object.ReferenceEquals(connection.Engine, engine) ||
+           (!connection.IsDirect && !Object.ReferenceEquals(engine.Process.FindConnection(connection.ConnectionId), connection)) ||
+           !connection.IsOpen() || connection.Tasks.IsShuttingDown {
+            throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
+        }
+        Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
+        let metadata = router.FindInbound(method)
+        Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
+        if metadata != nil {
+            Reject(RequestStage.Admission, hooks.ExperimentalGate?.Invoke(connection, request, metadata))
+        }
+        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+        admission.ThrowIfCancellationRequested()
+
+        var parameters = request.Message.Parameters ?? default(JsonElement)
+        if method == "connect" {
+            parameters = SessionPreparation.WithoutMember(parameters, "token")
+        }
+        if metadata?.EngineHandled == true {
+            lifetime.EnterHandler(token)
+            if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
+                return result.Response
+            }
+            throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+        }
+        if metadata == nil || !router.HasInboundBinding(method) {
+            throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+        }
+        if metadata.Scope == "server" {
+            lifetime.EnterHandler(token)
+            if method == "connect" {
+                return RecordClientAsync(connection, parameters, InvokeBodyAsync(connection, method, parameters, token))
+            }
+            return InvokeBodyAsync(connection, method, parameters, token)
+        }
+        return InvokeSessionAsync(connection, request, metadata, lifetime, admission, token)
+    }
+
+    private async func InvokeSessionAsync(connection ConnectionScope, request Request, metadata NativeContractRoute,
+        lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        let method = request.Method
+        Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
+        Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+        var ownedSession SessionScope? = nil
+        if metadata.Access.OwnerOnly {
+            let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
+            if publicId != nil { ownedSession = connection.FindOwningSession(publicId) }
+            if ownedSession == nil {
+                throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+            }
+        }
+        let preparation = SessionPreparation.Prepare(request, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
+        if let error = preparation.Error {
+            throw RequestRejectedException(RequestStage.Session, error)
+        }
+        let session = preparation.Session!!
+        var lease IDisposable? = nil
+        if let enter = SessionGuard(method, session.Parameters) {
+            lease = await enter.Invoke(session.Scope, admission).ConfigureAwait(false)
+        }
+        using let held = lease
+        let bound = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
+        lifetime.EnterHandler(token)
+        let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
+        return result
+    }
+
+    private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
+                                      session SessionScope, token CancellationToken) BoundRoute {
+        let method = request.Method
+        lock engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if !connection.IsOpen() {
+                throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
+            }
+            Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
+            Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+            if !engine.IsSessionLiveLocked(session) {
+                if metadata.Access.OwnerOnly {
+                    throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+                }
+                throw RequestRejectedException(RequestStage.Session, SessionPreparation.UnknownSession(method, session.PublicId))
+            }
+            let bound = engine.Router.Resolve(connection, method, session)
+            if bound == nil {
+                throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+            }
+            session.TouchActivityLocked()
+            return bound
+        }
+    }
+
+    private func SessionGuard(method string, args JsonElement) Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? {
+        if method is "session.extensions.enable" or "session.extensions.disable" or "session.extensions.reload" or
+                     "session.extensions.reconcile" or "session.plugins.reload" or "session.customizations.reload" {
+            return hooks.EnterLifecycleLock
+        }
+        if method is "session.permissions.pendingRequests" or "session.permissions.handlePendingPermissionRequest" or
+                     "session.tools.handlePendingToolCall" or "session.mcp.oauth.cancelFlow" or "session.featureFlags.read" {
+            return nil
+        }
+        if method == "session.eventLog.read" &&
+           (!args.TryGetProperty("direction", out let direction) ||
+            (direction.ValueKind == JsonValueKind.String && direction.GetString() == "forward")) &&
+           args.TryGetProperty("waitMs", out let delay) && delay.ValueKind == JsonValueKind.Number &&
+           delay.TryGetDouble(out let wait) && wait > 0.0 {
+            return nil
+        }
+        return hooks.EnterSessionBarrier
+    }
+
+    private func InvokeBodyAsync(connection ConnectionScope, method string, args JsonElement, token CancellationToken) Task[JsonElement] ->
+        InvokeResultAsync(connection.Dispatch(method, args, nil, token), method)
+
+    private func InvokeResultAsync(dispatch NativeDispatch, method string) Task[JsonElement] {
+        if let result = dispatch as NativeResult { return result.Response }
+        throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+    }
+
+    private async func RecordClientAsync(connection ConnectionScope, parameters JsonElement, pending Task[JsonElement]) Task[JsonElement] {
+        let result = await pending.ConfigureAwait(false)
+        var info JsonElement? = nil
+        if parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("clientInfo", out let value) &&
+           value.ValueKind == JsonValueKind.Object {
+            info = value
+        }
+        var tasksSupported = false
+        if result.ValueKind == JsonValueKind.Object && result.TryGetProperty("taskKinds", out let kinds) &&
+           kinds.ValueKind == JsonValueKind.Array {
+            for kind in kinds.EnumerateArray() {
+                if kind.ValueKind == JsonValueKind.String && kind.GetString() == "client" { tasksSupported = true }
+            }
+        }
+        connection.RecordClient(info, tasksSupported)
+        return result
+    }
+
+    private func Reject(stage RequestStage, error RequestErrorEnvelope?) {
+        if error != nil { throw RequestRejectedException(stage, error) }
+    }
+
+    private class RequestRejectedException : Exception {
+        internal let Stage RequestStage
+        internal let Error RequestErrorEnvelope
+        internal init(stage RequestStage, error RequestErrorEnvelope) {
+            Stage = stage
+            Error = error
+        }
+    }
+}

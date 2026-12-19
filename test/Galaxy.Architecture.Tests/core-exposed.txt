@@ -92,6 +92,9 @@ method Public Galaxy.Runtime.Core.SingleOptional`1::Lookup():Galaxy.Runtime.Core
 method Public Galaxy.Runtime.Core.SingleOptional`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.SingleRequired`1::Lookup():!0
 method Public Galaxy.Runtime.Core.SingleRequired`1::Register(!0):Void
+method Public static Galaxy.Runtime.Core.NativeHandlerErrors::ApplicationFailure(String):[System.Text.Json]System.Text.Json.JsonElement
+method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Offline(String):[System.Runtime]System.Exception
+method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Structured(Int32, String, [System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>):[System.Runtime]System.Exception
 method Public static Galaxy.Runtime.Core.RuntimeCore::CreateDefaultClock():[System.Runtime]System.TimeProvider
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
@@ -141,6 +144,7 @@ type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.LocalSessionContext : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
+type Public Galaxy.Runtime.Core.NativeHandlerErrors : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.NativeHandlerRegistry : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object

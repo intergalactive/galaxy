@@ -14,7 +14,9 @@ internal interface ISessionEventDelivery {
     func Handoff(session SessionScope);
 }
 
-internal open class SessionHost {
+public open class SessionHost {
+    internal init() {}
+
     internal open prop OwnsNativeCallbackRuntime bool -> false
     internal open prop LaunchDirectoryGrants IReadOnlyList[string] -> Array.Empty[string]()
     internal open prop BoundsEventDelivery bool -> true

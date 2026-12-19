@@ -13,19 +13,23 @@ boundary without exposing the effects owned by later features.
 ## Decision
 
 - The core session-host contract covers awaited effects, protocol callbacks,
-  broadcast request events and `host.event`. The standalone host is wired at
-  process composition. Its seven domain modules are internal beside the
-  existing protocol engine in `Galaxy.Runtime.Core`; no public Core APIs or
-  friend access are added for host wiring.
+  broadcast request events and `host.event`. Composition registers the standalone
+  host through the `HostProtocolEngine` seam (Hosting §7.3). Core resolves it
+  once per process; an absent seam uses the fall-through host. The factory
+  returns the existing seam interface without exposing session internals.
 - All 50 names have an explicit fall-through route. Effect names and
   `callerExtensionId` are internal metadata, not wire fields. Execution
   targets are runtime-native and do not enter the table.
 - A forward route uses an authenticated owning attachment in the same live
-  session and the registered outbound callback path. If multiple clients
+  session and the registered outbound callback path. Engine-owned requests are
+  registered separately from engine notifications and use the same writer and
+  reply correlation as other callbacks. If multiple clients
   declare the same capability, choose the most recent live declaration and
   never replay a request after a failed hand-off. A related request such as
-  dismissal reuses the selected attachment, not the current provider; a
-  detached and reattached connection does not revive that attachment.
+  dismissal consumes the attachment generation pinned by the prompt's request
+  ID, not the current provider. A detached and reattached connection does not
+  revive that attachment. The shell feature retires pins for operations that end
+  without a dismissal.
 - The standalone host registers the push delivery path on session adoption.
   Session delivery and process/connection host events share the existing
   per-server queue, worker and cancellation lifetime. The `session.event`

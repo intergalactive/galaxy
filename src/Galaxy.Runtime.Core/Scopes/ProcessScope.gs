@@ -1,7 +1,5 @@
 package Galaxy.Runtime.Core
 
-import Galaxy.Runtime.Core.Hosting
-
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
@@ -31,14 +29,15 @@ public class ProcessScope {
     private let beforeClosingConnections Action?
 
     public convenience init(featureHooks SeamRegistry) {
-        init(featureHooks, nil, StandaloneSessionHost())
+        init(featureHooks, nil)
     }
 
-    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?, sessionHost SessionHost? = nil) {
+    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?) {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
-        SessionHost = sessionHost ?? SessionHost()
+        let protocol = featureHooks.HostProtocolEngine.Lookup()
+        SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
     }
 

@@ -47,7 +47,7 @@ public class SessionHostTests {
 
     @Fact
     public async func OptionalHostCapabilitiesDefaultToNoWorkExceptBoundedDelivery() Task {
-        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration())
         using let session = engine.OpenSession(CancellationToken.None)
         let host = process.SessionHost
@@ -64,17 +64,54 @@ public class SessionHostTests {
     }
 
     @Fact
-    public async func ForwardedEffectUsesOnlyTheDeclaredConnectionAndAwaitsItsReply() Task {
-        let method = "fixture.prompt"
-        let capability = "fixture-capability"
+    public async func ProcessUsesTheRegisteredHostProtocolEngine() Task {
+        let host = FixtureHost()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RegisteredEngine(host)))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "from-seam")
+        let reply = await session.InvokeHostEffectAsync("emit_event", JsonElement.Parse("null"), CancellationToken.None)
+        Assert.Equal("from-seam", Assert.IsType[CallbackResult](reply).Value.GetString())
+        Assert.Same(host, process.SessionHost)
+    }
+
+    @Fact
+    public async func EngineRequestsUseCallbackCorrelationButEngineNotificationsDoNot() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            registrar: CallbackRegistration([]string{"userInput.request"})))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{
+            EngineRoute("userInput.request"),
+            EngineRoute("host.event", "clientGlobal")
+        }, clock: ManualTimeProvider())
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection, publicId: "bound")
+        let attachment = connection.FindOwningAttachment(session)!!
+        await using let peer = CallbackPeer(connection)
+        let args = JsonElement.Parse("{}")
+        let rejected = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            process.SessionHost.SendRequestAsync(attachment, "host.event", args, CancellationToken.None))
+        Assert.Equal(RequestErrorCode.MethodNotFound, rejected.Error.Code)
+        let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+            args, CancellationToken.None)
+        let frame = await peer.ReadAsync(watchdog)
+        Assert.Equal("userInput.request", frame.GetProperty("method").GetString())
+        Assert.Equal("bound", frame.GetProperty("params").GetProperty("sessionId").GetString())
+        Assert.Equal(1L, frame.GetProperty("id").GetInt64())
+        Assert.False(pending.IsCompleted)
+        await peer.ReplyAsync(frame, watchdog)
+        Assert.True(Assert.IsType[CallbackResult](await pending.WaitAsync(watchdog)).Value.GetBoolean())
+    }
+
+    @Fact
+    public async func ShellPromptAndDismissalUseThePinnedAttachmentEvenAfterAProviderChange() Task {
+        let capability = "shell-authentication"
         let effect = "shell_authentication_request"
-        let routes = SessionHostEffectRouting.Standalone.WithForward(effect, capability, method)
-        let host = StandaloneSessionHost(routes)
-        let process = ProcessScope(CallbackRegistry(method), nil, host)
-        let route = NativeContractRoute(method, "clientSession", method, true, nil,
-            ContractAccess(false, false, false), "stable", "fixture", "public", false)
-        await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{route},
-            clock: ManualTimeProvider())
+        let cancelEffect = "shell_authentication_cancel"
+        let host = StandaloneSessionHost(SessionHostEffectRouting.Standalone.WithShellAuthentication())
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host,
+            CallbackRegistration([]string{"shellAuthentication.request", "shellAuthentication.cancel"})))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{
+            EngineRoute("shellAuthentication.request"), EngineRoute("shellAuthentication.cancel")
+        }, clock: ManualTimeProvider())
         using let first = engine.OpenConnection(authenticated: true)
         using let second = engine.OpenConnection(authenticated: true)
         using let session = engine.OpenSession(CancellationToken.None, owner: first, publicId: "bound")
@@ -82,32 +119,44 @@ public class SessionHostTests {
         using let alternate = second.AttachSession(session)
         await using let provider = CallbackPeer(first)
         await using let other = CallbackPeer(second)
-        let args = JsonElement.Parse("{\"sessionId\":\"spoofed\",\"question\":\"continue?\"}")
+        let args = JsonElement.Parse("{\"requestId\":\"one\",\"sessionId\":\"spoofed\",\"prompt\":\"continue?\"}")
         await AssertFallThrough(() -> session.InvokeHostEffectAsync(effect, args, CancellationToken.None))
         host.DeclareCapability(original, capability)
         let pending = session.InvokeHostEffectAsync(effect, args, CancellationToken.None, "test-extension")
         let callback = await provider.ReadAsync(watchdog)
-        Assert.Equal(method, callback.GetProperty("method").GetString())
+        Assert.Equal("shellAuthentication.request", callback.GetProperty("method").GetString())
         Assert.Equal("bound", callback.GetProperty("params").GetProperty("sessionId").GetString())
-        Assert.Equal("continue?", callback.GetProperty("params").GetProperty("question").GetString())
+        Assert.Equal("continue?", callback.GetProperty("params").GetProperty("prompt").GetString())
         Assert.False(callback.GetProperty("params").TryGetProperty("callerExtensionId", out _))
         Assert.False(pending.IsCompleted)
-        Assert.True(second.RequestOutput.TryEnqueue(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.barrier\"}")))
-        Assert.Equal("fixture.barrier", (await other.ReadAsync(watchdog)).GetProperty("method").GetString())
+        await AssertNoPriorFrame(second, other)
 
         host.DeclareCapability(alternate, capability)
         await provider.ReplyAsync(callback, watchdog)
         let result = Assert.IsType[CallbackResult](await pending.WaitAsync(watchdog))
         Assert.True(result.Value.GetBoolean())
 
-        let dismissal = host.SendRequestAsync(original, method, JsonElement.Parse("{}"), CancellationToken.None)
-        await provider.ReplyAsync(await provider.ReadAsync(watchdog), watchdog)
+        let dismissal = session.InvokeHostEffectAsync(cancelEffect, JsonElement.Parse("{\"requestId\":\"one\"}"),
+            CancellationToken.None)
+        let dismissalFrame = await provider.ReadAsync(watchdog)
+        Assert.Equal("shellAuthentication.cancel", dismissalFrame.GetProperty("method").GetString())
+        Assert.Equal("one", dismissalFrame.GetProperty("params").GetProperty("requestId").GetString())
+        await AssertNoPriorFrame(second, other)
+        await provider.ReplyAsync(dismissalFrame, watchdog)
         let _ = Assert.IsType[CallbackResult](await dismissal.WaitAsync(watchdog))
-        original.Dispose()
-        using let _ = first.AttachSession(session)
+
+        let next = JsonElement.Parse("{\"requestId\":\"two\"}")
+        let secondPrompt = session.InvokeHostEffectAsync(effect, next, CancellationToken.None)
+        await other.ReplyAsync(await other.ReadAsync(watchdog), watchdog)
+        let _ = await secondPrompt.WaitAsync(watchdog)
+        alternate.Dispose()
+        using let replacement = second.AttachSession(session)
+        host.DeclareCapability(replacement, capability)
         let closed = await Assert.ThrowsAsync[StructuredRequestException](() ->
-            host.SendRequestAsync(original, method, JsonElement.Parse("{}"), CancellationToken.None))
+            session.InvokeHostEffectAsync(cancelEffect, next, CancellationToken.None))
         Assert.Equal(RequestErrorCode.ConnectionInactive, closed.Error.Code)
+        await AssertNoPriorFrame(first, provider)
+        await AssertNoPriorFrame(second, other)
     }
 
     @Fact
@@ -173,21 +222,27 @@ public class SessionHostTests {
         Assert.Equal("Session host effect not implemented.", error.Error.Message)
     }
 
-    private func CallbackRegistry(method string) SeamRegistry {
-        let registry = SeamRegistry()
-        let sessions = FixtureHooks()
-        registry.SessionConstruction.Register(sessions)
-        registry.SessionControl.Register(sessions)
-        registry.NativeSessionExecution.Register(sessions)
-        registry.MethodInvocation.Register(sessions)
-        registry.LifecycleProvider.Register(sessions)
-        registry.NativeHandlerRegistrars.Register(CallbackRegistration(method))
-        registry.Build()
-        return registry
+    private func EngineRoute(method string, methodScope string = "clientSession") NativeContractRoute ->
+        NativeContractRoute(method, methodScope, method, true, nil,
+            ContractAccess(false, false, false), "stable", "fixture", "public", true)
+
+    private async func AssertNoPriorFrame(connection ConnectionScope, peer CallbackPeer) Task {
+        Assert.True(connection.RequestOutput.TryEnqueue(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.barrier\"}")))
+        Assert.Equal("fixture.barrier", (await peer.ReadAsync(watchdog)).GetProperty("method").GetString())
     }
 
-    private class FixtureHooks : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation, ILifecycleProvider {
+    private class RegisteredEngine : IHostProtocolEngine {
+        private let host SessionHost
+        internal init(host SessionHost) { this.host = host }
         public prop FeatureId string -> "fixture"
+        public func CreateSessionHost() SessionHost -> host
+    }
+
+    private class FixtureHost : SessionHost {
+        internal init() {}
+        internal override func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
+                                           token CancellationToken) Task[CallbackReply] ->
+            Task.FromResult[CallbackReply](CallbackResult(JsonElement.Parse("\"${request.SessionId}\"")))
     }
 
     private class SessionDelivery : ISessionEventDelivery {
@@ -198,10 +253,13 @@ public class SessionHostTests {
     }
 
     private class CallbackRegistration : INativeHandlerRegistrar {
-        private let method string
         public prop FeatureId string -> "fixture"
-        internal init(method string) { this.method = method }
-        public func RegisterNativeHandlers(registry NativeHandlerRegistry) -> registry.RegisterOutbound("clientSession", method)
+        public func RegisterNativeHandlers(registry NativeHandlerRegistry) {
+            for method in Methods { registry.RegisterEngineRequest("clientSession", method) }
+        }
+
+        private let Methods []string
+        internal init(methods []string) { Methods = methods }
     }
 
     private class CallbackPeer : IAsyncDisposable {
@@ -236,5 +294,25 @@ public class SessionHostTests {
                 if connection.IsOpen() { rethrow }
             }
         }
+    }
+}
+
+internal shared class HostScopeFixture {
+    internal func CreateRegistry(host IHostProtocolEngine? = nil, registrar INativeHandlerRegistrar? = nil) SeamRegistry {
+        let registry = SeamRegistry()
+        let sessions = FixtureHooks()
+        registry.SessionConstruction.Register(sessions)
+        registry.SessionControl.Register(sessions)
+        registry.NativeSessionExecution.Register(sessions)
+        registry.MethodInvocation.Register(sessions)
+        registry.LifecycleProvider.Register(sessions)
+        if host != nil { registry.HostProtocolEngine.Register(host) }
+        if registrar != nil { registry.NativeHandlerRegistrars.Register(registrar) }
+        registry.Build()
+        return registry
+    }
+
+    private class FixtureHooks : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation, ILifecycleProvider {
+        public prop FeatureId string -> "fixture"
     }
 }

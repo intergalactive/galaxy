@@ -8,6 +8,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal enum SessionHostEffectDomain { Lifecycle, SessionFs, Mcp, Model, Content, Extensions, Transport }
+internal enum ShellPromptPhase { None, Request, Dismissal }
 
 internal abstract class SessionHostEffectRoute {
     internal let Domain SessionHostEffectDomain
@@ -21,10 +22,13 @@ internal sealed class FallThroughEffect : SessionHostEffectRoute {
 internal sealed class ForwardEffect : SessionHostEffectRoute {
     internal let Capability string
     internal let Method string
+    internal let ShellPrompt ShellPromptPhase
 
-    internal init(domain SessionHostEffectDomain, capability string, method string) : base(domain) {
+    internal init(domain SessionHostEffectDomain, capability string, method string,
+                  shellPrompt ShellPromptPhase = ShellPromptPhase.None) : base(domain) {
         Capability = capability
         Method = method
+        ShellPrompt = shellPrompt
     }
 }
 
@@ -69,9 +73,23 @@ internal sealed class SessionHostEffectRouting {
         routes.TryGetValue(name, out let route) ? route : nil
 
     internal func WithForward(name string, capability string, method string) SessionHostEffectRouting {
+        if name is "shell_authentication_request" or "shell_authentication_cancel" {
+            throw ArgumentException("Shell authentication requires paired forwarding routes.", nameof(name))
+        }
         let current = Find(name) ?? throw ArgumentException("Unknown session host effect.", nameof(name))
         let entries = Dictionary[string, SessionHostEffectRoute](routes, StringComparer.Ordinal)
         entries[name] = ForwardEffect(current.Domain, capability, method)
+        return SessionHostEffectRouting(entries)
+    }
+
+    internal func WithShellAuthentication() SessionHostEffectRouting {
+        let entries = Dictionary[string, SessionHostEffectRoute](routes, StringComparer.Ordinal)
+        let domain = SessionHostEffectDomain.Transport
+        let capability = "shell-authentication"
+        entries["shell_authentication_request"] = ForwardEffect(domain, capability, "shellAuthentication.request",
+            ShellPromptPhase.Request)
+        entries["shell_authentication_cancel"] = ForwardEffect(domain, capability, "shellAuthentication.cancel",
+            ShellPromptPhase.Dismissal)
         return SessionHostEffectRouting(entries)
     }
 }

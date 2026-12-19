@@ -184,23 +184,23 @@ internal class RequestPipeline {
                 try { return decode(result.Value) }
                 catch (ex JsonException) { return fallback(CallbackFailure(nil, ex, nil)) }
             }
-                    case failure is CallbackFailed { return fallback(failure.Failure) }
-                    case _ { throw OutboundCallback.ClosedError() }
-                }
-            }
+            case failure is CallbackFailed { return fallback(failure.Failure) }
+            case _ { throw OutboundCallback.ClosedError() }
+        }
+    }
 
-            internal func SendCallbackAsync(connection ConnectionScope, method string, args JsonElement, sessionId string?,
-                                            token CancellationToken, target SessionAttachment? = nil) Task[CallbackReply] {
-                let route = engine.Router.FindOutbound(method)
-                if route == nil || route.EngineHandled {
-                    throw StructuredRequestException(RequestAdmission.Unhandled(method))
-                }
-                if route.Scope == "clientSession" && (String.IsNullOrEmpty(sessionId) ||
-                    !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) {
-                    throw ArgumentException("Session callbacks require a session id and object parameters.")
-                }
-                return connection.IssueCallback(method, args, route.Scope == "clientSession" ? sessionId : nil, token, target)
-            }
+    internal func SendCallbackAsync(connection ConnectionScope, method string, args JsonElement, sessionId string?,
+                                    token CancellationToken, target SessionAttachment? = nil) Task[CallbackReply] {
+        let route = engine.Router.FindOutboundRequest(method)
+        if route == nil {
+            throw StructuredRequestException(RequestAdmission.Unhandled(method))
+        }
+        if route.Scope == "clientSession" && (String.IsNullOrEmpty(sessionId) ||
+            !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) {
+            throw ArgumentException("Session callbacks require a session id and object parameters.")
+        }
+        return connection.IssueCallback(method, args, route.Scope == "clientSession" ? sessionId : nil, token, target)
+    }
 
     private func CompleteDuplicate(request Request, outbound OutboundFrameWriter, dispatch RequestDispatch,
         retained InboundJsonRpcMessage?) {

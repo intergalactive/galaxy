@@ -3,12 +3,14 @@ package Galaxy.Runtime.Core.Hosting
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class StandaloneSessionHost : SessionHost {
+internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     shared {
         private let capabilityKey ScopeKey[CapabilityConnections] = ScopeKey[CapabilityConnections]()
+        private let shellPromptsKey ScopeKey[ShellPrompts] = ScopeKey[ShellPrompts]()
     }
 
     private let routes SessionHostEffectRouting
@@ -16,6 +18,9 @@ internal sealed class StandaloneSessionHost : SessionHost {
     internal init(routes SessionHostEffectRouting? = nil) {
         this.routes = routes ?? SessionHostEffectRouting.Standalone
     }
+
+    public prop FeatureId string -> "standalone"
+    public func CreateSessionHost() SessionHost -> this
 
     internal override func SessionRouteRegistered(session SessionScope) {
         // The per-engine pump already drains both P02.09 queues. Register its push handoff, not another worker.
@@ -49,6 +54,9 @@ internal sealed class StandaloneSessionHost : SessionHost {
         }
         switch routes.Find(request.Effect) {
             case route is ForwardEffect {
+                if route.ShellPrompt != ShellPromptPhase.None {
+                    return await ForwardShellPromptAsync(session, route, request.Params, token).ConfigureAwait(false)
+                }
                 let target = FindCapability(session, route.Capability) ?? throw FallThrough()
                 return await SendRequestAsync(target, route.Method, request.Params, token).ConfigureAwait(false)
             }
@@ -56,6 +64,37 @@ internal sealed class StandaloneSessionHost : SessionHost {
                 return await route.InvokeAsync(session, request, token).ConfigureAwait(false)
             }
             case _ { throw FallThrough() }
+        }
+    }
+
+    private func ForwardShellPromptAsync(session SessionScope, route ForwardEffect, args JsonElement,
+                                        token CancellationToken) Task[CallbackReply] {
+        if args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("requestId", out let value) ||
+            value.ValueKind != JsonValueKind.String || String.IsNullOrEmpty(value.GetString()) {
+            throw ArgumentException("Shell authentication requires a request id.", nameof(args))
+        }
+        let id = value.GetString()!!
+        let slot = session.State.Get(shellPromptsKey)
+        if route.ShellPrompt == ShellPromptPhase.Dismissal {
+            let target = if slot.TryGet(out let bindings) { bindings.Take(id) } else { nil }
+            return SendRequestAsync(target ?? throw OutboundCallback.ClosedError(), route.Method, args, token)
+        }
+
+        let selected = FindCapability(session, route.Capability) ?? throw FallThrough()
+        let prompts = slot.HasValue ? slot.Value : slot.GetOrSet(ShellPrompts())
+        // The attachment object is the generation checked at writer hand-off. Publish it
+        // before issue, and don't let dismissal overtake the synchronous enqueue.
+        lock prompts.Gate {
+            if !prompts.Pending.TryAdd(id, WeakReference[SessionAttachment](selected)) {
+                throw InvalidOperationException("The shell authentication request id is already pending.")
+            }
+            return SendRequestAsync(selected, route.Method, args, token)
+        }
+    }
+
+    internal func ForgetShellPrompt(session SessionScope, requestId string) {
+        if session.State.Get(shellPromptsKey).TryGet(out let prompts) {
+            let _ = prompts.Take(requestId)
         }
     }
 
@@ -73,13 +112,24 @@ internal sealed class StandaloneSessionHost : SessionHost {
         }
     }
 
-    // The returned attachment pins the exact provider generation. A dismissal can use it with
-    // SendRequestAsync instead of resolving the capability again.
-    internal func FindCapability(session SessionScope, capability string) SessionAttachment? {
+    private func FindCapability(session SessionScope, capability string) SessionAttachment? {
         lock session.Engine.SessionGate {
             if !session.Engine.IsSessionLiveLocked(session) { return nil }
             let slot = session.State.Get(capabilityKey)
             return slot.HasValue ? slot.Value.Find(capability) : nil
+        }
+    }
+
+    private class ShellPrompts {
+        internal let Gate object = Object()
+        internal let Pending Dictionary[string, WeakReference[SessionAttachment]] =
+            Dictionary[string, WeakReference[SessionAttachment]](StringComparer.Ordinal)
+
+        internal func Take(id string) SessionAttachment? {
+            lock Gate {
+                if Pending.Remove(id, out let found) && found.TryGetTarget(out let target) { return target }
+                return nil
+            }
         }
     }
 

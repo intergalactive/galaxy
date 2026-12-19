@@ -1283,7 +1283,7 @@ public class HostEventTests {
     private func NextOffer(host SessionHostRegistration) Task[SessionHostDelivery] ->
         host.Offers!!.ReadAsync().AsTask().WaitAsync(watchdog)
 
-    private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil)
+    private func NewProcess() ProcessScope -> ProcessScope(HostScopeFixture.CreateRegistry())
 
     private async func PumpBarrier(engine EngineScope) Task {
         using let _ = engine.HostEvents.EnterOrigin()

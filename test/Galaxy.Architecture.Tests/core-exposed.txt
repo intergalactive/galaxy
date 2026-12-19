@@ -98,6 +98,9 @@ method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Offline(String):[S
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Structured(Int32, String, [System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>):[System.Runtime]System.Exception
 method Public static Galaxy.Runtime.Core.RuntimeCore::CreateDefaultClock():[System.Runtime]System.TimeProvider
 method Public static Galaxy.Runtime.Core.RuntimeCore::CreateStandaloneHostProtocolEngine():Galaxy.Runtime.Core.IHostProtocolEngine
+method Public static Galaxy.Runtime.Core.RuntimeCore::HasRegisteredDiagnosticSecret(Galaxy.Runtime.Core.ProcessScope, String):Boolean
+method Public static Galaxy.Runtime.Core.RuntimeCore::OpenStandaloneLogging(Galaxy.Runtime.Core.ProcessScope, String, String, [System.Runtime]System.Nullable`1<[Galaxy.Base]Galaxy.Base.Configuration.RuntimeLogLevel>, [System.Runtime]System.IO.TextWriter, [System.Runtime]System.TimeProvider):[System.Runtime]System.Func`1<[System.Runtime]System.Threading.Tasks.Task>
+method Public static Galaxy.Runtime.Core.RuntimeCore::RedactDiagnostic(Galaxy.Runtime.Core.ProcessScope, String):String
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
 property Galaxy.Runtime.Core.IExecutionTarget::Kind():String

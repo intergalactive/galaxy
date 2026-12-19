@@ -114,7 +114,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         await settlements.RetireAsync(CancellationToken.None).ConfigureAwait(false)
         failure?.Throw()
         token.ThrowIfCancellationRequested()
-        BeginClose(preservePendingLogs: true)
+        BeginClose()
         await drained.Task.WaitAsync(token).ConfigureAwait(false)
     }
 
@@ -154,12 +154,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(preservePendingLogs bool = false) {
+    private func BeginClose() {
         if Interlocked.Exchange(ref closing, 1) != 0 {
             return
         }
         let _ = registration.Unregister()
-        if preservePendingLogs { HostEvents.ClosePreservingLogs() }
         let completion = Tasks.RequestDisposal()
         HostEvents.Dispose()
         lock Engine.SessionGate {

@@ -45,6 +45,7 @@ public class OutboundFrameWriter {
     private let encoder IFrameEncoder
     private let sink IOutboundFrameSink
     private let onFatal Action[Exception]
+    private let reportBestEffortFailure Action[Exception]?
     private let enterContext Func[IDisposable]?
     private let ownerToken CancellationToken
     private let connectionCancellation CancellationToken
@@ -53,13 +54,25 @@ public class OutboundFrameWriter {
     private var admissionSealed bool = false
     private var reliableEncodeFailed bool = false
 
-    public init(
+    public convenience init(
         tasks OwnedTaskScope,
         encoder IFrameEncoder,
         sink IOutboundFrameSink,
         onFatal Action[Exception],
         connectionCancellation CancellationToken = default(CancellationToken),
         enterContext Func[IDisposable]? = nil
+    ) {
+        init(tasks, encoder, sink, onFatal, connectionCancellation, enterContext, nil)
+    }
+
+    internal init(
+        tasks OwnedTaskScope,
+        encoder IFrameEncoder,
+        sink IOutboundFrameSink,
+        onFatal Action[Exception],
+        connectionCancellation CancellationToken,
+        enterContext Func[IDisposable]?,
+        reportBestEffortFailure Action[Exception]?
     ) {
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(encoder)
@@ -68,6 +81,7 @@ public class OutboundFrameWriter {
         this.encoder = encoder
         this.sink = sink
         this.onFatal = onFatal
+        this.reportBestEffortFailure = reportBestEffortFailure
         this.enterContext = enterContext
         ownerToken = tasks.Token
         this.connectionCancellation = connectionCancellation
@@ -231,7 +245,11 @@ public class OutboundFrameWriter {
                         SealForReliableEncodeFailure(fatalEncodeFailure)
                         break
                     }
-                    DeliveryDiagnostics.Report("Galaxy.Base.Protocol.OutboundFrameWriter", failure)
+                    if let report = reportBestEffortFailure {
+                        try { report(failure) } catch (Exception) {}
+                    } else {
+                        DeliveryDiagnostics.Report("Galaxy.Base.Protocol.OutboundFrameWriter", failure)
+                    }
                 }
                 if frame.IsFinal {
                     finalFrame = true

@@ -1,5 +1,6 @@
 package Galaxy.Base.Redaction
 
+import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -29,10 +30,12 @@ internal class MatchBudget {
 internal class JsonRedactor {
     private const JsonDepthLimit int32 = 64
     private let index MatcherSnapshot
+    private let logFields bool
     private let binaryPaths HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal init(index MatcherSnapshot, paths IEnumerable[string]?) {
+    internal init(index MatcherSnapshot, paths IEnumerable[string]?, logFields bool = false) {
         this.index = index
+        this.logFields = logFields
         if let pointers = paths {
             for path in pointers {
                 if !path.StartsWith("/", StringComparison.Ordinal) {
@@ -47,28 +50,45 @@ internal class JsonRedactor {
         return Encode(element, 0, nil)
     }
 
-    private func Encode(element JsonElement, depth int32, budget MatchBudget?) string {
+    internal func RedactLogText(text string) string {
+        try {
+            return StringValue(text, 0, MatchBudget())
+        } catch (RedactionLimitException) {
+            return RedactionFilter.Marker
+        } catch (InvalidOperationException) {
+            return RedactionFilter.Marker
+        }
+    }
+
+    private func Encode(element JsonElement, depth int32, budget MatchBudget?, proxyValue bool = false) string {
         using let bytes = MemoryStream()
         using let writer = Utf8JsonWriter(bytes)
         // Trust is granted by a producer for one document, never inherited
         // by encoded JSON received as text inside that document.
         let root = if depth == 0 && binaryPaths.Count != 0 { "" } else { nil }
-        Write(writer, element, depth, budget, root)
+        Write(writer, element, depth, budget, root, proxyValue)
         writer.Flush()
         return Encoding.UTF8.GetString(bytes.ToArray())
     }
 
-    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?) {
+    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?,
+                       proxyValue bool = false) {
         switch element.ValueKind {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
-                    writer.WritePropertyName(field.Name)
+                    if logFields {
+                        let name = SafeName(field.Name, budget ?? MatchBudget())
+                        writer.WritePropertyName(name)
+                    } else {
+                        writer.WritePropertyName(field.Name)
+                    }
                     var child string? = nil
                     if let parent = path {
                         child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
                     }
-                    Write(writer, field.Value, depth, budget, child)
+                    let proxy = logFields && ProxyLogRedaction.IsProxyField(field.Name)
+                    Write(writer, field.Value, depth, budget, child, proxy)
                 }
                 writer.WriteEndObject()
             }
@@ -80,7 +100,7 @@ internal class JsonRedactor {
                     if let parent = path {
                         child = parent + "/" + i.ToString(CultureInfo.InvariantCulture)
                     }
-                    Write(writer, item, depth, budget, child)
+                    Write(writer, item, depth, budget, child, proxyValue)
                     i++
                 }
                 writer.WriteEndArray()
@@ -89,12 +109,12 @@ internal class JsonRedactor {
                 if path != nil && binaryPaths.Contains(path) {
                     element.WriteTo(writer)
                 } else if let sharedBudget = budget {
-                    WriteString(writer, element, depth, sharedBudget)
+                    WriteString(writer, element, depth, sharedBudget, proxyValue)
                 } else {
                     // A nested failure invalidates the outer string that owns
                     // the buffer, not the surrounding record or its siblings.
                     try {
-                        WriteString(writer, element, depth, MatchBudget())
+                        WriteString(writer, element, depth, MatchBudget(), proxyValue)
                     } catch (RedactionLimitException) {
                         writer.WriteStringValue(RedactionFilter.Marker)
                     } catch (InvalidOperationException) {
@@ -103,28 +123,49 @@ internal class JsonRedactor {
                     }
                 }
             }
+            case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null {
+                if logFields && index.HasMatch(element.GetRawText()) {
+                    writer.WriteStringValue(RedactionFilter.Marker)
+                } else {
+                    element.WriteTo(writer)
+                }
+            }
             default { element.WriteTo(writer) }
         }
     }
 
-    private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget) {
+    private func SafeName(name string, budget MatchBudget) string {
+        try {
+            let safe = LogValue(name, budget, false)
+            if index.HasMatch(JsonEncodedText.Encode(safe).ToString()) {
+                budget.Count()
+                return RedactionFilter.Marker
+            }
+            return safe
+        } catch (RedactionLimitException) {
+            budget.Count()
+            return RedactionFilter.Marker
+        }
+    }
+
+    private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget, proxyValue bool) {
         let decoded = element.GetString()!!
-        let safe = StringValue(decoded, depth, budget)
+        let safe = StringValue(decoded, depth, budget, proxyValue)
         if safe == decoded {
             let raw = element.GetRawText()
-            if raw.Contains('\\') && HasMatch(raw.Substring(1, raw.Length - 2)) {
+            if raw.Contains('\\') && index.HasMatch(raw.Substring(1, raw.Length - 2)) {
                 throw RedactionLimitException()
             }
         }
         let encoded = JsonEncodedText.Encode(safe)
         let serialized = encoded.ToString()
-        if serialized != safe && HasMatch(serialized) {
+        if serialized != safe && index.HasMatch(serialized) {
             throw RedactionLimitException()
         }
         writer.WriteStringValue(encoded)
     }
 
-    private func StringValue(text string, depth int32, budget MatchBudget) string {
+    private func StringValue(text string, depth int32, budget MatchBudget, proxyValue bool = false) string {
         var i = 0
         while i < text.Length && char.IsWhiteSpace(text[i]) {
             i++
@@ -137,16 +178,16 @@ internal class JsonRedactor {
                 if depth >= 8 || index.SpansJsonSyntax(text) {
                     throw RedactionLimitException()
                 }
-                let rawMatch = HasMatch(text)
+                let rawMatch = index.HasMatch(text)
                 let before = budget.Total
-                let safe = Encode(nested.RootElement, depth + 1, budget)
+                let safe = Encode(nested.RootElement, depth + 1, budget, proxyValue)
                 if before == budget.Total {
                     if rawMatch {
                         throw RedactionLimitException()
                     }
                     return text
                 }
-                if HasMatch(safe) {
+                if index.HasMatch(safe) {
                     throw RedactionLimitException()
                 }
                 return safe
@@ -158,16 +199,23 @@ internal class JsonRedactor {
                 }
             }
         }
-        return index.Redact(text, budget)
+        return if logFields { LogValue(text, budget, proxyValue) } else { index.Redact(text, budget) }
     }
 
-    private func HasMatch(text string) bool {
-        try {
-            let _ = index.Redact(text, MatchBudget(0))
-            return false
-        } catch (RedactionLimitException) {
-            return true
+    private func LogValue(text string, budget MatchBudget, proxyValue bool) string {
+        let pass = RedactionPass()
+        if !proxyValue || string.IsNullOrWhiteSpace(text) {
+            return pass.Run(index, text, text.Length, budget, proxyText: text)
         }
+        let leading = text.Length - text.TrimStart().Length
+        let trimmed = text.Trim()
+        let normalized = EnvironmentKnobRegistry.NormalizeProxyUrl(trimmed)
+        let schemeLength = normalized.Length - trimmed.Length
+        // Map proxy matches past the synthetic scheme so the union is
+        // rendered against the original text.
+        let masked = pass.Run(index, text, text.Length, budget, proxyText: normalized, proxyOffset: leading - schemeLength)
+        let result = normalized.Substring(0, schemeLength) + masked.Trim()
+        return if result == masked { result } else { index.Redact(result, budget) }
     }
 
     private func ExceedsJsonDepth(text string, start int32) bool {

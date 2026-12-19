@@ -20,6 +20,7 @@ import System.Threading.Tasks
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
     internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
+    internal let Logging ProcessLogging
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
     internal let SessionHost SessionHost
@@ -41,6 +42,7 @@ public class ProcessScope {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        Logging = ProcessLogging(Redaction)
         let protocol = featureHooks.HostProtocolEngine.Lookup()
         SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections

@@ -30,10 +30,11 @@ remain alive and retain control over final host release.
   before closing the session or releasing host resources. Close with
   `ServerShutdown`, continue past individual failures, and report the first.
   Completed sessions are gone; unfinished sessions can be retried. Once a
-  resource is released successfully, retries skip its disposer. When closing
-  a session, transfer its pending logs to the host pump. After the host's
-  shutdown stage, use a queue barrier to drain pending events and logs without
-  stopping the pump. Cache only a successful result.
+  resource is released successfully, retries skip its disposer. Session logs
+  transfer to the bounded host mailbox at admission (ADR-0049), so closing a
+  session does not drop accepted records. After the host's shutdown stage,
+  use a queue barrier to drain pending host events without stopping the pump
+  or closing the log mailbox. Cache only a successful result.
 - The ordered writer signals `ServerShutdown.ReplyFlushed` only after a
   successful framed shutdown response reaches the sink and its flush
   completes. A failed write or direct call does not signal it. No listener
@@ -47,11 +48,10 @@ remain alive and retain control over final host release.
   Other calls that wait for teardown must run outside engine-owned work.
   Async disposal waits for finalization before starting drain waits and reports
   a finalizer failure only after joining the drains.
-  An explicit host shutdown transfers pending logs from remaining sessions
-  before sealing the pump and flushing accepted logs. If finalization and
-  flushing both fail, report the finalizer failure. Plain disposal still
-  cancels the pump. There is no separate process-log sink or telemetry owner
-  to flush yet.
+  An explicit host shutdown seals and drains the event pump, closing the
+  log mailbox but leaving accepted records readable. If finalization and
+  draining both fail, report the finalizer failure. Plain disposal still
+  cancels the pump. Process log sinks are owned and drained separately.
 - `ServerShutdownAsync` shares the operation and anchors its 30-second
   deadline and 35-second drain cutoff to one monotonic start. The deadline
   callback races completion. If it wins, it arms the original 35-second cutoff

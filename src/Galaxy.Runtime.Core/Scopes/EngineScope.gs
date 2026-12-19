@@ -208,6 +208,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    internal func TryOfferSessionLog(publicId string, mailbox HostLogMailbox, safeId string, payload []uint8) bool {
+        if !Monitor.TryEnter(SessionGate) { return false }
+        try {
+            return !closed && publicSessions.TryGetValue(publicId, out let session) &&
+                sessions.Contains(session) && !session.IsClosing && !session.CallerCancellation.IsCancellationRequested &&
+                mailbox.TryOffer(safeId, payload)
+        } finally {
+            Monitor.Exit(SessionGate)
+        }
+    }
+
     private func FindSessionLocked(publicId string) SessionScope? {
         if publicSessions.TryGetValue(publicId, out let session) {
             if IsSessionLiveLocked(session) { return session }
@@ -268,14 +279,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         var connections List[ConnectionScope]
         var directConnection ConnectionScope?
         lock SessionGate {
-            if flushHostEvents { HostEvents.PreservePendingLogs() }
             closed = true
             directConnection = direct
             direct = nil
             closing = List[SessionScope](sessions)
-            if flushHostEvents {
-                for session in closing { session.HostEvents.ClosePreservingLogs() }
-            }
             connections = Connections.Snapshot()
         }
         rejectionClose.SetResult(Requests.Stop())

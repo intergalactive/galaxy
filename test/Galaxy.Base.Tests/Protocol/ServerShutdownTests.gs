@@ -223,7 +223,7 @@ public class ServerShutdownTests {
     }
 
     @Fact
-    public async func ShutdownPreservesDisposerSessionLogBehindBlockedPump() Task {
+    public async func ShutdownDrainsBlockedPumpAndPreservesDisposerSessionLog() Task {
         let retired = Signal()
         let host = RecordingHost((_ CancellationToken) -> {
             retired.SetResult()
@@ -231,14 +231,12 @@ public class ServerShutdownTests {
         })
         host.ReleasePreparation.SetResult()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        Assert.True(process.Logging.TryRegisterHostSink())
         using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        var publish Action = () -> {}
-        using let session = engine.OpenSession(CancellationToken.None, disposeResource: (_, _) -> {
-            publish()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
+            WriteSessionLog(engine, "leased", "disposer")
             return Task.CompletedTask
         })
-        publish = () -> Assert.True(session.TryPublishHostEvent("log", JsonElement.Parse("\"disposer\"")))
-        using let registration = session.HostEvents.Register(boundDelivery: false)
         using let origin = engine.HostEvents.EnterOrigin()
         using let releasePump = ManualResetEventSlim()
         let pumpBlocked = Signal()
@@ -254,7 +252,7 @@ public class ServerShutdownTests {
             releasePump.Set()
             Assert.True(await shutdown.WaitAsync(watchdog))
             Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let log))
-            Assert.Equal("disposer", log.Payload.GetString())
+            Assert.Equal("disposer", log.Payload.GetProperty("message").GetString())
         } finally {
             releasePump.Set()
         }
@@ -315,6 +313,7 @@ public class ServerShutdownTests {
     @Fact
     public async func ShutdownReportsTheFirstFailureInOrdinalOrderAndRetriesUnfinishedSessions() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        Assert.True(process.Logging.TryRegisterHostSink())
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider(), captureHostLogs: true)
         using let connection = engine.OpenConnection()
         let pending = Channel.CreateUnbounded[JsonElement]()
@@ -331,7 +330,7 @@ public class ServerShutdownTests {
         using let first = engine.OpenSession(CancellationToken.None, publicId: "a", disposeResource: (_, _) -> {
             calls.Enqueue("a")
             if fail { return Task.FromException(InvalidOperationException("first failure")) }
-            Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("\"retry\""))))
+            WriteSessionLog(engine, "a", "retry")
             return Task.CompletedTask
         })
         let pipe = Pipe()
@@ -356,7 +355,7 @@ public class ServerShutdownTests {
             await engine.Shutdown.ReplyFlushed.WaitAsync(watchdog)
             Assert.Equal([]string{"a", "b", "z", "a", "b"}, calls.ToArray())
             Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let log))
-            Assert.Equal("retry", log.Payload.GetString())
+            Assert.Equal("retry", log.Payload.GetProperty("message").GetString())
         } finally {
             let _ = releaseFlush.TrySetResult()
             pipe.Writer.Complete()
@@ -685,6 +684,7 @@ public class ServerShutdownTests {
     public async func HostFinalizationNotifiesOnlyTheLastOwnerAndFlushesAcceptedLogs() Task {
         let host = RecordingHost()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        Assert.True(process.Logging.TryRegisterHostSink())
         using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)), captureHostLogs: true)
         using let first = engine.OpenConnection(authenticated: true)
         using let second = engine.OpenConnection(authenticated: true)
@@ -695,7 +695,6 @@ public class ServerShutdownTests {
         second.Dispose()
         Assert.Equal([]string{"closed", "orphaned", "closed"}, host.Calls.ToArray())
 
-        using let registration = session.HostEvents.Register(boundDelivery: false)
         using let origin = engine.HostEvents.EnterOrigin()
         using let releasePump = ManualResetEventSlim()
         let pumpBlocked = Signal()
@@ -706,8 +705,7 @@ public class ServerShutdownTests {
         var shutdown Task[bool]
         try {
             await pumpBlocked.Task.WaitAsync(watchdog)
-            Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("1"))))
-            Assert.True(session.TryPublishHostEvent("log", JsonElement.Parse("2")))
+            WriteSessionLog(engine, session.PublicId, "pending at close")
             shutdown = process.HostShutdownAsync(engine.ServerId)
             Assert.Null(process.FindServer(engine.ServerId))
             Assert.False(shutdown.IsCompleted)
@@ -717,13 +715,17 @@ public class ServerShutdownTests {
         Assert.True(await shutdown.WaitAsync(watchdog))
         let logs = engine.HostEvents.LogRecords!!
         Assert.True(logs.TryRead(out let record))
-        Assert.Equal(1, record.Payload.GetInt32())
-        Assert.True(logs.TryRead(out let sessionRecord))
-        Assert.Equal(2, sessionRecord.Payload.GetInt32())
+        Assert.Equal("pending at close", record.Payload.GetProperty("message").GetString())
+        Assert.Equal(session.PublicId, record.Scope.SessionId)
         Assert.False(await logs.WaitToReadAsync().AsTask().WaitAsync(watchdog))
     }
 
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+    private func WriteSessionLog(engine EngineScope, sessionId string, message string) {
+        let fields = JsonElement.Parse("{\"session_id\":\"" + JsonEncodedText.Encode(sessionId).ToString() + "\"}")
+        engine.Process.Logging.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
+    }
 
     private func OpenTracked(process ProcessScope, engine EngineScope, replies ChannelWriter[JsonElement]) uint32 ->
         process.ConnectionOpenTracked(engine.ServerId, bytes -> {

@@ -24,6 +24,8 @@ callback state, even if the runtime already removed the protocol connection.
   Notification-handler faults stay visible to the task owner without stopping
   serial dispatch. The bounded notification drain also joins cancellation
   handlers that bypass the serial worker in the public asynchronous API.
+  The action-based dispatcher has no worker; disposing a retained non-request
+  message settles it in the bounded EOF handler drain.
 - The runtime claims one close reason. A fatal response still uses its existing
   bounded drain of decoded replies before it seals the writer with the final frame.
   At fatal input close, reject callback waiters and start owned cleanup before
@@ -33,9 +35,12 @@ callback state, even if the runtime already removed the protocol connection.
 - The first close decision fences new attachments and registrations under the
   engine's session gate, even while decoded requests can still reply. Cleanup removes
   the closing connection's registrations, preserves shared sessions, and does not
-  trigger reaping from extension, supervised-host or borrowed attachments.
+  trigger reaping from borrowed attachments, supervised hosts or connections
+  that were ineligible to own sessions when they claimed close.
   An active connection's live owning attachment (including a supervised host)
   still prevents another connection's cleanup from reaping the shared session.
+  A token-free attachment can count for cleanup without granting owner-only
+  routing authority, which still requires authentication.
   Session shutdown remains owned by the session. Attachment transition types do
   not introduce session protocol behavior, and the token state does not install
   a handshake or a token provider.

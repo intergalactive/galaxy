@@ -165,6 +165,30 @@ public class FramedJsonRpcConnectionTests {
     }
 
     @Fact
+    public async func ActionDispatcherEofWaitsForRetainedNotificationDisposal() Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let retained = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false),
+            tasks, clock, closed.SetResult)
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let running = connection.RunAsync(retained.SetResult, CancellationToken.None)
+        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\"}\n")
+        using let message = await retained.Task.WaitAsync(hangLimit)
+        pipe.Writer.Complete()
+        let first = await Task.WhenAny([]Task{clock.GraceArmed.Task, running}).WaitAsync(hangLimit)
+        Assert.Same(clock.GraceArmed.Task, first)
+        clock.Advance(Limits.RequestCloseGrace)
+        await clock.DrainArmed.Task.WaitAsync(hangLimit)
+        Assert.False(closed.Task.IsCompleted)
+        message.Dispose()
+        await running.WaitAsync(hangLimit)
+        Assert.True(closed.Task.IsCompletedSuccessfully)
+    }
+
+    @Fact
     public async func EofDrainsBypassedCancellationBeforeClosingTransport() Task {
         let clock = EofClock()
         using let tasks = OwnedTaskScope(clock)
@@ -919,6 +943,7 @@ public class FramedJsonRpcConnectionTests {
 
     private class EofClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
+        internal let GraceArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) { clock.Advance(delta) }
@@ -928,6 +953,7 @@ public class FramedJsonRpcConnectionTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
+            if dueTime == Limits.RequestCloseGrace { let _ = GraceArmed.TrySetResult() }
             if dueTime == Limits.RequestDrainTimeout { let _ = DrainArmed.TrySetResult() }
             return timer
         }

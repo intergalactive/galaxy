@@ -70,6 +70,7 @@ internal class ConnectionScope : IDisposable {
     private let readStop CancellationTokenSource = CancellationTokenSource()
     private var callbackInputClosed bool
     private var closeReason ConnectionCloseReason?
+    private var couldOwnAtClose bool
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeDrain Task
@@ -412,14 +413,14 @@ internal class ConnectionScope : IDisposable {
 
     internal func HasOwningAttachment(session SessionScope) bool {
         lock Engine.SessionGate {
-            return CanOwnSessionLocked() &&
+            return authenticated && CanOwnForCleanupLocked() &&
                 attachments.TryGetValue(session, out let current) && !current.Borrowed && Engine.IsSessionLiveLocked(session)
         }
     }
 
     internal func FindOwningSession(publicId string) SessionScope? {
         lock Engine.SessionGate {
-            if !CanOwnSessionLocked() { return nil }
+            if !authenticated || !CanOwnForCleanupLocked() { return nil }
             // A miss must not depend on whether another connection has this session.
             for entry in attachments {
                 if !entry.Value.Borrowed && entry.Key.PublicId == publicId && Engine.IsSessionLiveLocked(entry.Key) {
@@ -430,7 +431,7 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    private func CanOwnSessionLocked() bool ->
+    private func CanOwnForCleanupLocked() bool ->
         phase == ConnectionPhase.Active && (!TokenRequired || authenticated) && !IsExtension && !IsDirect
 
     internal func IsAttached(handle SessionAttachment) bool {
@@ -509,6 +510,7 @@ internal class ConnectionScope : IDisposable {
         if closeReason != nil { return false }
         // Fence registrations without closing request admission during fatal drain.
         closeReason = reason
+        couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true
     }
@@ -530,18 +532,18 @@ internal class ConnectionScope : IDisposable {
             Registry.Providers.Clear()
             Registry.CallbackFlags.Clear()
             Registry.PendingCallbackOwnership.Clear()
-            if IsExtension || SupervisedHost || Engine.LaunchConfiguration.KeepOwnerlessSessions > TimeSpan.Zero { return }
+            if !couldOwnAtClose || SupervisedHost || Engine.LaunchConfiguration.KeepOwnerlessSessions > TimeSpan.Zero { return }
             for entry in former {
                 if !entry.Borrowed && Engine.IsSessionLiveLocked(entry.Session) &&
-                        !Engine.Process.HasSessionOwner(entry.Session) {
+                        !Engine.Process.HasSessionCleanupOwner(entry.Session) {
                     entry.Session.Dispose()
                 }
             }
         }
     }
 
-    internal func OwnsAttachmentLocked(session SessionScope) bool ->
-        CanOwnSessionLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
+    internal func KeepsSessionAliveLocked(session SessionScope) bool ->
+        CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
 
     private func SignalLifetimeLocked() {
         if LifetimeToken.IsCancellationRequested { return }

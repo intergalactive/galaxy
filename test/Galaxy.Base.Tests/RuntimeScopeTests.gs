@@ -560,6 +560,23 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public func UnauthenticatedTokenRequiredConnectionClearsRegistrationsWithoutReaping() {
+        using let engine = NewProcess().OpenEngine(Launch("/a"))
+        using let connection = engine.OpenConnection(tokenRequired: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let attachment = connection.AttachSession(session)
+        connection.Registry.CallbackFlags.Add("fixture", true)
+        Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
+        Assert.True(attachment.IsAttached)
+
+        connection.Dispose()
+
+        Assert.False(attachment.IsAttached)
+        Assert.Empty(connection.Registry.CallbackFlags)
+        Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Fact
     public func ConnectionCleanupPreservesSessionsOwnedByAnAuthenticatedSupervisor() {
         using let engine = NewProcess().OpenEngine(Launch("/a"))
         using let owner = engine.OpenConnection()
@@ -594,6 +611,8 @@ public class RuntimeScopeTests {
         let session = engine.OpenSession(CancellationToken.None)
         let origin = connection.AttachSession(session)
         let peer = sibling.AttachSession(session)
+        Assert.False(sibling.HasOwningAttachment(session))
+        Assert.Null(sibling.FindOwningSession(session.PublicId))
         let _ = Assert.Throws[ArgumentException](() -> { let _ = unrelated.AttachSession(session) })
         let request = connection.Tasks.Spawn((token) -> Task.Delay(Timeout.InfiniteTimeSpan, token))
         connection.Dispose()

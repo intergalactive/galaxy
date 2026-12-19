@@ -154,11 +154,11 @@ public class ProcessScope {
     internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
 
     // Called with the engine's session gate held to fence reap against attachment.
-    internal func HasSessionOwner(session SessionScope) bool {
+    internal func HasSessionCleanupOwner(session SessionScope) bool {
         lock gate {
             for weak in connections.Values {
                 if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) &&
-                        connection.OwnsAttachmentLocked(session) { return true }
+                        connection.KeepsSessionAliveLocked(session) { return true }
             }
             return false
         }

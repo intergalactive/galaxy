@@ -120,6 +120,7 @@ public class FramedJsonRpcConnection {
     private let failOversizedResponse Action[JsonRpcIdToken, int32]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
+    private var trackNonRequests bool
     private let repliesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeReplies int32 = 1 // The reader holds one slot until a fatal drain.
     private var writer OutboundFrameWriter?
@@ -192,9 +193,8 @@ public class FramedJsonRpcConnection {
         }, cancellationToken, notifications, onReady, isDuplicate, onFatalClose, teardown)
     }
 
-    // Dispatch admits or schedules work without waiting for a handler. It
-    // takes ownership, routes ordinary notifications to its serial worker,
-    // and disposes the message when its work finishes.
+    // The dispatcher owns each message and disposes it when its work finishes.
+    // Without a notification worker, this also settles non-request work for EOF.
     public func RunAsync(dispatch Action[InboundJsonRpcMessage], cancellationToken CancellationToken) Task {
         ArgumentNullException.ThrowIfNull(dispatch)
         return RunCoreAsync((message, _) -> dispatch(message), cancellationToken)
@@ -338,6 +338,7 @@ public class FramedJsonRpcConnection {
                               teardown ConnectionTeardown? = nil) Task {
         if Interlocked.Exchange(ref started, 1) != 0 { throw InvalidOperationException("The connection has already run.") }
         fatalTeardown = teardown
+        trackNonRequests = notifications == nil
         using let readerStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
         let requests = CancellationTokenSource()
         let writerStop = CancellationTokenSource()
@@ -666,12 +667,15 @@ public class FramedJsonRpcConnection {
             }
             if let accepted = message {
                 let isRequest = classification is Request
+                let trackCompletion = isRequest || trackNonRequests
                 if isRequest {
                     let _ = Interlocked.Increment(ref activeReplies)
+                }
+                if trackCompletion {
                     let _ = Interlocked.Increment(ref activeHandlers)
                 }
                 let releaseReply Action? = isRequest ? ReleaseReplySlot : nil
-                let finished Action? = isRequest ? HandlerFinished : nil
+                let finished Action? = trackCompletion ? HandlerFinished : nil
                 let owned = InboundJsonRpcMessage(classification, accepted, lease, finished,
                     isRequest ? output : nil, releaseReply)
                 lease = nil

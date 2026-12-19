@@ -254,24 +254,25 @@ public class BoundedTeardownTests {
         let clock = ManualTimeProvider()
         let delegateEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let delegateExited = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseBlocker = ManualResetEventSlim(false)
+        let releaseBlocker = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
-        let drainTask = BoundedTeardown.DrainAsync(
+        let invocation = TestLiveness.RunDedicated[Task[BoundedTeardownReport]](() -> BoundedTeardown.DrainAsync(
             "blocking-delegate",
             TimeSpan.FromSeconds(5),
             clock,
             (_ CancellationToken) -> {
                 delegateEntered.SetResult(Thread.CurrentThread.IsThreadPoolThread)
                 try {
-                    releaseBlocker.Wait()
+                    releaseBlocker.Task.GetAwaiter().GetResult()
                 } finally {
                     delegateExited.SetResult()
                 }
                 return Task.CompletedTask
             }
-        )
+        ))
 
         try {
+            let drainTask = await invocation.WaitAsync(TestLiveness.Watchdog)
             let usedPool = await delegateEntered.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(usedPool)
             Assert.False(drainTask.IsCompleted)
@@ -284,10 +285,9 @@ public class BoundedTeardownTests {
             Assert.Equal([]string{"blocking-delegate"}, report.RemainingStepNames)
             Assert.Equal(TeardownStepStatus.TimedOut, report.IncompleteSteps[0].Status)
         } finally {
-            releaseBlocker.Set()
-            await delegateExited.Task.WaitAsync(TestLiveness.Watchdog)
-            releaseBlocker.Dispose()
+            releaseBlocker.SetResult()
         }
+        await delegateExited.Task.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -295,7 +295,7 @@ public class BoundedTeardownTests {
         let clock = ManualTimeProvider()
         let executor = TeardownStartupExecutor(2)
         let budget = TimeSpan.FromSeconds(1)
-        let release = ManualResetEventSlim(false)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let exited = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var starts int32 = 0
@@ -304,23 +304,28 @@ public class BoundedTeardownTests {
             if Interlocked.Increment(ref starts) == 2 {
                 entered.SetResult()
             }
-            release.Wait()
+            release.Task.GetAwaiter().GetResult()
             if Interlocked.Increment(ref exits) == 2 {
                 exited.SetResult()
             }
             return Task.CompletedTask
         }
-        let first = BoundedTeardown.DrainAsync("first", budget, clock, stuck, nil, CancellationToken.None, executor)
-        let second = BoundedTeardown.DrainAsync("second", budget, clock, stuck, nil, CancellationToken.None, executor)
+        let beginFirst = TestLiveness.RunDedicated[Task[BoundedTeardownReport]](
+            () -> BoundedTeardown.DrainAsync("first", budget, clock, stuck, nil, CancellationToken.None, executor))
+        let beginSecond = TestLiveness.RunDedicated[Task[BoundedTeardownReport]](
+            () -> BoundedTeardown.DrainAsync("second", budget, clock, stuck, nil, CancellationToken.None, executor))
         try {
+            let first = await beginFirst.WaitAsync(TestLiveness.Watchdog)
+            let second = await beginSecond.WaitAsync(TestLiveness.Watchdog)
             await entered.Task.WaitAsync(TestLiveness.Watchdog)
             clock.Advance(budget + TimeSpan.FromTicks(1))
             Assert.True((await first.WaitAsync(TestLiveness.Watchdog)).TimedOut)
             Assert.True((await second.WaitAsync(TestLiveness.Watchdog)).TimedOut)
             let steps = []TeardownStep{TeardownStep("at capacity", stuck), TeardownStep("later", stuck)}
             for attempt in 0 ... 3 {
-                let report = await BoundedTeardown.DrainStepsAsync("refused", budget, clock, steps,
-                    nil, CancellationToken.None, executor).WaitAsync(TestLiveness.Watchdog)
+                let report = await TestLiveness.RunDedicated[Task[BoundedTeardownReport]](
+                    () -> BoundedTeardown.DrainStepsAsync("refused", budget, clock, steps,
+                        nil, CancellationToken.None, executor)).Unwrap().WaitAsync(TestLiveness.Watchdog)
                 Assert.False(report.Succeeded)
                 Assert.False(report.TimedOut)
                 Assert.Equal(2, report.IncompleteSteps.Count)
@@ -329,10 +334,9 @@ public class BoundedTeardownTests {
             }
             Assert.Equal(2, Volatile.Read(in starts))
         } finally {
-            release.Set()
-            await exited.Task.WaitAsync(TestLiveness.Watchdog)
-            release.Dispose()
+            release.SetResult()
         }
+        await exited.Task.WaitAsync(TestLiveness.Watchdog)
     }
 
     private class CancellationBoundaryClock : TimeProvider {
@@ -384,18 +388,20 @@ public class BoundedTeardownTests {
         let watchdog = TestLiveness.Watchdog
         let budget = TimeSpan.FromSeconds(5)
         var invoked int32 = 0
-        let drain = BoundedTeardown.DrainAsync("startup-race", budget, clock, (_ CancellationToken) -> {
-            let _ = Interlocked.Increment(ref invoked)
-            return Task.CompletedTask
-        }, nil, caller.Token, executor)
+        let invocation = TestLiveness.RunDedicated[Task[BoundedTeardownReport]](() ->
+            BoundedTeardown.DrainAsync("startup-race", budget, clock, (_ CancellationToken) -> {
+                let _ = Interlocked.Increment(ref invoked)
+                return Task.CompletedTask
+            }, nil, caller.Token, executor))
         try {
+            let drain = await invocation.WaitAsync(watchdog)
             await clock.WorkerEntered.Task.WaitAsync(watchdog)
             if expire {
                 clock.Inner.Advance(budget + TimeSpan.FromTicks(1))
                 let report = await drain.WaitAsync(watchdog)
                 Assert.True(report.TimedOut)
             } else {
-                caller.Cancel()
+                await TestLiveness.RunDedicated(() -> caller.Cancel()).WaitAsync(watchdog)
                 let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> drain.WaitAsync(watchdog))
             }
         } finally {

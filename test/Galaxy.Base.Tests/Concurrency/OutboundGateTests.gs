@@ -27,45 +27,39 @@ public class OutboundGateTests {
     public async func CloseDuringDispatchStopsNewDispatchesSynchronouslyAndWaitsWithinBudget() Task {
         let clock = ManualTimeProvider()
         let gate = OutboundGate(clock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let observedTid = SetOnce[int32]()
-        var threadFault Exception? = nil
 
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                Assert.Equal(1, gate.InFlightCount)
-                Assert.Equal(lease.DispatchThreadId, gate.DispatchingThreadId)
-                let _ = observedTid.TrySet(lease.DispatchThreadId)
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
+        let worker = TestLiveness.RunDedicated(() -> {
+            using let lease = gate.TryBeginDispatch()!!
+            Assert.Equal(1, gate.InFlightCount)
+            Assert.Equal(lease.DispatchThreadId, gate.DispatchingThreadId)
+            let _ = observedTid.TrySet(lease.DispatchThreadId)
+            entered.SetResult()
+            release.Task.GetAwaiter().GetResult()
         })
-        worker.Start()
-        entered.Wait()
-
-        let dispatchTid = observedTid.Value
-        Assert.Equal(1, gate.InFlightCount)
-        Assert.Equal(dispatchTid, gate.DispatchingThreadId)
-
-        let closeTask = gate.CloseAsync(OutboundGate.DefaultCloseTimeout)
-        // New dispatches are stopped synchronously before CloseAsync returns.
-        Assert.True(gate.IsClosed)
-        Assert.False(gate.IsTombstone)
-        Assert.Null(gate.TryBeginDispatch())
-        Assert.False(gate.TryDispatch(() -> Assert.Fail("Closed gate must not dispatch.")))
-        Assert.False(closeTask.IsCompleted)
-
-        clock.Advance(TimeSpan.FromSeconds(2))
-        Assert.False(closeTask.IsCompleted)
-
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
+        var closeTask Task[OutboundCloseResult]
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            closeTask = await TestLiveness.RunDedicated[Task[OutboundCloseResult]](() -> {
+                Assert.Equal(1, gate.InFlightCount)
+                Assert.Equal(observedTid.Value, gate.DispatchingThreadId)
+                let close = gate.CloseAsync(OutboundGate.DefaultCloseTimeout)
+                // New dispatches are stopped synchronously before CloseAsync returns.
+                Assert.True(gate.IsClosed)
+                Assert.False(gate.IsTombstone)
+                Assert.Null(gate.TryBeginDispatch())
+                Assert.False(gate.TryDispatch(() -> Assert.Fail("Closed gate must not dispatch.")))
+                Assert.False(close.IsCompleted)
+                clock.Advance(TimeSpan.FromSeconds(2))
+                Assert.False(close.IsCompleted)
+                return close
+            }).WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            release.SetResult()
+        }
+        await worker.WaitAsync(TestLiveness.Watchdog)
         let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
@@ -126,7 +120,7 @@ public class OutboundGateTests {
         var asyncResult OutboundCloseResult? = nil
         var nestedRefused = false
 
-        let dispatched = gate.TryDispatch(() -> {
+        let dispatched = await TestLiveness.RunDedicated[bool](() -> gate.TryDispatch(() -> {
             Assert.True(gate.IsCurrentThreadDispatching)
             Assert.Equal(Environment.CurrentManagedThreadId, gate.DispatchingThreadId)
 
@@ -135,7 +129,7 @@ public class OutboundGateTests {
             Assert.True(asyncTask.IsCompletedSuccessfully)
             asyncResult = asyncTask.GetAwaiter().GetResult()
             nestedRefused = gate.TryBeginDispatch() == nil
-        })
+        })).WaitAsync(TestLiveness.Watchdog)
 
         Assert.True(dispatched)
         Assert.Equal(OutboundCloseOutcome.Reentrant, syncResult!!.Outcome)
@@ -187,22 +181,8 @@ public class OutboundGateTests {
     public async func LastDispatchReleaseCompletesWaiterStrictlyOutsideInternalLock() Task {
         let clock = ManualTimeProvider()
         let gate = OutboundGate(clock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
-        var threadFault Exception? = nil
-
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
-        })
-        worker.Start()
-        entered.Wait()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         let field = typeof(OutboundGate).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!!
         let monitor = field.GetValue(gate)!!
@@ -213,18 +193,23 @@ public class OutboundGateTests {
             sawZeroInFlight = gate.InFlightCount == 0
         })
 
-        let previous = SynchronizationContext.Current
+        let worker = StartHeldDispatch(gate, entered, release.Task)
         var closeTask Task[OutboundCloseResult]
         try {
-            SynchronizationContext.SetSynchronizationContext(context)
-            closeTask = AwaitCloseOnCapturedContextAsync(gate)
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            closeTask = await TestLiveness.RunDedicated[Task[OutboundCloseResult]](() -> {
+                let previous = SynchronizationContext.Current
+                try {
+                    SynchronizationContext.SetSynchronizationContext(context)
+                    return AwaitCloseOnCapturedContextAsync(gate)
+                } finally {
+                    SynchronizationContext.SetSynchronizationContext(previous)
+                }
+            }).WaitAsync(TestLiveness.Watchdog)
         } finally {
-            SynchronizationContext.SetSynchronizationContext(previous)
+            release.SetResult()
         }
-
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
+        await worker.WaitAsync(TestLiveness.Watchdog)
         let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(OutboundCloseOutcome.Quiesced, result.Outcome)
@@ -306,74 +291,76 @@ public class OutboundGateTests {
         random Random
     ) Task {
         let gate = OutboundGate(clock)
-        using let startGate = ManualResetEventSlim(false)
+        let startGate = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let dispatcherCount = random.Next(2, 5)
         let dispatchThreads = List[Thread]()
         let dispatchErrors = List[Exception]()
         let errorLock = Object()
         var reentrantCount = 0
+        let closerStart = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let closers = List[Task[OutboundCloseResult]]()
 
-        for i in 0 ... dispatcherCount {
-            let nested = random.Next(0, 2) == 0
-            let attemptReentrantClose = random.Next(0, 2) == 0
-            let doubleDispose = random.Next(0, 2) == 0
-            let spinWork = random.Next(1, 30)
-            let thread = DedicatedThreadFactory.Create("p6-stress-$i", () -> {
-                try {
-                    startGate.Wait()
-                    if let lease = gate.TryBeginDispatch() {
-                        try {
-                            if nested {
-                                if let inner = gate.TryBeginDispatch() {
-                                    inner.Dispose()
+        try {
+            for i in 0 ... dispatcherCount {
+                let nested = random.Next(0, 2) == 0
+                let attemptReentrantClose = random.Next(0, 2) == 0
+                let doubleDispose = random.Next(0, 2) == 0
+                let spinWork = random.Next(1, 30)
+                let thread = DedicatedThreadFactory.Create("p6-stress-$i", () -> {
+                    try {
+                        startGate.Task.GetAwaiter().GetResult()
+                        if let lease = gate.TryBeginDispatch() {
+                            try {
+                                if nested {
+                                    if let inner = gate.TryBeginDispatch() {
+                                        inner.Dispose()
+                                    }
                                 }
-                            }
-                            if attemptReentrantClose {
-                                let res = gate.Close()
-                                if res.Outcome != OutboundCloseOutcome.Reentrant {
-                                    throw InvalidOperationException("Expected Reentrant inside callback, got ${res.Outcome}.")
+                                if attemptReentrantClose {
+                                    let res = gate.Close()
+                                    if res.Outcome != OutboundCloseOutcome.Reentrant {
+                                        throw InvalidOperationException("Expected Reentrant inside callback, got ${res.Outcome}.")
+                                    }
+                                    let _ = Interlocked.Increment(ref reentrantCount)
                                 }
-                                let _ = Interlocked.Increment(ref reentrantCount)
-                            }
-                            var acc = 0
-                            for s in 0 ... spinWork {
-                                acc += s
-                            }
-                        } finally {
-                            lease.Dispose()
-                            if doubleDispose {
+                                var acc = 0
+                                for s in 0 ... spinWork {
+                                    acc += s
+                                }
+                            } finally {
                                 lease.Dispose()
+                                if doubleDispose {
+                                    lease.Dispose()
+                                }
                             }
                         }
+                    } catch (ex Exception) {
+                        lock errorLock {
+                            dispatchErrors.Add(ex)
+                        }
                     }
-                } catch (ex Exception) {
-                    lock errorLock {
-                        dispatchErrors.Add(ex)
-                    }
-                }
-            })
-            thread.Start()
-            dispatchThreads.Add(thread)
-        }
+                })
+                thread.Start()
+                dispatchThreads.Add(thread)
+            }
 
-        let closerStart = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let closerCount = random.Next(2, 5)
-        let closers = List[Task[OutboundCloseResult]]()
-        for j in 0 ... closerCount {
-            let closerYields = random.Next(0, 4)
-            let closer = tasks.Spawn[OutboundCloseResult](async (ct) -> {
-                await closerStart.Task.WaitAsync(ct)
-                await YieldTurnsAsync(closerYields)
-                return await gate.CloseAsync(TimeSpan.FromSeconds(30), ct)
-            })
-            closers.Add(closer.Completion)
+            let closerCount = random.Next(2, 5)
+            for j in 0 ... closerCount {
+                let closerYields = random.Next(0, 4)
+                let closer = tasks.Spawn[OutboundCloseResult](async (ct) -> {
+                    await closerStart.Task
+                    await YieldTurnsAsync(closerYields)
+                    return await gate.CloseAsync(TimeSpan.FromSeconds(30), ct)
+                })
+                closers.Add(closer.Completion)
+            }
+        } finally {
+            startGate.SetResult()
+            closerStart.SetResult()
         }
-
-        startGate.Set()
-        closerStart.SetResult()
 
         for thread in dispatchThreads {
-            thread.Join()
+            Assert.True(thread.Join(TestLiveness.Watchdog))
         }
         let results = await Task.WhenAll(closers).WaitAsync(TestLiveness.Watchdog)
 
@@ -620,48 +607,36 @@ public class OutboundGateTests {
     public async func ThousandCancelledCloseWaitsRetainZeroWaitersAndDoNotLeak() Task {
         let clock = ManualTimeProvider()
         let gate = OutboundGate(clock)
-        using let entered = ManualResetEventSlim(false)
-        using let release = ManualResetEventSlim(false)
-        var threadFault Exception? = nil
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = StartHeldDispatch(gate, entered, release.Task)
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            await TestLiveness.RunDedicated[Task](async () -> {
+                let weakRefs = RunCancelledCloseWaitsAndCaptureWeakRefs(gate, 1000)
+                for task in weakRefs.Item1 {
+                    let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task)
+                }
+                weakRefs.Item1.Clear()
+                Assert.Equal(0, gate.PendingWaiterCount)
+                GC.Collect()
+                GC.WaitForPendingFinalizers()
+                GC.Collect()
 
-        let worker = DedicatedThreadFactory.Create(DedicatedThreadNames.CabiOutbound, () -> {
-            try {
-                using let lease = gate.TryBeginDispatch()!!
-                entered.Set()
-                release.Wait()
-            } catch (ex Exception) {
-                threadFault = ex
-                entered.Set()
-            }
-        })
-        worker.Start()
-        entered.Wait()
-
-        let weakRefs = RunCancelledCloseWaitsAndCaptureWeakRefs(gate, 1000)
-        for task in weakRefs.Item1 {
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task).WaitAsync(TestLiveness.Watchdog)
+                var aliveCount = 0
+                for wr in weakRefs.Item2 {
+                    if wr.IsAlive {
+                        aliveCount += 1
+                    }
+                }
+                Assert.True(aliveCount < 10, "Expected cancelled close wait tasks to be GC-collectible, but $aliveCount / 1000 remained alive.")
+            }).Unwrap().WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            release.SetResult()
         }
-        weakRefs.Item1.Clear()
+        await worker.WaitAsync(TestLiveness.Watchdog)
 
-        Assert.Equal(0, gate.PendingWaiterCount)
-
-        GC.Collect()
-        GC.WaitForPendingFinalizers()
-        GC.Collect()
-
-        var aliveCount = 0
-        for wr in weakRefs.Item2 {
-            if wr.IsAlive {
-                aliveCount += 1
-            }
-        }
-        Assert.True(aliveCount < 10, "Expected cancelled close wait tasks to be GC-collectible, but $aliveCount / 1000 remained alive.")
-
-        release.Set()
-        worker.Join()
-        Assert.Null(threadFault)
-
-        let finalResult = await gate.CloseAsync(TimeSpan.FromSeconds(1))
+        let finalResult = await gate.CloseAsync(TimeSpan.FromSeconds(1)).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(OutboundCloseOutcome.Quiesced, finalResult.Outcome)
     }
 

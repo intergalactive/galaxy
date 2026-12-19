@@ -65,18 +65,20 @@ public class SingleFlightCacheTests {
         var invocations = 0
 
         let callers = List[Task[string]]()
-        for i in 0 ... 12 {
-            callers.Add(cache.GetOrRunAsync("managed-policy", async (_ CancellationToken) -> {
-                let _ = Interlocked.Increment(ref invocations)
-                return await release.Task
-            }))
+        try {
+            for i in 0 ... 12 {
+                callers.Add(cache.GetOrRunAsync("managed-policy", async (_ CancellationToken) -> {
+                    let _ = Interlocked.Increment(ref invocations)
+                    return await release.Task
+                }))
+            }
+            Assert.Equal(1, Volatile.Read(in invocations))
+            Assert.False(cache.TryGetCached("managed-policy", out _))
+        } finally {
+            release.SetResult("policy-v1")
         }
 
-        Assert.Equal(1, Volatile.Read(in invocations))
-        Assert.False(cache.TryGetCached("managed-policy", out _))
-
-        release.SetResult("policy-v1")
-        let results = await Task.WhenAll(callers)
+        let results = await Task.WhenAll(callers).WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(1, Volatile.Read(in invocations))
         for value in results {
@@ -115,15 +117,17 @@ public class SingleFlightCacheTests {
             throw sharedFault
         }
         let callers = List[Task[int32]]()
-        for i in 0 ... 10 {
-            callers.Add(cache.GetOrRunAsync("policy", failingFactory))
+        try {
+            for i in 0 ... 10 {
+                callers.Add(cache.GetOrRunAsync("policy", failingFactory))
+            }
+            Assert.Equal(1, Volatile.Read(in invocations))
+        } finally {
+            releaseFault.SetResult()
         }
 
-        Assert.Equal(1, Volatile.Read(in invocations))
-        releaseFault.SetResult()
-
         for caller in callers {
-            let observed = await Assert.ThrowsAsync[InvalidOperationException](() -> caller)
+            let observed = await Assert.ThrowsAsync[InvalidOperationException](() -> caller).WaitAsync(TestLiveness.Watchdog)
             Assert.Same(sharedFault, observed)
         }
 
@@ -161,34 +165,40 @@ public class SingleFlightCacheTests {
             sharedTokenWasCanceled = sharedCt.IsCancellationRequested
             return value
         }, cts1.Token)
-        let caller2 = cache.GetOrRunAsync("shared", (_ CancellationToken) -> Task.FromResult("unused"), cts2.Token)
-
-        cts1.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> caller1)
-        Assert.False(caller2.IsCompleted)
-
-        gate1.SetResult("ok")
-        Assert.Equal("ok", await caller2)
+        var caller2 Task[string]
+        try {
+            caller2 = cache.GetOrRunAsync("shared", (_ CancellationToken) -> Task.FromResult("unused"), cts2.Token)
+            cts1.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> caller1).WaitAsync(TestLiveness.Watchdog)
+            Assert.False(caller2.IsCompleted)
+        } finally {
+            gate1.SetResult("ok")
+        }
+        Assert.Equal("ok", await caller2.WaitAsync(TestLiveness.Watchdog))
         Assert.False(sharedTokenWasCanceled)
 
         // When ALL concurrent waiters cancel, the shared invocation token is cancelled and a new caller starts cleanly.
         let sharedCanceled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let all1 = CancellationTokenSource()
         using let all2 = CancellationTokenSource()
         let waiterA = cache.GetOrRunAsync("cancel-all", async (sharedCt CancellationToken) -> {
             let _ = sharedCt.Register(() -> { let _ = sharedCanceled.TrySetResult() })
-            await Task.Delay(Timeout.InfiniteTimeSpan, sharedCt)
+            await finish.Task.WaitAsync(sharedCt)
             return "never"
         }, all1.Token)
-        let waiterB = cache.GetOrRunAsync("cancel-all", (_ CancellationToken) -> Task.FromResult("never"), all2.Token)
+        try {
+            let waiterB = cache.GetOrRunAsync("cancel-all", (_ CancellationToken) -> Task.FromResult("never"), all2.Token)
+            all1.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiterA).WaitAsync(TestLiveness.Watchdog)
+            Assert.False(sharedCanceled.Task.IsCompleted)
 
-        all1.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiterA)
-        Assert.False(sharedCanceled.Task.IsCompleted)
-
-        all2.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiterB)
-        await sharedCanceled.Task
+            all2.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiterB).WaitAsync(TestLiveness.Watchdog)
+            await sharedCanceled.Task.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            finish.SetResult()
+        }
 
         let fresh = await cache.GetOrRunAsync("cancel-all", (_ CancellationToken) -> Task.FromResult("fresh-value"))
         Assert.Equal("fresh-value", fresh)

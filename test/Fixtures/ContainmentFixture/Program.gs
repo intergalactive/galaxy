@@ -1,11 +1,14 @@
 package ContainmentFixture
 
+import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Processes
 import System
 import System.Diagnostics
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -23,6 +26,22 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "exit" {
         return 42
+    }
+    if args[0] == "persistence-hold" {
+        using let lease = await AdvisoryFileLock.AcquireAsync(args[1], TimeProvider.System, CancellationToken.None)
+        Console.WriteLine("ready")
+        let _ = await Console.In.ReadLineAsync()
+        return 0
+    }
+    if args[0] == "persistence-write" {
+        let store = JsonFileStore(args[1], TimeProvider.System)
+        let value = JsonElement.Parse("true")
+        Console.WriteLine("ready")
+        let _ = await Console.In.ReadLineAsync()
+        for i in 0 ... 1000 {
+            let _ = await store.WriteKeyAsync("child-$i", value, CancellationToken.None)
+        }
+        return 0
     }
     if args[0] == "orphan" {
         let start = Self()

@@ -17,7 +17,9 @@ working directories before spawn and isolate the runtime from terminal signals.
   `GALAXY_RUNTIME_PATH`. Resolve a relative explicit path against the caller's
   directory, not the child's configured cwd.
 - Emit extra arguments first, then stdio and the SDK launch flags in §4.4
-  order. Pass all four secret-store spellings, but do not pass an
+  order. Although §4.4 lists an explicit framing flag only for NDJSON,
+  emit it for both modes so an extra argument cannot select a different
+  wire format from the SDK. Pass all four secret-store spellings, but do not pass an
   encrypted-store key in this slice. The wrapper still rejects stores other
   than `memory` with S01-040 until their features land.
 - Preflight cwd at launch, not construction. Check directory type and

@@ -1,6 +1,7 @@
 package Galaxy.Sdk
 
 import Galaxy.ProcessSupport
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.ComponentModel
@@ -47,7 +48,7 @@ internal class SdkProcessLaunch {
         }
     }
 
-    // The launcher supplies live, close-on-exec child pipe ends above fd 2 and owns reaping.
+    // The launcher supplies live child pipe ends and owns reaping.
     internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true,
                             macStdinSource int32 = 0) int32 {
         let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
@@ -57,10 +58,16 @@ internal class SdkProcessLaunch {
         if !Path.IsPathRooted(argv[0]) {
             throw ArgumentException("Unix SDK spawning requires an absolute executable path.")
         }
-        if stdoutFd < 3 || stderrFd < 3 || (StartInfo.RedirectStandardInput ? stdinFd < 3 : stdinFd != -1) {
+        if stdoutFd < 0 || stderrFd < 0 || (StartInfo.RedirectStandardInput ? stdinFd < 0 : stdinFd != -1) {
             throw ArgumentException("Invalid child redirection descriptors.")
         }
-        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateMacStdin(macStdinSource) : -1
+        // A pipe can take a closed std fd. Move sources out of the range that dup2 rewrites.
+        using let stdoutCopy = DuplicateLowDescriptor(stdoutFd)
+        using let stderrCopy = DuplicateLowDescriptor(stderrFd)
+        using let stdinCopy = DuplicateLowDescriptor(stdinFd)
+        let childStdout = stdoutCopy?.DangerousGetHandle().ToInt32() ?? stdoutFd
+        let childStderr = stderrCopy?.DangerousGetHandle().ToInt32() ?? stderrFd
+        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateCloseOnExec(macStdinSource, allowMissing: true) : -1
         try {
             let env = List[string]()
             for entry in StartInfo.Environment { env.Add("${entry.Key}=${entry.Value}") }
@@ -76,14 +83,17 @@ internal class SdkProcessLaunch {
                 try {
                     Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
                     Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
-                    let childStdin = stdinFd >= 3 ? stdinFd : inheritedStdin
-                    return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, childStdin, mac, useLinuxCloseFrom)
+                    let childStdin = stdinCopy?.DangerousGetHandle().ToInt32() ?? (stdinFd >= 0 ? stdinFd : inheritedStdin)
+                    return SpawnWithActions(attributes, arguments, environment, childStdout, childStderr, childStdin, mac, useLinuxCloseFrom)
                 } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
             } finally { Marshal.FreeHGlobal(attributes) }
         } finally {
             if inheritedStdin >= 3 { SdkUnixSpawn.CloseMacDescriptor(inheritedStdin) }
         }
     }
+
+    private func DuplicateLowDescriptor(fd int32) SafeFileHandle? ->
+        fd >= 0 && fd < 3 ? SafeFileHandle(nint(SdkUnixSpawn.DuplicateCloseOnExec(fd)), true) : nil
 
     private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
                                   environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32,
@@ -156,6 +166,7 @@ internal shared class SdkUnixSpawn {
     private const GetDescriptorFlags int32 = 1 // F_GETFD
     private const CloseOnExec int32 = 1 // Linux FD_CLOEXEC
     private const BadDescriptor int32 = 9 // EBADF
+    private const LinuxDupCloseOnExec int32 = 1030 // F_DUPFD_CLOEXEC
     private const MacDupCloseOnExec int32 = 67 // F_DUPFD_CLOEXEC
     private const Interrupted int32 = 4 // EINTR
 
@@ -167,15 +178,16 @@ internal shared class SdkUnixSpawn {
     internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
     internal func Dup(actions nint, source int32, destination int32) int32 ->
         mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
-    internal func DuplicateMacStdin(source int32) int32 {
-        let arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+    internal func DuplicateCloseOnExec(source int32, allowMissing bool = false) int32 {
+        let arm = mac && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
         for {
-            let fd = arm ? MacFcntlArm64(source, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) :
-                MacFcntl(source, MacDupCloseOnExec, 3)
+            let fd = if arm { MacFcntlArm64(source, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) }
+                     else if mac { MacFcntl(source, MacDupCloseOnExec, 3) }
+                     else { LinuxFcntl(source, LinuxDupCloseOnExec, 3) }
             if fd >= 0 { return fd }
             let error = Marshal.GetLastWin32Error()
-            if error == BadDescriptor { return -1 }
-            if error != Interrupted { throw Win32Exception(error, "Could not duplicate macOS stdin.") }
+            if allowMissing && error == BadDescriptor { return -1 }
+            if error != Interrupted { throw Win32Exception(error, "Could not duplicate a child stdio descriptor.") }
         }
     }
     internal func CloseMacDescriptor(fd int32) { let _ = MacClose(fd) }
@@ -306,6 +318,8 @@ internal shared class SdkUnixSpawn {
     private func LinuxGlibcVersion() nint;
     @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
     private func LinuxDescriptorFlags(fd int32, command int32) int32;
+    @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
+    private func LinuxFcntl(fd int32, command int32, minimum int32) int32;
     @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func LinuxChdir(actions nint, directory nint) int32;
     @DllImport("libc", EntryPoint: "posix_spawn")

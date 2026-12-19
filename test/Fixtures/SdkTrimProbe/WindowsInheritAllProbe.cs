@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Galaxy.ProcessSupport;
 using Galaxy.Sdk;
 using Microsoft.Win32.SafeHandles;
 
@@ -54,9 +55,9 @@ internal static class WindowsInheritAllProbe
 
     private static SafeFileHandle StartSuspendedInheritingAll(string host)
     {
-        var startup = new SdkWindowsStartupInfo
+        var startup = new WindowsStartupInfoEx
         {
-            Size = (uint)(Marshal.SizeOf<SdkWindowsStartupInfo>() - IntPtr.Size),
+            Size = (uint)(Marshal.SizeOf<WindowsStartupInfoEx>() - IntPtr.Size),
         };
         var command = Marshal.StringToHGlobalUni($"\"{host}\"");
         try
@@ -76,7 +77,7 @@ internal static class WindowsInheritAllProbe
 
     [DllImport("kernel32.dll", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern int CreateProcess(string application, IntPtr command, IntPtr processSecurity, IntPtr threadSecurity,
-        int inheritHandles, uint flags, IntPtr environment, IntPtr cwd, ref SdkWindowsStartupInfo startup, out SdkWindowsProcessInfo child);
+        int inheritHandles, uint flags, IntPtr environment, IntPtr cwd, ref WindowsStartupInfoEx startup, out WindowsProcessInfo child);
 
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(SafeFileHandle process, uint milliseconds);

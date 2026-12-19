@@ -309,6 +309,11 @@ public class WrapperArgumentTests {
         Assert.Equal([]string{"--offline", "--data-dir=" + data, "--config-source=" + first, "--config-source=" + second,
             "--secret-store=memory", "--proxy-mode=ambient", "--log-level=warning", "--session-idle-timeout=17"},
             doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
+
+        let (overridden, overrideError) = WrapperArguments.Parse([]string{"--framing", "ndjson", "--stdio",
+            "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"})
+        Assert.Null(overrideError)
+        Assert.Equal(FramingKind.ContentLength, overridden!!.Framing)
     }
 
     @Fact

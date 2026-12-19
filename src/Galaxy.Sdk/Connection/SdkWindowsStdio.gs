@@ -22,8 +22,8 @@ internal shared class SdkWindowsStdio {
             Check(InitAttributes(attributes, 1, 0, ref size))
             ready = true
             handles = Marshal.AllocHGlobal(3 * IntPtr.Size)
-            var startup = default(SdkWindowsStartupInfo)
-            startup.Size = uint32(Marshal.SizeOf[SdkWindowsStartupInfo]())
+            var startup = default(WindowsStartupInfoEx)
+            startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]())
             startup.Flags = 0x101 // STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
             startup.Show = 0 // SW_HIDE
             startup.Attributes = attributes
@@ -35,7 +35,7 @@ internal shared class SdkWindowsStdio {
         }
     }
 
-    private func CreateChild(launch SdkProcessLaunch, ref startup SdkWindowsStartupInfo, handles nint,
+    private func CreateChild(launch SdkProcessLaunch, ref startup WindowsStartupInfoEx, handles nint,
                              input SafePipeHandle, output SafePipeHandle, error SafePipeHandle,
                              beforeDuplicate Action?) (int32, SafeFileHandle) {
         let info = launch.StartInfo
@@ -63,9 +63,9 @@ internal shared class SdkWindowsStdio {
         }
     }
 
-    private func SpawnWithDuplicates(info ProcessStartInfo, args nint, block nint, ref startup SdkWindowsStartupInfo,
+    private func SpawnWithDuplicates(info ProcessStartInfo, args nint, block nint, ref startup WindowsStartupInfoEx,
                                      handles nint, input SafePipeHandle, output SafePipeHandle,
-                                     error SafePipeHandle) (int32, int32, SdkWindowsProcessInfo) {
+                                     error SafePipeHandle) (int32, int32, WindowsProcessInfo) {
         let process = GetCurrentProcess()
         using let stdin = DuplicateForChild(process, input)
         using let stdout = DuplicateForChild(process, output)
@@ -116,39 +116,10 @@ internal shared class SdkWindowsStdio {
     private func DeleteAttributes(list nint);
     @DllImport("kernel32.dll", EntryPoint: "CreateProcessW", CharSet: CharSet.Unicode, ExactSpelling: true, SetLastError: true)
     private func CreateProcess(file string, command nint, processSecurity nint, threadSecurity nint, inherit int32,
-                               flags uint32, environment nint, cwd string, ref startup SdkWindowsStartupInfo,
-                               out child SdkWindowsProcessInfo) int32;
+                               flags uint32, environment nint, cwd string, ref startup WindowsStartupInfoEx,
+                               out child WindowsProcessInfo) int32;
     @DllImport("kernel32.dll", EntryPoint: "WaitForSingleObject", SetLastError: true)
     private func Wait(process SafeFileHandle, milliseconds uint32) uint32;
     @DllImport("kernel32.dll", EntryPoint: "TerminateProcess", SetLastError: true)
     private func Terminate(process SafeFileHandle, code uint32) int32;
-}
-
-@StructLayout(LayoutKind.Sequential)
-internal struct SdkWindowsStartupInfo {
-    public var Size uint32
-    public var Reserved nint
-    public var Desktop nint
-    public var Title nint
-    public var X uint32
-    public var Y uint32
-    public var Columns uint32
-    public var Rows uint32
-    public var Fill uint32
-    public var Flags uint32
-    public var Show uint16
-    public var ReservedSize uint16
-    public var Reserved2 nint
-    public var Input nint
-    public var Output nint
-    public var Error nint
-    public var Attributes nint
-}
-
-@StructLayout(LayoutKind.Sequential)
-internal struct SdkWindowsProcessInfo {
-    public var Process nint
-    public var Thread nint
-    public var Pid uint32
-    public var Tid uint32
 }

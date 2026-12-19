@@ -29,7 +29,8 @@ framing. WebSocket and local-socket connections are not supported here.
 For an owned stdio runtime, specify the executable with
 `RuntimeConnection.ForStdio(path: runtimePath)`. Bundled discovery is not
 available yet. The SDK does not search `PATH` or read `GALAXY_RUNTIME_PATH`.
-Extra arguments are passed before the SDK-generated launch flags. Only the
+Extra arguments are passed before the SDK-generated launch flags. The explicit
+SDK framing selection takes precedence over any extra `--framing` flag. Only the
 `memory` secret store is currently accepted by the standalone wrapper.
 
 The runtime uses three pipes and starts without sharing the application's

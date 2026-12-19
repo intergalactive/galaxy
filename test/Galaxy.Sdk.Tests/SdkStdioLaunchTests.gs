@@ -15,7 +15,7 @@ public class SdkStdioLaunchTests {
         let data = Path.Combine(AppContext.BaseDirectory, "data with spaces")
         let configs = []string{Path.Combine(data, "first"), Path.Combine(data, "second")}
         let defaults = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SessionIdleTimeoutSeconds: 0})
-        Assert.Equal([]string{"--stdio", "--data-dir", data, "--secret-store", "memory"},
+        Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"},
             SdkLaunchArguments.BuildStdio(defaults.Configuration))
 
         let configured = GalaxyClient(GalaxyClientOptions{
@@ -30,6 +30,17 @@ public class SdkStdioLaunchTests {
     }
 
     @Fact
+    public func SelectedFramingOverridesConflictingExtraArguments() {
+        let data = AppContext.BaseDirectory
+        let client = GalaxyClient(GalaxyClientOptions{
+            DataDirectory: data,
+            Connection: RuntimeConnection.ForStdio(args: []string{"--framing", "ndjson"}, framing: RuntimeFraming.ContentLength)
+        })
+        Assert.Equal([]string{"--framing", "ndjson", "--stdio", "--framing", "content-length", "--data-dir", data,
+            "--secret-store", "memory"}, SdkLaunchArguments.BuildStdio(client.Configuration))
+    }
+
+    @Fact
     public func MapsSecretStoresWithoutKeyArguments() {
         let data = AppContext.BaseDirectory
         let rows = [](SecretStore, string){
@@ -41,7 +52,7 @@ public class SdkStdioLaunchTests {
         }
         for (store, token) in rows {
             let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SecretStore: store})
-            Assert.Equal([]string{"--stdio", "--data-dir", data, "--secret-store", token},
+            Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", token},
                 SdkLaunchArguments.BuildStdio(client.Configuration))
         }
     }

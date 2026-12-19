@@ -26,6 +26,9 @@ if (args is ["--mac-spawn-inherits-stdin"] && OperatingSystem.IsMacOS())
 if (args is ["--mac-spawn-with-unavailable-stdin"] && OperatingSystem.IsMacOS())
     return await ProbeMacStdinAsync(unavailableStdin: true);
 
+if (args is ["--sdk-low-stdio-fd"] && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+    return await ProbeLowStdioFdAsync();
+
 if (args is ["--sdk-stdio-launch"])
     return await ProbeStdioLaunchAsync();
 
@@ -258,6 +261,29 @@ static async Task ProbeEngineAsync()
     }
 }
 
+static async Task<int> ProbeLowStdioFdAsync()
+{
+    using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+    using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    int inputFd = input.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    bool mac = OperatingSystem.IsMacOS();
+    var launch = new SdkProcessLaunch("/bin/cat", [], true);
+    // Reproduce a pipe at fd 0 without racing any other open in this isolated probe.
+    if ((mac ? UnixProbe.MacDup2(inputFd, 0) : UnixProbe.LinuxDup2(inputFd, 0)) != 0)
+        throw new InvalidOperationException("Could not place the child pipe at fd 0.");
+    int pid;
+    using (var low = new SafeFileHandle(IntPtr.Zero, ownsHandle: true))
+        pid = launch.SpawnUnix(outputFd, outputFd, low.DangerousGetHandle().ToInt32());
+    input.DisposeLocalCopyOfClientHandle();
+    output.DisposeLocalCopyOfClientHandle();
+    input.WriteByte(42);
+    input.Dispose();
+    using var reader = new StreamReader(output);
+    var received = await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(8));
+    return UnixProbe.Reap(pid, mac) && received == "*" ? 0 : 1;
+}
+
 static async Task<int> ProbeMacStdinAsync(bool unavailableStdin)
 {
     using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
@@ -384,6 +410,12 @@ file static class UnixProbe
 
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     internal static extern int DuplicateInheritable(int fd, int command, int target);
+
+    [DllImport("libc", EntryPoint = "dup2")]
+    internal static extern int LinuxDup2(int source, int target);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "dup2")]
+    internal static extern int MacDup2(int source, int target);
 
     [DllImport("libc", EntryPoint = "gnu_get_libc_version")]
     private static extern IntPtr GetGlibcVersion();

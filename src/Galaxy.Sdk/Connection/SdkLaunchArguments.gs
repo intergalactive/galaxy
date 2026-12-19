@@ -14,10 +14,8 @@ internal shared class SdkLaunchArguments {
         let tokens = List[string]()
         if let extra = connection.Args { tokens.AddRange(extra) }
         tokens.Add("--stdio")
-        if connection.Framing == RuntimeFraming.Ndjson {
-            tokens.Add("--framing")
-            tokens.Add("ndjson")
-        }
+        tokens.Add("--framing")
+        tokens.Add(connection.Framing == RuntimeFraming.Ndjson ? "ndjson" : "content-length")
         tokens.Add("--data-dir")
         tokens.Add(options.DataDirectory!!)
         if let sources = options.ConfigSources {

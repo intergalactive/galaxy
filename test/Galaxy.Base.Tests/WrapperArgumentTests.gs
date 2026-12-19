@@ -126,6 +126,29 @@ public class WrapperArgumentTests {
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
     }
 
+    @OsTheory(TestOs.MacOS, "Needs Darwin ACL and no-follow directory inspection.")
+    @InlineData(false)
+    @InlineData(true)
+    public func DarwinLaunchValidationAcceptsPlainPrivateDirectoryButNotFinalSymlink(symlink bool) {
+        if !OperatingSystem.IsMacOS() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        DarwinChmod("-N", data)
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data))
+
+        if symlink {
+            let link = temp.ChildPath("link")
+            let _ = Directory.CreateSymbolicLink(link, data)
+            let argument = link + "/"
+            AssertError("S01-037", []string{"--data-dir", argument},
+                "unsafe data directory '$argument': it must be owned by the current user and not accessible to group or others")
+        } else {
+            let (plan, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data})
+            Assert.Null(diagnostic)
+            Assert.NotNull(plan)
+        }
+    }
+
     @OsTheory(TestOs.MacOS, "Needs Darwin ACLs independent of Unix mode bits.")
     @InlineData("everyone allow read", true)
     @InlineData("everyone deny write,file_inherit", true)
@@ -134,13 +157,7 @@ public class WrapperArgumentTests {
         if !OperatingSystem.IsMacOS() { return }
         using let temp = TestTempDirectory("wrapper-directory")
         let data = PrivateDataDirectory(temp)
-        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
-        chmod.ArgumentList.Add("+a")
-        chmod.ArgumentList.Add(ace)
-        chmod.ArgumentList.Add(data)
-        using let process = Process.Start(chmod)!!
-        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
-        Assert.Equal(0, process.ExitCode)
+        DarwinChmod("+a", data, ace)
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data))
 
         let args = []string{"--data-dir", data}
@@ -152,6 +169,16 @@ public class WrapperArgumentTests {
             Assert.Null(diagnostic)
             Assert.NotNull(plan)
         }
+    }
+
+    private func DarwinChmod(option string, path string, ace string? = nil) {
+        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
+        chmod.ArgumentList.Add(option)
+        if ace != nil { chmod.ArgumentList.Add(ace) }
+        chmod.ArgumentList.Add(path)
+        using let process = Process.Start(chmod)!!
+        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
+        Assert.Equal(0, process.ExitCode)
     }
 
     @OsTheory(TestOs.Windows, "Needs Windows discretionary ACLs.")

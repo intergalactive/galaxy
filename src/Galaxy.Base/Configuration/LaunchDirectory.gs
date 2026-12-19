@@ -11,22 +11,35 @@ public enum LaunchDirectoryStatus { Valid, Missing, Unsafe }
 
 public shared class LaunchDirectory {
     public func Check(path string) LaunchDirectoryStatus {
-        if !Directory.Exists(path) { return LaunchDirectoryStatus.Missing }
         try {
-            let ownedAndPrivate = if OperatingSystem.IsWindows() {
-                WindowsOwnedAndPrivate(path)
-            } else {
-                let status = UnixFilePermissions.Read(path)
-                if (status.Mode & 0xF000) != 0x4000 { return LaunchDirectoryStatus.Missing }
-                status.User == UnixFilePermissions.EffectiveUser() && (status.Mode & 0x3F) == 0 &&
-                    (!OperatingSystem.IsMacOS() || !UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(path))
+            if OperatingSystem.IsMacOS() {
+                if path.Length == 0 { return LaunchDirectoryStatus.Missing }
+                // A trailing slash can otherwise force resolution of the final symlink.
+                let trimmed = path.TrimEnd('/')
+                using let directory = UnixFilePermissions.OpenDirectory(if trimmed.Length == 0 { "/" } else { trimmed })
+                let status = CheckUnixPermissions(UnixFilePermissions.Read(directory))
+                if status == LaunchDirectoryStatus.Valid && UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(directory) {
+                    return LaunchDirectoryStatus.Unsafe
+                }
+                return status
             }
-            return if ownedAndPrivate { LaunchDirectoryStatus.Valid } else { LaunchDirectoryStatus.Unsafe }
+            if !Directory.Exists(path) { return LaunchDirectoryStatus.Missing }
+            if OperatingSystem.IsWindows() {
+                return if WindowsOwnedAndPrivate(path) { LaunchDirectoryStatus.Valid } else { LaunchDirectoryStatus.Unsafe }
+            }
+            return CheckUnixPermissions(UnixFilePermissions.Read(path))
         } catch (IOException) {
             return if Directory.Exists(path) { LaunchDirectoryStatus.Unsafe } else { LaunchDirectoryStatus.Missing }
         } catch (UnauthorizedAccessException) {
             return LaunchDirectoryStatus.Unsafe
         }
+    }
+
+    private func CheckUnixPermissions(status UnixFileStatus) LaunchDirectoryStatus {
+        if (status.Mode & 0xF000) != 0x4000 { return LaunchDirectoryStatus.Missing }
+        return if status.User == UnixFilePermissions.EffectiveUser() && (status.Mode & 0x3F) == 0 {
+            LaunchDirectoryStatus.Valid
+        } else { LaunchDirectoryStatus.Unsafe }
     }
 
     @SupportedOSPlatform("windows")

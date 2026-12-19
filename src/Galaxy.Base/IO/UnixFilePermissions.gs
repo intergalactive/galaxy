@@ -6,6 +6,24 @@ import System.IO
 import System.Runtime.InteropServices
 
 internal shared class UnixFilePermissions {
+    // Portable System.Native open flags; read-only is zero.
+    internal const OpenCloseOnExec int32 = 0x10
+    internal const OpenNoFollow int32 = 0x200
+    private const OpenDirectoryOnly int32 = 0x1000
+
+    internal func OpenDirectory(path string) SafeFileHandle {
+        let input = Marshal.StringToCoTaskMemUTF8(path)
+        try {
+            let fd = Open(input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
+            if fd == IntPtr(-1) {
+                throw IOException("Cannot pin the destination directory '$path' (errno ${Marshal.GetLastPInvokeError()}).")
+            }
+            return SafeFileHandle(fd, true)
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
     internal func Read(path string) UnixFileStatus {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {
@@ -153,23 +171,16 @@ internal shared class UnixFilePermissions {
         }
     }
 
-    internal func HasUnsafeDarwinDirectoryAcl(path string) bool {
-        let input = Marshal.StringToCoTaskMemUTF8(path)
-        try {
-            // Match stat's symlink semantics: inspect the directory, not the link.
-            return DarwinHasAcl(DarwinGetFileAcl(input, 0x100), DarwinAclCheck.GrantOrInheritable)
-        } finally {
-            Marshal.FreeCoTaskMem(input)
-        }
-    }
+    internal func HasUnsafeDarwinDirectoryAcl(directory SafeFileHandle) bool ->
+        DarwinHasAcl(DarwinGetFdAcl(directory, 0x100), DarwinAclCheck.GrantOrInheritable)
 
     private enum DarwinAclCheck { Any, Inheritable, GrantOrInheritable }
 
     private func DarwinHasAcl(acl nint, check DarwinAclCheck) bool {
         if acl == IntPtr.Zero {
             let error = Marshal.GetLastPInvokeError()
-            // Atomic writes also inspect entries that may no longer exist (ENOENT).
-            if (error == 2 && check != DarwinAclCheck.GrantOrInheritable) || error == 45 || error == 93 { return false }
+            // filesec_get_property reports ENOENT when an open file has no ACL.
+            if error == 2 || error == 45 || error == 93 { return false } // ENOENT, ENOTSUP, ENOATTR
             throw AclError("Cannot inspect the extended ACL", error)
         }
         if acl == IntPtr(1) { return false } // Darwin _FILESEC_REMOVE_ACL
@@ -213,6 +224,9 @@ internal shared class UnixFilePermissions {
 
     @DllImport("System.Native", EntryPoint: "SystemNative_Stat", SetLastError: true)
     private func Stat(path nint, out status UnixFileStatus) int32;
+
+    @DllImport("System.Native", EntryPoint: "SystemNative_Open", SetLastError: true)
+    private func Open(path nint, flags int32, mode int32) nint;
 
     @DllImport("System.Native", EntryPoint: "SystemNative_FStat", SetLastError: true)
     private func FStat(fd SafeFileHandle, out status UnixFileStatus) int32;
@@ -259,8 +273,8 @@ internal shared class UnixFilePermissions {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd", SetLastError: true)
     private func DarwinGetAcl(fd SafeFileHandle) nint;
 
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_file", SetLastError: true)
-    private func DarwinGetFileAcl(path nint, kind int32) nint;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd_np", SetLastError: true)
+    private func DarwinGetFdAcl(fd SafeFileHandle, kind int32) nint;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_link_np", SetLastError: true)
     private func DarwinGetLinkAcl(path nint, kind int32) nint;

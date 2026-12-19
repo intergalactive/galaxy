@@ -44,6 +44,15 @@ internal sealed class OfflineRequestRefusal : Exception {
     internal init(target string) { Target = target }
 }
 
+public shared class NativeHandlerErrors {
+    public func Structured(code int32, message string, data JsonElement? = nil) Exception ->
+        StructuredRequestException(RequestErrorEnvelope(code, message, data?.Clone()))
+
+    public func Offline(target string) Exception -> OfflineRequestRefusal(target)
+
+    public func ApplicationFailure(error string) JsonElement -> RequestErrorFinalization.ApplicationFailure(error)
+}
+
 internal shared class RequestErrorFinalization {
     internal func FromException(method string, failure Exception) FinalizedRequestError {
         if let structured = failure as StructuredRequestException {

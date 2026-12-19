@@ -92,7 +92,7 @@ public class RequestPipelineTests {
             registry.RegisterServer("fixture.failure", (args, _) -> {
                 throw InvalidOperationException(args.GetProperty("detail").GetString())
             })
-            registry.RegisterServer("fixture.offline", (_, _) -> { throw OfflineRequestRefusal("fixture.invalid") })
+            registry.RegisterServer("fixture.offline", (_, _) -> { throw NativeHandlerErrors.Offline("fixture.invalid") })
         })
         using let connection = engine.OpenConnection()
         let replies = await PlayAsync(connection, []string{

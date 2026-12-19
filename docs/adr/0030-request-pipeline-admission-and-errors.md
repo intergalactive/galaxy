@@ -71,6 +71,8 @@ explicit null. Plain errors use `-32603` and `SX-001`, or `SX-009` when empty.
 Missing and unknown session bindings supply `SX-006` and `S02-004` as plain
 details. An offline refusal uses `-32021`, `S02-014`, and only `data.target`.
 Expected application failures can instead return `{success:false, error}`.
+Native feature handlers use `NativeHandlerErrors` to create the recognized
+exceptions or the application-failure result without depending on dispatcher types.
 Rejection diagnostics contain only fixed stages and numeric codes, not values
 from requests or error data.
 

@@ -197,10 +197,11 @@ public sealed class JsonFileStore {
         let source = if global { ConfigurationSource.Local } else { ConfigurationSource.User }
         var valid = true
         if bytes != nil {
+            let raw = bytes.Value
+            let bom = raw.Length >= 3 && raw.Span[0] == 0xEF && raw.Span[1] == 0xBB && raw.Span[2] == 0xBF
+            let payload = raw.Slice(if bom { 3 } else { 0 })
             try {
-                let raw = bytes.Value
-                let bom = raw.Length >= 3 && raw.Span[0] == 0xEF && raw.Span[1] == 0xBB && raw.Span[2] == 0xBF
-                using let json = JsonDocument.Parse(raw.Slice(if bom { 3 } else { 0 }),
+                using let json = JsonDocument.Parse(payload,
                     JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
                 let root = json.RootElement.Clone()
                 if root.ValueKind != JsonValueKind.Object { throw JsonException("Expected a JSON object.") }
@@ -223,8 +224,10 @@ public sealed class JsonFileStore {
                 }
             } catch (e JsonException) {
                 values.Clear()
-                problems.Add(ConfigurationProblem(ConfigurationProblemCodes.MalformedFile, source, file, nil, e.LineNumber, e.BytePositionInLine))
-                valid = false
+                if global || !PersistenceJson.IsTriviaOnly(payload.Span) {
+                    problems.Add(ConfigurationProblem(ConfigurationProblemCodes.MalformedFile, source, file, nil, e.LineNumber, e.BytePositionInLine))
+                    valid = false
+                }
             } catch (InvalidOperationException) {
                 values.Clear()
                 problems.Add(ConfigurationProblem(ConfigurationProblemCodes.MalformedFile, source, file, nil))

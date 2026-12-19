@@ -98,9 +98,12 @@ public class PersistenceTests {
     public async func JsoncRoundTripsUnknownKeysAndUsesJavaScriptFormatting() Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
-        File.WriteAllText(path, "{ // comment\n \"extra\": [1e-6, -0, 1e21, \"☃<\\ud800\"], \"9\": false, }")
         let store = JsonFileStore(path, ManualTimeProvider())
         let token = CancellationToken.None
+        File.WriteAllText(path, "/* blank configuration */\n// last line")
+        let initialized = await store.WriteKeyAsync("init", JsonElement.Parse("true"), token)
+        Assert.True(initialized.Values["init"].GetBoolean())
+        File.WriteAllText(path, "{ // comment\n \"extra\": [1e-6, -0, 1e21, \"☃<\\ud800\"], \"9\": false, }")
         let edit = Dictionary[string, JsonElement?](StringComparer.Ordinal)
         edit.Add("2", JsonElement.Parse("true"))
         edit.Add("name", JsonElement.Parse("\"new\""))

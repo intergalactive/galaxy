@@ -17,6 +17,27 @@ internal shared class PersistenceJson {
     internal func EncodeElement(values OrderedDictionary[string, JsonElement]) JsonElement ->
         JsonElement.Parse(Encode(values))
 
+    internal func IsTriviaOnly(input ReadOnlySpan[uint8]) bool {
+        var index = 0
+        while index < input.Length {
+            let ch = input[index]
+            if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+                index += 1
+            } else if ch == 47 && index + 1 < input.Length {
+                let next = input[index + 1]
+                index += 2
+                if next == 47 {
+                    while index < input.Length && input[index] != 10 && input[index] != 13 { index += 1 }
+                } else if next == 42 {
+                    while index + 1 < input.Length && !(input[index] == 42 && input[index + 1] == 47) { index += 1 }
+                    if index + 1 >= input.Length { return false }
+                    index += 2
+                } else { return false }
+            } else { return false }
+        }
+        return true
+    }
+
     internal func CopyObject(value JsonElement) OrderedDictionary[string, JsonElement] {
         if value.ValueKind != JsonValueKind.Object { throw JsonException("Expected a JSON object.") }
         let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)

@@ -2,6 +2,7 @@ package Galaxy.Base.Protocol
 
 import Galaxy.Base.Concurrency
 import System
+import System.Collections.Generic
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -67,6 +68,20 @@ public class OutboundFrameWriter {
     public func TryEnqueue(body ReadOnlyMemory[uint8]) bool {
         lock sendGate {
             return queue.Writer.TryWrite(QueuedFrame(body, false))
+        }
+    }
+
+    // The request instance keeps a duplicate-ID refusal from settling the original.
+    internal func TryEnqueueReply(body ReadOnlyMemory[uint8], request InboundJsonRpcMessage?,
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
+        lock sendGate {
+            if request != nil && !request.HasPendingReply { return false }
+            if !queue.Writer.TryWrite(QueuedFrame(body, false)) { return false }
+            if notifications != nil {
+                for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false)) }
+            }
+            request?.SettleReply()
+            return true
         }
     }
 

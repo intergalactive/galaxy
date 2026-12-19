@@ -86,6 +86,7 @@ public shared class InterfaceStrings {
         StringEntry("SX-001", "Request <method> failed with message: <msg>", "",
             []SlotBinding{SlotBinding("method", "method"), SlotBinding("msg", "msg")}),
         StringEntry("SX-002", "no live connection <n>", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry("SX-004", []string{"Completion wait cancelled", "Revision read cancelled", "Request cancelled"}),
         StringEntry("SX-006", "Missing sessionId in <method> request", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("SX-009", "Request <method> failed unexpectedly without providing any details.", "",
             []SlotBinding{SlotBinding("method", "method")})

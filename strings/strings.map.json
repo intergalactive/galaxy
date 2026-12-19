@@ -275,6 +275,12 @@
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "UnknownMethodAndRemovedConnectionPreserveTheWireId"
   },
+  "SX-004": {
+    "sliceId": "P02.05",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "WireCancellationRespectsAdmissionAndCommit"
+  },
   "SX-006": {
     "sliceId": "P02.04",
     "testAssembly": "Galaxy.Architecture.Tests",

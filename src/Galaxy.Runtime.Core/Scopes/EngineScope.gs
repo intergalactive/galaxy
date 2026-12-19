@@ -84,7 +84,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func OpenConnection(authenticated bool = false, extension bool = false,
-                                 transport ConnectionTransport = ConnectionTransport.Tcp, supervisedHost bool = false) ConnectionScope {
+        transport ConnectionTransport = ConnectionTransport.Tcp, supervisedHost bool = false,
+        tokenRequired bool = false) ConnectionScope {
         if supervisedHost && (transport != ConnectionTransport.InProcess || extension) {
             throw ArgumentException("Only a non-extension in-process connection can belong to a supervised host.", "transport")
         }
@@ -92,7 +93,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            return Process.OpenConnection(this, authenticated, extension, transport, supervisedHost)
+            return Process.OpenConnection(this, authenticated, extension, transport, supervisedHost, tokenRequired)
         }
     }
 

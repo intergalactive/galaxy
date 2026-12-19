@@ -1405,6 +1405,7 @@ public class RecursiveReadWriteLockTests {
             Assert.True(holderThread.Join(TestLiveness.Watchdog))
         }
 
+        Assert.Null(holderFault)
         Assert.True(await uiWork.WaitAsync(TestLiveness.Watchdog))
         Assert.True(await queuedWriterTask!!.WaitAsync(TestLiveness.Watchdog))
     }

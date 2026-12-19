@@ -95,11 +95,8 @@ public class ProcessScope {
     }
 
     internal func ServerBeginShutdown(serverId uint32) bool {
-        lock gate {
-            if !servers.TryGet(serverId, out let engine) { return false }
-            engine.LatchShutdown()
-            return true
-        }
+        guard let engine = FindServer(serverId) else { return false }
+        return engine.LatchShutdown()
     }
 
     internal func ServerShutdownAsync(serverId uint32) Task[bool] {

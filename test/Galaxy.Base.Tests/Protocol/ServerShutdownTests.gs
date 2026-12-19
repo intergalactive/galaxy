@@ -19,6 +19,129 @@ public class ServerShutdownTests {
     private let watchdog TimeSpan = TimeSpan.FromSeconds(3)
 
     @Fact
+    public async func TokenGateRejectsShutdownWithoutLatchingAndAllowsAuthenticatedTcp() Task {
+        let host = RecordingHost()
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection(tokenRequired: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let pipe = Pipe()
+        let sink = GatedSink(replies.Writer, -1, Signal(), Signal())
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(1, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let denied = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(-32001, denied.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            Assert.Empty(host.Calls)
+            connection.MarkAuthenticated()
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(2, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let allowed = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal("{}", allowed.GetProperty("result").GetRawText())
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func DirectHandlersLeaseTheSessionAndCannotStartAfterBeginShutdown() Task {
+        let entered = Signal()
+        let settled = Signal()
+        let release = Signal()
+        let disposing = Signal()
+        settled.SetResult()
+        let registrar = DrainFixture(entered, settled, release, Signal())
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
+        let direct = engine.OpenDirectConnection()
+        using let session = engine.OpenSession(CancellationToken.None, disposeResource: (_, _) -> {
+            disposing.SetResult()
+            return Task.CompletedTask
+        })
+        let invoke Func[NativeDispatch] = () -> direct.Dispatch("fixture.work", default(JsonElement), session, CancellationToken.None)
+        let active = Assert.IsType[NativeResult](invoke()).Response
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            Assert.True(process.ServerBeginShutdown(engine.ServerId))
+            let shutdown = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
+            Assert.False(disposing.Task.IsCompleted)
+            let denied = Assert.Throws[StructuredRequestException](() -> { let _ = invoke() })
+            Assert.Equal(-32000, denied.Error.Code)
+            release.SetResult()
+            Assert.True((await active.WaitAsync(watchdog)).GetBoolean())
+            await shutdown.WaitAsync(watchdog)
+            Assert.True(disposing.Task.IsCompletedSuccessfully)
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func AsyncDisposalJoinsSessionWorkAfterFinalizationFails() Task {
+        let failure = InvalidOperationException("finalizer failed")
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RecordingHost(finish: (_ EngineScope) -> Task.FromException(failure))))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let started = Signal()
+        let release = Signal()
+        let work = session.Tasks.Spawn((_ CancellationToken) -> {
+            started.SetResult()
+            return release.Task
+        })
+        try {
+            await started.Task.WaitAsync(watchdog)
+            let closing = engine.DisposeAsync().AsTask()
+            Assert.False(closing.IsCompleted)
+            release.SetResult()
+            let error = await Assert.ThrowsAsync[InvalidOperationException](() -> closing.WaitAsync(watchdog))
+            Assert.Same(failure, error)
+            Assert.True(work.IsCompleted)
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func ShutdownPreservesDisposerSessionLogBehindBlockedPump() Task {
+        let retired = Signal()
+        let host = RecordingHost((_ CancellationToken) -> {
+            retired.SetResult()
+            return Task.CompletedTask
+        })
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        var publish Action = () -> {}
+        using let session = engine.OpenSession(CancellationToken.None, disposeResource: (_, _) -> {
+            publish()
+            return Task.CompletedTask
+        })
+        publish = () -> Assert.True(session.TryPublishHostEvent("log", JsonElement.Parse("\"disposer\"")))
+        using let registration = session.HostEvents.Register(boundDelivery: false)
+        using let origin = engine.HostEvents.EnterOrigin()
+        using let releasePump = ManualResetEventSlim()
+        let pumpBlocked = Signal()
+        Assert.True(engine.HostEvents.TryPost(() -> {
+            pumpBlocked.SetResult()
+            let _ = releasePump.Wait(watchdog)
+        }))
+        try {
+            await pumpBlocked.Task.WaitAsync(watchdog)
+            let shutdown = process.ServerShutdownAsync(engine.ServerId)
+            await retired.Task.WaitAsync(watchdog)
+            Assert.False(shutdown.IsCompleted)
+            releasePump.Set()
+            Assert.True(await shutdown.WaitAsync(watchdog))
+            Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let log))
+            Assert.Equal("disposer", log.Payload.GetString())
+        } finally {
+            releasePump.Set()
+        }
+    }
+
+    @Fact
     public async func InProcessShutdownCoalescesForceAndKeepsTheHostAlive() Task {
         let host = RecordingHost()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))

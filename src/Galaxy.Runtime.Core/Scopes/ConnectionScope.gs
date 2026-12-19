@@ -45,6 +45,7 @@ internal class ConnectionScope : IDisposable {
     private var authenticated bool
     internal let TokenRequired bool
     private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
+    internal prop RequiresAuthentication bool -> TokenRequired && !Volatile.Read(in authenticated)
     internal let IsExtension bool
     internal let Transport ConnectionTransport
     internal let SupervisedHost bool
@@ -245,8 +246,7 @@ internal class ConnectionScope : IDisposable {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
                 if phase == ConnectionPhase.Unauthenticated {
-                    throw StructuredRequestException(RequestErrorEnvelope(
-                        RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil))
+                    throw StructuredRequestException(RequestAdmission.AuthenticationRequired())
                 }
             }
             token.ThrowIfCancellationRequested()
@@ -440,12 +440,45 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    // Both front doors converge here after the caller has resolved the session.
     internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken) NativeDispatch {
+        if session != nil && Engine.Router.FindInbound(method)?.Scope != "server" {
+            return DispatchResolvedSession(method, args, session, token)
+        }
         if let route = Engine.Router.Resolve(this, method, session) {
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
+    }
+
+    private func DispatchResolvedSession(method string, args JsonElement, session SessionScope, token CancellationToken) NativeDispatch {
+        var bound BoundRoute
+        var lease AdmissionLease
+        lock Engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
+            if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
+                throw StructuredRequestException(error)
+            }
+            let route = Engine.Router.Resolve(this, method, session)
+            if route == nil || !Engine.IsSessionLiveLocked(session) {
+                return NativeUnknown(RequestErrorCode.MethodNotFound)
+            }
+            if let error = RequestAdmission.CheckAccess(this, route.Metadata) {
+                throw StructuredRequestException(error)
+            }
+            if route.Handler == nil { return NativeEngine(route.Metadata!!) }
+            bound = route
+            session.TouchActivityLocked()
+            lease = session.TryLeaseRequest(false) ?? throw StructuredRequestException(RequestAdmission.ShuttingDown())
+        }
+        return NativeResult(InvokeLeasedAsync(bound, session, args, token, lease))
+    }
+
+    private async func InvokeLeasedAsync(route BoundRoute, session SessionScope, args JsonElement,
+                                        token CancellationToken, lease AdmissionLease) Task[JsonElement] {
+        using let held = lease
+        let result = (route.Invoke(this, session, args, token) as NativeResult)!!
+        return await result.Response.ConfigureAwait(false)
     }
 
     internal func AttachSession(session SessionScope, borrowed bool = false) SessionAttachment {

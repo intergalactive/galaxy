@@ -495,5 +495,17 @@ internal class SessionHostEvents : IDisposable {
         pending.Clear()
     }
 
+    internal func ClosePreservingLogs() {
+        lock gate {
+            for entry in pending {
+                if entry.Event.Kind == "log" {
+                    let log = entry.Event
+                    let _ = scheduleDelivery(() -> { let _ = subscriber.TryHandoffLog(log) })
+                }
+            }
+            CloseLocked()
+        }
+    }
+
     public func Dispose() { lock gate { CloseLocked() } }
 }

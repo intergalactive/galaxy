@@ -11,9 +11,10 @@ remain alive and retain control over final host release.
 
 ## Decision
 
-- `runtime.shutdown` goes through the generated native router. The lifecycle
-  host authorizes each caller, then the engine starts or joins a single owned
-  shutdown worker. `force` is accepted but does not alter non-daemon shutdown.
+- `runtime.shutdown` goes through the generated native router. Token-gated
+  callers must be authenticated; shutdown does not require local authority.
+  The lifecycle host authorizes each caller, then the engine starts or joins a
+  single owned shutdown worker. `force` does not alter non-daemon shutdown.
 - Latching and session adoption use the same gate. Request-phase reads are
   volatile; producers do not take the session gate under the host-event bus
   lock. Only the existing cleanup exceptions are admitted. The preparation
@@ -21,15 +22,15 @@ remain alive and retain control over final host release.
   during server shutdown still reports orphaning but does not reap sessions
   out of order.
 - After preparation, walk a snapshot ordered by ordinal public session ID.
-  Wait for each session's admitted ordinary handlers before disposal.
+  Wait for each session's admitted wire and direct handlers before disposal.
   Matching settlements use a separate lease gate that stays open during
   disposal. When the disposer exits, seal that gate and drain its handlers
   before closing the session or releasing host resources. Close with
   `ServerShutdown`, continue past individual failures, and report the first.
-  Completed sessions are gone; unfinished sessions can be retried. After the
-  host's shutdown stage, use a queue barrier
-  to drain pending host events and logs without stopping the pump. Cache only
-  a successful result.
+  Completed sessions are gone; unfinished sessions can be retried. When
+  closing a session, transfer its pending logs to the host pump. After the
+  host's shutdown stage, use a queue barrier to drain pending events and logs
+  without stopping the pump. Cache only a successful result.
 - The ordered writer signals `ServerShutdown.ReplyFlushed` only after a
   successful shutdown response reaches the sink and its flush completes. A
   failed write does not signal it. No listener or process-exit policy lives in
@@ -40,6 +41,8 @@ remain alive and retain control over final host release.
   to drain before removing the host. Async disposal joins the claim outside
   the gate. Calls from inside the finalizer do not join their own teardown.
   Other calls that wait for teardown must run outside engine-owned work.
+  Async disposal can join the connection and session drains even if the host
+  finalizer fails.
   An explicit host shutdown seals the pump and flushes accepted logs. Plain
   disposal still cancels the pump. There is no separate process-log sink or
   telemetry owner to flush yet.

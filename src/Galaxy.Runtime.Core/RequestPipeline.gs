@@ -306,6 +306,9 @@ internal class RequestPipeline {
             throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
         }
         Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
+        if method == ServerShutdown.Method {
+            Reject(RequestStage.Admission, RequestAdmission.CheckShutdownCaller(connection))
+        }
         let metadata = router.FindInbound(method)
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         if metadata != nil && !connection.IsDirect {

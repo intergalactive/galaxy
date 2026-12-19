@@ -35,6 +35,9 @@ internal sealed class ServerShutdown {
             Object.ReferenceEquals(await Task.WhenAny(work, expiry).ConfigureAwait(false), work)
 
         private async func InvokeAsync(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
+            if let error = RequestAdmission.CheckShutdownCaller(connection) {
+                throw StructuredRequestException(error)
+            }
             token.ThrowIfCancellationRequested()
             if args.ValueKind != JsonValueKind.Undefined &&
                 (args.ValueKind != JsonValueKind.Object ||

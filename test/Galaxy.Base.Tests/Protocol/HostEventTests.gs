@@ -263,6 +263,23 @@ public class HostEventTests {
     }
 
     @Fact
+    public async func TokenGatedPublicationDoesNotWaitForSessionGate() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch())
+        using let connection = engine.OpenConnection(transport: ConnectionTransport.WebSocket)
+        connection.MarkAuthenticated()
+        let frames = Capture(connection)
+        let event = HostEvent("file_watch", JsonElement.Parse("1"), nil, connection)
+
+        lock engine.SessionGate {
+            let posted = Task.Run(() -> process.HostEvents.TryPublish(event))
+            Assert.True(posted.WaitAsync(watchdog).GetAwaiter().GetResult())
+            Assert.False(frames.TryRead(out _))
+        }
+        Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
+    }
+
+    @Fact
     public async func ConnectionLogRequiresALiveAddressButDoesNotRequireAWriter() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), captureHostLogs: true)

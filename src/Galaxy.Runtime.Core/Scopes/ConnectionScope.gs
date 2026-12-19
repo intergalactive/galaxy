@@ -4,13 +4,14 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO.Pipelines
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
 internal enum ConnectionTransport { Tcp, WebSocket, Stdio, LocalSocket, InProcess }
-internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame }
+internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame, PeerEof, TransportError }
 
 internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool) : IClientRequestContext
 
@@ -36,9 +37,12 @@ internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
     internal prop IsDirect bool -> ConnectionId == 0U
-    internal let Authenticated bool
+    internal prop Authenticated bool {
+        get { lock Engine.SessionGate { return authenticated } }
+    }
+    private var authenticated bool
     internal let TokenRequired bool
-    private prop PassesTokenGate bool -> !TokenRequired || Authenticated
+    private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
     internal let IsExtension bool
     internal let Transport ConnectionTransport
     internal let SupervisedHost bool
@@ -49,6 +53,12 @@ internal class ConnectionScope : IDisposable {
     internal let Registry ConnectionRegistry = ConnectionRegistry()
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
+    internal let LifetimeToken CancellationToken
+    private let lifetime CancellationTokenSource = CancellationTokenSource()
+    private var lifetimeStop Task = Task.CompletedTask
+    private var lifetimeCompletion Task = Task.CompletedTask
+    private var transportClock TimeProvider?
+    private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
@@ -58,26 +68,35 @@ internal class ConnectionScope : IDisposable {
     private let callbacks Dictionary[int64, TaskCompletionSource[CallbackReply]] =
         Dictionary[int64, TaskCompletionSource[CallbackReply]]()
     private var callbackId int64
+    private var writer OutboundFrameWriter?
+    private var preserveWriterDrain Func[bool]?
     private var transportStarted bool
     private var framedWriterBound bool
+    private let readStop CancellationTokenSource = CancellationTokenSource()
     private var callbackInputClosed bool
     private var closeReason ConnectionCloseReason?
+    private var couldOwnAtClose bool
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeDrain Task
-    private var closed bool = false
-    private var writer OutboundFrameWriter? = nil
+    private var cleanupCompletion Task = Task.CompletedTask
+    private var phaseValue int32 = int32(ConnectionPhase.Open)
+    private prop phase ConnectionPhase -> ConnectionPhase(Volatile.Read(in phaseValue))
+    private prop closed bool -> phase is ConnectionPhase.Closing or ConnectionPhase.Closed
 
     internal init(engine EngineScope, id uint32, authenticated bool, extension bool, transport ConnectionTransport,
                   supervisedHost bool = false, tokenRequired bool = false) {
         Engine = engine
         ConnectionId = id
-        Authenticated = authenticated
-        TokenRequired = tokenRequired || transport == ConnectionTransport.WebSocket
+        TokenRequired = (transport == ConnectionTransport.Tcp && tokenRequired) || transport == ConnectionTransport.WebSocket
+        this.authenticated = authenticated && transport != ConnectionTransport.WebSocket
         IsExtension = extension
         Transport = transport
         SupervisedHost = supervisedHost
+        MoveTo(TokenRequired ? ConnectionPhase.Unauthenticated : ConnectionPhase.Active)
+        if TokenRequired && this.authenticated { MoveTo(ConnectionPhase.Active) }
         Tasks = engine.CreateOwnedTaskScope()
+        LifetimeToken = lifetime.Token
         closeDrain = drained.Task.Unwrap()
     }
 
@@ -87,6 +106,24 @@ internal class ConnectionScope : IDisposable {
 
     internal func IsOpen() bool {
         lock Engine.SessionGate { return !closed }
+    }
+
+    internal prop Phase ConnectionPhase {
+        get { lock Engine.SessionGate { return phase } }
+    }
+
+    internal func MarkAuthenticated() {
+        lock Engine.SessionGate {
+            if phase == ConnectionPhase.Unauthenticated {
+                Volatile.Write(ref authenticated, true)
+                MoveTo(ConnectionPhase.Active)
+            }
+        }
+    }
+
+    private func MoveTo(next ConnectionPhase) {
+        if !ConnectionLifecycle.Allows(phase, next) { throw InvalidOperationException("Invalid connection transition.") }
+        Volatile.Write(ref phaseValue, int32(next))
     }
 
     internal prop CloseReason ConnectionCloseReason? {
@@ -102,29 +139,58 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func RunFramedAsync(input PipeReader, framing FramingKind, sink IOutboundFrameSink, clock TimeProvider,
-        closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil) Task {
+        closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
+        report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
+        preserveWriterDrain Func[bool]? = nil) Task {
+        let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, closeTransport,
+            budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply,
+            failOversizedResponse: FailOversizedReply)
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted || writer != nil { throw InvalidOperationException("The connection already has a writer or running transport.") }
             transportStarted = true
+            transportClock = clock
+            teardownReport = report
+            this.preserveWriterDrain = preserveWriterDrain
         }
-        let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, () -> {
-            try { FinishTransportClose() } finally { closeTransport() }
-        }, budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply,
-            failOversizedResponse: FailOversizedReply)
-        return transport.RunDispatchedAsync(message -> {
-            switch message.Classification {
-                case request is Request {
-                    let _ = Engine.Requests.Start(this, request, RequestOutput, retained: message)
+        return RunTransportAsync(transport, token, report, onInputEnd, onWriter)
+    }
+
+    private async func RunTransportAsync(transport FramedJsonRpcConnection, token CancellationToken,
+        report Action[TeardownDiagnostic]?, onInputEnd Action?, onWriter Action[OutboundFrameWriter]?) Task {
+        using let reader = CancellationTokenSource.CreateLinkedTokenSource(token, readStop.Token)
+        try {
+            await transport.RunDispatchedAsync((message, requestToken) -> {
+                switch message.Classification {
+                    case request is Request {
+                        let _ = Engine.Requests.Start(this, request, RequestOutput, requestToken, retained: message)
+                    }
+                    case _ {
+                        using let owned = message
+                        ReceiveReply(owned.Classification)
+                    }
                 }
-                case _ {
-                    using let owned = message
-                    ReceiveReply(owned.Classification)
-                }
-            }
-        }, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
-            BindWriter, CloseCallbackInput, IsDuplicateInbound, BeginFatalDrain, token,
-            enterWriterContext: Engine.HostEvents.EnterOrigin)
+            }, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
+                output -> {
+                    BindWriter(output)
+                    onWriter?.Invoke(output)
+                }, IsDuplicateInbound, () -> {
+                    BeginFatalDrain()
+                    onInputEnd?.Invoke()
+                }, ConnectionTeardown{
+                    Begin: clean -> {
+                        BeginTransportClose(clean)
+                        onInputEnd?.Invoke()
+                    },
+                    WriterFailed: ClaimWriterFailure,
+                    Cleanup: CleanupAsync, CreateCleanupOwner: Engine.CreateOwnedTaskScope,
+                    OwnCleanup: completion -> { cleanupCompletion = completion },
+                    RejectCallbacks: CloseCallbackInput, PreserveWriterDrain: preserveWriterDrain,
+                    Complete: FinishTransportClose, Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin
+                }, reader.Token).ConfigureAwait(false)
+        } finally {
+            FinishTransportClose()
+        }
     }
 
     private func BindWriter(output OutboundFrameWriter) {
@@ -148,10 +214,10 @@ internal class ConnectionScope : IDisposable {
         let waiter = TaskCompletionSource[CallbackReply](TaskCreationOptions.RunContinuationsAsynchronously)
         lock callbackIssueGate {
             lock Engine.SessionGate {
-                if closed || callbackInputClosed || !framedWriterBound {
+                if closeReason != nil || callbackInputClosed || !framedWriterBound {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
-                if !PassesTokenGate {
+                if phase == ConnectionPhase.Unauthenticated {
                     throw StructuredRequestException(RequestErrorEnvelope(
                         RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil))
                 }
@@ -161,7 +227,7 @@ internal class ConnectionScope : IDisposable {
             id = callbackId + 1L
             let body = OutboundCallback.Encode(id, method, args, sessionId)
             lock Engine.SessionGate {
-                if closed || callbackInputClosed {
+                if closeReason != nil || callbackInputClosed {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
                 if target != nil && (!object.ReferenceEquals(target.Connection, this) ||
@@ -174,12 +240,12 @@ internal class ConnectionScope : IDisposable {
                 if !queued { closeWriter = RefuseCallbackWriterLocked() }
             }
         }
-        if closeWriter { FinishClose() }
+        if closeWriter { StopInput() }
         return (queued, WaitForReplyAsync(id, waiter.Task, token))
     }
 
     private async func WaitForReplyAsync(id int64, reply Task[CallbackReply], token CancellationToken) Task[CallbackReply] {
-        using let cancel = token.UnsafeRegister(_ -> CancelCallback(id, token), nil)
+        using let cancel = NonblockingCancellationRegistration(token.UnsafeRegister(_ -> CancelCallback(id, token), nil))
         return await reply.ConfigureAwait(false)
     }
 
@@ -187,12 +253,12 @@ internal class ConnectionScope : IDisposable {
         let frame = OutboundCallback.Encode(id, "$/cancelRequest", default(JsonElement), nil)
         var closeWriter = false
         lock Engine.SessionGate {
-            if callbacks.Remove(id, out let waiter) {
+            if closeReason == nil && callbacks.Remove(id, out let waiter) {
                 waiter.SetCanceled(token)
                 if !writer!!.TryEnqueue(frame) { closeWriter = RefuseCallbackWriterLocked() }
             }
         }
-        if closeWriter { FinishClose() }
+        if closeWriter { StopInput() }
     }
 
     private func RefuseCallbackWriterLocked() bool {
@@ -201,12 +267,12 @@ internal class ConnectionScope : IDisposable {
             CloseCallbackInputLocked()
             return false
         }
-        return BeginCloseLocked(ConnectionCloseReason.WriterRefused)
+        return ClaimCloseLocked(ConnectionCloseReason.WriterRefused)
     }
 
     private func MayAcceptReply(id JsonRpcIdToken) bool {
         if !id.TryGetPositiveInt64(out let number) { return false }
-        lock Engine.SessionGate { return callbacks.ContainsKey(number) }
+        lock Engine.SessionGate { return closeReason == nil && callbacks.ContainsKey(number) }
     }
 
     private func ReceiveReply(classification JsonRpcClassification) {
@@ -235,7 +301,7 @@ internal class ConnectionScope : IDisposable {
 
     private func SettleReply(id int64, reply CallbackReply) {
         lock Engine.SessionGate {
-            if callbacks.Remove(id, out let waiter) { waiter.SetResult(reply) }
+            if closeReason == nil && callbacks.Remove(id, out let waiter) { waiter.SetResult(reply) }
         }
     }
 
@@ -288,7 +354,7 @@ internal class ConnectionScope : IDisposable {
     internal func RegisterSettlement(method string, sessionId string, requestId JsonElement) IDisposable {
         let id = ReadSettlementId(requestId) ?? throw ArgumentException("Expected a string or number request ID.", "requestId")
         lock Engine.SessionGate {
-            if closed { throw ObjectDisposedException("ConnectionScope") }
+            RequireRegistrationOpenLocked()
             let registration = SettlementRegistration(this, method, sessionId, requestId.ValueKind, id)
             let _ = settlements.Add(registration)
             return registration
@@ -354,18 +420,17 @@ internal class ConnectionScope : IDisposable {
     internal func AttachSession(session SessionScope, borrowed bool = false) SessionAttachment {
         ArgumentNullException.ThrowIfNull(session)
         lock Engine.SessionGate {
-            RequireCanAttachLocked()
+            if IsDirect { throw InvalidOperationException("The direct connection does not attach to sessions.") }
+            RequireRegistrationOpenLocked()
             Engine.RequireSessionLocked(session)
             return AddAttachmentLocked(session, borrowed)
         }
     }
 
-    internal func RequireCanAttachLocked() {
-        if IsDirect {
-            throw InvalidOperationException("The direct connection does not attach to sessions.")
-        }
-        if closed {
-            throw ObjectDisposedException("ConnectionScope")
+    internal func RequireRegistrationOpenLocked() {
+        if phase == ConnectionPhase.Closed { throw ObjectDisposedException("ConnectionScope") }
+        if closeReason != nil {
+            throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
         }
     }
 
@@ -383,7 +448,7 @@ internal class ConnectionScope : IDisposable {
 
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {
-            if CanOwnSessionLocked() && attachments.TryGetValue(session, out let current) &&
+            if authenticated && CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let current) &&
                !current.Borrowed && Engine.IsSessionLiveLocked(session) { return current }
             return nil
         }
@@ -391,7 +456,7 @@ internal class ConnectionScope : IDisposable {
 
     internal func FindOwningSession(publicId string) SessionScope? {
         lock Engine.SessionGate {
-            if !CanOwnSessionLocked() { return nil }
+            if !authenticated || !CanOwnForCleanupLocked() { return nil }
             // A miss must not depend on whether another connection has this session.
             for entry in attachments {
                 if !entry.Value.Borrowed && entry.Key.PublicId == publicId && Engine.IsSessionLiveLocked(entry.Key) {
@@ -402,7 +467,8 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    private func CanOwnSessionLocked() bool -> !closed && Authenticated && !IsExtension && !IsDirect
+    private func CanOwnForCleanupLocked() bool ->
+        phase == ConnectionPhase.Active && (!TokenRequired || authenticated) && !IsExtension && !IsDirect
 
     internal func IsAttached(handle SessionAttachment) bool {
         lock Engine.SessionGate {
@@ -445,15 +511,17 @@ internal class ConnectionScope : IDisposable {
         for session in attachments.Keys { session.HostEvents.RoutingChanged() }
     }
 
-    // Producer-side observation only; the pump rechecks under SessionGate.
-    internal prop IsHostEventAddressLive bool -> !IsDirect && !Volatile.Read(in closed)
+    // Producers hold the bus lock, so these checks must not take SessionGate.
+    // The pump rechecks authoritatively under SessionGate.
+    internal prop IsHostEventAddressLive bool -> !IsDirect && !closed
 
     internal prop CanReceiveHostEvents bool ->
-        IsHostEventAddressLive && PassesTokenGate && Volatile.Read(in writer)?.IsAccepting != false
+        IsHostEventAddressLive && (!TokenRequired || Volatile.Read(in authenticated)) &&
+            Volatile.Read(in writer)?.IsAccepting != false
 
     internal func EnqueueHostEvent(body ReadOnlyMemory[uint8]) {
         lock Engine.SessionGate {
-            if IsDirect || closed || Engine.IsClosingLocked || !PassesTokenGate { return }
+            if IsDirect || closed || Engine.IsClosingLocked || !PassesTokenGateLocked { return }
             if let current = writer {
                 let _ = current.TryEnqueueBestEffort(body)
             } else {
@@ -465,7 +533,7 @@ internal class ConnectionScope : IDisposable {
     // Called with Engine.SessionGate held, so readiness and attachment are tested for the same recipient.
     internal func HandoffHostEventLocked(session SessionScope, body ReadOnlyMemory[uint8], clock TimeProvider?,
                                          start int64) HostEventWriterHandoff {
-        if closed || !PassesTokenGate || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
+        if closed || !PassesTokenGateLocked || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
         let current = writer
         if current == nil { return HostEventWriterHandoff.BeforeWriter }
         if !current.IsAccepting { return HostEventWriterHandoff.NotRecipient }
@@ -479,10 +547,25 @@ internal class ConnectionScope : IDisposable {
     }
 
     public func Dispose() {
+        var framed bool
         lock Engine.SessionGate {
-            if !BeginCloseLocked(ConnectionCloseReason.Owner) { return }
+            if !ClaimCloseLocked(ConnectionCloseReason.Owner) { return }
+            framed = transportStarted
+            MoveTo(ConnectionPhase.Closing)
+            SignalLifetimeLocked()
         }
-        FinishClose()
+        if framed {
+            StopInput()
+        } else {
+            CleanupRegistrations()
+            CloseCallbackInput()
+            FinishTransportClose()
+        }
+    }
+
+    private func StopInput() {
+        let stop = readStop.CancelAsync()
+        stop.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = stop.Exception })
     }
 
     private func BeginFatalDrain() {
@@ -490,52 +573,122 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate { let _ = ClaimCloseLocked(ConnectionCloseReason.FatalFrame) }
     }
 
-    private func FinishTransportClose() {
-        lock Engine.SessionGate {
-            if closed { return }
-            if closeReason != ConnectionCloseReason.FatalFrame && !ClaimCloseLocked(ConnectionCloseReason.Owner) { return }
-            MarkClosedLocked()
-        }
-        FinishClose()
+    private func ClaimWriterFailure() {
+        lock Engine.SessionGate { let _ = ClaimCloseLocked(ConnectionCloseReason.TransportError) }
     }
 
-    private func BeginCloseLocked(reason ConnectionCloseReason) bool {
-        if !ClaimCloseLocked(reason) { return false }
-        MarkClosedLocked()
-        return true
+    private func BeginTransportClose(clean bool) {
+        lock Engine.SessionGate {
+            if closed { return }
+            let _ = ClaimCloseLocked(clean ? ConnectionCloseReason.PeerEof : ConnectionCloseReason.TransportError)
+            MoveTo(ConnectionPhase.Closing)
+        }
+    }
+
+    private func FinishTransportClose() {
+        var output OutboundFrameWriter?
+        lock Engine.SessionGate {
+            if phase == ConnectionPhase.Closed { return }
+            BeginTransportClose(false)
+            SignalLifetimeLocked()
+            MoveTo(ConnectionPhase.Closed)
+            CloseCallbackInputLocked()
+            inbound.Clear()
+            output = writer
+            Volatile.Write[OutboundFrameWriter?](ref writer, nil)
+            framedWriterBound = false
+            if !IsDirect { Engine.Connections.Remove(this) }
+        }
+        if !IsDirect { Engine.Process.CloseConnection(this) }
+        if preserveWriterDrain?.Invoke() == true && output != nil && !output.IsCompleted {
+            output.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(FinishClose)
+        } else { FinishClose() }
     }
 
     private func ClaimCloseLocked(reason ConnectionCloseReason) bool {
         if closeReason != nil { return false }
+        // Fence registrations without closing request admission during fatal drain.
         closeReason = reason
-        CloseCallbackInputLocked()
+        couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true
     }
 
-    private func MarkClosedLocked() {
-        Volatile.Write(ref closed, true)
-        inbound.Clear()
-        pendingHostEvents.Clear()
-        for session in attachments.Keys {
-            try {
-                session.Attachments.Remove(this)
-                session.HostEvents.RoutingChanged()
-            } catch (error Exception) {
-                Engine.HostEvents.ReportDeliveryFailure(error)
+    private func CleanupAsync(token CancellationToken) Task {
+        CleanupRegistrations()
+        return Task.WhenAll(lifetimeCompletion, Engine.Requests.HandleConnectionClose(this, token))
+    }
+
+    private func CleanupRegistrations() {
+        lock Engine.SessionGate {
+            SignalLifetimeLocked()
+            let former = List[SessionAttachment](attachments.Values)
+            attachments.Clear()
+            pendingHostEvents.Clear()
+            for entry in former {
+                try {
+                    entry.Session.Attachments.Remove(this)
+                    entry.Session.HostEvents.RoutingChanged()
+                } catch (error Exception) {
+                    Engine.HostEvents.ReportDeliveryFailure(error)
+                }
+            }
+            settlements.Clear()
+            Registry.ExternalTools.Clear()
+            Registry.Commands.Clear()
+            Registry.Workflows.Clear()
+            Registry.Providers.Clear()
+            Registry.CallbackFlags.Clear()
+            Registry.PendingCallbackOwnership.Clear()
+            if !couldOwnAtClose || SupervisedHost || Engine.LaunchConfiguration.KeepOwnerlessSessions > TimeSpan.Zero { return }
+            for entry in former {
+                if !entry.Borrowed && Engine.IsSessionLiveLocked(entry.Session) &&
+                        !Engine.Process.HasSessionCleanupOwner(entry.Session) {
+                    entry.Session.Dispose()
+                }
             }
         }
-        attachments.Clear()
-        settlements.Clear()
+    }
+
+    internal func KeepsSessionAliveLocked(session SessionScope) bool ->
+        CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
+
+    private func SignalLifetimeLocked() {
+        if LifetimeToken.IsCancellationRequested { return }
+        lifetimeStop = lifetime.CancelAsync()
+        lifetimeCompletion = ObserveLifetimeStopAsync(lifetimeStop, transportClock ?? Engine.Clock, teardownReport)
+    }
+
+    private async func ObserveLifetimeStopAsync(stopping Task, clock TimeProvider, report Action[TeardownDiagnostic]?) Task {
+        try { await stopping.WaitAsync(Limits.ConnectionCloseCleanupTimeout, clock).ConfigureAwait(false) }
+        catch (TimeoutException) {
+            // CancelAsync wraps callback faults in AggregateException.
+            QueueLifetimeTimeoutWarning(report)
+        }
+        catch (Exception) {
+            // Lifetime callbacks must not fault the engine's close join.
+        }
+    }
+
+    private func QueueLifetimeTimeoutWarning(report Action[TeardownDiagnostic]?) {
+        let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
+            try {
+                if report != nil { report.Invoke(TeardownDiagnostic("lifetime_callbacks_timed_out", true)) }
+                else {
+                    for listener in Trace.Listeners {
+                        (listener as TraceListener)?.TraceEvent(nil, "Galaxy.Runtime.Core", TraceEventType.Warning, 0,
+                            "Connection lifetime callbacks exceeded the cleanup deadline.")
+                    }
+                }
+            } catch (Exception) {
+                // A diagnostics subscriber cannot interrupt teardown.
+            }
+        }, nil)
     }
 
     private func FinishClose() {
         try {
-            let completion = Tasks.RequestDisposal()
-            if !IsDirect {
-                Engine.Process.CloseConnection(this)
-                lock Engine.SessionGate { Engine.Connections.Remove(this) }
-            }
+            let completion = Task.WhenAll(Tasks.RequestDisposal(), cleanupCompletion, lifetimeCompletion)
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()
@@ -549,5 +702,13 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    private func ForgetDrain() -> Engine.RemoveConnectionDrain(closeDrain)
+    private func ForgetDrain() {
+        let stopping = lifetimeStop
+        let source = lifetime
+        stopping.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+            let _ = stopping.Exception
+            source.Dispose()
+        })
+        Engine.RemoveConnectionDrain(closeDrain)
+    }
 }

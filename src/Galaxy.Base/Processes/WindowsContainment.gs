@@ -216,11 +216,12 @@ internal shared class WindowsContainment {
                 let _ = command.Append(' ')
                 AppendQuoted(command, arg)
             }
-            let names = List[string](info.Environment.Keys)
+            let variables = info.EnvironmentForSpawn()
+            let names = List[string](variables.Keys)
             names.Sort(StringComparer.OrdinalIgnoreCase)
             let environment = StringBuilder()
             for name in names {
-                if let value = info.Environment[name] {
+                if let value = variables[name] {
                     let _ = environment.Append(name).Append('=').Append(value).Append('\0')
                 }
             }

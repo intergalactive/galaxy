@@ -914,13 +914,33 @@ public class RequestPipelineTests {
     }
 
     @Fact
-    public async func FatalFrameFlushKeepsItsCloseDecisionWhenCallbackIsIssued() Task {
+    public async func FatalFrameFlushRefusesCallbacksButAdmitsPreviouslyDecodedRequests() Task {
         let flushStarted = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseFlush = Signal()
         let flushed = Signal()
-        let method = "fixture.callback"
-        await using let engine = OpenCallbacks(method)
+        let admissionStarted = Signal()
+        let releaseAdmission = Signal()
+        let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let callback = "fixture.callback"
+        let inbound = "fixture.inbound"
+        let hooks = RequestPipelineHooks{
+            EnterSessionBarrier: async (_, token) -> {
+                admissionStarted.SetResult()
+                await releaseAdmission.Task.WaitAsync(token)
+                return nil
+            },
+            OnRejected: _ -> { let _ = dispatched.TrySetResult(false) }
+        }
+        await using let engine = Open([]NativeContractRoute{Route(callback, "clientSession"), Route(inbound, "session")}, registry -> {
+            registry.RegisterOutbound("clientSession", callback)
+            registry.RegisterSession(inbound, (_, _, token) -> {
+                token.ThrowIfCancellationRequested()
+                dispatched.SetResult(true)
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, hooks: hooks)
         using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
         let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
             flushStarted.SetResult(token)
             await releaseFlush.Task.WaitAsync(token)
@@ -928,22 +948,29 @@ public class RequestPipelineTests {
         }
         await using let host = WireHost(connection, flush: flushOnSignal)
         let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
-        await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
         try {
+            await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
+            await admissionStarted.Task.WaitAsync(HangLimit)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
             let writerToken = await flushStarted.Task.WaitAsync(HangLimit)
-            await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
+            await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
             connection.Dispose()
             Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
             Assert.Equal(0, connection.PendingCallbacks)
+            releaseAdmission.SetResult()
+            Assert.True(await dispatched.Task.WaitAsync(HangLimit))
+            Assert.True(connection.IsOpen())
             Assert.False(writerToken.IsCancellationRequested)
             Assert.False(flushed.Task.IsCompleted)
             Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
                 "{\"limit\":\"id\",\"max\":4096}")
         } finally {
+            let _ = releaseAdmission.TrySetResult()
             releaseFlush.SetResult()
         }
         await flushed.Task.WaitAsync(HangLimit)
         await host.FinishInputAsync()
+        Assert.False(connection.IsOpen())
         Assert.False(host.HasFrame())
     }
 

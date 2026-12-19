@@ -24,10 +24,12 @@ arrive as soon as the writer hands off a frame.
   worker. Other notifications have no wire effect.
 - Admission uses the connection lifetime, not the peer cancellation
   signal. Deferred cancellation is applied before entering the handler.
-  An `OperationCanceledException` after handler entry ends with `-32800` and
-  generic SX-004 if the request token was cancelled, even when the exception
-  carries a linked child token. An unrelated admission cancellation exception
-  is still a fault.
+  Once the peer cancels a request, any `OperationCanceledException` the
+  handler surfaces after its request token is cancelled ends with `-32800`
+  and generic SX-004 (protocol §6.6). This does not depend on the exception's
+  token identity: the pipeline cannot distinguish a linked child token
+  from another token carried by the handler's exception. An unrelated
+  admission cancellation exception is still a fault.
   A handler that has committed must return its normal result rather than
   rethrow cancellation. The pipeline does not replace a returned result
   with a cancellation error. Work staged after a successful response uses the
@@ -37,9 +39,11 @@ arrive as soon as the writer hands off a frame.
   transport I/O and fallback code are outside the close gate. Reply,
   cancellation and close compete to remove the same entry. A writer
   refusal claims close if nothing else has, and settles pending calls
-  without retrying. A fatal close claims the same gate before sealing the
-  writer and keeps it alive until the bounded final-frame flush completes.
-  Clean EOF settles callbacks before draining inbound
+  without retrying. A fatal drain claims the same gate before sealing the
+  writer: new callbacks are refused and pending callbacks settle immediately,
+  but previously decoded requests can still pass admission. Full closure
+  follows the final-frame flush or its deadline; no response can follow the
+  final frame. Clean EOF settles callbacks before draining inbound
   requests because no callback reply can arrive after EOF.
 - Outbound registration comes from the generated router. Session calls
   insert the authoritative `sessionId`; token-gated connections cannot

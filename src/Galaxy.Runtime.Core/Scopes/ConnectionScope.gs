@@ -118,7 +118,7 @@ internal class ConnectionScope : IDisposable {
                 }
             }
         }, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
-            BindWriter, CloseCallbackInput, IsDuplicateInbound, BeginFatalClose, token)
+            BindWriter, CloseCallbackInput, IsDuplicateInbound, BeginFatalDrain, token)
     }
 
     private func BindWriter(output OutboundFrameWriter) {
@@ -389,28 +389,39 @@ internal class ConnectionScope : IDisposable {
         FinishClose()
     }
 
-    private func BeginFatalClose() {
-        // Claim close before the writer seals, but keep its lifetime alive for the final flush.
-        lock Engine.SessionGate { let _ = BeginCloseLocked(ConnectionCloseReason.FatalFrame) }
+    private func BeginFatalDrain() {
+        // Refuse callbacks before sealing; decoded requests can still pass admission during the flush.
+        lock Engine.SessionGate { let _ = ClaimCloseLocked(ConnectionCloseReason.FatalFrame) }
     }
 
     private func FinishTransportClose() {
         lock Engine.SessionGate {
-            if closeReason != ConnectionCloseReason.FatalFrame && !BeginCloseLocked(ConnectionCloseReason.Owner) { return }
+            if closed { return }
+            if closeReason != ConnectionCloseReason.FatalFrame && !ClaimCloseLocked(ConnectionCloseReason.Owner) { return }
+            MarkClosedLocked()
         }
         FinishClose()
     }
 
     private func BeginCloseLocked(reason ConnectionCloseReason) bool {
-        if closed { return false }
-        closed = true
+        if !ClaimCloseLocked(reason) { return false }
+        MarkClosedLocked()
+        return true
+    }
+
+    private func ClaimCloseLocked(reason ConnectionCloseReason) bool {
+        if closeReason != nil { return false }
         closeReason = reason
         CloseCallbackInputLocked()
+        Engine.TrackConnectionDrainLocked(closeDrain)
+        return true
+    }
+
+    private func MarkClosedLocked() {
+        closed = true
         inbound.Clear()
         attachments.Clear()
         settlements.Clear()
-        Engine.TrackConnectionDrainLocked(closeDrain)
-        return true
     }
 
     private func FinishClose() {

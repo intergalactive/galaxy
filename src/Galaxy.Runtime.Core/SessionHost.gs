@@ -1,0 +1,78 @@
+package Galaxy.Runtime.Core
+
+import System
+import System.Collections.Generic
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+internal data class SessionHostEffectRequest(SessionId string, Effect string, Params JsonElement,
+                                            CallerExtensionId string? = nil)
+
+internal interface ISessionEventDelivery {
+    // Runtime-owned writer hand-off only; runs under the session routing gate.
+    func Handoff(session SessionScope);
+}
+
+internal open class SessionHost {
+    internal open prop OwnsNativeCallbackRuntime bool -> false
+    internal open prop LaunchDirectoryGrants IReadOnlyList[string] -> Array.Empty[string]()
+    internal open prop BoundsEventDelivery bool -> true
+    internal open func SessionRouteRegistered(session SessionScope) {}
+    internal open func TryScheduleSignal(session SessionScope, request SessionHostEffectRequest) bool -> false
+    internal open func HasExitPlanModeCallback(session SessionScope) bool -> false
+    internal open func EnableExitPlanModeCallback(session SessionScope) {}
+    internal open func TryForwardSessionEvent(session SessionScope, delivery ISessionEventDelivery) bool -> false
+
+    internal open func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
+                                   token CancellationToken) Task[CallbackReply] {
+        if token.IsCancellationRequested { return Task.FromCanceled[CallbackReply](token) }
+        return Task.FromException[CallbackReply](FallThrough())
+    }
+
+    internal async func SendRequestAsync(target SessionAttachment, method string, args JsonElement,
+                                         token CancellationToken) Task[CallbackReply] {
+        let reply = await target.Session.Engine.Requests.SendCallbackAsync(target.Connection, method, args,
+            target.Session.PublicId, token, target).ConfigureAwait(false)
+        if reply is CallbackClosed { throw OutboundCallback.ClosedError() }
+        return reply
+    }
+
+    internal func BroadcastRequestAsync(session SessionScope, kind HostRequestKind, args JsonElement,
+                                        token CancellationToken) Task[CallbackReply] {
+        let route = HostRequestRouting.Get(kind)
+        if route.Delivery != HostRequestDelivery.BroadcastEvent {
+            throw ArgumentException("Expected a broadcast request kind.", nameof(kind))
+        }
+        if token.IsCancellationRequested { return Task.FromCanceled[CallbackReply](token) }
+        return BroadcastAsync(session, route, args, token)
+    }
+
+    internal open func BroadcastAsync(session SessionScope, route HostRequestRoute, args JsonElement,
+                                     token CancellationToken) Task[CallbackReply] {
+        // The pending-request owner will publish and settle this event via its handlePending RPC.
+        return Task.FromException[CallbackReply](FallThrough())
+    }
+
+    internal func SendPromptAsync(target SessionAttachment, kind HostRequestKind, args JsonElement,
+                                  token CancellationToken) Task[CallbackReply] {
+        let route = HostRequestRouting.Get(kind)
+        if route.Delivery != HostRequestDelivery.DirectCallback {
+            throw ArgumentException("Expected a direct callback kind.", nameof(kind))
+        }
+        return SendRequestAsync(target, route.Message, args, token)
+    }
+
+    internal func TryPublishHostEvent(process ProcessScope, event HostEvent) bool {
+        if let session = event.Session {
+            return object.ReferenceEquals(session.Engine.Process, process) && session.HostEvents.TryEnqueue(event)
+        }
+        return process.HostEvents.TryPublish(event)
+    }
+
+    shared {
+        internal func FallThrough() StructuredRequestException ->
+            StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.MethodNotFound,
+                "Session host effect not implemented.", nil))
+    }
+}

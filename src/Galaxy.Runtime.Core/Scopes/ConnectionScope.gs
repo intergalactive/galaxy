@@ -15,19 +15,19 @@ internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame }
 internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool) : IClientRequestContext
 
 internal class SessionAttachment : IDisposable {
-    private let connection ConnectionScope
+    internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool) {
-        this.connection = connection
+        Connection = connection
         Session = session
         Borrowed = borrowed
     }
 
-    internal prop IsAttached bool -> connection.IsAttached(this)
+    internal prop IsAttached bool -> Connection.IsAttached(this)
 
-    public func Dispose() -> connection.DetachSession(Session, this)
+    public func Dispose() -> Connection.DetachSession(Session, this)
 }
 
 internal enum HostEventWriterHandoff { NotRecipient, Queued, BeforeWriter, Expired, Cancelled }
@@ -135,7 +135,8 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func IssueCallback(method string, args JsonElement, sessionId string?, token CancellationToken) Task[CallbackReply] {
+    internal func IssueCallback(method string, args JsonElement, sessionId string?, token CancellationToken,
+                                target SessionAttachment? = nil) Task[CallbackReply] {
         var closeWriter = false
         var id int64
         let waiter = TaskCompletionSource[CallbackReply](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -153,11 +154,15 @@ internal class ConnectionScope : IDisposable {
             if callbackId == int64.MaxValue { throw InvalidOperationException("Callback request ids exhausted.") }
             id = callbackId + 1L
             let body = OutboundCallback.Encode(id, method, args, sessionId)
-            callbackId = id
             lock Engine.SessionGate {
                 if closed || callbackInputClosed {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
+                if target != nil && (!object.ReferenceEquals(target.Connection, this) ||
+                    !target.IsAttached || !Engine.IsSessionLiveLocked(target.Session)) {
+                    throw OutboundCallback.ClosedError()
+                }
+                callbackId = id
                 callbacks.Add(id, waiter)
                 if !writer!!.TryEnqueue(body) { closeWriter = RefuseCallbackWriterLocked() }
             }
@@ -367,10 +372,13 @@ internal class ConnectionScope : IDisposable {
         return handle
     }
 
-    internal func HasOwningAttachment(session SessionScope) bool {
+    internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {
-            return CanOwnSessionLocked() &&
-                attachments.TryGetValue(session, out let current) && !current.Borrowed && Engine.IsSessionLiveLocked(session)
+            if CanOwnSessionLocked() && attachments.TryGetValue(session, out let current) &&
+               !current.Borrowed && Engine.IsSessionLiveLocked(session) { return current }
+            return nil
         }
     }
 

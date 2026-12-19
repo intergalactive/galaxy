@@ -1,5 +1,7 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Runtime.Core.Hosting
+
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
@@ -18,6 +20,7 @@ public class ProcessScope {
     internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
+    internal let SessionHost SessionHost
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
     private let hosts IdTable[EngineScope] = IdTable[EngineScope]()
@@ -28,13 +31,14 @@ public class ProcessScope {
     private let beforeClosingConnections Action?
 
     public convenience init(featureHooks SeamRegistry) {
-        init(featureHooks, nil)
+        init(featureHooks, nil, StandaloneSessionHost())
     }
 
-    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?) {
+    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?, sessionHost SessionHost? = nil) {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        SessionHost = sessionHost ?? SessionHost()
         this.beforeClosingConnections = beforeClosingConnections
     }
 

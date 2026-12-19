@@ -55,8 +55,10 @@ types, fields, or requiredness are not represented in every applicable
 generated event. The shared `data` marker belongs on `SessionEventEnvelope`;
 declare payload constraints on the variants themselves.
 Event `dependentRequired` may reference extension keys only if every
-applicable projection preserves them, even on explicitly open variants.
-Private event bookkeeping is never preserved as extension data.
+applicable projection preserves them. This applies to dispatch variants and
+to the shared envelope used by legacy payload maps. Private event bookkeeping
+is never preserved as envelope extension data; nested payloads do not apply
+that filter.
 
 Every event dispatch branch must use `SessionEventEnvelope` as its single
 `allOf` base reference. The envelope must declare and require `type` and

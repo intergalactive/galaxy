@@ -111,6 +111,52 @@ public class AuthoringProfileTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func LegacyEnvelopeDependenciesRequirePublicExtensions(composed bool) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = EnvelopeFixture(path)
+        let definitions = root["definitions"]!!
+        root["events"] = JsonNode.Parse(
+            "{\"fixture.notice\":{\"type\":\"object\",\"stability\":\"experimental\",\"properties\":{\"id\":{\"type\":\"string\"}}," +
+            "\"additionalProperties\":true,\"dependentRequired\":{\"id\":[\"galaxyArchive\"]}}}")
+        let shared = if composed {
+            definitions["Base"] = definitions["SessionEventEnvelope"]!!.DeepClone()
+            definitions["SessionEventEnvelope"] = JsonNode.Parse(
+                "{\"allOf\":[{\"$$ref\":\"#/definitions/Base\"},{\"type\":\"object\",\"properties\":{},\"additionalProperties\":true}]}")
+            definitions["SessionEventEnvelope"]!!["allOf"]!![1]!!
+        } else {
+            let envelope = definitions["SessionEventEnvelope"]!!
+            envelope["additionalProperties"] = JsonValue.Create(true)
+            envelope
+        }
+        shared["dependentRequired"] = JsonNode.Parse("{\"type\":[\"traceId\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
+
+        shared["dependentRequired"] = JsonNode.Parse("{\"type\":[\"galaxyArchive\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        let suffix = if composed { "/allOf/1" } else { "" }
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/SessionEventEnvelope$suffix/dependentRequired/type:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func EventRootChoiceDependenciesUseTheEnvelopeProjection() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = EnvelopeFixture(path)
+        let definitions = root["definitions"]!!
+        root["anyOf"] = JsonNode.Parse("[{\"$$ref\":\"#/definitions/OpaqueRecord\"},{\"type\":\"null\"}]")
+        definitions["OpaqueRecord"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"type\":\"object\",\"allOf\":[{\"dependentRequired\":{\"type\":[\"galaxyArchive\"]}}]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/OpaqueRecord/allOf/0/dependentRequired/type:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Theory
     @InlineData("server", "x-protocol-version")
     @InlineData("remoteGateway", "protocolVersion")
     public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string, versionKey string) {

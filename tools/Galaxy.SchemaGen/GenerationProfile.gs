@@ -153,7 +153,7 @@ internal shared class GenerationProfile {
                 }
             }
         }
-        CheckEventRoot(document, envelope, common, variants, references, errors)
+        CheckEventRoot(document, dispatch, envelope, common, variants, references, errors)
         if common.Fields.TryGetValue("type", out let tag) {
             let tagType = ResolveSchema(references, tag, common.Anchors.GetValueOrDefault("type"))
             if IsRawJson(tagType) || Text(tagType, "type") != "string" {
@@ -168,7 +168,7 @@ internal shared class GenerationProfile {
         CheckVariantEnvelopes(document, dispatch, envelope, common, references, errors)
     }
 
-    private func CheckEventRoot(document JsonElement, envelope JsonElement, common ObjectShape, variants HashSet[JsonElement],
+    private func CheckEventRoot(document JsonElement, dispatch JsonElement, envelope JsonElement, common ObjectShape, variants HashSet[JsonElement],
                                 references ApiReferences, errors List[string]) {
         let root = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
         let projections = List[(ObjectShape, bool)]()
@@ -181,7 +181,8 @@ internal shared class GenerationProfile {
                 projections.Add((shape, sharedExtras || EventVariantPreservesExtras(references, variant, envelope)))
             }
         }
-        if projections.Count == 0 || Field(document, "events").ValueKind == JsonValueKind.Object {
+        let useSharedEnvelope = projections.Count == 0 || Field(document, "events").ValueKind == JsonValueKind.Object
+        if useSharedEnvelope {
             projections.Add((common, sharedExtras))
         }
         let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
@@ -219,9 +220,57 @@ internal shared class GenerationProfile {
                     }
                 }
             }
-            CheckProjectedDependencies(references, site, wire -> projections.All(projection ->
-                ProjectsEventMember(projection.Item1, projection.Item2, wire)), errors)
         }
+
+        let dispatchSites = HashSet[JsonElement]([]JsonElement{document, dispatch, envelope})
+        let sharedDependencies = EventDependencySites(references, envelope, nil, dispatchSites)
+        let legacyDefaults = if HasEventDispatch(document, dispatch, envelope) { default(JsonElement) } else { EventEnvelopeDefaults() }
+        if useSharedEnvelope {
+            for site in sharedDependencies {
+                CheckProjectedDependencies(references, site, wire -> ProjectsEventMember(common, sharedExtras, wire) ||
+                    Field(legacyDefaults, wire).ValueKind != JsonValueKind.Undefined, errors)
+            }
+        }
+        for site in EventDependencySites(references, document, nil, dispatchSites) {
+            if sharedDependencies.Contains(site) { continue }
+            CheckProjectedDependencies(references, site, wire -> projections.All(projection ->
+                ProjectsEventMember(projection.Item1, projection.Item2, wire) ||
+                    Field(legacyDefaults, wire).ValueKind != JsonValueKind.Undefined), errors)
+        }
+    }
+
+    // At event-record level the converter projects even an opaque root reference.
+    // Dispatch branches are checked separately against their own projections.
+    private func EventDependencySites(references ApiReferences, root JsonElement, anchor JsonElement?,
+                                      dispatchSites HashSet[JsonElement]) HashSet[JsonElement] {
+        let sites = HashSet[JsonElement]()
+        let seen = HashSet[(JsonElement, JsonElement?)]()
+        let pending = Stack[(JsonElement, JsonElement?)]()
+        pending.Push((root, anchor))
+        while pending.TryPop(out let node) {
+            for (site, binding) in EventSites(references, node.Item1, node.Item2) {
+                if !seen.Add((site, binding)) { continue }
+                let _ = sites.Add(site)
+                for keyword in []string{"anyOf", "oneOf"} {
+                    if keyword == "oneOf" && dispatchSites.Contains(site) { continue }
+                    let arms = Field(site, keyword)
+                    if arms.ValueKind == JsonValueKind.Array {
+                        for arm in arms.EnumerateArray() { pending.Push((arm, binding)) }
+                    }
+                }
+                if HasApplicableConditional(site) {
+                    pending.Push((Field(site, "then"), binding))
+                    pending.Push((Field(site, "else"), binding))
+                }
+                for keyword in []string{"dependentSchemas", "dependencies"} {
+                    let schemas = Field(site, keyword)
+                    if schemas.ValueKind == JsonValueKind.Object {
+                        for schema in schemas.EnumerateObject() { pending.Push((schema.Value, binding)) }
+                    }
+                }
+            }
+        }
+        return sites
     }
 
     // The generated shared envelope always has named fields, even in legacy bundles.
@@ -235,6 +284,7 @@ internal shared class GenerationProfile {
                                        common ObjectShape, references ApiReferences, errors List[string]) {
         let reported = HashSet[JsonElement]()
         let emitter = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), references)
+        let dispatchSites = HashSet[JsonElement]([]JsonElement{document, dispatch, envelope})
         for container in []JsonElement{document, dispatch, envelope} {
             let arms = Field(container, "oneOf")
             if arms.ValueKind != JsonValueKind.Array { continue }
@@ -267,7 +317,7 @@ internal shared class GenerationProfile {
                 let projection = if internalEvent { common } else { variant }
                 let preservesExtras = SharedEventPreservesExtras(common) ||
                     (!internalEvent && EventVariantPreservesExtras(references, declaration, envelope))
-                for (site, _) in EventSites(references, declaration, anchor, opaqueRaw: true) {
+                for site in EventDependencySites(references, declaration, anchor, dispatchSites) {
                     CheckProjectedDependencies(references, site, wire -> ProjectsEventMember(projection, preservesExtras, wire), errors)
                 }
                 for property in properties.EnumerateObject() {
@@ -338,14 +388,16 @@ internal shared class GenerationProfile {
 
     private func CheckProjectedDependencies(references ApiReferences, site JsonElement, projected Func[string, bool],
                                             errors List[string]) {
-        let dependencies = Field(site, "dependentRequired")
-        if dependencies.ValueKind != JsonValueKind.Object { return }
-        let path = references.PathOf(site)
-        for dependency in dependencies.EnumerateObject() {
-            let here = "$path/dependentRequired/${SchemaRules.Escape(dependency.Name)}"
-            if !projected(dependency.Name) || dependency.Value.EnumerateArray().Any(name -> !projected(name.GetString()!!)) {
-                let diagnostic = "SG028 $here: dependent required fields must have generated properties or extension data."
-                if !errors.Contains(diagnostic) { errors.Add(diagnostic) }
+        for keyword in []string{"dependentRequired", "dependencies"} {
+            let dependencies = Field(site, keyword)
+            if dependencies.ValueKind != JsonValueKind.Object { continue }
+            for dependency in dependencies.EnumerateObject() {
+                if dependency.Value.ValueKind != JsonValueKind.Array { continue }
+                if !projected(dependency.Name) || dependency.Value.EnumerateArray().Any(name -> !projected(name.GetString()!!)) {
+                    let here = "${references.PathOf(site)}/$keyword/${SchemaRules.Escape(dependency.Name)}"
+                    let diagnostic = "SG028 $here: dependent required fields must have generated properties or extension data."
+                    if !errors.Contains(diagnostic) { errors.Add(diagnostic) }
+                }
             }
         }
     }

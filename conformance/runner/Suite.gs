@@ -14,13 +14,7 @@ import System.Text.RegularExpressions
 public shared class SuiteJson {
     // The framing scenarios can contain 1,000 nested payload levels plus the harness envelope.
     public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: 1100, AllowDuplicateProperties: false})
-        // Escaped strings are normally decoded lazily, including unpaired surrogates.
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: 1100})
-            value.WriteTo(writer)
-        }
-        return value
+        return ConformanceJson.Parse(text, 1100)
     }
 
     public func Read(path string) JsonElement {
@@ -40,75 +34,76 @@ public shared class SuiteJson {
         return ms
     }
 
-    // JsonSchema.Net treats some exponent spellings as non-integer. Validate
-    // the exact range first and canonicalize only this protocol field for it.
-    internal func WithCanonicalObservationDeadlines(scenario JsonElement, file string) JsonElement {
-        if scenario.ValueKind != JsonValueKind.Object || !scenario.TryGetProperty("steps", out let steps) ||
-           steps.ValueKind != JsonValueKind.Array {
+    internal func SchemaInput(scenario JsonElement, file string) JsonElement {
+        if scenario.ValueKind != JsonValueKind.Object {
             return scenario
         }
-        let replacements = Dictionary[int32, int32]()
-        for i in 0 ... steps.GetArrayLength() {
-            let step = steps[i]
-            if step.ValueKind != JsonValueKind.Object || !step.TryGetProperty("op", out let op) ||
-               op.ValueKind != JsonValueKind.String || op.GetString() != "observe" ||
-               !step.TryGetProperty("args", out let args) || args.ValueKind != JsonValueKind.Object ||
-               !args.TryGetProperty("withinMs", out let limit) {
-                continue
-            }
-            try {
-                let ms = ObservationMilliseconds(limit)
-                if !limit.TryGetInt32(out _) {
-                    replacements.Add(i, ms)
+        if scenario.TryGetProperty("steps", out let steps) && steps.ValueKind == JsonValueKind.Array {
+            for i in 0 ... steps.GetArrayLength() {
+                let step = steps[i]
+                if step.ValueKind != JsonValueKind.Object {
+                    continue
                 }
-            } catch (e InvalidDataException) {
-                throw InvalidDataException("$file: schema validation failed: /steps/$i/args/withinMs: ${e.Message}", e)
-            }
-        }
-        if replacements.Count == 0 {
-            return scenario
-        }
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: 1100})
-        writer.WriteStartObject()
-        for field in scenario.EnumerateObject() {
-            if field.NameEquals("steps") {
-                writer.WriteStartArray("steps")
-                for i in 0 ... steps.GetArrayLength() {
-                    if replacements.TryGetValue(i, out let ms) {
-                        WriteObservationStep(writer, steps[i], ms)
-                    } else {
-                        steps[i].WriteTo(writer)
+                if step.TryGetProperty("op", out let op) && op.ValueKind == JsonValueKind.String && op.GetString() == "observe" &&
+                   TryField(step, "args", "withinMs", out let limit) {
+                    try {
+                        let _ = ObservationMilliseconds(limit)
+                    } catch (e InvalidDataException) {
+                        throw InvalidDataException("$file: schema validation failed: /steps/$i/args/withinMs: ${e.Message}", e)
                     }
                 }
-                writer.WriteEndArray()
-            } else {
-                field.WriteTo(writer)
+                if step.TryGetProperty("expect", out let expectation) {
+                    CheckExpectedCode(expectation, "$file: schema validation failed: /steps/$i/expect")
+                }
+                if step.TryGetProperty("expectFor", out let overrides) && overrides.ValueKind == JsonValueKind.Object {
+                    for sdk in overrides.EnumerateObject() {
+                        if sdk.Value.ValueKind == JsonValueKind.Object && sdk.Value.TryGetProperty("expect", out let expected) {
+                            CheckExpectedCode(expected, "$file: schema validation failed: /steps/$i/expectFor/${sdk.Name}/expect")
+                        }
+                    }
+                }
             }
         }
-        writer.WriteEndObject()
-        writer.Flush()
-        return Parse(Encoding.UTF8.GetString(buffer.ToArray()))
+        if scenario.TryGetProperty("peer", out let peer) {
+            if peer.ValueKind == JsonValueKind.Object && peer.TryGetProperty("incarnations", out let scripts) &&
+               scripts.ValueKind == JsonValueKind.Array {
+                for i in 0 ... scripts.GetArrayLength() {
+                    CheckScriptIntegers(scripts[i], "$file: schema validation failed: /peer/incarnations/$i")
+                }
+            } else {
+                CheckScriptIntegers(peer, "$file: schema validation failed: /peer")
+            }
+        }
+        return ConformanceJson.WithCanonicalIntegers(scenario, 1100)
     }
 
-    private func WriteObservationStep(writer Utf8JsonWriter, step JsonElement, ms int32) {
-        writer.WriteStartObject()
-        for field in step.EnumerateObject() {
-            if field.NameEquals("args") {
-                writer.WriteStartObject("args")
-                for argument in field.Value.EnumerateObject() {
-                    if argument.NameEquals("withinMs") {
-                        writer.WriteNumber("withinMs", ms)
-                    } else {
-                        argument.WriteTo(writer)
-                    }
+    private func CheckExpectedCode(expectation JsonElement, path string) {
+        if TryField(expectation, "error", "code", out let code) && !ExactJsonNumber.IsInteger(code) {
+            throw InvalidDataException("$path/error/code: code must be an integer")
+        }
+    }
+
+    private func CheckScriptIntegers(script JsonElement, path string) {
+        if script.ValueKind != JsonValueKind.Array {
+            return
+        }
+        for i in 0 ... script.GetArrayLength() {
+            let entry = script[i]
+            for verb in []string{"wait", "quiet"} {
+                if TryField(entry, verb, "ms", out let ms) && !ExactJsonNumber.TryGetNonNegativeInt32(ms, out _) {
+                    throw InvalidDataException("$path/$i/$verb/ms: ms must be an integer from 0 through 2147483647")
                 }
-                writer.WriteEndObject()
-            } else {
-                field.WriteTo(writer)
+            }
+            if TryField(entry, "exit", "code", out let code) && !ExactJsonNumber.IsInteger(code) {
+                throw InvalidDataException("$path/$i/exit/code: code must be an integer")
             }
         }
-        writer.WriteEndObject()
+    }
+
+    private func TryField(value JsonElement, parent string, name string, out field JsonElement) bool {
+        field = JsonElement()
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(parent, out let child) &&
+               child.ValueKind == JsonValueKind.Object && child.TryGetProperty(name, out field)
     }
 }
 
@@ -163,7 +158,7 @@ public class ConformanceSuite {
             if scenario.TryGetProperty("recording", out let recording) {
                 CheckRecording(recording.GetString()!!)
             }
-            CheckSteps(id, scenario.GetProperty("steps"))
+            CheckSteps(id, scenario.GetProperty("steps"), tables)
             for item in scenario.GetProperty("covers").EnumerateArray() {
                 Cover(id, item.GetString()!!)
             }
@@ -177,9 +172,35 @@ public class ConformanceSuite {
         CheckManifests()
     }
 
+    shared {
+    public func LoadStandaloneScenarios(root string, scenarioPath string) SortedDictionary[string, JsonElement] {
+        let schema = JsonSchema.Build(SuiteJson.Read(Path.Combine(root, "schema", "scenario.schema.json")))
+        let files = if Directory.Exists(scenarioPath) {
+            Directory.GetFiles(scenarioPath, "*.json", SearchOption.AllDirectories)
+        } else if File.Exists(scenarioPath) {
+            []string{scenarioPath}
+        } else {
+            throw FileNotFoundException("Self-test scenario path not found: '$scenarioPath'.")
+        }
+        Array.Sort(files, StringComparer.Ordinal)
+        if files.Length == 0 {
+            throw InvalidDataException("No scenario files found under '$scenarioPath'.")
+        }
+        let scenarios = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        for file in files {
+            let scenario = Validate(schema, file, true)
+            let id = SuiteJson.Text(scenario, "id")
+            if !scenarios.TryAdd(id, scenario) {
+                throw InvalidDataException("$file: duplicate scenario id '$id'")
+            }
+            CheckSteps(id, scenario.GetProperty("steps"), nil)
+        }
+        return scenarios
+    }
+
     private func Validate(schema JsonSchema, file string, scenario bool = false) JsonElement {
         let value = SuiteJson.Read(file)
-        let input = if scenario { SuiteJson.WithCanonicalObservationDeadlines(value, file) } else { value }
+        let input = if scenario { SuiteJson.SchemaInput(value, file) } else { value }
         let result = schema.Evaluate(input, EvaluationOptions{OutputFormat: OutputFormat.List})
         if !result.IsValid {
             let messages = List[string]()
@@ -195,18 +216,7 @@ public class ConformanceSuite {
         return value
     }
 
-    private func CheckRecording(name string) {
-        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
-        let file = FileInfo(Path.Combine(dir.FullName, name))
-        if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
-           Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
-           (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
-           (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
-            throw InvalidDataException("recording must name an existing file under recordings/: $name")
-        }
-    }
-
-    private func CheckSteps(id string, steps JsonElement) {
+    private func CheckSteps(id string, steps JsonElement, tables JsonElement?) {
         let named = HashSet[string](StringComparer.Ordinal)
         let pending = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -233,15 +243,29 @@ public class ConformanceSuite {
                     let _ = pending.Add(name)
                 }
             }
-            if step.TryGetProperty("expectFor", out let overrides) {
-                for item in overrides.EnumerateObject() {
-                    let row = SuiteJson.Text(item.Value, "divergence")
-                    if !tables.GetProperty("divergences").TryGetProperty(row, out let divergence) ||
-                       !divergence.GetProperty("declaredFor").EnumerateArray().Any(sdk -> sdk.GetString() == item.Name) {
-                        throw InvalidDataException("$id: no divergence '$row' for ${item.Name}")
+            if let declared = tables {
+                if step.TryGetProperty("expectFor", out let overrides) {
+                    for item in overrides.EnumerateObject() {
+                        let row = SuiteJson.Text(item.Value, "divergence")
+                        if !declared.GetProperty("divergences").TryGetProperty(row, out let divergence) ||
+                           !divergence.GetProperty("declaredFor").EnumerateArray().Any(sdk -> sdk.GetString() == item.Name) {
+                            throw InvalidDataException("$id: no divergence '$row' for ${item.Name}")
+                        }
                     }
                 }
             }
+        }
+    }
+    }
+
+    private func CheckRecording(name string) {
+        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
+        let file = FileInfo(Path.Combine(dir.FullName, name))
+        if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
+           Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
+           (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
+           (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
+            throw InvalidDataException("recording must name an existing file under recordings/: $name")
         }
     }
 

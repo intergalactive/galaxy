@@ -1,0 +1,49 @@
+{
+  "id": "selftest-002",
+  "title": "Wire-tier incarnations and wait step coordination across peer exit",
+  "tier": "wire",
+  "covers": ["16 §12.6"],
+  "steps": [
+    { "id": "new", "op": "client.new" },
+    { "id": "start", "op": "client.start" },
+    {
+      "id": "ping1",
+      "op": "rpc",
+      "args": { "method": "ping", "params": { "message": "incarnation-1" } },
+      "expect": { "result": { "ok": true, "message": "incarnation-1" } }
+    },
+    {
+      "op": "observe",
+      "args": {
+        "expect": [
+          { "kind": "recovery", "type": "restarted", "payload": { "exitCode": 1 } }
+        ]
+      }
+    },
+    {
+      "id": "ping2",
+      "op": "rpc",
+      "args": { "method": "ping", "params": { "message": "incarnation-2" } },
+      "expect": { "result": { "ok": true, "message": "incarnation-2" } }
+    },
+    {
+      "id": "stop",
+      "op": "client.stop",
+      "expect": { "result": [] }
+    }
+  ],
+  "peer": {
+    "incarnations": [
+      [
+        { "expect": { "method": "ping", "params": { "message": "$capture:m1" }, "as": "p1" } },
+        { "reply": { "to": "p1", "result": { "ok": true, "message": "$ref:m1" } } },
+        { "wait": { "step": "ping1" } },
+        { "exit": { "code": 1 } }
+      ],
+      [
+        { "expect": { "method": "ping", "params": { "message": "$capture:m2" }, "as": "p2" } },
+        { "reply": { "to": "p2", "result": { "ok": true, "message": "$ref:m2" } } }
+      ]
+    ]
+  }
+}

@@ -11,6 +11,17 @@ import Xunit
 
 public class CompatTests {
     @Fact
+    public func NativeImplementationNameCanChangeWithoutChangingTheWireContract() {
+        using let pair = CompatFixturePair()
+        let before = Api("", "{\"type\":\"null\"}")
+        let after = before.Replace("\"rpcMethod\":\"ping\"", "\"rpcMethod\":\"ping\",\"implName\":\"invokePing\"")
+        pair.Change("api.schema.json", before, after)
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Empty(report.Findings)
+    }
+
+    @Fact
     public async func GitBaselineCannotBeShadowedByDirectoryNamedAfterCommit() Task {
         using let repo = TestTempDirectory("compat-git")
         let schema = repo.ChildPath("schema")

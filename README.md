@@ -17,7 +17,7 @@ Galaxy Agent Runtime.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map and test-only runner.
+- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer, and isolated suite self-tests.
 - `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Sdk.Tests`, `Galaxy.StringCatalog.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
@@ -63,7 +63,9 @@ for schema lint and digest rules, [ADR-0007](docs/adr/0007-generated-contracts.m
 for wire types and SDK generation, and
 [ADR-0011](docs/adr/0011-schema-compat-and-golden-gates.md) for the gates.
 See [ADR-0014](docs/adr/0014-event-envelope-persistence-and-stability.md)
-for envelope validation, event markers and persistence.
+for envelope validation, event markers and persistence, and
+[ADR-0027](docs/adr/0027-generated-router-and-native-handler-registry.md)
+for the generated native routing table and engine startup validation.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
@@ -83,8 +85,10 @@ sections are reported; schema errors and byte drift always fail validation.
 Run a protocol-1 driver with:
 
 ```bash
-dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --junit results.xml
+dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --peer ./path/to/galaxy-conformance-peer --junit results.xml
 ```
 
 See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
 for the file format, manifest rules, and how steps and observations interact.
+See [ADR-0016](docs/adr/0016-scripted-peer-and-wire-tier.md) for running the
+isolated wire-tier self-test and how the scripted peer works.

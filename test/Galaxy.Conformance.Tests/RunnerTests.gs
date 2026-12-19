@@ -488,6 +488,60 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func PeerCompletion_ForceCleansUpAfterRemainingRunnerBudget() Task {
+        using let directory = TestTempDirectory("conformance-peer-grace")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-001\",\"title\":\"peer never completes\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}],\"peer\":[{\"exit\":{\"code\":0}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let armed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let terminate = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock, grace -> {
+            let _ = terminate.TrySetResult()
+            return child.TerminateAsync(grace)
+        }, beforeTerminate: () -> {
+            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token)
+            let _ = armed.TrySetResult()
+            return wait
+        })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await armed.Task.WaitAsync(watchdog.Token)
+            Assert.Contains("\"eof\":true", File.ReadAllText(peer.StateFilePath), StringComparison.Ordinal)
+            Assert.False(terminate.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(3))
+            Assert.False(terminate.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(3))
+            await terminate.Task.WaitAsync(watchdog.Token)
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            Assert.Contains("expected 1", result.Failure!!, StringComparison.Ordinal)
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    @Fact
+    public async func DriverExitDuringGraceFailsAnOtherwiseSuccessfulScenario() Task {
+        using let dir = TestTempDirectory("driver-exits-during-grace")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-exit\",\"title\":\"driver exits after EOF\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7,\"exitAfterEof\":42},\"expect\":{\"result\":7}}]}")
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> child.WaitForExitAsync(watchdog.Token))
+        let result = await RunFixtureAsync(driver, clock, RetainedDrivers(), scenario, dir.Path, watchdog.Token)
+        Assert.Equal("driver shutdown: driver exited with code 42", result.Error?.Message)
+    }
+
+    @Fact
     public async func MatchingObservationsCannotPassUnconfirmedCleanup() Task {
         using let directory = TestTempDirectory("conformance-unconfirmed")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))

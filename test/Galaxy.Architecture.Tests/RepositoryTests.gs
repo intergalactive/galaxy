@@ -146,7 +146,8 @@ public class RepositoryTests {
                 Assert.True(products.Add(name), "Duplicate product: $name")
             }
             for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy",
-                                     "Galaxy.Conformance.Runner", "Galaxy.Conformance.Patterns"} {
+                                     "Galaxy.Conformance.Runner", "Galaxy.Conformance.Patterns",
+                                     "galaxy-conformance-peer", "galaxy-conformance-selftest-driver"} {
                 Assert.Contains(required, products)
             }
             let suppressionPath = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "async-discipline-suppressions.txt")

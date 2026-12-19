@@ -114,7 +114,15 @@ internal partial class WireEmitter {
         // gsgen 0.6.85 emits invalid fast-path calls for nullable converter-backed
         // properties. Generate explicit type metadata for both read and write.
         source.Line("@JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,")
-        let converterList = if context == "SessionEventsJsonContext" { ", typeof(ContractInt64Converter), typeof(ContractUInt64Converter)" } else { "" }
+        if context == "RpcJsonContext" {
+            // Match Limits.MaxJsonNestingDepth without a product reference.
+            source.Line("    MaxDepth = 1000,")
+        }
+        let converterList = switch context {
+            case "SessionEventsJsonContext": ", typeof(ContractInt64Converter), typeof(ContractUInt64Converter)"
+            case "RpcJsonContext": ", typeof(ContractInt64Converter)"
+            default: ""
+        }
         source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)$converterList})")
         source.Line("@JsonSerializable(typeof(JsonElement))")
         for name in registered {
@@ -198,7 +206,8 @@ internal partial class WireEmitter {
             let types = DeclaredTypes.ForWire(references, branch, branchAnchor)
             let objectShape = (types & DeclaredTypes.Object) != 0
             let array = (types & ~DeclaredTypes.Null) == DeclaredTypes.Array
-            if objectShape && KindUnion(root, name, branch, branchAnchor) {
+            if objectShape && !HostEventProfile.IsScope(references.PathOf(schema)) &&
+               KindUnion(root, name, branch, branchAnchor) {
                 let _ = bindSerialized.Add(name)
                 return
             }

@@ -327,6 +327,69 @@ public class UuidConverter : JsonConverter[Uuid] {
     }
 }
 
+public partial class HostEventScope {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type string?
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
+
+    @JsonPropertyName("connectionId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ConnectionId int64?
+
+    public init() {
+        Type = nil
+        SessionId = nil
+        ConnectionId = nil
+    }
+}
+
+public partial class HostEventGlobalScope {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string
+
+    public init() {
+        Type = "global"
+    }
+}
+
+public partial class HostEventSessionScope {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    public prop SessionId string
+
+    public init() {
+        Type = "session"
+        SessionId = ""
+    }
+}
+
+public partial class HostEventConnectionScope {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string
+
+    @JsonPropertyName("connectionId")
+    @JsonPropertyOrder(1)
+    public prop ConnectionId int64
+
+    public init() {
+        Type = "connection"
+        ConnectionId = default(int64)
+    }
+}
+
 public partial class LifecycleDiagnostic {
     @JsonPropertyName("message")
     @JsonPropertyOrder(0)
@@ -442,6 +505,67 @@ public partial class ConnectResult {
         Features = nil
         ContractDigest = ""
         RuntimeConfiguration = nil
+    }
+}
+
+@JsonConverter(typeof(HostEventParamsKindConverter))
+public partial class HostEventParamsKind {
+    public const Log string = "log"
+    public const FeatureFlagChanged string = "feature_flag_changed"
+    public const TaskTransition string = "task_transition"
+    public const FileWatch string = "file_watch"
+    public const ExecCancelRegistered string = "exec_cancel_registered"
+    public const EnvSet string = "env_set"
+    public const EnvRemove string = "env_remove"
+    public const SecretsInvalidated string = "secrets_invalidated"
+    public const AhpState string = "ahp_state"
+    public const AhpProjected string = "ahp_projected"
+    public const RpcClosed string = "rpc_closed"
+    public const OauthFlowStatus string = "oauth_flow_status"
+    public const OauthAuthorizationUrl string = "oauth_authorization_url"
+    public const CallbackProgress string = "callback_progress"
+    public const CallbackPartial string = "callback_partial"
+    public const CallbackResult string = "callback_result"
+    public const CallbackError string = "callback_error"
+    public const CallbackFlush string = "callback_flush"
+    public const ContentExclusionLog string = "content_exclusion_log"
+    public const PluginOperationLog string = "plugin_operation_log"
+    public const SkillLog string = "skill_log"
+    public const OtelProjection string = "otel_projection"
+    public const PluginCachesInvalidated string = "plugin_caches_invalidated"
+    public const RemotePairingRequest string = "remote_pairing_request"
+    public const AhpPairingRequest string = "ahp_pairing_request"
+    public const PairingOfferClosed string = "pairing_offer_closed"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class HostEventParamsKindConverter : JsonConverter[HostEventParamsKind] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) HostEventParamsKind {
+        return HostEventParamsKind(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value HostEventParamsKind, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class HostEventParams {
+    @JsonPropertyName("scope")
+    @JsonPropertyOrder(0)
+    public prop Scope HostEventScope?
+
+    @JsonPropertyName("kind")
+    @JsonPropertyOrder(1)
+    public prop Kind HostEventParamsKind?
+
+    @JsonPropertyName("payload")
+    @JsonPropertyOrder(2)
+    public prop Payload JsonElement
+
+    public init() {
+        Scope = nil
+        Kind = nil
+        Payload = default(JsonElement)
     }
 }
 
@@ -569,7 +693,8 @@ public partial class StatusGetResult {
 }
 
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
-    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)})
+    MaxDepth = 1000,
+    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(ConnectClientInfo))
 @JsonSerializable(typeof(ConnectFraming))
@@ -577,6 +702,12 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(ConnectResult))
 @JsonSerializable(typeof(ConnectResultEncoding))
 @JsonSerializable(typeof(ConnectTaskKind))
+@JsonSerializable(typeof(HostEventConnectionScope))
+@JsonSerializable(typeof(HostEventGlobalScope))
+@JsonSerializable(typeof(HostEventParams))
+@JsonSerializable(typeof(HostEventParamsKind))
+@JsonSerializable(typeof(HostEventScope))
+@JsonSerializable(typeof(HostEventSessionScope))
 @JsonSerializable(typeof(JsonRpcError))
 @JsonSerializable(typeof(LifecycleDiagnostic))
 @JsonSerializable(typeof(ManagedPolicySource))

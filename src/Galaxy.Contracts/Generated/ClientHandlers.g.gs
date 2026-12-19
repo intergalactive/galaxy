@@ -32,6 +32,8 @@ public interface IExtensionLaunchProviderHandler {
 }
 
 public interface IHostHandler {
+    @Experimental("GALAXY0001")
+    func EventAsync(parameters HostEventParams, token CancellationToken) Task;
 }
 
 public interface IInstallationsHandler {
@@ -77,7 +79,18 @@ public shared class ClientRpcHandlers {
     }
 
     @Experimental("GALAXY0001")
-    public func RegisterHost(transport IContractRpcTransport, handler IHostHandler) {
+    public func RegisterHost(transport IRawContractRpcTransport, handler IHostHandler) {
+        transport.RegisterRaw("host.event", nil, (repaired, original, token) -> {
+            let parameters = HostEventParams()
+            if repaired.TryGetProperty("scope", out let address) {
+                parameters.Scope = JsonSerializer.Deserialize(address, RpcJsonContext.Default.HostEventScope)
+            }
+            if repaired.TryGetProperty("kind", out let kind) {
+                parameters.Kind = JsonSerializer.Deserialize(kind, RpcJsonContext.Default.HostEventParamsKind)
+            }
+            parameters.Payload = ContractWire.ReadRawMember(original, "payload", RpcJsonContext.Default.Options.MaxDepth)
+            return ContractWire.CompleteAsync(handler.EventAsync(parameters, token))
+        })
     }
 
     @Experimental("GALAXY0001")

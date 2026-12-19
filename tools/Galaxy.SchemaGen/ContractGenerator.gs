@@ -37,7 +37,7 @@ public shared class ContractGenerator {
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire", "ContractValidation",
-                "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport",
+                "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport", "IRawContractRpcTransport",
                 "NativeContractRoute", "NativeParamBranchMatch", "NativeParamRule", "NativeRouterTable",
                 "OptionalMoney", "SessionEventBuilder", "SessionEventPayloadStatus", "SessionEventPersistence",
                 "SessionEventRecordValidator", "SessionEventValidationResult",
@@ -47,13 +47,13 @@ public shared class ContractGenerator {
                 "ExperimentalAttribute", "Func", "Guid", "HashSet", "InvalidOperationException", "IReadOnlyList",
                 "JsonArray", "JsonConverter", "JsonConverterAttribute", "JsonDocument", "JsonElement",
                 "JsonEncodedText", "JsonException", "JsonExtensionData", "JsonExtensionDataAttribute", "JsonIgnore",
-                "JsonIgnoreAttribute", "JsonIgnoreCondition", "JsonPropertyName", "JsonPropertyNameAttribute",
+                "JsonIgnoreAttribute", "JsonIgnoreCondition", "JsonMarshal", "JsonPropertyName", "JsonPropertyNameAttribute",
                 "JsonNode", "JsonObject", "JsonProperty", "JsonPropertyOrder", "JsonPropertyOrderAttribute", "JsonSerializable", "JsonSerializableAttribute",
-                "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
+                "JsonReaderOptions", "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
                 "JsonSourceGenerationOptions", "JsonSourceGenerationOptionsAttribute", "JsonTokenType",
-                "JsonTypeInfo", "JsonValueKind", "List", "MemoryStream", "Object", "ReferenceEqualityComparer",
+                "JsonTypeInfo", "JsonValueKind", "List", "Math", "MemoryStream", "Object", "ReadOnlyMemory", "ReferenceEqualityComparer",
                 "Regex", "RegexOptions", "Stack", "Stream", "StringBuilder", "StringComparer", "StringComparison", "Task", "Type",
-                "Utf8JsonReader", "Utf8JsonWriter"
+                "Utf8", "Utf8JsonReader", "Utf8JsonWriter"
             }, StringComparer.Ordinal)
             let rpc = WireEmitter("RpcJsonContext", types, references)
             let session = WireEmitter("SessionEventsJsonContext", types, references)
@@ -612,6 +612,7 @@ internal class MapChoiceScope {
 
 internal class RpcLeaf {
     internal let Schema JsonElement
+    internal let SchemaPath string
     internal let Scope string
     internal prop Direction RpcDirection -> ProtocolV1.Direction(Scope)
     internal let Path string
@@ -626,8 +627,9 @@ internal class RpcLeaf {
     internal let Experimental bool
     internal let Handling string
 
-    internal init(group string, schema JsonElement, references ApiReferences) {
+    internal init(group string, schemaPath string, schema JsonElement, references ApiReferences) {
         Schema = schema
+        SchemaPath = schemaPath
         Scope = group
         Method = Text(schema, "rpcMethod")
         Path = if group == "session" { Method.Substring("session.".Length) } else { Method }
@@ -644,7 +646,7 @@ internal class RpcLeaf {
 func RpcMethods(api JsonElement, references ApiReferences) []RpcLeaf {
     let methods = Dictionary[(RpcDirection, string), RpcLeaf]()
     for group in []string{"server", "session", "clientSession", "clientGlobal"} {
-        CollectMethods(group, Field(api, group), methods, references)
+        CollectMethods(group, "/$group", Field(api, group), methods, references)
     }
     for leaf in methods.Values {
         if leaf.Direction == RpcDirection.Outgoing && methods.ContainsKey((RpcDirection.Incoming, leaf.Method)) {
@@ -656,12 +658,13 @@ func RpcMethods(api JsonElement, references ApiReferences) []RpcLeaf {
     return methods.Values.OrderBy(leaf -> leaf.Method, StringComparer.Ordinal).ThenBy(leaf -> leaf.Direction).ToArray()
 }
 
-func CollectMethods(group string, node JsonElement, methods Dictionary[(RpcDirection, string), RpcLeaf], references ApiReferences) {
+func CollectMethods(group string, path string, node JsonElement, methods Dictionary[(RpcDirection, string), RpcLeaf], references ApiReferences) {
     for item in node.EnumerateObject() {
+        let here = "$path/${SchemaRules.Escape(item.Name)}"
         if Text(item.Value, "rpcMethod") == "" {
-            CollectMethods(group, item.Value, methods, references)
+            CollectMethods(group, here, item.Value, methods, references)
         } else {
-            let leaf = RpcLeaf(group, item.Value, references)
+            let leaf = RpcLeaf(group, here, item.Value, references)
             if !methods.TryAdd((leaf.Direction, leaf.Method), leaf) {
                 throw InvalidDataException("Duplicate wire method '${leaf.Method}' in the same direction.")
             }

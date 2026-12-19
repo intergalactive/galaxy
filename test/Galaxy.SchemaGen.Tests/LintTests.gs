@@ -56,8 +56,9 @@ public class LintTests {
     public func RequiredApiGroups(group string) {
         using let fixture = SchemaFixture()
         if group == "definitions" {
-            // This case isolates the missing group from unresolved connect references.
+            // Removing the group also dangles real production references; isolate the missing-group rule.
             let _ = fixture.Api["server"]!!.AsObject().Remove("connect")
+            let _ = fixture.Api["clientGlobal"]!!.AsObject().Remove("host.event")
         }
         let _ = fixture.Api.Remove(group)
         fixture.Reject("SG005", "api.schema.json#/$group")

@@ -34,6 +34,7 @@ public shared class ContractMetadataTable {
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
         result.Add(("connect", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))

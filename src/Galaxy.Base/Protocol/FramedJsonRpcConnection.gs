@@ -169,7 +169,8 @@ public class FramedJsonRpcConnection {
     // Notifications, including cancellation, share the same serial worker.
     internal func RunDispatchedAsync(dispatch Action[InboundJsonRpcMessage],
         prepare Func[Notification, Action?], notify Func[InboundJsonRpcMessage, CancellationToken, Task], onReady Action[OutboundFrameWriter],
-        onEof Action, isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, cancellationToken CancellationToken) Task {
+        onEof Action, isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, cancellationToken CancellationToken,
+        enterWriterContext Func[IDisposable]? = nil) Task {
         let notifications = NotificationWorker(tasks, notify)
         return RunCoreAsync((message, token) -> {
             if let notification = message.Classification as Notification {
@@ -177,7 +178,7 @@ public class FramedJsonRpcConnection {
             } else {
                 dispatch.Invoke(message)
             }
-        }, cancellationToken, notifications.Discard, onReady, onEof, isDuplicate, onFatalClose)
+        }, cancellationToken, notifications.Discard, onReady, onEof, isDuplicate, onFatalClose, enterWriterContext)
     }
 
     // Dispatch admits or schedules work without waiting for a handler. It
@@ -290,12 +291,13 @@ public class FramedJsonRpcConnection {
 
     private func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken,
                               stopDispatch Action? = nil, onReady Action[OutboundFrameWriter]? = nil,
-                              onEof Action? = nil, isDuplicate Func[JsonRpcIdToken, bool]? = nil, onFatalClose Action? = nil) Task {
+                              onEof Action? = nil, isDuplicate Func[JsonRpcIdToken, bool]? = nil, onFatalClose Action? = nil,
+                              enterWriterContext Func[IDisposable]? = nil) Task {
         if Interlocked.Exchange(ref started, 1) != 0 { throw InvalidOperationException("The connection has already run.") }
         let lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
         var output OutboundFrameWriter
         try {
-            output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token)
+            output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token, enterWriterContext)
             Volatile.Write[OutboundFrameWriter?](ref writer, output)
             onReady?.Invoke(output)
         } catch (Exception) {

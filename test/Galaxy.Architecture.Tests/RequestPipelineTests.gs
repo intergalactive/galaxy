@@ -74,7 +74,7 @@ public class RequestPipelineTests {
             "\"clientInfo\":{\"editorName\":\"ed\",\"editorVersion\":\"unreleased\",\"extensionVersion\":\"2.4.0-rc.1\"}," +
             "\"supportedTaskKinds\":[\"shell\",\"client\"],\"encodings\":[\"msgpack\"]}"))
         let upgraded = (await host.ReadAsync()).GetProperty("result")
-        Assert.Equal("[\"secrets\"]", upgraded.GetProperty("features").GetRawText())
+        Assert.Equal("[\"host\",\"secrets\"]", upgraded.GetProperty("features").GetRawText())
         Assert.Equal("json", upgraded.GetProperty("encoding").GetString())
         Assert.Equal("[\"agent\",\"shell\"]", upgraded.GetProperty("taskKinds").GetRawText())
         let client = connection.Client!!
@@ -88,7 +88,7 @@ public class RequestPipelineTests {
         await host.SendAsync(RequestBody("7", "connect", "{\"purpose\":\"mcp-server\"}"))
         Error(await host.ReadAsync(), "7", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"connect\",\"field\":\"purpose\"}")
         await host.SendAsync(RequestBody("8", "connect", "{\"experimental\":false}"))
-        Assert.Equal("[\"secrets\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
+        Assert.Equal("[\"host\",\"secrets\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
     }
 
     @Fact
@@ -111,18 +111,18 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
             let upgraded = await host.ReadAsync()
             Assert.Equal(2, upgraded.GetProperty("id").GetInt32())
-            Assert.Equal("[\"secrets\"]", upgraded.GetProperty("result").GetProperty("features").GetRawText())
+            Assert.Equal("[\"host\",\"secrets\"]", upgraded.GetProperty("result").GetProperty("features").GetRawText())
         } finally {
             release.SetResult()
         }
         let older = await host.ReadAsync()
         Assert.Equal(1, older.GetProperty("id").GetInt32())
-        Assert.Equal("[\"secrets\"]", older.GetProperty("result").GetProperty("features").GetRawText())
+        Assert.Equal("[\"host\",\"secrets\"]", older.GetProperty("result").GetProperty("features").GetRawText())
     }
 
     @Fact
     public async func SecretsRpcIsGatedAndCommitsOnlyValidWholeBatchesForTheProcess() Task {
-        let process = FixtureProcess(_ -> {})
+        let process = OpenProcess(_ -> {})
         await using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
         let filter = process.Redaction
         let method = "secrets.addFilterValues"
@@ -224,6 +224,39 @@ public class RequestPipelineTests {
         await host.SendAsync(RequestBody("7", method, "{\"options\":{\"kind\":\"preview\",\"later\":true},\"nullablePreview\":null}"))
         Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
         Assert.Equal(3, calls)
+    }
+
+    @Fact
+    public async func RequestsPublishHostEventsInTheirEngineOrigin() Task {
+        let method = "fixture.host"
+        var bus HostEventBus? = nil
+        let process = OpenProcess(registry -> {
+            registry.RegisterServer(method, async (args, _) -> {
+                await Task.Yield()
+                let accepted = bus!!.TryPublish(HostEvent("file_watch", args.GetProperty("value")))
+                return JsonElement.Parse(accepted ? "true" : "false")
+            })
+        })
+        bus = process.HostEvents
+        let routes = []NativeContractRoute{Route(method, "server"), Route("host.event", "clientGlobal", engineHandled: true)}
+        await using let defaultEngine = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        await using let isolated = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        await using let other = process.OpenEngine(LaunchConfiguration(), contract: routes)
+
+        for engine in []EngineScope{defaultEngine, isolated} {
+            using let connection = engine.OpenConnection()
+            await using let host = WireHost(connection)
+            let value = engine == defaultEngine ? 1 : 2
+            await host.SendAsync(RequestBody("1", method, "{\"value\":$value}"))
+            let first = await host.ReadAsync()
+            let second = await host.ReadAsync()
+            let replyFirst = first.TryGetProperty("id", out _)
+            let reply = replyFirst ? first : second
+            let notice = replyFirst ? second : first
+            Assert.True(reply.GetProperty("result").GetBoolean())
+            Assert.Equal("host.event", notice.GetProperty("method").GetString())
+            Assert.Equal(value, notice.GetProperty("params").GetProperty("payload").GetInt32())
+        }
     }
 
     @Fact
@@ -1395,10 +1428,10 @@ public class RequestPipelineTests {
 
     private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
                       hooks RequestPipelineHooks? = nil) EngineScope {
-        return FixtureProcess(register).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+        return OpenProcess(register).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
     }
 
-    private func FixtureProcess(register Action[NativeHandlerRegistry]) ProcessScope {
+    private func OpenProcess(register Action[NativeHandlerRegistry]) ProcessScope {
         let registry = SeamRegistry()
         let fixture = Fixtures(register)
         registry.SessionConstruction.Register(fixture)

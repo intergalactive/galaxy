@@ -64,6 +64,7 @@ public sealed class NativeContractRoute {
 public shared class NativeRouterTable {
     public let All IReadOnlyList[NativeContractRoute] = Array.AsReadOnly([]NativeContractRoute{
         NativeContractRoute("connect", "server", "connect", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("purpose", false, nil, nil, true, nil)})}),
+        NativeContractRoute("host.event", "clientGlobal", "host.event", true, nil, ContractAccess(false, false, false), "experimental", "host", "public", true),
         NativeContractRoute("ping", "server", "ping", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("runtime.getSchema", "server", "runtime.getSchema", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("secrets.addFilterValues", "server", "secrets.addFilterValues", true, nil, ContractAccess(false, false, false), "experimental", "secrets", "public", false),

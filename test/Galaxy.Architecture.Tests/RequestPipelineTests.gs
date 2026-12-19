@@ -915,6 +915,7 @@ public class RequestPipelineTests {
         let pending = Call(connection, method)
         Assert.Equal(1, (await host.ReadAsync()).GetProperty("id").GetInt32())
         connection.Dispose()
+        Assert.True(connection.LifetimeToken.IsCancellationRequested)
         await stopped.Task.WaitAsync(HangLimit)
         await CallbackError(pending, -32096, "connection closed")
         await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")

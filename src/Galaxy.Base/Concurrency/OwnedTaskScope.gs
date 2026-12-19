@@ -55,29 +55,9 @@ public class OwnedTaskHandle[T] {
 
 // Groups scopes for a shutdown preflight without retaining their work or registries.
 public class OwnedTaskDomain {
-    shared {
-        // Register restores the callback's captured ExecutionContext during Cancel.
-        @ThreadStatic
-        private var cancellingDomain OwnedTaskDomain?
-    }
-
     public func CreateScope() OwnedTaskScope -> OwnedTaskScope(TimeProvider.System, this)
 
-    public func ThrowIfReentrantShutdown() {
-        if Object.ReferenceEquals(cancellingDomain, this) || OwnedTaskScope.IsActiveDomain(this) {
-            throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
-        }
-    }
-
-    internal func RunCancellationAsync(source CancellationTokenSource) Task {
-        let cancel Action = () -> {
-            let previous = cancellingDomain
-            cancellingDomain = this
-            try { source.Cancel() }
-            finally { cancellingDomain = previous }
-        }
-        return Task.Run(cancel)
-    }
+    public func ThrowIfReentrantShutdown() -> OwnedTaskScope.ThrowIfReentrantDomainShutdown(this)
 }
 
 // Structured background-task owner.
@@ -121,13 +101,14 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     shared {
         private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
 
-        internal func IsActiveDomain(domain OwnedTaskDomain) bool {
+        internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
             var frame = activeScopes.Value
             while frame != nil {
-                if Object.ReferenceEquals(frame.Owner.domain, domain) { return true }
+                if Object.ReferenceEquals(frame.Owner.domain, domain) {
+                    throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
+                }
                 frame = frame.Parent
             }
-            return false
         }
     }
 

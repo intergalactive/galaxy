@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO.Pipelines
 import System.Text.Json
 import System.Threading
@@ -52,6 +53,9 @@ internal class ConnectionScope : IDisposable {
     internal let LifetimeToken CancellationToken
     private let lifetime CancellationTokenSource = CancellationTokenSource()
     private var lifetimeStop Task = Task.CompletedTask
+    private var lifetimeCompletion Task = Task.CompletedTask
+    private var transportClock TimeProvider?
+    private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
     private let inbound Dictionary[(JsonValueKind, string), InboundRequestLifetime] =
@@ -138,6 +142,8 @@ internal class ConnectionScope : IDisposable {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted { throw InvalidOperationException("The connection transport has already run.") }
             transportStarted = true
+            transportClock = clock
+            teardownReport = report
             this.preserveWriterDrain = preserveWriterDrain
         }
         return RunTransportAsync(transport, token, report, onInputEnd, onWriter)
@@ -448,12 +454,12 @@ internal class ConnectionScope : IDisposable {
             if !ClaimCloseLocked(ConnectionCloseReason.Owner) { return }
             framed = transportStarted
             MoveTo(ConnectionPhase.Closing)
+            SignalLifetimeLocked()
         }
         if framed {
             StopInput()
         } else {
             CleanupRegistrations()
-            cleanupCompletion = ObserveLifetimeStopAsync()
             CloseCallbackInput()
             FinishTransportClose()
         }
@@ -486,6 +492,7 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if phase == ConnectionPhase.Closed { return }
             BeginTransportClose(false)
+            SignalLifetimeLocked()
             MoveTo(ConnectionPhase.Closed)
             CloseCallbackInputLocked()
             inbound.Clear()
@@ -508,24 +515,12 @@ internal class ConnectionScope : IDisposable {
 
     private func CleanupAsync(token CancellationToken) Task {
         CleanupRegistrations()
-        return Task.WhenAll(lifetimeStop, HandleCloseAfterLifetimeSignalAsync(token))
-    }
-
-    private async func HandleCloseAfterLifetimeSignalAsync(token CancellationToken) Task {
-        if !LifetimeToken.IsCancellationRequested {
-            let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            // The token signals its wait handle before invoking any callback.
-            let wait = ThreadPool.UnsafeRegisterWaitForSingleObject(LifetimeToken.WaitHandle,
-                (_, _) -> started.SetResult(), nil, Timeout.Infinite, executeOnlyOnce: true)
-            try { await started.Task.ConfigureAwait(false) }
-            finally { let _ = wait.Unregister(nil) }
-        }
-        await Engine.Requests.HandleConnectionClose(this, token).ConfigureAwait(false)
+        return Task.WhenAll(lifetimeCompletion, Engine.Requests.HandleConnectionClose(this, token))
     }
 
     private func CleanupRegistrations() {
-        lifetimeStop = Engine.CancelConnectionLifetimeAsync(lifetime)
         lock Engine.SessionGate {
+            SignalLifetimeLocked()
             let former = List[SessionAttachment](attachments.Values)
             attachments.Clear()
             settlements.Clear()
@@ -548,8 +543,28 @@ internal class ConnectionScope : IDisposable {
     internal func OwnsAttachmentLocked(session SessionScope) bool ->
         CanOwnSessionLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
 
-    private async func ObserveLifetimeStopAsync() Task {
-        try { await lifetimeStop.ConfigureAwait(false) }
+    private func SignalLifetimeLocked() {
+        if LifetimeToken.IsCancellationRequested { return }
+        lifetimeStop = lifetime.CancelAsync()
+        lifetimeCompletion = ObserveLifetimeStopAsync(lifetimeStop, transportClock ?? Engine.Clock, teardownReport)
+    }
+
+    private async func ObserveLifetimeStopAsync(stopping Task, clock TimeProvider, report Action[TeardownDiagnostic]?) Task {
+        try { await stopping.WaitAsync(Limits.ConnectionCloseCleanupTimeout, clock).ConfigureAwait(false) }
+        catch (TimeoutException) {
+            // CancelAsync wraps callback faults in AggregateException.
+            try {
+                if report != nil { report.Invoke(TeardownDiagnostic("lifetime_callbacks_timed_out", true)) }
+                else {
+                    for listener in Trace.Listeners {
+                        (listener as TraceListener)?.TraceEvent(nil, "Galaxy.Runtime.Core", TraceEventType.Warning, 0,
+                            "Connection lifetime callbacks exceeded the cleanup deadline.")
+                    }
+                }
+            } catch (Exception) {
+                // A diagnostics subscriber cannot interrupt teardown.
+            }
+        }
         catch (Exception) {
             // Lifetime callbacks must not fault the engine's close join.
         }
@@ -557,7 +572,7 @@ internal class ConnectionScope : IDisposable {
 
     private func FinishClose() {
         try {
-            let completion = Task.WhenAll(Tasks.RequestDisposal(), cleanupCompletion)
+            let completion = Task.WhenAll(Tasks.RequestDisposal(), cleanupCompletion, lifetimeCompletion)
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()
@@ -573,9 +588,10 @@ internal class ConnectionScope : IDisposable {
 
     private func ForgetDrain() {
         let stopping = lifetimeStop
+        let source = lifetime
         stopping.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
             let _ = stopping.Exception
-            lifetime.Dispose()
+            source.Dispose()
         })
         Engine.RemoveConnectionDrain(closeDrain)
     }

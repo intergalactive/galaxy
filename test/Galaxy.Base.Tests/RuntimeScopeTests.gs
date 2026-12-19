@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -402,6 +403,7 @@ public class RuntimeScopeTests {
         try {
             if !direct { connection.Dispose() }
             close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
+            Assert.True(connection.LifetimeToken.IsCancellationRequested)
             await entered.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(close.IsCompleted)
         } finally {
@@ -411,32 +413,62 @@ public class RuntimeScopeTests {
     }
 
     @Fact
-    public async func LifetimeCallbackCannotAwaitItsOwnEngineShutdown() Task {
-        let process = NewProcess()
-        let engine = process.OpenEngine(Launch("/a"))
-        let connection = engine.OpenConnection()
+    public async func EngineShutdownStopsWaitingForCrossThreadLifetimeCallbackAtDeadline() Task {
         let clock = ManualTimeProvider()
+        let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        let connection = engine.OpenConnection()
+        let context = CrossThreadContext()
+        using let abort = CancellationTokenSource()
         let attempted = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
-        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let registration = connection.LifetimeToken.Register(() -> {
-            attempted.SetResult(engine.DisposeAsync(clock).AsTask())
-            release.Task.GetAwaiter().GetResult()
+        let returned = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = context.Register(connection.LifetimeToken, () -> {
+            Assert.Same(context, SynchronizationContext.Current)
+            Assert.NotEqual(context.SenderThreadId, Environment.CurrentManagedThreadId)
+            let shutdown = engine.DisposeAsync(clock).AsTask()
+            attempted.SetResult(shutdown)
+            shutdown.WaitAsync(abort.Token).GetAwaiter().GetResult()
+            returned.SetResult()
         })
-        var close Task? = nil
         try {
             connection.Dispose()
-            let reentrant = await attempted.Task.WaitAsync(TestLiveness.Watchdog)
-            Assert.True(reentrant.IsCompleted)
-            let error = await Assert.ThrowsAsync[InvalidOperationException](() -> reentrant)
-            Assert.Equal("Cannot await shutdown from work owned by the same domain.", error.Message)
-            Assert.Same(engine, process.FindServer(engine.ServerId))
-
-            close = engine.DisposeAsync(clock).AsTask()
-            Assert.False(close.IsCompleted)
+            Assert.Equal(ConnectionPhase.Closed, connection.Phase)
+            Assert.True(connection.LifetimeToken.IsCancellationRequested)
+            let shutdown = await attempted.Task.WaitAsync(TestLiveness.Watchdog)
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
+            Assert.False(shutdown.IsCompleted)
+            Assert.False(returned.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            await shutdown.WaitAsync(TestLiveness.Watchdog)
+            await returned.Task.WaitAsync(TestLiveness.Watchdog)
         } finally {
-            release.SetResult()
+            abort.Cancel()
         }
-        await close.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    private class CrossThreadContext : SynchronizationContext {
+        internal prop SenderThreadId int32 { get; private set; }
+
+        internal func Register(token CancellationToken, callback Action) CancellationTokenRegistration {
+            let previous = SynchronizationContext.Current
+            SynchronizationContext.SetSynchronizationContext(this)
+            try { return token.Register(callback, useSynchronizationContext: true) }
+            finally { SynchronizationContext.SetSynchronizationContext(previous) }
+        }
+
+        public override func Send(callback SendOrPostCallback, state object?) {
+            SenderThreadId = Environment.CurrentManagedThreadId
+            let dispatched = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let thread = Thread(() -> {
+                SynchronizationContext.SetSynchronizationContext(this)
+                try {
+                    callback.Invoke(state)
+                    dispatched.SetResult()
+                } catch (failure Exception) { dispatched.SetException(failure) }
+            })
+            thread.IsBackground = true
+            thread.Start()
+            dispatched.Task.GetAwaiter().GetResult()
+        }
     }
 
     @Fact

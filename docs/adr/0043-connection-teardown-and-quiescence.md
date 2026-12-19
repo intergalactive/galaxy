@@ -39,9 +39,13 @@ callback state, even if the runtime already removed the protocol connection.
   Session shutdown remains owned by the session. Attachment transition types do
   not introduce session protocol behavior, and the token state does not install
   a handshake or a token provider.
-- Closing an unframed connection joins its lifetime callbacks before retiring
-  the engine's connection drain; a callback fault does not fail that join.
-  Lifetime callbacks cannot await shutdown of the engine that owns them.
+- Closing signals the connection lifetime token synchronously. Callbacks run
+  asynchronously; teardown and engine shutdown wait at most the five-second
+  cleanup budget from that signal, using the transport clock when framed and
+  the engine clock otherwise. Timeout is reported and late faults are observed
+  without failing shutdown. Blocking on engine shutdown from a lifetime
+  callback is unsupported; the deadline bounds the wait even when a callback
+  runs on a different synchronization context.
 - Managed in-process connections use the same Content-Length reader and ordered
   writer. The managed calls expose wait results asynchronously rather than
   blocking a caller thread. Ordinary close fences entry into the callback and discards

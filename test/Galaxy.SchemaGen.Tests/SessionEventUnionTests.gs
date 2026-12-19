@@ -415,10 +415,12 @@ public class SessionEventUnionTests {
         let unknown = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(customOrderUnknown, context.SessionEvent))
         Assert.Equal("future.custom_order", unknown.Type)
         Assert.Equal(customOrderUnknown, JsonSerializer.Serialize[SessionEvent](unknown, context.SessionEvent))
-        let annotated = customOrderUnknown.Replace("\"data\":", "\"__galaxyOriginatingMessageId\":\"private\",\"data\":")
-        let privateRecord = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(annotated, context.SessionEvent))
-        Assert.Equal(annotated, privateRecord.RawElement.GetRawText())
-        Assert.Equal(customOrderUnknown.Replace(", \"data\":", ",\"data\":"), JsonSerializer.Serialize[SessionEvent](privateRecord, context.SessionEvent))
+        for key in []string{"__galaxyOriginatingMessageId", "__galaxy\\ud800", "\\u005f_galaxy\\udc00"} {
+            let annotated = customOrderUnknown.Replace("\"data\":", "\"$key\":\"private\",\"data\":")
+            let privateRecord = Assert.IsType[UnknownSessionEvent](JsonSerializer.Deserialize(annotated, context.SessionEvent))
+            Assert.Equal(annotated, privateRecord.RawElement.GetRawText())
+            Assert.Equal(customOrderUnknown.Replace(", \"data\":", ",\"data\":"), JsonSerializer.Serialize[SessionEvent](privateRecord, context.SessionEvent))
+        }
 
         let editedUnknown = Assert.IsType[UnknownSessionEvent](unknown.TransformDataObject(obj -> {
             obj["x"] = 2
@@ -593,6 +595,7 @@ public class SessionEventUnionTests {
                 "  \"definitions\": {\n" +
                 "    \"SessionEventEnvelope\": {\n" +
                 "      \"type\": \"object\",\n" +
+                "      \"additionalProperties\": true,\n" +
                 "      \"required\": [\"type\", \"data\", \"id\", \"timestamp\", \"parentId\"],\n" +
                 "      \"properties\": {\n" +
                 "        \"type\": { \"type\": \"string\" },\n" +
@@ -621,6 +624,7 @@ public class SessionEventUnionTests {
                 "      }\n" +
                 "    },\n" +
                 "    \"Child\": { \"type\":\"object\", \"required\":[\"amount\"], \"properties\":{\"amount\":{\"type\":\"integer\"}} },\n" +
+                "    \"SharedLabel\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"}}},\n" +
                 "    \"BuilderCheckData\": {\"type\":\"object\",\"required\":[\"count\",\"child\"],\"properties\":{\n" +
                 "      \"count\":{\"type\":[\"integer\",\"null\"]},\n" +
                 "      \"child\":{\"anyOf\":[{\"$$ref\":\"#/definitions/Child\"},{\"type\":\"null\"}]},\n" +
@@ -632,7 +636,10 @@ public class SessionEventUnionTests {
                 "      \"signedRef\":{\"$$ref\":\"#/definitions/IntValue\"},\n" +
                 "      \"unsignedRef\":{\"$$ref\":\"#/definitions/IntValue\",\"x-type\":\"uint64\"},\n" +
                 "      \"unsignedNumber\":{\"type\":\"number\",\"x-type\":\"uint64\"},\n" +
-                "      \"signedNumber\":{\"type\":\"number\",\"x-type\":\"int64\"}\n" +
+                "      \"signedNumber\":{\"type\":\"number\",\"x-type\":\"int64\"},\n" +
+                "      \"itemsOnly\":{\"items\":{\"type\":\"string\"}},\n" +
+                "      \"optionalLabel\":{\"$$ref\":\"#/definitions/SharedLabel\"},\n" +
+                "      \"requiredLabel\":{\"type\":\"object\",\"$$ref\":\"#/definitions/SharedLabel\",\"required\":[\"label\"]}\n" +
                 "    }},\n" +
                 "    \"BuilderCheckRecord\":{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"],\"properties\":{\n" +
                 "      \"type\":{\"type\":\"string\",\"const\":\"test.builder_check\"},\"data\":{\"$$ref\":\"#/definitions/BuilderCheckData\"}\n" +
@@ -701,6 +708,10 @@ public class SessionEventUnionTests {
                 "    let keywords = TestKeywordEventBuilder(\"range\", \"unmanaged\", \"data\", \"dataValue\").BuildData()\n" +
                 "    Check(keywords.Range == \"range\" && keywords.Unmanaged == \"unmanaged\", \"keyword constructor parameters\")\n" +
                 "    Check(keywords.Data == \"data\" && keywords.DataValue == \"dataValue\", \"distinct logical constructor parameters\")\n" +
+                "    let extensions = Dictionary[string, JsonElement]{[\"__galaxy\" + char(0xD800).ToString()] = JsonElement.Parse(\"1\"), [\"galaxyArchive\"] = JsonElement.Parse(\"2\"), [\"keep\"] = JsonElement.Parse(\"3\")}\n" +
+                "    let keywordEvent = TestKeywordEventBuilder(\"range\", \"unmanaged\", \"data\", \"dataValue\").Build(SessionEventEnvelope{Type: \"test.keyword\", AdditionalProperties: extensions})\n" +
+                "    let publicWire = JsonSerializer.SerializeToElement[SessionEvent](keywordEvent, SessionEventsJsonContext.Default.SessionEvent)\n" +
+                "    Check(!publicWire.GetRawText().Contains(\"__galaxy\", StringComparison.Ordinal) && !publicWire.TryGetProperty(\"galaxyArchive\", out _) && publicWire.GetProperty(\"keep\").GetInt32() == 3 && extensions.Count == 3, \"typed serialization filters private names without mutating extensions\")\n" +
                 "    // oneOf: [integer, number] -> integer 2 matches BOTH branches (2 != 1) -> Invalid!\n" +
                 "    let oneOfInt = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2}\"))\n" +
                 "    Check(oneOfInt.Status == SessionEventPayloadStatus.Invalid, \"oneOf must reject overlapping integer\")\n" +
@@ -731,6 +742,12 @@ public class SessionEventUnionTests {
                 "    groups[0][\"g\"][0].Amount = 0\n" +
                 "    let _ = TestBuilderCheckEventBuilder(nil, nil).WithGroups(groups).BuildRawData()\n" +
                 "    let tag = \"test.builder_check\"\n" +
+                "    let builderPrefix = \"{\\\"count\\\":null,\\\"child\\\":null,\"\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"itemsOnly\\\":42}\")).IsValid, \"items does not require array type\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"itemsOnly\\\":[42]}\")).IsValid, \"items still validates arrays\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"optionalLabel\\\":{\\\"label\\\":null},\\\"requiredLabel\\\":{\\\"label\\\":\\\"ok\\\"}}\")).IsValid, \"optional null in the same ref remains allowed\")\n" +
+                "    let nullLabel = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"requiredLabel\\\":{\\\"label\\\":null}}\"))\n" +
+                "    Check(!nullLabel.IsValid && nullLabel.Reason!!.Contains(\"data.requiredLabel.label\", StringComparison.Ordinal), \"sibling required validates null against the ref\")\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀x\\\"}\")).IsValid, \"supplementary character counts once\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀\\\"}\")).IsValid, \"minLength counts code points\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀xy\\\"}\")).IsValid, \"maxLength counts code points\")\n" +

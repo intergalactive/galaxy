@@ -10,8 +10,8 @@ import System.Text.Json
 internal class EventValidationEmitter {
     private let references ApiReferences
     private let source Source = Source()
-    private let queued Dictionary[(JsonElement, JsonElement?, string), string] = Dictionary[(JsonElement, JsonElement?, string), string]()
-    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string)] = Queue[(string, JsonElement, JsonElement?, string)]()
+    private let queued Dictionary[(JsonElement, JsonElement?, string, string), string] = Dictionary[(JsonElement, JsonElement?, string, string), string]()
+    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string, SortedSet[string])] = Queue[(string, JsonElement, JsonElement?, string, SortedSet[string])]()
     private var nextNodeId int32 = 0
     private var activeAnchor JsonElement? = nil
 
@@ -92,20 +92,24 @@ internal class EventValidationEmitter {
         for tag, found in allCases {
             let name = names[tag]
             if let parts = found.Declarations {
+                let required = SortedSet[string](StringComparer.Ordinal)
+                for (schema, _, anchor) in parts { CollectRequired(schema, anchor, required) }
                 source.Line("    private func $name(value JsonElement, path string) string? {")
                 for (schema, _, anchor) in parts {
                     activeAnchor = anchor
-                    let sub = QueueNode(schema)
+                    let sub = QueueNode(schema, inheritedRequired: required)
                     source.Line("        if let err = $sub(value, path) { return err }")
                 }
                 source.Line("        return nil\n    }\n")
             } else {
-                EmitValidator(name, found.Payload, found.Anchor, EffectiveNumericRepresentation(found.Payload, found.Anchor))
+                let required = SortedSet[string](StringComparer.Ordinal)
+                CollectRequired(found.Payload, found.Anchor, required)
+                EmitValidator(name, found.Payload, found.Anchor, EffectiveNumericRepresentation(found.Payload, found.Anchor), required)
             }
         }
 
         while pendingNodes.TryDequeue(out let next) {
-            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4)
+            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4, next.Item5)
         }
 
         source.Line("}")
@@ -122,10 +126,38 @@ internal class EventValidationEmitter {
                else { NumericRepresentation(references, schema, anchor, branch, branchAnchor, wire) }
     }
 
-    private func QueueNode(schema JsonElement, representation string = "") string {
+    // Only unconditional same-instance constraints affect whether null means omission.
+    private func CollectRequired(schema JsonElement, anchor JsonElement?, names SortedSet[string]) {
+        let visited = HashSet[(JsonElement, JsonElement?)]()
+        let pending = Stack[(JsonElement, JsonElement?)]()
+        pending.Push((schema, anchor))
+        while pending.TryPop(out let node) {
+            let (current, inheritedAnchor) = node
+            let active = references.UpdateDynamicAnchor(current, inheritedAnchor)
+            if !visited.Add((current, active)) { continue }
+            let required = Field(current, "required")
+            if required.ValueKind == JsonValueKind.Array {
+                for item in required.EnumerateArray() { let _ = names.Add(item.GetString()!!) }
+            }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                if Text(current, keyword) != "" { pending.Push((Target(references, current, keyword, active), active)) }
+            }
+            let parts = Field(current, "allOf")
+            if parts.ValueKind == JsonValueKind.Array {
+                for part in parts.EnumerateArray() { pending.Push((part, active)) }
+            }
+        }
+    }
+
+    private func QueueNode(schema JsonElement, representation string = "", inheritedRequired SortedSet[string]? = nil) string {
         let anchor = references.UpdateDynamicAnchor(schema, activeAnchor)
         let effective = if representation == "" { EffectiveNumericRepresentation(schema, anchor) } else { representation }
-        let key = (schema, anchor, effective)
+        let required = SortedSet[string](StringComparer.Ordinal)
+        if inheritedRequired != nil { required.UnionWith(inheritedRequired) }
+        CollectRequired(schema, anchor, required)
+        let encoded = List[string]()
+        for name in required { encoded.Add(Quote(name)) }
+        let key = (schema, anchor, effective, string.Join(",", encoded))
         if queued.TryGetValue(key, out let existing) {
             return existing
         }
@@ -133,11 +165,11 @@ internal class EventValidationEmitter {
         nextNodeId++
         let name = "ValidateNode_${id.ToString(CultureInfo.InvariantCulture)}"
         queued.Add(key, name)
-        pendingNodes.Enqueue((name, schema, anchor, effective))
+        pendingNodes.Enqueue((name, schema, anchor, effective, required))
         return name
     }
 
-    private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string) {
+    private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string, required SortedSet[string]) {
         activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
         source.Line("    private func $funcName(value JsonElement, path string) string? {")
         if schema.ValueKind == JsonValueKind.True {
@@ -158,7 +190,7 @@ internal class EventValidationEmitter {
 
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Text(schema, keyword) != "" {
-                let refFn = QueueNode(Target(references, schema, keyword, activeAnchor), representation)
+                let refFn = QueueNode(Target(references, schema, keyword, activeAnchor), representation, required)
                 source.Line("        if let err = $refFn(value, path) { return err }")
             }
         }
@@ -166,7 +198,7 @@ internal class EventValidationEmitter {
         let allOf = Field(schema, "allOf")
         if allOf.ValueKind == JsonValueKind.Array {
             for part in allOf.EnumerateArray() {
-                let sub = QueueNode(part, representation)
+                let sub = QueueNode(part, representation, required)
                 source.Line("        if let err = $sub(value, path) { return err }")
             }
         }
@@ -175,7 +207,7 @@ internal class EventValidationEmitter {
         if oneOfBranches.ValueKind == JsonValueKind.Array && oneOfBranches.GetArrayLength() > 0 {
             source.Line("        var oneOfMatches = 0")
             for branch in oneOfBranches.EnumerateArray() {
-                let sub = QueueNode(branch, representation)
+                let sub = QueueNode(branch, representation, required)
                 source.Line("        if $sub(value, path) == nil { oneOfMatches++ }")
             }
             source.Line("        if oneOfMatches != 1 {")
@@ -187,7 +219,7 @@ internal class EventValidationEmitter {
         if anyOfBranches.ValueKind == JsonValueKind.Array && anyOfBranches.GetArrayLength() > 0 {
             let checks = List[string]()
             for branch in anyOfBranches.EnumerateArray() {
-                let sub = QueueNode(branch, representation)
+                let sub = QueueNode(branch, representation, required)
                 checks.Add("$sub(value, path) != nil")
             }
             source.Line("        if ${string.Join(" && ", checks)} {")
@@ -202,7 +234,7 @@ internal class EventValidationEmitter {
         EmitConstCheck(schema)
         EmitClosedEnumCheck(schema)
         EmitStringLengthChecks(schema)
-        EmitObjectChecks(schema)
+        EmitObjectChecks(schema, required)
         EmitArrayChecks(schema)
 
         source.Line("        return nil")
@@ -234,21 +266,6 @@ internal class EventValidationEmitter {
             }
             if preds.Count > 0 {
                 source.Line("        if !(${string.Join(" || ", preds)}) { return \"Expected ${string.Join(" or ", names)} at '\" + path + \"'.\" }")
-            }
-            return
-        }
-
-        // Infer object or array type when structural keywords exist without explicit type/ref/union.
-        if Text(schema, "$$ref") == "" &&
-           Field(schema, "oneOf").ValueKind == JsonValueKind.Undefined &&
-           Field(schema, "anyOf").ValueKind == JsonValueKind.Undefined &&
-           Field(schema, "allOf").ValueKind == JsonValueKind.Undefined {
-            if Field(schema, "properties").ValueKind == JsonValueKind.Object ||
-               Field(schema, "required").ValueKind == JsonValueKind.Array ||
-               Field(schema, "additionalProperties").ValueKind == JsonValueKind.Object {
-                source.Line("        if value.ValueKind != JsonValueKind.Object { return \"Expected object at '\" + path + \"'.\" }")
-            } else if Field(schema, "items").ValueKind == JsonValueKind.Object {
-                source.Line("        if value.ValueKind != JsonValueKind.Array { return \"Expected array at '\" + path + \"'.\" }")
             }
         }
     }
@@ -329,7 +346,7 @@ internal class EventValidationEmitter {
         source.Line("        }")
     }
 
-    private func EmitObjectChecks(schema JsonElement) {
+    private func EmitObjectChecks(schema JsonElement, effectiveRequired SortedSet[string]) {
         let requiredArr = Field(schema, "required")
         let propsObj = Field(schema, "properties")
         let addProps = Field(schema, "additionalProperties")
@@ -384,7 +401,8 @@ internal class EventValidationEmitter {
             let v = "opt_${propVar.ToString(CultureInfo.InvariantCulture)}"
             propVar++
             // Per 03 §10.2, explicit null for an optional field is treated as absent.
-            source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v) && $v.ValueKind != JsonValueKind.Null {")
+            let nonNull = if effectiveRequired.Contains(opt) { "" } else { " && $v.ValueKind != JsonValueKind.Null" }
+            source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v)$nonNull {")
             EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ")
             source.Line("            }")
         }

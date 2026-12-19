@@ -105,7 +105,10 @@ The validator inspects `JsonElement` directly with zero reflection and enforces:
 - a numeric representation chosen for an event value carries through
   references and branches, including signed and unsigned overrides of `number`;
 - unknown extra fields at every level -> ignored (`Valid`);
-- explicit `null` for optional fields -> treated as absent (`Valid`);
+- explicit `null` is treated as absent only when no applicable, unconditional
+  same-object constraint requires that field, including through references;
+- array and object keywords apply only to instances of the relevant kind;
+  they do not imply an authored `type` constraint;
 - unknown `x-extensible-enum` string values -> `Valid`;
 - unknown event types -> `UnknownType` (tolerated for forward compatibility).
 

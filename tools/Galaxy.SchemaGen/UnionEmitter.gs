@@ -527,13 +527,7 @@ internal partial class WireEmitter {
             }
             if shape.HasExtensionData {
                 let member = shape.ExtensionDataMember()
-                source.Line("        var extra = envelope.$member")
-                source.Line("        if extra.ContainsKey(\"__galaxyNonObjectiveContinuationCount\") || extra.ContainsKey(\"__galaxyOriginatingMessageId\") {")
-                source.Line("            extra = Dictionary[string, JsonElement](extra, StringComparer.Ordinal)")
-                source.Line("            let _ = extra.Remove(\"__galaxyNonObjectiveContinuationCount\")")
-                source.Line("            let _ = extra.Remove(\"__galaxyOriginatingMessageId\")")
-                source.Line("        }")
-                copy.Add("$member: extra")
+                copy.Add("$member: ContractWire.PublicEventExtensions(envelope.$member)")
             }
             // This projection only goes to the serializer, not back to the event writer.
             source.Line("        let wire = SessionEventEnvelope{${string.Join(", ", copy)}}")

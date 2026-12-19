@@ -438,6 +438,21 @@ internal shared class ContractWire {
     internal func ReplacePropertyRaw(obj JsonElement, propertyName string, newValue JsonElement) JsonElement ->
         JsonElement.Parse(WithMember(obj, propertyName, Encoding.UTF8.GetBytes(newValue.GetRawText())))
 
+    private func IsPrivateEventMember(name string) bool ->
+        name.StartsWith("__galaxy", StringComparison.Ordinal) ||
+        name is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory"
+
+    internal func PublicEventExtensions(fields Dictionary[string, JsonElement]) Dictionary[string, JsonElement] {
+        var copy Dictionary[string, JsonElement]? = nil
+        for name, _ in fields {
+            if IsPrivateEventMember(name) {
+                if copy == nil { copy = Dictionary[string, JsonElement](fields, StringComparer.Ordinal) }
+                let _ = copy.Remove(name)
+            }
+        }
+        return copy ?? fields
+    }
+
     internal func PublicEventRecord(raw JsonElement) string {
         let text = raw.GetRawText()
         if raw.ValueKind != JsonValueKind.Object { return text }
@@ -453,12 +468,13 @@ internal shared class ContractWire {
             try {
                 name = reader.GetString()
             } catch (InvalidOperationException) {
-                // Undecodable unknown names remain opaque.
+                // Decode a repaired name only for classification; retained bytes stay opaque.
+                let rawName = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
+                name = JsonElement.Parse(SanitizeLoneSurrogates(rawName)).GetString()
             }
             let _ = reader.Read()
             reader.Skip()
-            if name?.StartsWith("__galaxy", StringComparison.Ordinal) == true ||
-               name is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory" {
+            if name != nil && IsPrivateEventMember(name) {
                 removed = true
                 continue
             }

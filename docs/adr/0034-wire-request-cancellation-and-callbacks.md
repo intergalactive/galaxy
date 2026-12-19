@@ -39,12 +39,14 @@ arrive as soon as the writer hands off a frame.
   transport I/O and fallback code are outside the close gate. Reply,
   cancellation and close compete to remove the same entry. A writer
   refusal claims close if nothing else has, and settles pending calls
-  without retrying. A fatal drain claims the same gate before sealing the
-  writer: new callbacks are refused and pending callbacks settle immediately,
-  but previously decoded requests can still pass admission. Full closure
-  follows the final-frame flush or its deadline; no response can follow the
-  final frame. Clean EOF settles callbacks before draining inbound
-  requests because no callback reply can arrive after EOF.
+  without retrying. A fatal drain stops decoding and settles callbacks
+  immediately. Previously decoded requests still use the normal writer.
+  One five-second deadline covers their reply enqueue and the final error
+  frame's flush. The writer seals with that error after the replies, without
+  waiting for post-response work. If the reply drain uses the whole budget,
+  close and cancel remaining requests without starting a flush. Clean EOF
+  settles callbacks before draining inbound requests because no callback
+  reply can arrive after EOF.
 - Outbound registration comes from the generated router. Session calls
   insert the authoritative `sessionId`; token-gated connections cannot
   issue before authentication. An error reply is cloned without rewriting

@@ -110,7 +110,7 @@ internal class ConnectionScope : IDisposable {
         return transport.RunDispatchedAsync(message -> {
             switch message.Classification {
                 case request is Request {
-                    let _ = Engine.Requests.Start(this, request, RequestOutput, release: message.Dispose)
+                    let _ = Engine.Requests.Start(this, request, RequestOutput, retained: message)
                 }
                 case _ {
                     using let owned = message

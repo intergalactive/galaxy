@@ -16,14 +16,21 @@ public class InboundJsonRpcMessage : IDisposable {
     private var message JsonRpcMessage?
     private let lease IDisposable?
     private let onFinished Action
+    private var onReplyFinished Action?
 
     public prop Classification JsonRpcClassification
 
-    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?, onFinished Action) {
+    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?, onFinished Action,
+        onReplyFinished Action?) {
         Classification = classification
         this.message = message
         this.lease = lease
         this.onFinished = onFinished
+        this.onReplyFinished = onReplyFinished
+    }
+
+    internal func ReplyFinished() {
+        Interlocked.Exchange[Action?](ref onReplyFinished, nil)?.Invoke()
     }
 
     public func Dispose() {
@@ -31,6 +38,7 @@ public class InboundJsonRpcMessage : IDisposable {
             try { owned.Dispose() }
             finally {
                 lease?.Dispose()
+                ReplyFinished()
                 onFinished()
             }
         }
@@ -94,6 +102,8 @@ public class FramedJsonRpcConnection {
     private let failOversizedResponse Action[JsonRpcIdToken, int32]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
+    private let repliesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var activeReplies int32 = 1 // The reader holds one slot until a fatal drain.
     private var writer OutboundFrameWriter?
     private var started int32
 
@@ -288,6 +298,7 @@ public class FramedJsonRpcConnection {
 
     private func OnWriterFault(failure Exception) {
         let _ = drained.TrySetResult()
+        let _ = repliesDrained.TrySetResult()
         input.CancelPendingRead()
     }
 
@@ -380,6 +391,10 @@ public class FramedJsonRpcConnection {
         if Interlocked.Decrement(ref activeHandlers) == 0 { let _ = drained.TrySetResult() }
     }
 
+    private func ReplyFinished() {
+        if Interlocked.Decrement(ref activeReplies) == 0 { let _ = repliesDrained.TrySetResult() }
+    }
+
     private func FinishLimitAsync(output OutboundFrameWriter, limit FatalLimit, cancellationToken CancellationToken,
         onFatalClose Action?) Task {
         let variant = limit.LimitName == "nesting" ? 0 : 1
@@ -393,9 +408,17 @@ public class FramedJsonRpcConnection {
         onFatalClose?.Invoke()
         let deadline = CancellationTokenSource(timeout, timeProvider)
         let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
+        ReplyFinished()
+        return ObserveDeadlineAsync(DrainFatalAsync(output, body, wait.Token), deadline, wait, cancellationToken)
+    }
+
+    private async func DrainFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
+        cancellationToken CancellationToken) Task {
+        await repliesDrained.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
+        cancellationToken.ThrowIfCancellationRequested()
         Volatile.Write[OutboundFrameWriter?](ref writer, nil)
         let _ = output.CompleteWithFinalFrame(body)
-        return ObserveDeadlineAsync(output.WaitForCompletionAsync(wait.Token), deadline, wait, cancellationToken)
+        await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
     }
 
     private async func ObserveDeadlineAsync(operation Task, deadline CancellationTokenSource,
@@ -443,7 +466,12 @@ public class FramedJsonRpcConnection {
                 default: nil
             }
             if let accepted = message {
-                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished)
+                var reply Action? = nil
+                if classification is Request {
+                    reply = ReplyFinished
+                    let _ = Interlocked.Increment(ref activeReplies)
+                }
+                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished, reply)
                 let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
                 try { dispatch.Invoke(owned, cancellationToken) }

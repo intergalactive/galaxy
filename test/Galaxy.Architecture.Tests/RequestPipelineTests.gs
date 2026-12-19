@@ -914,13 +914,15 @@ public class RequestPipelineTests {
     }
 
     @Fact
-    public async func FatalFrameFlushRefusesCallbacksButAdmitsPreviouslyDecodedRequests() Task {
+    public async func FatalDrainWritesEarlierReplyBeforeFinalFrameAndRefusesCallbacks() Task {
         let flushStarted = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseFlush = Signal()
         let flushed = Signal()
         let admissionStarted = Signal()
         let releaseAdmission = Signal()
+        let releasePostWork = Signal()
         let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = FatalDeadlineClock()
         let callback = "fixture.callback"
         let inbound = "fixture.inbound"
         let hooks = RequestPipelineHooks{
@@ -935,6 +937,7 @@ public class RequestPipelineTests {
             registry.RegisterOutbound("clientSession", callback)
             registry.RegisterSession(inbound, (_, _, token) -> {
                 token.ThrowIfCancellationRequested()
+                RuntimeContext.Dispatch.Current!!.RunAfterResponse(stop -> releasePostWork.Task.WaitAsync(stop))
                 dispatched.SetResult(true)
                 return Task.FromResult(JsonElement.Parse("true"))
             })
@@ -946,32 +949,73 @@ public class RequestPipelineTests {
             await releaseFlush.Task.WaitAsync(token)
             flushed.SetResult()
         }
-        await using let host = WireHost(connection, flush: flushOnSignal)
+        await using let host = WireHost(connection, flush: flushOnSignal, flushAfterFrames: 2, clock: clock)
         let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
         try {
             await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
             await admissionStarted.Task.WaitAsync(HangLimit)
             await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
-            let writerToken = await flushStarted.Task.WaitAsync(HangLimit)
+            await clock.Armed.Task.WaitAsync(HangLimit)
             await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
             connection.Dispose()
             Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
             Assert.Equal(0, connection.PendingCallbacks)
             releaseAdmission.SetResult()
             Assert.True(await dispatched.Task.WaitAsync(HangLimit))
+            Assert.Equal("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}", (await host.ReadAsync()).GetRawText())
+            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                "{\"limit\":\"id\",\"max\":4096}")
+            let writerToken = await flushStarted.Task.WaitAsync(HangLimit)
             Assert.True(connection.IsOpen())
             Assert.False(writerToken.IsCancellationRequested)
             Assert.False(flushed.Task.IsCompleted)
-            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
-                "{\"limit\":\"id\",\"max\":4096}")
         } finally {
             let _ = releaseAdmission.TrySetResult()
+            releasePostWork.SetResult()
             releaseFlush.SetResult()
         }
         await flushed.Task.WaitAsync(HangLimit)
         await host.FinishInputAsync()
         Assert.False(connection.IsOpen())
         Assert.False(host.HasFrame())
+    }
+
+    @Fact
+    public async func FatalDrainDeadlineClosesAndCancelsUnansweredRequest() Task {
+        let started = Signal()
+        let finished = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = Signal()
+        let clock = FatalDeadlineClock()
+        let inbound = "fixture.inbound"
+        await using let engine = Open([]NativeContractRoute{Route(inbound, "server")}, registry -> {
+            registry.RegisterServer(inbound, async (_, token) -> {
+                started.SetResult()
+                try { await release.Task.WaitAsync(token) }
+                finally { finished.SetResult(token.IsCancellationRequested) }
+                return JsonElement.Parse("true")
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock)
+        try {
+            await host.SendAsync(RequestBody("1", inbound))
+            await started.Task.WaitAsync(HangLimit)
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            await clock.Armed.Task.WaitAsync(HangLimit)
+            clock.Advance(Limits.FatalLimitFlushTimeout - TimeSpan.FromTicks(1))
+            Assert.True(connection.IsOpen())
+            Assert.False(finished.Task.IsCompleted)
+            Assert.False(host.HasFrame())
+
+            clock.Advance(TimeSpan.FromTicks(1))
+            await host.FinishInputAsync()
+            Assert.True(await finished.Task.WaitAsync(HangLimit))
+            Assert.False(connection.IsOpen())
+            Assert.False(host.HasFrame())
+        } finally {
+            release.SetResult()
+        }
     }
 
     private let HangLimit TimeSpan = TimeSpan.FromSeconds(15)
@@ -1000,22 +1044,41 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
+    private class FatalDeadlineClock : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+        internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+        public override func GetTimestamp() int64 -> clock.GetTimestamp()
+        public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = clock.CreateTimer(callback, state, dueTime, period)
+            if dueTime == Limits.FatalLimitFlushTimeout { let _ = Armed.TrySetResult() }
+            return timer
+        }
+    }
+
     private class WireHost : IOutboundFrameSink, IAsyncDisposable {
         private let pipe Pipe = Pipe()
         private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
         private let connection ConnectionScope
         private let reply Func[JsonElement, string?]?
         private let flush Func[CancellationToken, Task]?
+        private let flushAfterFrames int32
+        private var written int32
         private let running Task
         private let hangLimit TimeSpan = TimeSpan.FromSeconds(15)
         private var inputCompleted bool
 
         internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil,
-            flush Func[CancellationToken, Task]? = nil) {
+            flush Func[CancellationToken, Task]? = nil, flushAfterFrames int32 = 1, clock TimeProvider? = nil) {
             this.connection = connection
             this.reply = reply
             this.flush = flush
-            running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, ManualTimeProvider(), () -> {},
+            this.flushAfterFrames = flushAfterFrames
+            running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, clock ?? ManualTimeProvider(), () -> {},
                 CancellationToken.None, budget)
         }
 
@@ -1028,12 +1091,15 @@ public class RequestPipelineTests {
 
         public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
             let value = JsonElement.Parse(frame.Span)
+            written += 1
             if let answer = reply?.Invoke(value) { await SendAsync(answer) }
             else { Assert.True(frames.Writer.TryWrite(value)) }
         }
 
         public func FlushAsync(token CancellationToken) ValueTask {
-            if let run = flush { return ValueTask(run.Invoke(token)) }
+            if written >= flushAfterFrames {
+                if let run = flush { return ValueTask(run.Invoke(token)) }
+            }
             return ValueTask.CompletedTask
         }
 

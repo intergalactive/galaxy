@@ -30,7 +30,10 @@ internal class RequestDispatch {
     private let gate object = Object()
     private let notifications List[ReadOnlyMemory[uint8]] = List[ReadOnlyMemory[uint8]]()
     private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
+    private let replyFinished Action?
     private var sealedDispatch bool
+
+    internal init(replyFinished Action? = nil) { this.replyFinished = replyFinished }
 
     internal func NotifyAfterResponse(method string, parameters JsonElement) {
         let buffer = ArrayBufferWriter[uint8]()
@@ -61,9 +64,13 @@ internal class RequestDispatch {
                                 outbound OutboundFrameWriter, publish Func[ReadOnlyMemory[uint8], bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
-        if !publish(WriteResponse(request, result, error)) || error != nil { return Task.CompletedTask }
-        for body in notifications {
-            if !outbound.TryEnqueue(body) { return Task.CompletedTask }
+        try {
+            if !publish(WriteResponse(request, result, error)) || error != nil { return Task.CompletedTask }
+            for body in notifications {
+                if !outbound.TryEnqueue(body) { return Task.CompletedTask }
+            }
+        } finally {
+            replyFinished?.Invoke()
         }
         return RunPostWorkAsync(token)
     }
@@ -113,8 +120,10 @@ internal class RequestPipeline {
 
     // The classified message transfers to this task; the writer owns its encoded copies.
     internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
-                        token CancellationToken = default(CancellationToken), release Action? = nil) OwnedTaskHandle {
-        let dispatch = RequestDispatch()
+                        token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
+        let replyFinished Action? = retained == nil ? nil : retained.ReplyFinished
+        let release Action? = retained == nil ? nil : retained.Dispose
+        let dispatch = RequestDispatch(replyFinished)
         let lifetime = InboundRequestLifetime()
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
         let own = Object.ReferenceEquals(connection.Engine, engine)

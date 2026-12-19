@@ -59,6 +59,9 @@ public class SchedulerRootTests {
 
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
+    private func RunRoot(caller CancellationToken, work Func[SchedulerRoot, Task]) Task ->
+        SchedulerRoot.RunAsync(caller, work, TimeSpan.FromSeconds(30), ManualTimeProvider())
+
     @Fact
     public async func AmbientValuesFlowThroughHopsAndChildrenWithoutLeakingToSibling() Task {
         let entered = Signal()
@@ -66,12 +69,12 @@ public class SchedulerRootTests {
         let approval = Approval()
         let current = Request()
         let context = ProgramCall()
-        let first = SchedulerRoot.RunAsync(CancellationToken.None, async (root) -> {
+        let first = RunRoot(CancellationToken.None, async (root) -> {
             using let host = RuntimeContext.HostEventIsolationId.Push(17U)
             using let permission = RuntimeContext.PermissionPreApproval.Push(approval)
             using let request = RuntimeContext.CurrentClientRequest.Push(current)
             using let program = RuntimeContext.ProgramCallContext.Push(context)
-            await SchedulerRoot.RunAsync(root.Token, async (hop) -> {
+            await RunRoot(root.Token, async (hop) -> {
                 Assert.Equal(17U, RuntimeContext.HostEventIsolationId.Current!!)
                 let child = hop.Spawn(async (_) -> {
                     using let nested = RuntimeContext.HostEventIsolationId.Push(19U)
@@ -86,16 +89,16 @@ public class SchedulerRootTests {
                 Assert.Equal(17U, RuntimeContext.HostEventIsolationId.Current!!)
             })
         })
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5))
         try {
-            await SchedulerRoot.RunAsync(CancellationToken.None, (_) -> {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            await RunRoot(CancellationToken.None, (_) -> {
                 CheckEmpty()
                 return Task.CompletedTask
-            })
+            }).WaitAsync(TestLiveness.Watchdog)
         } finally {
             release.SetResult()
         }
-        await first.WaitAsync(TimeSpan.FromSeconds(5))
+        await first.WaitAsync(TestLiveness.Watchdog)
         CheckEmpty()
     }
 
@@ -112,7 +115,7 @@ public class SchedulerRootTests {
         let rw = RecursiveReadWriteLock.CreateSessionLock(ManualTimeProvider(), LockOrderChecker(true))
         using let write = rw.TryAcquireWrite()!!
         using let ambient = RuntimeContext.HostEventIsolationId.Push(17U)
-        await SchedulerRoot.RunAsync(CancellationToken.None, async (root) -> {
+        await RunRoot(CancellationToken.None, async (root) -> {
             using let rootOwner = LockOwnerScope.Enter()
             Assert.Null(rw.TryAcquireRead())
             Assert.Equal(17U, RuntimeContext.HostEventIsolationId.Current!!)
@@ -126,7 +129,7 @@ public class SchedulerRootTests {
                 return Task.CompletedTask
             })
             await child.Completion
-        }).WaitAsync(TimeSpan.FromSeconds(5))
+        }).WaitAsync(TestLiveness.Watchdog)
         Assert.True(rw.IsWriteLockHeldByCurrentFlow)
     }
 
@@ -157,12 +160,12 @@ public class SchedulerRootTests {
         let siblingReady = Signal()
         let release = Signal()
         let tokens = List[CancellationToken]()
-        let sibling = SchedulerRoot.RunAsync(CancellationToken.None, async (root) -> {
+        let sibling = RunRoot(CancellationToken.None, async (root) -> {
             siblingReady.SetResult()
             await release.Task
             Assert.False(root.Token.IsCancellationRequested)
         })
-        let task = SchedulerRoot.RunAsync(caller.Token, async (root) -> {
+        let task = RunRoot(caller.Token, async (root) -> {
             tokens.Add(root.Token)
             let left = root.Spawn(async (token) -> {
                 tokens.Add(token)
@@ -170,7 +173,7 @@ public class SchedulerRootTests {
                 await Task.Delay(Timeout.InfiniteTimeSpan, token)
             })
             await leftReady.Task
-            await SchedulerRoot.RunAsync(root.Token, async (nested) -> {
+            await RunRoot(root.Token, async (nested) -> {
                 tokens.Add(nested.Token)
                 let right = nested.Spawn(async (token) -> {
                     tokens.Add(token)
@@ -181,15 +184,19 @@ public class SchedulerRootTests {
             })
             await left.Completion
         })
-        await Task.WhenAll(rightReady.Task, siblingReady.Task).WaitAsync(TimeSpan.FromSeconds(5))
-        caller.Cancel()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task.WaitAsync(TimeSpan.FromSeconds(5)))
-        Assert.Equal(4, HashSet[CancellationToken](tokens).Count)
-        for token in tokens {
-            Assert.True(token.IsCancellationRequested)
+        try {
+            await Task.WhenAll(rightReady.Task, siblingReady.Task).WaitAsync(TestLiveness.Watchdog)
+            caller.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> task).WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(4, HashSet[CancellationToken](tokens).Count)
+            for token in tokens {
+                Assert.True(token.IsCancellationRequested)
+            }
+        } finally {
+            caller.Cancel()
+            release.SetResult()
         }
-        release.SetResult()
-        await sibling.WaitAsync(TimeSpan.FromSeconds(5))
+        await sibling.WaitAsync(TestLiveness.Watchdog)
     }
 
     private async func ParentAsync(
@@ -200,7 +207,7 @@ public class SchedulerRootTests {
         events List[string]
     ) Task {
         try {
-            await SchedulerRoot.RunAsync(caller, async (root) -> {
+            await RunRoot(caller, async (root) -> {
                 let child = root.Spawn(async (token) -> {
                     ready.SetResult()
                     try {
@@ -227,12 +234,16 @@ public class SchedulerRootTests {
         let release = Signal()
         let events = List[string]()
         let parent = ParentAsync(caller.Token, ready, cleaning, release, events)
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        caller.Cancel()
-        await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        Assert.False(parent.IsCompleted)
-        release.SetResult()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> parent.WaitAsync(TimeSpan.FromSeconds(5)))
+        try {
+            await ready.Task.WaitAsync(TestLiveness.Watchdog)
+            caller.Cancel()
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(parent.IsCompleted)
+        } finally {
+            caller.Cancel()
+            release.SetResult()
+        }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> parent).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal([]string{"child cleaned", "parent unwound"}, events.ToArray())
     }
 
@@ -240,13 +251,24 @@ public class SchedulerRootTests {
     public async func FaultedChildPreservesTheActualExceptionAndPayloadAcrossRoots() Task {
         let payload = Object()
         let original = ChildFault(payload)
-        let task = SchedulerRoot.RunAsync(CancellationToken.None, (root) ->
-            SchedulerRoot.RunAsync(root.Token, (hop) -> {
-                let child = hop.Spawn((_) -> Task.FromException(original))
+        let childStarted = Signal()
+        let failure = Signal()
+        let task = RunRoot(CancellationToken.None, (root) ->
+            RunRoot(root.Token, (hop) -> {
+                let _ = hop.Spawn(async (_) -> {
+                    childStarted.SetResult()
+                    await failure.Task
+                    throw original
+                })
                 return Task.CompletedTask
             })
         )
-        let caught = await Assert.ThrowsAsync[ChildFault](() -> task.WaitAsync(TimeSpan.FromSeconds(5)))
+        try {
+            await childStarted.Task.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            failure.SetResult()
+        }
+        let caught = await Assert.ThrowsAsync[ChildFault](() -> task).WaitAsync(TestLiveness.Watchdog)
         Assert.Same(original, caught)
         Assert.Same(payload, caught.Payload)
     }
@@ -254,14 +276,14 @@ public class SchedulerRootTests {
     @Fact
     public async func BlockedWatchdogClockCannotStallCallerCancelOrRootCancellation() Task {
         using let caller = CancellationTokenSource()
-        using let releaseClock = ManualResetEventSlim(false)
+        let releaseClock = Signal()
         let clockEntered = Signal()
         let started = Signal()
         let cleaning = Signal()
         let releaseCleanup = Signal()
         let clock = WatchdogClock(() -> {
             clockEntered.SetResult()
-            releaseClock.Wait()
+            releaseClock.Task.GetAwaiter().GetResult()
         })
         let parent = SchedulerRoot.RunAsync(caller.Token, async (root) -> {
             started.SetResult()
@@ -272,18 +294,19 @@ public class SchedulerRootTests {
                 await releaseCleanup.Task
             }
         }, TimeSpan.FromSeconds(1), clock)
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        let cancelling = Task.Run(() -> caller.Cancel())
         try {
-            await clockEntered.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            await cancelling.WaitAsync(TimeSpan.FromSeconds(5))
-            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            let cancelling = TestLiveness.RunDedicated(() -> caller.Cancel())
+            await clockEntered.Task.WaitAsync(TestLiveness.Watchdog)
+            await cancelling.WaitAsync(TestLiveness.Watchdog)
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(parent.IsCompleted)
         } finally {
-            releaseClock.Set()
+            releaseClock.SetResult()
+            let _ = caller.CancelAsync()
             let _ = releaseCleanup.TrySetResult()
         }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> parent.WaitAsync(TimeSpan.FromSeconds(5)))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> parent).WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -320,22 +343,23 @@ public class SchedulerRootTests {
                 events.Add("parent unwound")
             }
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        caller.Cancel()
         try {
-            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            caller.Cancel()
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
+            await clock.Armed.Task.WaitAsync(TestLiveness.Watchdog)
             clock.Advance(budget)
             Assert.False(overrun.Task.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))
-            let report = await overrun.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let report = await overrun.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.True(report.TimedOut)
             Assert.Equal(budget + TimeSpan.FromTicks(1), report.Elapsed)
             Assert.False(parent.IsCompleted)
         } finally {
+            caller.Cancel()
             release.SetResult()
         }
-        let caught = await Assert.ThrowsAsync[ChildFault](() -> parent.WaitAsync(TimeSpan.FromSeconds(5)))
+        let caught = await Assert.ThrowsAsync[ChildFault](() -> parent).WaitAsync(TestLiveness.Watchdog)
         Assert.Same(original, caught)
         Assert.Same(original.Payload, caught.Payload)
         Assert.Equal([]string{"child cleaned", "parent unwound"}, events.ToArray())

@@ -489,7 +489,7 @@ public class OutboundGateTests {
         Assert.False(closeTask.IsCompleted)
 
         baseClock.Advance(TimeSpan.FromMilliseconds(1))
-        let result = await closeTask.WaitAsync(TimeSpan.FromSeconds(10))
+        let result = await closeTask.WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(OutboundCloseOutcome.TimedOut, result.Outcome)
         Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed)
 
@@ -508,7 +508,7 @@ public class OutboundGateTests {
         let clock = QuantizedTimerClock(quantumMilliseconds, cancelWhileTicking)
         let gate = OutboundGate(clock)
         using let cancel = CancellationTokenSource()
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         using let armReturned = ManualResetEventSlim(false)
         var retryAtCancellation = TimeSpan.Zero
         if cancelWhileTicking {
@@ -577,7 +577,7 @@ public class OutboundGateTests {
         let second = CrossingDeadlineClock()
         let firstGate = OutboundGate(first)
         let secondGate = OutboundGate(second)
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let budget = TimeSpan.FromSeconds(1)
         using let release = ManualResetEventSlim(false)
         using let barrier = Barrier(2)

@@ -34,8 +34,8 @@ public class SingleFlightCacheTests {
 
         comparer.FailureEnabled = true
         work.SetResult(1)
-        let firstError = await Assert.ThrowsAsync[InvalidOperationException](() -> first.WaitAsync(TimeSpan.FromSeconds(10)))
-        let secondError = await Assert.ThrowsAsync[InvalidOperationException](() -> second.WaitAsync(TimeSpan.FromSeconds(10)))
+        let firstError = await Assert.ThrowsAsync[InvalidOperationException](() -> first).WaitAsync(TestLiveness.Watchdog)
+        let secondError = await Assert.ThrowsAsync[InvalidOperationException](() -> second).WaitAsync(TestLiveness.Watchdog)
         Assert.Same(comparer.Fault, firstError)
         Assert.Same(firstError, secondError)
         Assert.Equal(0, cache.CachedCount)

@@ -138,6 +138,30 @@ public class SdkJsonTransportTests {
         }
     }
 
+    @Fact
+    public async func FatalFramingErrorsPreserveDistinctInnerDiagnostics() Task {
+        let invalidLength = await ReadFramingFailureAsync("Content-Length: invalid\r\n\r\n")
+        let truncatedBody = await ReadFramingFailureAsync("Content-Length: 3\r\n\r\n{}")
+        Assert.Equal("The SDK could not read a complete JSON frame.", invalidLength.Message)
+        Assert.Equal(invalidLength.Message, truncatedBody.Message)
+        Assert.Equal("Invalid Content-Length header.", Assert.IsType[InvalidDataException](invalidLength.InnerException).Message)
+        Assert.Equal("Unexpected end of stream in the Content-Length body.",
+            Assert.IsType[InvalidDataException](truncatedBody.InnerException).Message)
+    }
+
+    private async func ReadFramingFailureAsync(wire string) Task[GalaxyProtocolException] {
+        using let input = MemoryStream(Encoding.ASCII.GetBytes(wire))
+        let reader = PipeReader.Create(input)
+        let output = PipeWriter.Create(Stream.Null)
+        let transport = SdkJsonTransport(reader, output, FramingKind.ContentLength)
+        try {
+            return await Assert.ThrowsAsync[GalaxyProtocolException](() -> transport.ReadAsync(CancellationToken.None).AsTask())
+        } finally {
+            reader.Complete()
+            output.Complete()
+        }
+    }
+
     private func RetainedCodecCapacity(transport SdkJsonTransport, framing FramingKind) int32 {
         // Inspect the shared codec's actual backing arrays, not their logical lengths.
         let fields = BindingFlags.Instance | BindingFlags.NonPublic

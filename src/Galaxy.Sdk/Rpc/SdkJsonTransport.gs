@@ -2,6 +2,7 @@ package Galaxy.Sdk
 
 import Galaxy.Base.Protocol
 import System
+import System.IO
 import System.IO.Pipelines
 import System.Runtime.InteropServices
 import System.Text
@@ -41,7 +42,11 @@ internal class SdkJsonTransport {
                     }
                 }
                 case _ is EndOfStream { return nil }
-                default { throw GalaxyProtocolException("The SDK could not read a complete JSON frame.") }
+                default {
+                    var inner Exception? = nil
+                    if let fatal = frame as FatalError { inner = InvalidDataException(fatal.Message) }
+                    throw GalaxyProtocolException("The SDK could not read a complete JSON frame.", inner)
+                }
             }
         }
     }

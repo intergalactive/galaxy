@@ -46,6 +46,17 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func EmbeddedJsonChecksExactSpellingsStartingInsideUnicodeEscapes() {
+        Assert.True(filter.AddClientValues([]string{"41private\n", "20private\n", "rewrite"}))
+        for escaped in []string{"\\u0041private\\n", "\\uD83C\\uDF20private\\n", "\\\\\\u0041private\\n"} {
+            let nested = "{\"text\":\"" + escaped + "\",\"other\":\"rewrite\"}"
+            Assert.Equal("******", Extract(filter.RedactJson(Wrap(nested))))
+        }
+        let even = "{\"text\":\"\\\\u0041private\\n\"}"
+        Assert.Equal("\\u00******", Extract(Extract(filter.RedactJson(Wrap(even)))))
+    }
+
+    @Fact
     public func SerializedEscapeLiteralCannotBeIgnoredByDecodedLeaves() {
         using let lease = filter.Register("\\u0041")
         let embedded = "{\"text\":\"\\u0041\"}"

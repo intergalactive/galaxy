@@ -273,11 +273,59 @@ internal class ClientPath {
 internal class ClientCursor {
     internal let Start int32
     internal let Count int32
-    internal let Paths []ClientPath = []ClientPath{ClientPath(), ClientPath(), ClientPath()}
+    internal let Paths []ClientPath = []ClientPath{ClientPath(), ClientPath()}
 
     internal init(shard ClientShard) {
         Start = shard.Start
         Count = shard.Count
+    }
+}
+
+internal data struct ClientUnit(Character char, Start int64)
+internal data struct ClientProvenance(Shard int32, State int32, Start int64)
+
+// Until the two parsers rejoin, the alternate history is an optional run of
+// backslash pairs followed by at most the literal remainder of one escape.
+internal class ClientForkHistory {
+    private var basePosition int64 = 0
+    private var slashes int64 = 0
+    private var firstSlash int64 = 0
+    private let tail List[ClientUnit] = List[ClientUnit](6)
+
+    internal func Clear(position int64) {
+        basePosition = position
+        slashes = 0
+        tail.Clear()
+    }
+
+    internal func Append(c char, offset int64) {
+        if c == '\\' && tail.Count == 0 && (slashes == 0 || offset == firstSlash + 2 * slashes) {
+            if slashes == 0 {
+                firstSlash = offset
+            }
+            slashes++
+        } else {
+            tail.Add(ClientUnit(c, offset))
+        }
+    }
+
+    internal func UnitAt(position int64) ClientUnit {
+        let i = position - basePosition
+        return if i < slashes { ClientUnit('\\', firstSlash + 2 * i) } else { tail[int32(i - slashes)] }
+    }
+}
+
+internal class ClientEscapeLane {
+    internal let History ClientForkHistory = ClientForkHistory()
+    internal var Paths List[ClientPath] = List[ClientPath]()
+    internal var Join int64 = -1
+    internal var Shift int64 = 0
+
+    internal func UnitAt(position int64, primary ClientEscapeView) ClientUnit {
+        if Join >= 0 && position >= Join {
+            return ClientUnit(primary.At(position), primary.StartAt(position))
+        }
+        return History.UnitAt(position + Shift)
     }
 }
 
@@ -292,9 +340,9 @@ internal class ClientEscapeView {
     internal var Position int64 = 0
     internal var PendingStart int64 = -1
     internal var Reset bool = false
-    internal var PairedSlash bool = false
     internal var Character char = char(0)
     internal let Activation List[int64] = List[int64]()
+    internal var History ClientForkHistory? = nil
     internal prop Capacity int32 -> chars.Length
 
     private func Slot(offset int64) int32 -> int32(offset & int64(chars.Length - 1))
@@ -325,9 +373,13 @@ internal class ClientEscapeView {
     }
 
     private func Emit(c char, offset int64) bool {
-        let slot = Slot(Position)
-        starts[slot] = offset
-        chars[slot] = c
+        if let history = History {
+            history.Append(c, offset)
+        } else {
+            let slot = Slot(Position)
+            starts[slot] = offset
+            chars[slot] = c
+        }
         Position++
         Character = c
         return true
@@ -339,18 +391,20 @@ internal class ClientEscapeView {
         PendingStart = offset
     }
 
+    internal func Restart(history ClientForkHistory) {
+        escape = 0
+        PendingStart = -1
+        Position = 0
+        History = history
+    }
+
     internal func Feed(c char, offset int64) bool {
         Reset = false
-        PairedSlash = false
         if escape == 1 {
             escape = 0
             PendingStart = -1
             switch c {
-                case '\\' {
-                    PairedSlash = true
-                    return Emit(c, start)
-                }
-                case '"' or '/' { return Emit(c, start) }
+                case '"' or '\\' or '/' { return Emit(c, start) }
                 case 'b' { return Emit(char(8), start) }
                 case 'f' { return Emit(char(12), start) }
                 case 'n' { return Emit('\n', start) }
@@ -385,6 +439,7 @@ internal class ClientEscapeView {
         if Reset {
             // Count a barrier for activation offsets captured mid-escape.
             Position++
+            History?.Clear(Position)
         }
         if c == '\\' {
             Open(offset)
@@ -397,14 +452,15 @@ internal class ClientEscapeView {
 internal class ClientScan {
     private const Raw int32 = 0
     private const Decoded int32 = 1
-    private const Alternate int32 = 2
     private var cursors List[ClientCursor] = List[ClientCursor]()
     private let rawActivation List[int64] = List[int64]()
     private var decoded ClientEscapeView = ClientEscapeView()
-    private var alternate ClientEscapeView = ClientEscapeView()
-    private var alternateActive bool = false
-    private var alignedAt int64 = -1
-    private var reserve int32 = 0
+    private let alternate ClientEscapeView = ClientEscapeView()
+    private var fork ClientEscapeLane? = nil
+    private let joined List[ClientEscapeLane] = List[ClientEscapeLane]()
+    private let spare Stack[ClientEscapeLane] = Stack[ClientEscapeLane]()
+    private let transitions Dictionary[int64, int32] = Dictionary[int64, int32]()
+    private let provenance HashSet[ClientProvenance] = HashSet[ClientProvenance]()
     private var count int32 = 0
     private var steps int64 = 0
     private var visits int64 = 0
@@ -412,24 +468,20 @@ internal class ClientScan {
     internal prop OutputVisits int64 -> visits
     internal prop Capacity int32 -> decoded.Capacity
     internal prop CursorCount int32 -> cursors.Count
-    internal var MatchEnd int64 = 0
+    internal prop EscapeLanes int32 -> joined.Count + (if fork == nil { 0 } else { 1 })
+    internal var SourceLength int32 = 0
 
     internal func Clear() {
         cursors.Clear()
         rawActivation.Clear()
         decoded = ClientEscapeView()
-        alternate = ClientEscapeView()
-        alternateActive = false
-        alignedAt = -1
-        reserve = 0
+        alternate.History = nil
+        fork = nil
+        joined.Clear()
+        spare.Clear()
+        transitions.Clear()
+        provenance.Clear()
         count = 0
-    }
-
-    private func RecordActivation(view ClientEscapeView, active bool, ownerCount int32) {
-        let start = view.Position + (if active && view.PendingStart >= 0 { 1L } else { 0L })
-        while view.Activation.Count < ownerCount {
-            view.Activation.Add(start)
-        }
     }
 
     internal func Prepare(matcher ClientMatcher, accepted int64 = 0, pending StringBuilder? = nil,
@@ -440,13 +492,17 @@ internal class ClientScan {
         while rawActivation.Count < matcher.Count {
             rawActivation.Add(accepted)
         }
-        RecordActivation(decoded, true, matcher.Count)
-        RecordActivation(alternate, alternateActive, matcher.Count)
+        let decodedStart = decoded.Position + (if decoded.PendingStart >= 0 { 1L } else { 0L })
+        while decoded.Activation.Count < matcher.Count {
+            decoded.Activation.Add(decodedStart)
+        }
         count = matcher.Count
-        reserve = Math.Min(maxLength, matcher.Longest)
-        decoded.Reserve(reserve)
-        if alternateActive {
-            alternate.Reserve(reserve)
+        decoded.Reserve(Math.Min(maxLength, matcher.Longest))
+        if let lane = fork {
+            MigrateLane(matcher, lane, alternate.Position)
+        }
+        for lane in joined {
+            MigrateLane(matcher, lane, decoded.Position)
         }
         let next = List[ClientCursor]()
         for shard in matcher.Shards {
@@ -482,11 +538,47 @@ internal class ClientScan {
                 }
                 raw.Depth = shard.Index.Depth(raw.State)
                 Migrate(shard.Index, cursor.Paths[Decoded], decoded)
-                Migrate(shard.Index, cursor.Paths[Alternate], alternate)
                 next.Add(cursor)
             }
         }
         cursors = next
+    }
+
+    private func MigrateLane(matcher ClientMatcher, lane ClientEscapeLane, end int64) {
+        let paths = List[ClientPath](matcher.Shards.Length)
+        for shard in matcher.Shards {
+            var sharedPath ClientPath? = nil
+            var depth = 0
+            var anchor = 0
+            for i in 0 ... cursors.Count {
+                let old = cursors[i]
+                let source = lane.Paths[i]
+                if old.Start == shard.Start && old.Count == shard.Count {
+                    sharedPath = source
+                    break
+                }
+                if old.Start >= shard.Start && old.Start < shard.Start + shard.Count && source.Depth > depth {
+                    depth = source.Depth
+                    anchor = source.Anchor
+                }
+            }
+            if let same = sharedPath {
+                paths.Add(same)
+            } else {
+                let path = ClientPath()
+                if depth != 0 {
+                    path.State = shard.Index.Waypoint(anchor, depth)
+                    var position = end - depth % ClientShardIndex.Checkpoint
+                    while position < end {
+                        path.State = shard.Index.Step(path.State, lane.UnitAt(position, decoded).Character, ref steps)
+                        position++
+                    }
+                    path.Depth = shard.Index.Depth(path.State)
+                }
+                paths.Add(path)
+            }
+        }
+        lane.Paths = paths
     }
 
     private func Migrate(index ClientShardIndex, path ClientPath, view ClientEscapeView) {
@@ -509,6 +601,21 @@ internal class ClientScan {
                 if path.Depth != 0 {
                     path.Anchor = index.Anchor(path.State)
                 }
+            }
+        }
+        if let lane = fork {
+            SaveLaneAnchors(matcher, lane)
+        }
+        for lane in joined {
+            SaveLaneAnchors(matcher, lane)
+        }
+    }
+
+    private func SaveLaneAnchors(matcher ClientMatcher, lane ClientEscapeLane) {
+        for i in 0 ... lane.Paths.Count {
+            let path = lane.Paths[i]
+            if path.Depth != 0 {
+                path.Anchor = matcher.Shards[i].Index.Anchor(path.State)
             }
         }
     }
@@ -548,16 +655,18 @@ internal class ClientScan {
         return if length == 0 { end } else { view.StartAt(view.Position - length) }
     }
 
-    internal func Step(matcher ClientMatcher, c char, end int64, decode bool = true) int32 {
-        MatchEnd = end
+    internal func Step(matcher ClientMatcher, c char, end int64) int32 {
+        SourceLength = 0
         if count == 0 {
             return 0
         }
-        let emit = decode && decoded.Feed(c, end - 1)
-        let hasAlternate = decode && alternateActive
-        let emitAlternate = hasAlternate && alternate.Feed(c, end - 1)
-        let fork = decode && decoded.PairedSlash && (!hasAlternate || alternate.PairedSlash)
-        var distinct = end
+        // The root is implicit at every decoded boundary. Inside an escape
+        // start a second parser at its first interior position; its later
+        // literal boundaries likewise include the root.
+        if fork == nil && decoded.PendingStart == end - 2 && decoded.PendingStart >= 0 {
+            StartFork()
+        }
+        let emit = decoded.Feed(c, end - 1)
         var start = end
         for i in 0 ... cursors.Count {
             let cursor = cursors[i]
@@ -566,76 +675,183 @@ internal class ClientScan {
             let old = raw.State
             raw.State = index.Step(old, c, ref steps)
             raw.Depth = index.Depth(raw.State)
-            start = Math.Min(start, end - Hit(index, raw, end, rawActivation))
-            if decode {
-                start = Math.Min(start, Advance(index, cursor.Paths[Decoded], decoded, emit, c, old, raw.State, end))
+            let rawLength = Hit(index, raw, end, rawActivation)
+            SourceLength = Math.Max(SourceLength, rawLength)
+            start = Math.Min(start, end - rawLength)
+            start = Math.Min(start, Advance(index, cursor.Paths[Decoded], decoded, emit, c, old, raw.State, end))
+        }
+        var interior = end
+        if decoded.Reset {
+            for lane in joined {
+                Recycle(lane)
             }
-            if hasAlternate {
-                let path = cursor.Paths[Alternate]
-                start = Math.Min(start, Advance(index, path, alternate, emitAlternate, c, old, raw.State, end))
-                if emitAlternate {
-                    // Completed leaf matches cannot require a third live alignment.
-                    path.State = index.LivePrefix(path.State)
-                    path.Depth = index.Depth(path.State)
+            joined.Clear()
+        } else if emit && joined.Count != 0 {
+            transitions.Clear()
+            provenance.Clear()
+            var keep = 0
+            for i in 0 ... joined.Count {
+                let lane = joined[i]
+                interior = Math.Min(interior, AdvanceLane(matcher, lane, decoded.Character, decoded.Position, end, true))
+                if Live(lane) {
+                    joined[keep] = lane
+                    keep++
+                } else {
+                    Recycle(lane)
                 }
-                if path.Depth != 0 {
-                    let origin = alternate.StartAt(alternate.Position - path.Depth)
-                    if alignedAt < 0 || origin < alignedAt {
-                        distinct = Math.Min(distinct, origin)
+            }
+            joined.RemoveRange(keep, joined.Count - keep)
+        }
+        if let lane = fork {
+            let emitAlternate = alternate.Feed(c, end - 1)
+            if alternate.Reset {
+                for path in lane.Paths {
+                    path.Reset()
+                }
+            }
+            if emitAlternate {
+                interior = Math.Min(interior, AdvanceLane(matcher, lane, alternate.Character, alternate.Position, end, false))
+            }
+            // Equal pending start means equal decoder phase and
+            // accumulator: both consumed the same source since opening.
+            if alternate.PendingStart == decoded.PendingStart {
+                fork = nil
+                alternate.History = nil
+                if Live(lane) {
+                    lane.Join = decoded.Position
+                    lane.Shift = alternate.Position - lane.Join
+                    joined.Add(lane)
+                } else {
+                    Recycle(lane)
+                }
+            }
+        }
+        SourceLength = Math.Max(SourceLength, int32(end - interior))
+        return int32(end - Math.Min(start, interior))
+    }
+
+    private func StartFork() {
+        let lane = if spare.Count == 0 { ClientEscapeLane() } else { spare.Pop() }
+        lane.Join = -1
+        lane.Shift = 0
+        lane.History.Clear(0)
+        while lane.Paths.Count < cursors.Count {
+            lane.Paths.Add(ClientPath())
+        }
+        if lane.Paths.Count > cursors.Count {
+            lane.Paths.RemoveRange(cursors.Count, lane.Paths.Count - cursors.Count)
+        }
+        alternate.Restart(lane.History)
+        fork = lane
+    }
+
+    private func Recycle(lane ClientEscapeLane) {
+        for path in lane.Paths {
+            path.Reset()
+        }
+        // Reuse ordinary short forks without pinning a worst-case burst.
+        if spare.Count < 4 {
+            spare.Push(lane)
+        }
+    }
+
+    private func Live(lane ClientEscapeLane) bool {
+        for path in lane.Paths {
+            if path.Depth != 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func AdvanceLane(matcher ClientMatcher, lane ClientEscapeLane, c char, position int64,
+            end int64, sharedPhase bool) int64 {
+        let sharedLength = if sharedPhase { position - lane.Join } else { 0L }
+        var start = end
+        for i in 0 ... lane.Paths.Count {
+            let path = lane.Paths[i]
+            if sharedPhase && path.State == 0 {
+                continue
+            }
+            let index = matcher.Shards[i].Index
+            if sharedPhase && joined.Count > 1 {
+                // Identical states at the same decode boundary share a
+                // transition, but must keep distinct source provenance.
+                let key = (int64(i) << 32) | int64(path.State)
+                if transitions.TryGetValue(key, out let next) {
+                    path.State = next
+                } else {
+                    path.State = index.Step(path.State, c, ref steps)
+                    transitions.Add(key, path.State)
+                }
+            } else {
+                path.State = index.Step(path.State, c, ref steps)
+            }
+            if sharedPhase && joined.Count > 1 {
+                let depth = index.Depth(path.State)
+                if depth > sharedLength {
+                    let source = lane.UnitAt(position - depth, decoded).Start
+                    // Same state, boundary, and source start imply the same
+                    // deterministic decoding, including every suffix offset.
+                    if !provenance.Add(ClientProvenance(i, path.State, source)) {
+                        path.Reset()
+                        continue
                     }
                 }
             }
+            var output = index.Output(path.State)
+            while output != 0 {
+                let term = index.Term(output)
+                let length = index.Depth(term.State)
+                if length <= sharedLength {
+                    break
+                }
+                visits++
+                let source = lane.UnitAt(position - length, decoded).Start
+                if source >= rawActivation[term.Owner] {
+                    start = Math.Min(start, source)
+                    break
+                }
+                output = index.Suffix(output)
+            }
+            path.State = index.LivePrefix(path.State)
+            path.Depth = index.Depth(path.State)
+            if sharedPhase && path.Depth <= sharedLength {
+                // Every remaining suffix is already on the primary lane.
+                path.Reset()
+            }
         }
-        if fork {
-            if distinct < end {
-                // A third live interpretation is possible at a later run.
-                // Keep work bounded and cover every remaining byte of the
-                // displaced prefix rather than silently dropping a match.
-                start = Math.Min(start, distinct)
-                MatchEnd = end + 6L * (matcher.Longest - 1)
-            }
-            ResetAlternate()
-            alternate.Reserve(reserve)
-            alternate.Open(end - 1)
-            alternateActive = true
-        } else if hasAlternate && decoded.PendingStart < 0 && alternate.PendingStart < 0 {
-            // From this boundary the same source units feed both automata.
-            if alignedAt < 0 {
-                alignedAt = end
-            }
-            if distinct == end {
-                ResetAlternate()
-            }
-        }
-        return int32(end - start)
+        return start
     }
 
-    private func ResetAlternate() {
-        alternateActive = false
-        alignedAt = -1
-        for cursor in cursors {
-            cursor.Paths[Alternate].Reset()
-        }
-    }
-
-    private func ViewTail(view ClientEscapeView, lane int32, end int64) int32 {
-        var depth = if view.PendingStart < 0 { 0 } else { int32(end - view.PendingStart) }
-        for cursor in cursors {
-            let live = cursor.Paths[lane].Depth
-            if live != 0 {
-                depth = Math.Max(depth, int32(end - view.StartAt(view.Position - live)))
+    private func LaneTail(lane ClientEscapeLane, position int64, end int64) int32 {
+        var depth = 0
+        for path in lane.Paths {
+            if path.Depth != 0 {
+                let source = lane.UnitAt(position - path.Depth, decoded).Start
+                depth = Math.Max(depth, int32(end - source))
             }
         }
         return depth
     }
 
     internal func Tail(end int64) int32 {
-        var depth = ViewTail(decoded, Decoded, end)
-        if alternateActive {
-            depth = Math.Max(depth, ViewTail(alternate, Alternate, end))
+        var depth = if decoded.PendingStart < 0 { 0 } else { int32(end - decoded.PendingStart) }
+        if let lane = fork {
+            depth = Math.Max(depth, LaneTail(lane, alternate.Position, end))
+            if alternate.PendingStart >= 0 {
+                depth = Math.Max(depth, int32(end - alternate.PendingStart))
+            }
+        }
+        for lane in joined {
+            depth = Math.Max(depth, LaneTail(lane, decoded.Position, end))
         }
         for cursor in cursors {
             depth = Math.Max(depth, cursor.Paths[Raw].Depth)
+            let live = cursor.Paths[Decoded].Depth
+            if live != 0 {
+                depth = Math.Max(depth, int32(end - decoded.StartAt(decoded.Position - live)))
+            }
         }
         return depth
     }

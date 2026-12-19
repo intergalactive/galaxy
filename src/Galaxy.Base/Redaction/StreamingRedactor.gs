@@ -37,6 +37,7 @@ public class StreamingRedactor : IDisposable {
     internal prop ClientOutputVisits int64 -> clientScan.OutputVisits
     internal prop ClientWindowCapacity int32 -> clientScan.Capacity
     internal prop ClientCursorCount int32 -> clientScan.CursorCount
+    internal prop ClientEscapeLanes int32 -> clientScan.EscapeLanes
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
     internal init(filter RedactionFilter, writer TextWriter) {
@@ -119,7 +120,7 @@ public class StreamingRedactor : IDisposable {
                 j--
             }
             if longest > 0 {
-                hits.Add(StreamMatch(accepted - longest, Math.Max(accepted, clientScan.MatchEnd)))
+                hits.Add(StreamMatch(accepted - longest, accepted))
             }
         }
     }
@@ -131,7 +132,7 @@ public class StreamingRedactor : IDisposable {
         var keep = 0
         for i in 0 ... hits.Count {
             let hit = hits[i]
-            if hit.Start >= drained || hit.End > accepted {
+            if hit.Start >= drained {
                 hits[keep] = hit
                 keep++
             }

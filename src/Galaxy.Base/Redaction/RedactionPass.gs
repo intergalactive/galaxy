@@ -368,7 +368,7 @@ internal class RedactionPass {
         }
         if let hits = literalHits {
             for hit in hits {
-                Mask(int32(hit.Start - offset), int32(Math.Min(int64(inputLength), hit.End - offset)))
+                Mask(int32(hit.Start - offset), int32(hit.End - offset))
             }
         }
         if let snapshot = index {

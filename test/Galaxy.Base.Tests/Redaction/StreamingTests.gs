@@ -357,22 +357,74 @@ public class StreamingTests {
     }
 
     @Fact
-    public func DisplacedEscapeAlignmentFailsClosedAcrossDrains() {
+    public func JoinedEscapeAlignmentsDoNotMaskUnrelatedOutput() {
         let filter = RedactionFilter(TimeProvider.System)
         let body = String('p', 8192 - 12)
         Assert.True(filter.AddClientValues([]string{"\nA\\u0042/end" + body, "B/end"}))
         let prefix = String('.', 8187)
         let collision = "\\\\nA\\\\"
-        let trailing = "u0042/end" + body + String('.', 8192)
-        let safe = filter.Redact(prefix + collision + trailing)
-        Assert.StartsWith(prefix + "\\******", safe)
-        Assert.DoesNotContain("u0042/end", safe)
+        let unrelated = String('.', 8192)
+        let trailing = "u0042/end" + body + unrelated
+        let safe = prefix + "\\******" + unrelated
+        Assert.Equal(safe, filter.Redact(prefix + collision + trailing))
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write(prefix + collision)
         stream.Write(trailing)
+        Assert.StartsWith(prefix + "\\******" + String('.', 1024), output.ToString())
         stream.Complete()
         Assert.Equal(safe, output.ToString())
+    }
+
+    @Fact
+    public func MatchesCanStartInsideUnicodeEscapesAcrossWritesAndDrains() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{"41private\n", "20private\n"}))
+        for retained in []string{"\\u00", "\\\\u00", "\\\\\\u00", "\\uD83C\\uDF"} {
+            let ending = if retained.EndsWith("DF", StringComparison.Ordinal) { "20" } else { "41" }
+            let secret = ending + "private\\n"
+            for split in []int32{1, 3, 5, 9} {
+                let prefix = String('.', 8192 - split)
+                let expected = prefix + retained + "******!end"
+                Assert.Equal(expected, filter.Redact(prefix + retained + secret + "!end"))
+                using let output = StringWriter()
+                using let stream = filter.CreateStream(output)
+                stream.Write(prefix)
+                for c in retained + secret {
+                    stream.Write(String(c, 1))
+                }
+                stream.Write("!end")
+                stream.Complete()
+                Assert.Equal(expected, output.ToString())
+            }
+        }
+    }
+
+    @Fact
+    public func DistinctHistoriesSurviveAfterDecoderPhasesRejoin() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let values = [20]string
+        let escaped = StringBuilder()
+        for i in 0 ... values.Length {
+            values[i] = "41" + String('A', i) + "end\n"
+            let _ = escaped.Append("\\u0041")
+        }
+        Assert.True(filter.AddClientValues(values))
+        let prefix = escaped.ToString()
+        Assert.Equal("\\u00******!", filter.Redact(prefix + "end\\n!"))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix)
+        Assert.Equal(values.Length, stream.ClientEscapeLanes)
+        // Fill the next power-of-two shard while the joined histories are live.
+        let more = [12]string
+        for i in 0 ... more.Length {
+            more[i] = "unrelated-" + i.ToString()
+        }
+        Assert.True(filter.AddClientValues(more))
+        stream.Write("end\\n!")
+        stream.Complete()
+        Assert.Equal("\\u00******!", output.ToString())
     }
 
     @Fact

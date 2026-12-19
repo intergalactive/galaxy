@@ -41,15 +41,26 @@ The marker is exactly `******`.
   find the longest suffix without testing every registered length. A scan
   does amortized linear transition work per shard, including on misses.
   The longest eligible hit at each end preserves the union of overlaps.
-  Two alignments decode valid JSON escape sequences and track their source
-  offsets. When a pair consumes a backslash, the other alignment can start
-  an escape at that same source position. This preserves overlapping escape starts and
-  alternate Unicode spellings without indexing the expanded spellings.
-  A decoded backslash is data, not a new escape introducer. Malformed escapes
-  break only the affected alignment. If a later run would require a third
-  live interpretation, the filter conservatively masks the displaced prefix
-  through its maximum possible end rather than dropping it or growing the
-  number of simultaneous cursors.
+  The automaton root is available at every source offset. At an escape's
+  first interior position a second decoder starts: it treats the remaining
+  characters as literal boundaries or, for a backslash pair, takes the
+  opposite alignment. A surrogate pair is two escapes producing two UTF-16
+  units. A decoded backslash never starts another escape. Malformed escapes
+  break only the affected paths.
+- At most two decoder phases differ at once. After a fork rejoins the
+  primary boundary, both consume the same units. Joined paths sharing a
+  shard and automaton state advance together. Paths with the same source
+  start coalesce; distinct starts retain their offsets for matching and
+  activation. A path is
+  retired once its live suffix lies wholly in the shared history. Escape
+  width bounds decoder divergence, not the number of earlier forks whose
+  automaton histories still match. At most one history joins per decoded
+  unit, and none survives more than the maximum spelling length in shared
+  units: at most 10,924 joined histories plus one divergent fork under
+  the existing quota. Decoder work is linear; matcher work depends on the
+  live histories, fixed shard limits, and terminal visits. Each fork
+  stores its backslash run and short literal remainder, not a copy of the
+  primary history. No potential match triggers speculative masking.
 - Full blocks of 128 registrations are shared permanently. Only the unfinished
   block uses power-of-two shards that merge on additions; at most 14 shards
   are live in one snapshot. Provider changes do not rebuild them. At the
@@ -91,15 +102,15 @@ The marker is exactly `******`.
   at its first character, even when it finishes after disposal, expiry or
   eviction. A retired disposable cursor follows only candidates that started
   before retirement and is dropped as soon as none remain. Client cursors
-  keep scalar state per shard and share a position history per active
-  alignment, each sized by the longest compiled spelling (at most 10,924 code
-  units before rounding).
+  keep scalar state per shard and share one primary position history, sized
+  by the longest compiled spelling (at most 10,924 code units before rounding).
   Merges map a live state through a surviving spelling and replay at most
   127 units from its nearest checkpoint, without retaining an old automaton.
   Activation offsets reject starts before registration, including mid-escape;
   cached deadline blocks skip groups of ineligible terminal suffixes.
-  Buffered text covers only live disposable and client prefix depths (mapped
-  back to source offsets), incomplete escapes, unresolved token chains and
+  Buffered text covers only live disposable and client prefixes (mapped
+  back to source offsets across all lanes), incomplete escapes, unresolved
+  token chains and
   arguments, and at least 192 characters of lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are

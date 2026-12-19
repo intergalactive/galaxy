@@ -17,7 +17,9 @@ public interface INativeSessionExecution : IFeatureHook { }
 public interface IMethodInvocation : IFeatureHook { }
 public interface ILifecycleProvider : IFeatureHook { }
 
-public interface INativeHandlerRegistrar : IFeatureHook { }
+public interface INativeHandlerRegistrar : IFeatureHook {
+    func RegisterNativeHandlers(registry NativeHandlerRegistry);
+}
 public interface IExecutionTarget : IFeatureHook {
     prop Kind string { get; }
 }

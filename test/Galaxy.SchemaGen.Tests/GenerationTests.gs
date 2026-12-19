@@ -899,12 +899,18 @@ public class GenerationTests {
             for file in []string{"GeneratedContracts.gsproj", "Program.gs"} {
                 File.Copy(Path.Combine(fixture, file), Path.Combine(project, file))
             }
-            Assert.Empty(ContractGenerator.Generate(Path.Combine(fixture, "schema"), Path.Combine(project, "Generated")))
+            let schemaDir = Path.Combine(fixture, "schema")
+            Assert.Empty(ContractGenerator.Generate(schemaDir, Path.Combine(project, "Generated")))
+            let inputs = SchemaInputs(schemaDir, false, true)
+            let leaves = RpcMethods(inputs.Documents["api.schema.json"], inputs.References)
+            let expected = leaves.Select(leaf -> "native route ${leaf.Scope} ${leaf.Method} ${string.Join("|", leaf.Path.Split('.'))}")
             let jitDir = Path.Combine(root, "jit")
             let build = await Run(host, []string{"build", project, "-c", "Release", "-o", jitDir, "-nr:false"})
             Assert.DoesNotContain("GALAXY0001", build, StringComparison.Ordinal)
             let jit = await Run(host, []string{Path.Combine(jitDir, "GeneratedContracts.dll")})
             Assert.Contains("contract fixture passed", jit, StringComparison.Ordinal)
+            let actual = jit.Split(Environment.NewLine).Where(line -> line.StartsWith("native route ", StringComparison.Ordinal))
+            Assert.Equal[string](expected, actual)
             let nativeDir = Path.Combine(root, "native")
             let publish = await Run(host, []string{
                 "publish", project, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(), "-o", nativeDir,

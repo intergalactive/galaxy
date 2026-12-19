@@ -35,6 +35,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0013](0013-conformance-scenario-format-and-runner.md) | Conformance Scenario Format and Runner | Accepted | 2026-12-17 |
 | [0014](0014-event-envelope-persistence-and-stability.md) | Event Envelope, Persistence and Stability | Accepted | 2026-12-17 |
 | [0015](0015-concurrency-patterns-p6-to-p10.md) | Concurrency Patterns P6–P10 | Accepted | 2026-12-17 |
+| [0016](0016-scripted-peer-and-wire-tier.md) | Scripted Peer and Wire-Tier Conformance Harness | Accepted | 2026-12-17 |
 | [0017](0017-event-union-record-checks-and-lifecycle-events.md) | Event Union, NativeAOT Record Checks, and Lifecycle/Diagnostic Events | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0019](0019-launch-configuration-and-feature-flags.md) | Explicit launch configuration and feature flags | Accepted | 2026-12-18 |

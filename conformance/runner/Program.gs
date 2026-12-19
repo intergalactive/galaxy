@@ -11,10 +11,11 @@ async func Main(args []string) Task[int32] {
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
         return await ProcessContainment.RunSupervisorAsync(args[1])
     }
-    if args.Length == 0 || (args[0] != "validate" && args[0] != "run") {
+    if args.Length == 0 || (args[0] != "validate" && args[0] != "run" && args[0] != "selftest") {
         return Usage()
     }
     let run = args[0] == "run"
+    let selftest = args[0] == "selftest"
     let options = Dictionary[string, string](StringComparer.Ordinal)
     var i = 1
     while i < args.Length {
@@ -23,9 +24,11 @@ async func Main(args []string) Task[int32] {
         if options.ContainsKey(key) {
             return Usage()
         }
-        if key == "--strict-coverage" || (!run && key == "--write-coverage") {
+        if (!selftest && key == "--strict-coverage") || (args[0] == "validate" && key == "--write-coverage") {
             options.Add(key, "")
-        } else if (key == "--root" || (run && (key == "--driver" || key == "--sdk" || key == "--junit"))) &&
+        } else if (key == "--root" ||
+                   (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" || key == "--tier")) ||
+                   (selftest && (key == "--driver" || key == "--peer" || key == "--junit" || key == "--scenario" || key == "--schema-bundle"))) &&
                   i < args.Length && !string.IsNullOrWhiteSpace(args[i]) && !args[i].StartsWith("--", StringComparison.Ordinal) {
             options.Add(key, args[i])
             i++
@@ -33,23 +36,40 @@ async func Main(args []string) Task[int32] {
             return Usage()
         }
     }
-    let suite ConformanceSuite? = LoadSuite(options)
+    if args[0] == "validate" {
+        return if LoadSuite(options) == nil { 1 } else { 0 }
+    }
+    if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--junit", out let report) {
+        return Usage()
+    }
+    let supervisor = ResolveSupervisor(Environment.ProcessPath)
+    if supervisor == nil {
+        Console.Error.WriteLine("Cannot start the containment supervisor: the current runner executable could not be resolved.")
+        return 1
+    }
+    if selftest {
+        if !options.TryGetValue("--peer", out let peerPath) {
+            return Usage()
+        }
+        let root = options.GetValueOrDefault("--root", "conformance")
+        let scenarioPath = options.GetValueOrDefault("--scenario", Path.Combine(root, "selftest", "scenarios"))
+        let bundle = options.GetValueOrDefault("--schema-bundle", Path.Combine(root, "selftest", "schema", "bundle.json"))
+        return await RunWithCancellationAsync(token -> RunSelfTest(scenarioPath, root, driver, supervisor, report,
+            PeerLaunchOptions(peerPath, bundle), token))
+    }
+    let suite = LoadSuite(options)
     if suite == nil {
         return 1
     }
-    if run {
-        if !options.TryGetValue("--driver", out let driver) || !options.TryGetValue("--sdk", out let sdk) ||
-           !suite.Skips.ContainsKey(sdk) || !options.TryGetValue("--junit", out let report) {
-            return Usage()
-        }
-        let supervisor = ResolveSupervisor(Environment.ProcessPath)
-        if supervisor == nil {
-            Console.Error.WriteLine("Cannot start the containment supervisor: the current runner executable could not be resolved.")
-            return 1
-        }
-        return await RunWithCancellationAsync(suite, driver, supervisor, sdk, report)
+    if !options.TryGetValue("--sdk", out let sdk) || !suite.Skips.ContainsKey(sdk) {
+        return Usage()
     }
-    return 0
+    let tier = options.GetValueOrDefault("--tier")
+    if tier != nil && tier != "wire" && tier != "runtime" {
+        return Usage()
+    }
+    let peer = if options.TryGetValue("--peer", out let path) { PeerLaunchOptions(path, nil) } else { nil }
+    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token))
 }
 
 func ResolveSupervisor(executable string?) ContainmentLaunch? {
@@ -80,8 +100,7 @@ func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {
     }
 }
 
-async func RunWithCancellationAsync(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
-                                    sdk string, report string) Task[int32] {
+async func RunWithCancellationAsync(run Func[CancellationToken, Task[int32]]) Task[int32] {
     let stop = CancellationTokenSource()
     let gate = Object()
     var finished = false
@@ -94,7 +113,7 @@ async func RunWithCancellationAsync(suite ConformanceSuite, driver string, super
         }
     })
     Console.CancelKeyPress += cancel
-    let result = await ReportExitAsync(RunSuite(suite, driver, supervisor, sdk, report, stop.Token))
+    let result = await ReportExitAsync(run(stop.Token))
     Console.CancelKeyPress -= cancel
     lock gate {
         finished = true
@@ -114,6 +133,7 @@ async func ReportExitAsync(run Task[int32]) Task[int32] {
 
 func Usage() int32 {
     Console.Error.WriteLine("validate [--root conformance] [--write-coverage] [--strict-coverage]")
-    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> --junit <file>")
+    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] --junit <file>")
+    Console.Error.WriteLine("selftest [--root conformance] --driver <path> --peer <path> [--scenario <path>] [--schema-bundle <path>] --junit <file>")
     return 2
 }

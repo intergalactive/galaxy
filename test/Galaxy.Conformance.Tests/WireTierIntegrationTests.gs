@@ -369,38 +369,65 @@ public class WireTierIntegrationTests {
 
         let path = JsonSerializer.Serialize(PeerPath())
         let args = JsonSerializer.Serialize([]string{"--script", script, "--state-file", state, "--schema-bundle", BundlePath()})
-        using let input = StringReader(
-            "{\"id\":\"new\",\"op\":\"client.new\",\"args\":{\"connection\":{\"path\":$path,\"args\":$args}}}\n" +
-            "{\"id\":\"start\",\"op\":\"client.start\",\"args\":{}}\n" +
-            "{\"id\":\"stop\",\"op\":\"client.stop\",\"args\":{}}\n"
-        )
-        using let output = StringWriter()
-        let observingExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let allowExitObservation = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let commands = Pipe()
+        using let stepWriter = StreamWriter(commands.Writer.AsStream(), UTF8Encoding(false))
+        using let input = StreamReader(commands.Reader.AsStream(), UTF8Encoding(false))
+        stepWriter.AutoFlush = true
+        await stepWriter.WriteLineAsync("{\"id\":\"new\",\"op\":\"client.new\",\"args\":{\"connection\":{\"path\":$path,\"args\":$args}}}")
+        await stepWriter.WriteLineAsync("{\"id\":\"start\",\"op\":\"client.start\",\"args\":{}}")
+        await stepWriter.WriteLineAsync("{\"id\":\"stop\",\"op\":\"client.stop\",\"args\":{}}")
+
+        let observingExit = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let completeExitWait = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let stopResponse = TaskCompletionSource[(string, bool)](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let output = StopResponseWriter(line -> {
+            let _ = stopResponse.TrySetResult((line, completeExitWait.Task.IsCompletedSuccessfully))
+        })
         var waits = 0
-        let driver = SelfTestDriver(input, output, nil, async (process Process) -> {
-            let _ = Interlocked.Increment(ref waits)
-            let _ = observingExit.TrySetResult()
-            await allowExitObservation.Task
-            await process.WaitForExitAsync()
+        let driver = SelfTestDriver(input, output, nil, (process Process, token CancellationToken) -> {
+            if Interlocked.Increment(ref waits) == 1 {
+                let _ = observingExit.TrySetResult(process.WaitForExitAsync())
+            }
+            return completeExitWait.Task.WaitAsync(token)
         })
         let run = driver.RunAsync()
         let watchdog = TimeSpan.FromSeconds(30)
         try {
-            await observingExit.Task.WaitAsync(watchdog)
-            Assert.False(run.IsCompleted)
-            Assert.Equal(0, driver.DisposedProcessCount)
+            let exit = await observingExit.Task.WaitAsync(watchdog)
+            await exit.WaitAsync(watchdog)
+            Assert.False(stopResponse.Task.IsCompleted)
+            let _ = completeExitWait.TrySetResult()
+            let (line, exitObservedAtResponse) = await stopResponse.Task.WaitAsync(watchdog)
+            Assert.True(exitObservedAtResponse, "client.stop responded before the peer exit wait completed")
+            Assert.Equal("{\"kind\":\"result\",\"step\":\"stop\",\"value\":[]}", line)
         } finally {
-            let _ = allowExitObservation.TrySetResult()
+            let _ = completeExitWait.TrySetResult()
+            commands.Writer.Complete()
             let _ = await run.WaitAsync(watchdog)
         }
 
         Assert.Equal(0, await run)
         Assert.Equal(1, waits)
         Assert.Equal(1, driver.DisposedProcessCount)
-        Assert.Contains("{\"kind\":\"result\",\"step\":\"stop\",\"value\":[]}", output.ToString(), StringComparison.Ordinal)
         let verdict = PeerResultLog(PeerResultLog.DefaultVerdictsDir(state)).VerdictFilePath(0)
         Assert.Equal("ok", SuiteJson.Text(SuiteJson.Parse(File.ReadAllText(verdict)), "status"))
+    }
+
+    private class StopResponseWriter : StringWriter {
+        private let onResponse Action[string]
+
+        internal init(onResponse Action[string]) {
+            this.onResponse = onResponse
+        }
+
+        public override func Write(value string?) {
+            if let line = value {
+                let observation = SuiteJson.Parse(line)
+                if observation.TryGetProperty("step", out let step) && step.GetString() == "stop" {
+                    onResponse(line)
+                }
+            }
+        }
     }
 
     @Fact

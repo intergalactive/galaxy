@@ -20,6 +20,8 @@ public shared class StringKeys {
     public let S11_028 string = "S11-028"
     public let S11_029 string = "S11-029"
     public let S11_030 string = "S11-030"
+    public let S16_005 string = "S16-005"
+    public let S16_006 string = "S16-006"
     public let S16_012 string = "S16-012"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
@@ -117,6 +119,10 @@ public shared class InterfaceStrings {
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
             }),
+        StringEntry(StringKeys.S16_005, "Working directory <path> does not exist or is not a directory",
+            "", []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry(StringKeys.S16_006, "Working directory <path> cannot be entered",
+            "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),

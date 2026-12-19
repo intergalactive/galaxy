@@ -3,12 +3,31 @@ package Galaxy.Base.Tests.Concurrency
 import Galaxy.Base.Time
 import System
 import System.Threading
+import System.Threading.Tasks
+
+internal class CrossedDeadlineSamples {
+    internal let BothEntered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var arrivals int32 = 0
+
+    internal func ArriveAndWait() {
+        if Interlocked.Increment(ref arrivals) == 2 {
+            BothEntered.SetResult()
+        }
+        release.Task.GetAwaiter().GetResult()
+    }
+
+    internal func Release() {
+        let _ = release.TrySetResult()
+    }
+}
 
 internal class CrossingDeadlineClock : TimeProvider {
     internal let Clock ManualTimeProvider = ManualTimeProvider()
     private let timers ManualTimeProvider = ManualTimeProvider()
     private var fire Action? = nil
     private var onSample Action? = nil
+    internal let Crossed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     public override prop TimestampFrequency int64 -> Clock.TimestampFrequency
 
@@ -23,13 +42,12 @@ internal class CrossingDeadlineClock : TimeProvider {
         return timers.CreateTimer(callback, state, dueTime, period)
     }
 
-    internal func CrossNextSample(peer CrossingDeadlineClock, barrier Barrier, advance TimeSpan, watchdog TimeSpan) {
+    internal func CrossNextSample(peer CrossingDeadlineClock, samples CrossedDeadlineSamples, advance TimeSpan) {
         onSample = () -> {
-            if !barrier.SignalAndWait(watchdog) {
-                throw TimeoutException("Peer did not enter its clock sample.")
-            }
+            samples.ArriveAndWait()
             peer.Clock.Advance(advance)
             peer.fire!!()
+            Crossed.SetResult()
         }
     }
 }

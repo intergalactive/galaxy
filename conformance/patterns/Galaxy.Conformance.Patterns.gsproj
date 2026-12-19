@@ -2,4 +2,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Galaxy.Base/Protocol/JsonSurrogateRepair.gs" Link="JsonSurrogateRepair.gs" />
+  </ItemGroup>
 </Project>

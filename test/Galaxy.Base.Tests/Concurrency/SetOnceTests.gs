@@ -60,22 +60,25 @@ public class SetOnceTests {
 
     @Fact
     public async func ConcurrentWritersHaveExactlyOneWinner() Task {
-        await using let tasks = OwnedTaskScope(ManualTimeProvider())
+        using let tasks = OwnedTaskScope(ManualTimeProvider())
         for round in 0 ... 16 {
             let cell = SetOnce[int32]()
             let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             let workers = List[Task[(bool, int32)]]()
-            for id in 1 ... 17 {
-                let candidate = id
-                let handle = tasks.Spawn[(bool, int32)](async (ct) -> {
-                    await start.Task.WaitAsync(ct)
-                    let won = cell.TrySet(candidate, out let winner)
-                    return (won, winner)
-                })
-                workers.Add(handle.Completion)
+            try {
+                for id in 1 ... 17 {
+                    let candidate = id
+                    let handle = tasks.Spawn[(bool, int32)](async (_) -> {
+                        await start.Task
+                        let won = cell.TrySet(candidate, out let winner)
+                        return (won, winner)
+                    })
+                    workers.Add(handle.Completion)
+                }
+            } finally {
+                start.SetResult()
             }
-            start.SetResult()
-            let outcomes = await Task.WhenAll(workers)
+            let outcomes = await Task.WhenAll(workers).WaitAsync(TestLiveness.Watchdog)
 
             var winners = 0
             let expected = cell.Value

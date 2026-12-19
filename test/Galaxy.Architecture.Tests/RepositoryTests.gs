@@ -7,6 +7,7 @@ import Galaxy.Tools.StringCatalog
 import System
 import System.Collections.Generic
 import System.IO
+import System.Reflection
 import System.Text.RegularExpressions
 import System.Xml.Linq
 import Xunit
@@ -35,15 +36,71 @@ public class RepositoryTests {
             Assert.True(products.Add(name), "Duplicate product: $name")
             Assert.True(LayeringRules.Classify(name) != Tier.External, "No tier mapped for $name")
             Assert.Empty(LayeringRules.Check(assembly))
-            if ExplicitConfigurationGuard.AppliesTo(assembly) {
-                let violations = ExplicitConfigurationGuard.Check(assembly)
-                Assert.True(violations.Length == 0, string.Join("\n", violations))
-            }
             lint.Check(assembly)
         }
         for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {
             Assert.Contains(required, products)
         }
+    }
+
+    @Fact
+    public func SourceRuntimeAssembliesRespectExplicitConfigurationGuard() {
+        let products = Directory.GetFiles(Path.Combine(root, "src"), "*.gsproj", SearchOption.AllDirectories)
+        let builtPaths = List[string](Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
+        let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase)
+        for path in products {
+            let bin = Path.Combine(Path.GetDirectoryName(path)!!, "bin")
+            if Directory.Exists(bin) {
+                builtPaths.AddRange(Directory.EnumerateFiles(bin, "*.dll", SearchOption.AllDirectories))
+            }
+            let doc = XDocument.Load(path)
+            var name = Path.GetFileNameWithoutExtension(path)
+            for element in doc.Descendants("AssemblyName") {
+                name = element.Value
+            }
+            if !ExplicitConfigurationGuard.AppliesTo(name) {
+                continue
+            }
+            using let assembly = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "$name.dll"))
+            Assert.Equal(name, assembly.Name)
+            Assert.True(scanned.Add(name), "Duplicate runtime product: $name")
+            let violations = ExplicitConfigurationGuard.Check(assembly)
+            Assert.True(violations.Length == 0, string.Join("\n", violations))
+        }
+        for required in []string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime"} {
+            Assert.Contains(required, scanned)
+        }
+        let omitted = FindUnscannedRuntimeAssemblies(scanned, builtPaths)
+        Assert.True(omitted.Length == 0, "Runtime assemblies missing from environment guard scan: ${string.Join(", ", omitted)}")
+    }
+
+    @Fact
+    public func InventoryCheckReportsABuiltRuntimeAssemblyOmittedFromTheScan() {
+        let scanned = HashSet[string](StringComparer.OrdinalIgnoreCase){"Galaxy.Runtime.Core"}
+        let paths = []string{
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"),
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.dll"),
+            Path.Combine(AppContext.BaseDirectory, "galaxy.dll")
+        }
+        Assert.Equal([]string{"Galaxy.Runtime"}, FindUnscannedRuntimeAssemblies(scanned, paths))
+        let _ = scanned.Add("Galaxy.Runtime")
+        Assert.Empty(FindUnscannedRuntimeAssemblies(scanned, paths))
+    }
+
+    private func FindUnscannedRuntimeAssemblies(scanned HashSet[string], builtPaths IEnumerable[string]) []string {
+        let omitted = SortedSet[string](StringComparer.OrdinalIgnoreCase)
+        for path in builtPaths {
+            try {
+                if let name = AssemblyName.GetAssemblyName(path).Name {
+                    if ExplicitConfigurationGuard.AppliesTo(name) && !scanned.Contains(name) {
+                        let _ = omitted.Add(name)
+                    }
+                }
+            } catch (BadImageFormatException) {
+                // Native DLLs can be present in publish output.
+            }
+        }
+        return List[string](omitted).ToArray()
     }
 
     @Fact
@@ -89,7 +146,8 @@ public class RepositoryTests {
                 Assert.True(products.Add(name), "Duplicate product: $name")
             }
             for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy",
-                                     "Galaxy.Conformance.Runner", "Galaxy.Conformance.Patterns"} {
+                                     "Galaxy.Conformance.Runner", "Galaxy.Conformance.Patterns",
+                                     "galaxy-conformance-peer", "galaxy-conformance-selftest-driver"} {
                 Assert.Contains(required, products)
             }
             let suppressionPath = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "async-discipline-suppressions.txt")

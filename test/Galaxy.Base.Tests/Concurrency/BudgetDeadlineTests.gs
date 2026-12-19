@@ -64,7 +64,7 @@ public class BudgetDeadlineTests {
     @Fact
     public async func InlineDeliveryRearmsUsingTheCallbacksScopedClock() Task {
         let clock = ScopedTimerClock()
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = clock.GetTimestamp()
         using let deadline = BudgetDeadline(clock, started, TimeSpan.FromMilliseconds(0.5), () -> expired.SetResult())

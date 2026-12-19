@@ -19,7 +19,8 @@ def lightweight(path):
 
 
 def publish(path):
-    return (path.startswith(("ci/", "src/", "tools/IdentityProbe/"))
+    return (path.startswith(("ci/", "src/", "tools/IdentityProbe/",
+                             "test/Fixtures/ConnectionTokenProbe/"))
             or path in {"Directory.Packages.props", "version.props", "global.json",
                         "Galaxy.slnx", ".github/workflows/ci.yml"}
             or re.fullmatch(r"Directory\.Build\.[^/]*", path))

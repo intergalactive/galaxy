@@ -52,4 +52,29 @@ public class PatternTests {
         matcher.Match(SuiteJson.Parse("\"$$ref:key\""), SuiteJson.Parse("{\"value\":\"$$any\",\"$$exact\":true}"))
         Assert.Equal("$$any", SuiteJson.Text(matcher.Resolve("key"), "value"))
     }
+
+    @Fact
+    public func MaterializeSubstitutesRefsLiterallyAndPreservesLosslessNumbers() {
+        let matcher = PatternMatcher()
+        matcher.Match(
+            SuiteJson.Parse("{\"id\":\"$$capture:big\",\"raw\":\"$$capture:lit\"}"),
+            SuiteJson.Parse("{\"id\":9007199254740993,\"raw\":{\"a\":\"$$any\",\"b\":\"$$ref:other\"}}")
+        )
+        let materialized = matcher.Materialize(
+            SuiteJson.Parse("{\"echoed\":\"$$ref:big\",\"nested\":[\"$$ref:lit\",true,null]}")
+        )
+        Assert.Equal("9007199254740993", materialized.GetProperty("echoed").GetRawText())
+        Assert.Equal("$$any", SuiteJson.Text(materialized.GetProperty("nested")[0], "a"))
+        Assert.Equal("$$ref:other", SuiteJson.Text(materialized.GetProperty("nested")[0], "b"))
+    }
+
+    @Theory
+    @InlineData("\"$$ref:missing\"", "unbound capture")
+    @InlineData("\"$$ref:\"", "missing reference name")
+    @InlineData("\"$$any\"", "outbound value cannot contain")
+    @InlineData("{\"x\":\"$$capture:a\"}", "outbound value cannot contain")
+    public func MaterializeRejectsUnboundOrNonConcreteTokens(template string, diagnostic string) {
+        let ex = Assert.Throws[InvalidDataException](() -> PatternMatcher().Materialize(SuiteJson.Parse(template)))
+        Assert.Contains(diagnostic, ex.Message, StringComparison.Ordinal)
+    }
 }

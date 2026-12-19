@@ -23,12 +23,15 @@ public class IdentitySlotTests {
                 let _ = slot.Replace("after cleanup")
             }
         )
-        Assert.False(work.IsCompleted)
-        let replacement = slot.Replace("selection")
-        Assert.Equal(original.Value, replacement.Value)
-        Assert.NotSame(original, replacement)
-        pending.SetResult(42)
-        Assert.False(await work)
+        try {
+            Assert.False(work.IsCompleted)
+            let replacement = slot.Replace("selection")
+            Assert.Equal(original.Value, replacement.Value)
+            Assert.NotSame(original, replacement)
+        } finally {
+            pending.SetResult(42)
+        }
+        Assert.False(await work.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(42, discarded)
         Assert.Equal("after cleanup", slot.Capture().Value)
     }
@@ -44,7 +47,7 @@ public class IdentitySlotTests {
             (_) -> Assert.Fail("Discarded a valid result.")
         )
         pending.SetResult(19)
-        Assert.True(await work)
+        Assert.True(await work.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(19, committed)
     }
 
@@ -58,11 +61,15 @@ public class IdentitySlotTests {
                 (_) -> Assert.Fail("Published a stale acquisition."),
                 (value) -> { let _ = slot.Replace(value) }
             )
-            let current = slot.Replace(2)
-            Assert.True(slot.TryCommit(current, () -> pending.SetResult(3)))
+            try {
+                let current = slot.Replace(2)
+                Assert.True(slot.TryCommit(current, () -> pending.SetResult(3)))
+            } finally {
+                let _ = pending.TrySetResult(3)
+            }
             Assert.False(await stale)
             Assert.Equal(3, slot.Capture().Value)
-        })
+        }).WaitAsync(TestLiveness.Watchdog)
 
     @Fact
     public func PublicationCannotReenterAcquisition() {

@@ -6,6 +6,7 @@ import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -27,6 +28,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
+    internal let Router NativeRouter
+    internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
@@ -36,13 +39,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let connectionClose TaskCompletionSource[[]Task] =
         TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
+    private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
-    internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates,
+    internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
         Process = process
         SetLaunchConfiguration(launch)
         ProviderGates = providerGates
+        Router = router
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
@@ -59,26 +64,49 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
-    internal func OpenConnection() ConnectionScope {
+    internal func OpenConnection(authenticated bool = false, extension bool = false) ConnectionScope {
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            return Process.OpenConnection(this)
+            return Process.OpenConnection(this, authenticated, extension)
+        }
+    }
+
+    internal func OpenDirectConnection() ConnectionScope {
+        lock SessionGate {
+            if closed {
+                throw ObjectDisposedException("EngineScope")
+            }
+            if let connection = direct {
+                return connection
+            }
+            let connection = ConnectionScope(this, 0U, true, false)
+            direct = connection
+            return connection
         }
     }
 
     internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
                               hostBase IReadOnlyDictionary[string, bool]? = nil,
                               settings IReadOnlyDictionary[string, bool]? = nil,
-                              overrides IReadOnlyDictionary[string, bool]? = nil) SessionScope {
+                              overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
+                              mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil) SessionScope {
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase, settings, overrides)
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            let session = SessionScope(this, flags, caller)
+            if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
+                throw ArgumentException("Connection belongs to another engine.", "owner")
+            }
+            let connection = if owner?.IsDirect == true { nil } else { owner }
+            connection?.RequireCanAttachLocked()
+            let session = SessionScope(this, flags, caller, mirroredState, localContext)
             let _ = sessions.Add(session)
+            if connection != nil && IsSessionLiveLocked(session) {
+                let _ = connection.AddAttachmentLocked(session, false)
+            }
             return session
         }
     }
@@ -88,10 +116,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         if !Object.ReferenceEquals(session.Engine, this) {
             throw ArgumentException("Session belongs to another engine.", "session")
         }
-        if closed || !sessions.Contains(session) || session.IsClosing || session.Tasks.IsShuttingDown {
+        if !IsSessionLiveLocked(session) {
             throw ObjectDisposedException("SessionScope")
         }
     }
+
+    internal func IsSessionLiveLocked(session SessionScope) bool ->
+        !closed && sessions.Contains(session) && !session.IsClosing && !session.Tasks.IsShuttingDown
 
     internal func RemoveSession(session SessionScope) {
         lock SessionGate {
@@ -118,13 +149,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
+        var directConnection ConnectionScope?
         lock SessionGate {
             first = !closed
             closed = true
+            directConnection = direct
+            direct = nil
             closing.AddRange(sessions)
         }
         if first {
             try {
+                directConnection?.Dispose()
                 Process.CloseEngine(this)
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {
@@ -142,7 +177,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    public async func DisposeAsync() ValueTask {
+    public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
+
+    internal async func DisposeAsync(clock TimeProvider) ValueTask {
+        ArgumentNullException.ThrowIfNull(clock)
         ownedWork.ThrowIfReentrantShutdown()
         let closing = BeginClose()
         for session in closing {
@@ -151,7 +189,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
             Task.WhenAll(connections),
-            Task.WhenAll(closing.Select(session -> session.DisposeAsync().AsTask()))
+            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask()))
         ).ConfigureAwait(false)
     }
 }

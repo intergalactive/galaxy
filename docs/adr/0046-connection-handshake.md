@@ -29,9 +29,11 @@ method names in the schema.
   non-null `type` on every `anyOf` or `oneOf` branch enclosing an
   `x-stability` or `x-feature` annotation, including opaque branches and
   annotations inherited through `$ref`, `allOf`, or nested unions. The type
-  can appear on the arm or its direct `#/$defs/…` target. Other assertions
-  do not satisfy this rule. Annotate the property instead if any enclosing
-  arm lacks a non-null type. Admission skips these branches on `null`.
+  can appear on the arm or its direct `#/$defs/…` target. References within
+  union branches must be local JSON Pointers (`#/…`), not resource `$id`
+  references. Other assertions do not satisfy the type rule. Annotate the
+  property instead if any enclosing arm lacks a non-null type. Admission
+  skips these branches on `null`.
   Nested fields use dotted names. The direct in-process door does not require
   the opt-in.
 - The engine computes complete and stable feature lists at registration.

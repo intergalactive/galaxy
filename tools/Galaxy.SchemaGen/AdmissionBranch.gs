@@ -6,17 +6,34 @@ import System.Text.Json
 
 internal shared class AdmissionBranch {
     internal func Check(references ApiReferences, errors List[string]) {
+        let checkedReferences = HashSet[JsonElement]()
         for schema in references.SchemaSites() {
             for keyword in []string{"anyOf", "oneOf"} {
                 let branches = Field(schema, keyword)
                 if branches.ValueKind != JsonValueKind.Array { continue }
                 for branch in branches.EnumerateArray() {
+                    CheckReferences(branch, references, checkedReferences, errors)
                     if HasAnnotation(branch, references, HashSet[JsonElement]()) &&
                        !ExcludesNull(branch, references) {
                         errors.Add("SG028 ${references.PathOf(branch)}: annotate the property, or give each enclosing union branch a non-null type")
                     }
                 }
             }
+        }
+    }
+
+    private func CheckReferences(schema JsonElement, references ApiReferences, seen HashSet[JsonElement], errors List[string]) {
+        if schema.ValueKind != JsonValueKind.Object || !seen.Add(schema) { return }
+        let reference = Field(schema, "$$ref")
+        if reference.ValueKind == JsonValueKind.String {
+            if !reference.GetString()!!.StartsWith("#/", StringComparison.Ordinal) {
+                errors.Add("SG028 ${references.PathOf(schema)}/$$ref: use a local fragment reference in union arms")
+            } else if let target = references.Resolve(schema, reference) {
+                CheckReferences(target, references, seen, errors)
+            }
+        }
+        for (_, child) in references.SchemaChildren(schema) {
+            CheckReferences(child, references, seen, errors)
         }
     }
 

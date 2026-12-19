@@ -61,6 +61,29 @@ public class AuthoringProfileTests {
         }
     }
 
+    @Theory
+    @InlineData("https://example.test/preview.json", false)
+    @InlineData("preview.json", true)
+    public func UnionArmsCannotReferenceInBundleResourceIds(id string, viaLocalTarget bool) {
+        using let fixture = SchemaFixture()
+        let defs = JsonNode.Parse(
+            "{\"Preview\":{\"$$id\":\"$id\",\"x-raw-json\":true,\"type\":\"object\",\"x-stability\":\"experimental\"}}")!!
+        fixture.Api["$$defs"] = defs
+        let uriRef = "{\"$$ref\":\"$id\"}"
+        if viaLocalTarget {
+            defs["Wrapper"] = JsonNode.Parse("{\"x-raw-json\":true,\"allOf\":[$uriRef]}")
+        }
+        let arm = if viaLocalTarget { "{\"$$ref\":\"#/$$defs/Wrapper\"}" } else { uriRef }
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"x-raw-json\":true," +
+            "\"anyOf\":[$arm,{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        let path = if viaLocalTarget { "#/$$defs/Wrapper/allOf/0" }
+            else { "#/server/session.choose/params/properties/preview/anyOf/0" }
+        Assert.Equal("SG028 api.schema.json$path/$$ref: use a local fragment reference in union arms",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!.AsObject()

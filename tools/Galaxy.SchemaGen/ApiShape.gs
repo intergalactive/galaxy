@@ -113,6 +113,8 @@ internal class ApiReferences {
 
     internal func SchemaSites() IEnumerable[JsonElement] -> schemas.Keys
 
+    internal func SchemaChildren(node JsonElement) IReadOnlyList[(string, JsonElement)] -> schemas[node].Children
+
     internal func AllowsUnavailableReference(node JsonElement, text string) bool ->
         !IsLocalReference(text) && schemas.TryGetValue(node, out let position) && position.InOpaqueSchema
 

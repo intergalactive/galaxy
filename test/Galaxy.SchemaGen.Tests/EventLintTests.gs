@@ -147,11 +147,9 @@ public class EventLintTests {
         let definitions = root["definitions"]!!
         root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRoot")
         definitions["OpaqueRoot"] = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"anyOf\":[{\"$$ref\":\"external.json\"},{\"type\":\"object\"}]}")
-        definitions["SessionResumeRecord"]!!["properties"]!!["data"] =
-            JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"https://example.test/resume\"}")
+            "{\"x-raw-json\":true,\"$$ref\":\"https://example.test/envelope\"}")
         definitions["SessionErrorRecord"]!!["properties"]!!["data"] = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"anyOf\":[{\"allOf\":[{\"$$ref\":\"external.json\"}," +
+            "{\"x-raw-json\":true,\"anyOf\":[{\"allOf\":[{\"type\":\"object\"}," +
             "{\"properties\":{\"url\":{\"type\":\"string\"}}}]}]}")
         File.WriteAllText(file, root.ToJsonString())
         Assert.Contains("SG030", Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
@@ -162,12 +160,12 @@ public class EventLintTests {
         Assert.Empty(SchemaLint.Check(fixture.Dir))
         let bundle = Path.Combine(fixture.Dir, "bundle")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "0.1.0", bundle))
-        Assert.Contains("https://example.test/resume", File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
+        Assert.Contains("https://example.test/envelope", File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
         Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
 
-        let _ = definitions["SessionResumeRecord"]!!["properties"]!!["data"]!!.AsObject().Remove("x-raw-json")
+        let _ = definitions["OpaqueRoot"]!!.AsObject().Remove("x-raw-json")
         File.WriteAllText(file, root.ToJsonString())
-        Assert.StartsWith("SG026 session-events.schema.json#/definitions/SessionResumeRecord/properties/data/$$ref:",
+        Assert.StartsWith("SG026 session-events.schema.json#/definitions/OpaqueRoot/$$ref:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
